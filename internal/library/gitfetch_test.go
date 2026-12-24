@@ -1298,7 +1298,7 @@ func TestFetchSkillDirsLinear(t *testing.T) {
 		t.Fatalf("found %d (%v), want %d", len(dirs), err, n)
 	}
 	t.Logf("%d candidates in %v", len(tree), took)
-	if took > 3*time.Second { // slack for -race and a loaded box; quadratic is minutes
+	if took > 30*time.Second { // -race on a loaded machine passed 3 s (#478); quadratic is minutes
 		t.Fatalf("the scan took %v", took)
 	}
 

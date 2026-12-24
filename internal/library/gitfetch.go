@@ -1031,50 +1031,153 @@ func headerNameOf(b []byte) (string, error) {
 // os.Root on dir: folders 0700, files 0600 (0700 when the mode was 100755),
 // each file created new (O_EXCL, O_NOFOLLOW) and checked against its listed
 // size. Nothing else is ever made: no link and no special file.
+//
+// One git reads every file (cat-file --batch): one process per file took a
+// plugin at the file limit past FetchTime on a slow Mac (#478).
 func (r *fetchRun) stage(ctx context.Context, dir string, skills []skillDir) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
+	var files []stagedFile
+	var ids strings.Builder
 	for _, s := range skills {
 		if err := root.Mkdir(s.name, 0o700); err != nil {
 			return err
 		}
 		for _, e := range s.files {
+			// The callers have checked both; an id goes to git as a line of its
+			// input, so nothing but an id may be in it.
+			if e.size > r.lim.FileBytes {
+				return fmt.Errorf("library: reading %s: %w", e.path, errOverCap)
+			}
+			if e.size < 0 || !commitRE.MatchString(e.oid) {
+				return fmt.Errorf("library: reading %s: not a file of the listing", e.path)
+			}
 			rel, _ := relTo(e.path, s.dir)
-			if err := r.writeBlob(ctx, root, s.name+"/"+rel, e); err != nil {
-				return err
+			files = append(files, stagedFile{dst: s.name + "/" + rel, e: e})
+			ids.WriteString(e.oid + "\n")
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	w := &blobWriter{root: root, files: files}
+	return w.finish(r.g.Stream(ctx, r.repo, r.env, strings.NewReader(ids.String()), w, r.args([]string{"cat-file", "--batch", "--buffer"})...))
+}
+
+// stagedFile is one file stage writes: dst below the staging folder, and its
+// entry in the tree.
+type stagedFile struct {
+	dst string
+	e   treeEntry
+}
+
+// blobWriter reads the answer of `git cat-file --batch` for files, in their
+// order, and writes each to its place below root. For every file the answer must
+// be the line "<oid> blob <size>" of its listing, exactly that many bytes, and a
+// newline; anything else is an error, which stops git. So no more is ever
+// written than the listing said, whose sizes the limits were checked with.
+type blobWriter struct {
+	root  *os.Root
+	files []stagedFile
+
+	next int      // the file being read
+	head []byte   // its header line so far
+	out  *os.File // open while its bytes are being read
+	left int64    // bytes of it still to come
+	end  bool     // its bytes are done: the newline comes next
+}
+
+func (w *blobWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		if w.next == len(w.files) {
+			return 0, errors.New("git sent more than the files it was asked for")
+		}
+		f := w.files[w.next]
+		switch {
+		case w.end:
+			if p[0] != '\n' {
+				return 0, errors.New("git sent more bytes than its listing said")
+			}
+			p, w.end, w.head = p[1:], false, w.head[:0]
+			w.next++
+		case w.out == nil:
+			want := fmt.Sprintf("%s blob %d\n", f.e.oid, f.e.size)
+			k := min(len(p), len(want)-len(w.head))
+			w.head = append(w.head, p[:k]...)
+			p = p[k:]
+			if !strings.HasPrefix(want, string(w.head)) {
+				return 0, fmt.Errorf("git answered %q, its listing said %q", w.head, want)
+			}
+			if len(w.head) < len(want) {
+				continue
+			}
+			if err := w.open(f); err != nil {
+				return 0, err
+			}
+			w.left = f.e.size
+			if w.left == 0 {
+				if err := w.close(); err != nil {
+					return 0, err
+				}
+			}
+		default:
+			k := min(int64(len(p)), w.left)
+			if _, err := w.out.Write(p[:k]); err != nil {
+				return 0, err
+			}
+			p, w.left = p[k:], w.left-k
+			if w.left == 0 {
+				if err := w.close(); err != nil {
+					return 0, err
+				}
 			}
 		}
 	}
-	return nil
+	return n, nil
 }
 
-func (r *fetchRun) writeBlob(ctx context.Context, root *os.Root, dst string, e treeEntry) error {
-	if err := root.MkdirAll(path.Dir(dst), 0o700); err != nil {
+func (w *blobWriter) open(f stagedFile) error {
+	if err := w.root.MkdirAll(path.Dir(f.dst), 0o700); err != nil {
 		return err
 	}
 	mode := os.FileMode(0o600)
-	if e.mode == "100755" {
+	if f.e.mode == "100755" {
 		mode = 0o700
 	}
-	out, err := root.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
-	if err != nil {
-		return err
+	out, err := w.root.OpenFile(f.dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, mode)
+	w.out = out
+	return err
+}
+
+// close ends the file being written; its newline is still to come.
+func (w *blobWriter) close() error {
+	err := w.out.Close()
+	w.out, w.end = nil, true
+	return err
+}
+
+// finish is the result of the whole read: err, what git's run returned, or an
+// error when git ended before the last file was whole. It names the file that
+// was being read, and leaves none open.
+func (w *blobWriter) finish(err error) error {
+	if w.out != nil {
+		w.out.Close()
+		w.out = nil
 	}
-	w := &limitWriter{w: out, max: r.lim.FileBytes}
-	err = r.stream(ctx, w, "cat-file", "blob", e.oid)
-	if cerr := out.Close(); err == nil {
-		err = cerr
+	if w.next == len(w.files) {
+		if err != nil {
+			return fmt.Errorf("library: reading the files: %w", err)
+		}
+		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("library: reading %s: %w", e.path, err)
+	if err == nil {
+		err = fmt.Errorf("git ended after %d of %d files", w.next, len(w.files))
 	}
-	if w.n != e.size {
-		return fmt.Errorf("library: %s holds %d bytes, its listing said %d", e.path, w.n, e.size)
-	}
-	return nil
+	return fmt.Errorf("library: reading %s: %w", w.files[w.next].e.path, err)
 }
 
 // capWriter keeps what git prints, up to max bytes and (when set) maxLines
