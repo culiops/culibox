@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -56,10 +57,12 @@ type ElevationView struct {
 	Name string `json:"name,omitempty"`
 }
 
-// droppedWin is what a drop leaves behind: the connection whose write
-// credentials were already issued, and the latest Expiration among them.
+// droppedWin is what a drop leaves behind: the connection and the AWS account
+// whose write credentials were already issued, and the latest Expiration among
+// them.
 type droppedWin struct {
 	conn      string
+	account   string
 	lastValid time.Time
 }
 
@@ -259,8 +262,12 @@ func (b *Broker) grantGuardrail(sid, agent, conn string, bnd config.AWSBinding) 
 // refused while its account lets apps run without a sign-in, in the words the
 // panel shows. It names the file that helps. With allow_iam that is always the
 // agent-role module: only its guardrail and boundary, both current, are enough
-// then, and the feature's own file holds neither.
-func trustRefusal(conn string, allowIAM bool) string {
+// then, and the feature's own file holds neither. unsure is why it is not known
+// whether the account does; no file helps then.
+func trustRefusal(conn string, allowIAM bool, unsure string) string {
+	if unsure != "" {
+		return "CuliBox cannot read whether this account lets apps run without a sign-in, so it opens no window that could change that. " + unsure
+	}
 	if allowIAM {
 		return "This account lets apps run without a sign-in, and this connection's guardrail or boundary is an older one that can still change that. Run terraform apply in docs/aws/agent-role again, then open the window again."
 	}
@@ -384,7 +391,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	// an extend while the account lets apps run without a sign-in: that trust
 	// must be seen to be out of the write role's reach now, not an hour ago.
 	live, trust := b.grantGuardrail(sid, sv.Agent, conn, *bnd)
-	needsTrust := b.needsTrust(awsscope.AccountOf(bnd.Elevate.RoleARN))
+	needsTrust, unsure := b.needsTrust(awsscope.AccountOf(bnd.Elevate.RoleARN))
 	gres, fallback := live, false
 	var snapGen uint64
 	if gres.State == awsprobe.GuardrailUnverified && !needsTrust {
@@ -404,7 +411,7 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		log.Printf("broker: no write window on %s: its account lets apps run without a sign-in, and its policies lack: %s",
 			bnd.Elevate.RoleARN, strings.Join(trust.missing, "; "))
 		row.Guardrail = string(gres.State)
-		return refuse(trustRefusal(conn, bnd.Elevate.AllowIAM))
+		return refuse(trustRefusal(conn, bnd.Elevate.AllowIAM, unsure))
 	}
 	guarded := slimWindow(gres, bnd.Elevate)
 
@@ -447,10 +454,14 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 		// credentials have expired: another connection's live leftover refused
 		// the grant above. While WriteHold still holds it (the skew minute
 		// included), its time moves onto the new window, so the folder hold and a
-		// later drop keep it (#333).
+		// later drop keep it (#333). In another account it also stays counted
+		// there (WriteOpenIn): the new window is not of that account.
 		if d, ok := b.dropped[sid]; ok && (d.conn == conn || !d.lastValid.After(now)) {
 			if d.lastValid.Add(dropHoldSkew).After(now) && d.lastValid.After(e.lastExp) {
 				e.lastExp = d.lastValid
+				if d.account != row.AccountID {
+					b.past = append(b.past, d)
+				}
 			}
 			delete(b.dropped, sid)
 		}
@@ -535,6 +546,34 @@ func (b *Broker) WriteHold(sid string, adoptedAt time.Time) string {
 	return ""
 }
 
+// WriteOpenIn reports whether any session, a removed one included, holds write
+// credentials of an AWS account, or may be about to: a window, what a dropped
+// one handed out while that is still valid, or a grant in progress, of whatever
+// account. A grant counts here before it asks what SetTrustNeeded installed; so
+// who first makes that answer yes and then asks here misses no window that was
+// granted without the check.
+func (b *Broker) WriteOpenIn(account string) bool {
+	now := b.now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.granting) > 0 {
+		return true
+	}
+	for _, e := range b.elev {
+		if e.row.AccountID == account {
+			return true
+		}
+	}
+	for _, d := range b.dropped {
+		if d.account == account && d.lastValid.Add(dropHoldSkew).After(now) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(b.past, func(d droppedWin) bool {
+		return d.account == account && d.lastValid.Add(dropHoldSkew).After(now)
+	})
+}
+
 // elevatedLocked is the one predicate the mint path uses to decide whether a
 // credential may be write-capable (spec §5.2): a window exists, its approval row
 // has been written (not pending), and at least minElevatedRemaining is left.
@@ -562,7 +601,7 @@ func (b *Broker) endLocked(sid string, e *elevation, now time.Time) {
 	delete(b.elev, sid)
 	// Kept through the clock-skew margin too: WriteHold holds the folder for it.
 	if e.lastExp.Add(dropHoldSkew).After(now) {
-		b.dropped[sid] = droppedWin{conn: e.conn, lastValid: e.lastExp}
+		b.dropped[sid] = droppedWin{conn: e.conn, account: e.row.AccountID, lastValid: e.lastExp}
 	}
 }
 
@@ -575,6 +614,7 @@ func (b *Broker) pruneDroppedLocked(now time.Time) {
 			delete(b.dropped, sid)
 		}
 	}
+	b.past = slices.DeleteFunc(b.past, func(d droppedWin) bool { return !d.lastValid.Add(dropHoldSkew).After(now) })
 }
 
 // noteElevatedExp raises the recorded expiry of the latest write credential

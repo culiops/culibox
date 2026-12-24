@@ -187,7 +187,7 @@ func TestFileKeysRefuseAnUnsafePlace(t *testing.T) {
 	}
 	t.Run("another owner", func(t *testing.T) {
 		dir, _ := savedKey(t)
-		k := fileKeys{dataDir: dir, uid: os.Getuid() + 1}
+		k := fileKeys{folders{dataDir: dir, uid: os.Getuid() + 1}}
 		if _, err := k.Load(testID); err == nil || !strings.Contains(err.Error(), "another user") {
 			t.Errorf("Load = %v", err)
 		}
@@ -282,5 +282,24 @@ func TestBackupLeavesTheKeyOut(t *testing.T) {
 	})
 	if err != nil || files == 0 {
 		t.Fatalf("read the backup: %d files, %v", files, err)
+	}
+}
+
+// Turning off deletes the key and then writes that it is off. The state must
+// outlive the key, or a stop in between forgets that there was a setup.
+func TestFileKeysDeleteLeavesTheState(t *testing.T) {
+	dir, _ := savedKey(t)
+	item := filepath.Join(dir, "unattended", testID)
+	for _, name := range []string{"state.json", "connection", "ca.pem.new00"} {
+		if err := os.WriteFile(filepath.Join(item, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewKeys(dir).Delete(testID); err != nil {
+		t.Fatal(err)
+	}
+	ents, err := os.ReadDir(item)
+	if err != nil || len(ents) != 2 || ents[0].Name() != "connection" || ents[1].Name() != "state.json" {
+		t.Errorf("the folder holds %v (%v), want the state and the name", ents, err)
 	}
 }

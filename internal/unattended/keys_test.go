@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +48,7 @@ func TestKeychainTextRoundTrips(t *testing.T) {
 	}
 }
 
-// fakeSecurity answers as security(1) does for the three commands used.
+// fakeSecurity answers as security(1) does for the commands used.
 type fakeSecurity struct {
 	mu    sync.Mutex
 	items map[string]string
@@ -80,6 +81,16 @@ func (f *fakeSecurity) run(stdin string, args ...string) (string, int, error) {
 		}
 		return "", 0, nil
 	case "find-generic-password":
+		if opt["-a"] == "" { // the first item of the service, and without -w its names
+			for _, name := range sortedKeys(f.items) {
+				if service, id, _ := strings.Cut(name, "/"); service == opt["-s"] {
+					return "keychain: \"/Users/x/Library/Keychains/login.keychain-db\"\nversion: 512\nclass: \"genp\"\nattributes:\n" +
+						"    0x00000007 <blob>=\"" + service + "\"\n    0x00000008 <blob>=<NULL>\n    \"acct\"<blob>=\"" + id + "\"\n" +
+						"    \"desc\"<blob>=<NULL>\n    \"svce\"<blob>=\"" + service + "\"\n    \"type\"<uint32>=<NULL>\n", 0, nil
+				}
+			}
+			return "", 44, nil
+		}
 		if !there {
 			return "", 44, nil
 		}
@@ -121,8 +132,17 @@ func TestKeychainKeys(t *testing.T) {
 	if _, err := newKeychainKeys(t.TempDir(), sec.run).Load(testID); !errors.Is(err, ErrNoKey) {
 		t.Errorf("another data folder sees the key: %v", err)
 	}
+	if id, err := k.Any(); id != testID || err != nil {
+		t.Errorf("Any = %q, %v", id, err)
+	}
+	if id, err := newKeychainKeys(t.TempDir(), sec.run).Any(); id != "" || !errors.Is(err, ErrNoKey) {
+		t.Errorf("another data folder lists the key: %q, %v", id, err)
+	}
 	if err := k.Delete(testID); err != nil {
 		t.Fatal(err)
+	}
+	if id, err := k.Any(); id != "" || !errors.Is(err, ErrNoKey) {
+		t.Errorf("deleted, and Any = %q, %v", id, err)
 	}
 	if len(sec.items) != 0 {
 		t.Error("Delete left the item")
@@ -209,6 +229,12 @@ func TestKeychainFailuresAreErrors(t *testing.T) {
 	for name, run := range map[string]securityRun{
 		"locked":  func(string, ...string) (string, int, error) { return "", 36, nil },
 		"missing": func(string, ...string) (string, int, error) { return "", -1, errors.New("no such program") },
+		"strange": func(_ string, args ...string) (string, int, error) {
+			if slices.Contains(args, "-a") {
+				return "", 1, nil
+			}
+			return "attributes:\n    \"acct\"<blob>=0x0A\n", 0, nil
+		},
 	} {
 		k := newKeychainKeys(t.TempDir(), run)
 		if err := k.Save(testID, ca); err == nil {
@@ -220,13 +246,16 @@ func TestKeychainFailuresAreErrors(t *testing.T) {
 		if err := k.Delete(testID); err == nil {
 			t.Errorf("%s: Delete succeeded", name)
 		}
+		if _, err := k.Any(); err == nil || errors.Is(err, ErrNoKey) {
+			t.Errorf("%s: Any = %v", name, err)
+		}
 	}
 }
 
 func TestKeyIDs(t *testing.T) {
 	ca := newCA(t)
 	stores := map[string]Keys{
-		"platform": NewKeys(t.TempDir()),
+		"file":     NewFileKeys(t.TempDir()),
 		"keychain": newKeychainKeys(t.TempDir(), (&fakeSecurity{items: map[string]string{}}).run),
 	}
 	for name, k := range stores {
@@ -255,7 +284,7 @@ func TestNothingPrintsAKey(t *testing.T) {
 	leaf := newLeaf(t, ca, "demo", t0)
 	s := Session{AccessKeyID: "FAKEID", SecretAccessKey: NewSecret("the-secret-part"), SessionToken: NewSecret("the-token-part"), RoleARN: "arn:x", Serial: "ab", Expires: t0}
 	in := SessionInput{Region: "eu-west-1", Leaf: leaf}
-	values := []any{ca, *ca, leaf, &leaf, in, &in, s, &s, Client{}, &Client{}, NewKeys(t.TempDir()),
+	values := []any{ca, *ca, leaf, &leaf, in, &in, s, &s, Client{}, &Client{}, NewFileKeys(t.TempDir()), newKeychainKeys(t.TempDir(), (&fakeSecurity{}).run),
 		struct{ C *CA }{ca}, struct{ L Leaf }{leaf}, struct{ l Leaf }{leaf}, struct{ c CA }{*ca}, struct{ s Session }{s}, struct{ s *Session }{&s},
 		s.SecretAccessKey, struct{ s Secret }{s.SessionToken}, []Session{s}, map[string]Leaf{"a": leaf}}
 	for _, v := range values {

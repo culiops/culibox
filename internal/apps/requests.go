@@ -304,6 +304,11 @@ func isClosed(r *permission.Request) bool {
 	return r != nil && (r.State == permission.Ended || r.State == permission.Stopped)
 }
 
+// isTrialOf says whether the record is a trial of what the instance confirmed.
+func isTrialOf(in store.Instance, r *permission.Request) bool {
+	return r != nil && r.State == permission.Trial && r.NeedsHash == in.NeedsHash
+}
+
 // approvedNow says whether the instance holds an approval of what it confirmed.
 func approvedNow(in store.Instance) bool {
 	return in.ApprovedTrialRun != "" && sameText(in.ApprovedHash, in.NeedsHash)
@@ -716,6 +721,14 @@ func (s *Service) withoutLimit(in store.Instance, pw permission.Power, connectio
 // left alone, and so is one whose account or identity changed by itself
 // (resigned): the next Tick asks the person. why goes in the audit rows.
 func (s *Service) Resign(connection, actor, why string) error {
+	return s.ResignAs(s.cfg.Signer, connection, actor, why)
+}
+
+// ResignAs is Resign with the way of signing that sg says. While the way is
+// being changed the service's own signer has no answer, so that a Tick between
+// the change and this call does not take every approval for one of something
+// else and end it.
+func (s *Service) ResignAs(sg Signer, connection, actor, why string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list, err := s.cfg.Store.ListInstances()
@@ -742,11 +755,11 @@ func (s *Service) Resign(connection, actor, why string) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		trial := old != nil && old.State == permission.Trial && old.NeedsHash == in.NeedsHash
+		trial := isTrialOf(in, old)
 		if damaged(old) || !(trial || held(in, old, now)) {
 			continue
 		}
-		pw, changed, err := s.resigned(in, old, connection)
+		pw, changed, err := s.resigned(sg, in, old, connection)
 		if errors.Is(err, ErrNoProject) {
 			continue // it cannot run, and nothing says how it signs in
 		}
@@ -790,13 +803,13 @@ func (s *Service) Resign(connection, actor, why string) error {
 	return err
 }
 
-// resigned is the power of r with the target of connection as it signs in now, and whether
+// resigned is the power of r with the target of connection as sg says it signs in now, and whether
 // that is another way of signing. It is only when the app starts to use the role
 // made for it, or goes back from it to who it signed in as before, or when what
 // is not narrowed becomes narrowed for the same identity. Another identity in
 // any other case, and per_task that would become not_narrowed, are no change: a
 // person has to look at those.
-func (s *Service) resigned(in store.Instance, r *permission.Request, connection string) (permission.Power, bool, error) {
+func (s *Service) resigned(sg Signer, in store.Instance, r *permission.Request, connection string) (permission.Power, bool, error) {
 	changed := false
 	p := r.Power
 	p.Targets = slices.Clone(p.Targets)
@@ -804,7 +817,7 @@ func (s *Service) resigned(in store.Instance, r *permission.Request, connection 
 		if old.Connection != connection {
 			continue
 		}
-		t, err := s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
+		t, err := sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
 		if err != nil {
 			return p, false, err
 		}
@@ -825,7 +838,7 @@ func (s *Service) resigned(in store.Instance, r *permission.Request, connection 
 				}
 				// Asked again beside the target it goes back to: the signer keeps
 				// a narrowing it finds there.
-				if t, err = s.cfg.Signer.Target(in.Project, connection, in.App, slices.Clone(old.Actions), was); err != nil {
+				if t, err = sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), was); err != nil {
 					return p, false, err
 				}
 			}

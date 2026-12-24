@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/broker"
@@ -64,6 +65,21 @@ func (l *lazyAudit) StepRows(actor string, sessions []string, limit int) ([]brok
 		l.a = a
 	}
 	return l.a.StepRows(actor, sessions, limit)
+}
+
+// WriteCredentialValid is broker.Audit.WriteCredentialValid, opening audit.db the
+// same way.
+func (l *lazyAudit) WriteCredentialValid(account string, now time.Time) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.a == nil {
+		a, err := broker.OpenAudit(l.path)
+		if err != nil {
+			return false, fmt.Errorf("audit store: %w", err)
+		}
+		l.a = a
+	}
+	return l.a.WriteCredentialValid(account, now)
 }
 
 func (l *lazyAudit) Close() error {
