@@ -140,18 +140,18 @@ function acctWinText(label, win, nowSec) {
 }
 
 // acctBestLimits: the one reading of an account's quota that every meter shows
-// (header, mobile/side band, rail bars, spawn picker, Settings). The models
-// share one quota as far as measured (#486), but two of them have reported
-// different resets_at (#78), and the snapshot's top level is only whichever
-// session wrote last, so two sessions on one token made the meters flip. Each
-// window therefore shows the HIGHEST used_percentage among the current readings
-// (acctCurrentReadings: one per resets_at) of the top level and every
-// limits.by_model bucket whose window has not reset yet, with that reading's own
-// resets_at: it is the most constraining limit. updated_at is the
+// (header, mobile/side band, rail bars, spawn picker, Settings). Models that
+// report the same resets_at share one quota in every file measured (#486), but
+// two models have also reported different resets_at (#78), and the snapshot's top
+// level is only whichever session wrote last, so two sessions on one token made
+// the meters flip. Each window therefore shows the HIGHEST used_percentage among
+// the current readings (acctCurrentReadings: one per resets_at) of the top level
+// and every limits.by_model bucket whose window has not reset yet, with that
+// reading's own resets_at: it is the most constraining limit. updated_at is the
 // oldest reading shown. A window no reading of which is live is returned as the
 // top level has it (or the freshest bucket's), so meterModel renders it as reset.
 //
-// The readings the daemon remembered (limits.seen, one per resets_at)
+// The readings the daemon remembered (limits.seen, one per bucket and resets_at)
 // join the candidates: a host file written by sessions on different models only
 // ever holds the last writer's numbers, and by_model is absent from it.
 function acctBestLimits(limits, nowSec) {
@@ -187,16 +187,17 @@ function acctBestLimits(limits, nowSec) {
 // acctCurrentReadings: of the live readings ({w, at, bucket}) of one window (key
 // "five_hour" or "seven_day"), those a usage reset has not outdated (#417). The
 // daemon's remember and predates (ratelimits.go) apply the same rules to
-// limits.seen and list the known limits. A bucket is a model family: a by_model
+// limits.seen, except the last one, and list the known limits. A bucket is a model family: a by_model
 // name, or the top level's model_family ("" when the writer named none). Usage
 // does not only rise within a window: a reset either zeroes the counters and
 // keeps resets_at, or starts a new window with a later resets_at. So a reading
 // taken before a newer reading's window began (its resets_at minus the window
 // length) is dropped, judged against the newest of each bucket and resets_at.
-// Then of the readings with one resets_at only the newest counts (the higher of
+// Last, of the readings with one resets_at only the newest counts (the higher of
 // two equally new ones), whichever model wrote it: they are one quota, and a
 // model not used since a reset kept its old number for days (#486). Readings with
-// different resets_at are different quotas (#78).
+// different resets_at are different quotas (#78). This step is the last one
+// because the slack below needs every bucket's own newest reading.
 // resets_at is a whole hour and may be rounded down, so within one bucket
 // the start is an hour later: for a named bucket on both windows, for unnamed
 // readings on the weekly window only (founder 2026-12-09). Across buckets, and

@@ -246,6 +246,17 @@ test("acctBestLimits #486: one resets_at follows the newest reading, and another
   assert.equal(acctBestLimits(lim, T + 60).seven_day.used_percentage, 41);
 });
 
+test("acctBestLimits #486: a pre-reset reading from the reset's own hour stays dropped after another model reported", () => {
+  // T is a whole hour: the reset at 00:50 got resets_at rounded down to T + 7d.
+  // Haiku's own 3% drops its 95% from 00:10, though opus is newer than both.
+  const oldR = T + 2 * D, newR = T + 7 * D, at = T + 3 * H;
+  const lim = {
+    updated_at: at, model_family: "opus", seven_day: win(3, newR),
+    seen: { seven_day: [named(95, oldR, T + 600, "haiku"), named(3, newR, T + 2 * H, "haiku"), named(3, newR, at, "opus")] },
+  };
+  assert.equal(acctBestLimits(lim, at).seven_day.used_percentage, 3);
+});
+
 test("acctBestLimits: a whole-hour reset drops the same bucket's reading from the reset's own hour, not another bucket's", () => {
   const pre = T + 2400, at = T + 3600; // pre-reset at 00:40, reset at 00:50, new resets_at rounded down to 00:00 + 7d
   const oldR = T + 44 * H, newR = T + 7 * D;
