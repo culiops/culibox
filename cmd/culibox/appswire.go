@@ -79,12 +79,25 @@ var errNoBoxLayer = errors.New("the box layer is not available, so app steps can
 type appsProjects interface {
 	GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool)
 	SetDeleteGuard(f func(name string) error)
+	// Unreadable is why the stored projects could not be read, nil when they were.
+	Unreadable() error
+}
+
+// appsProjectsReadable is an error while the projects file is damaged or was
+// written by a newer CuliBox. No project is then known to be gone, and one of
+// config.json may lack what the person saved over it, so nothing is said of any.
+func appsProjectsReadable(pj appsProjects) error {
+	if err := pj.Unreadable(); err != nil {
+		return fmt.Errorf("the projects file cannot be read, so CuliBox does not know this project: %w", err)
+	}
+	return nil
 }
 
 // appsProject is the one needs.Project adapter (R13), for the Service and the
 // runner alike. It reads the project now: a project that is gone (deleted, or
 // a config seed removed) is apps.ErrNoProject, so the card says so and the
-// runner refuses. Its named AWS connections are the sources (a legacy inline
+// runner refuses. While the projects file cannot be read, every project is
+// another error: what is not known to be gone must not look gone. Its named AWS connections are the sources (a legacy inline
 // aws binding is not one); the egress ceiling is the proxy's own rule
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
@@ -92,6 +105,9 @@ type appsProjects interface {
 // cards and the Library's fits decrypt nothing).
 func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
+		if err := appsProjectsReadable(pj); err != nil {
+			return needs.Project{}, err
+		}
 		p, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
@@ -148,6 +164,9 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 // from the live config.
 func appsConns(pj appsProjects) func(string) ([]config.AWSConnection, error) {
 	return func(name string) ([]config.AWSConnection, error) {
+		if err := appsProjectsReadable(pj); err != nil {
+			return nil, err
+		}
 		_, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return nil, apps.ErrNoProject

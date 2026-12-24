@@ -55,6 +55,8 @@ func (f *fakeAppsProjects) GetWithBindings(name string) (config.AgentConfig, con
 	return p, bs, true
 }
 
+func (f *fakeAppsProjects) Unreadable() error { return nil }
+
 func (f *fakeAppsProjects) SetDeleteGuard(g func(string) error) {
 	f.mu.Lock()
 	f.guard = g

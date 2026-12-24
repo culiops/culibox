@@ -26,8 +26,10 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/permission"
+	profilestore "github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/unattended"
 	"github.com/culiops/culibox/internal/unattended/rafake"
+	"github.com/culiops/culibox/internal/web"
 )
 
 const (
@@ -635,6 +637,77 @@ func TestUnattendedProjectGone(t *testing.T) {
 		t.Errorf("%v, phase %s, %d keys", err, g.phase(), g.keys())
 	}
 }
+
+// While the projects file cannot be read, a stored project is not known to be
+// gone: nothing says so, nothing is approved or made smaller, and nobody loses an
+// approval. This is the real project manager over a real file.
+func TestUnattendedProjectsFileUnreadable(t *testing.T) {
+	for name, c := range map[string]struct {
+		text string
+		gone bool
+	}{
+		"damaged":         {`{"version":`, false},
+		"newer":           {`{"version": 999, "profiles": []}`, false},
+		"readable, empty": {"", true}, // without a file: the projects are gone
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newUnattendedRig(t)
+			if err := g.wire.TurnOn(t.Context(), "main", g.ready(), nil, "web"); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "profiles.json")
+			if c.text != "" {
+				if err := os.WriteFile(path, []byte(c.text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ps, parseErr, err := profilestore.OpenOrReadOnly(path)
+			if err != nil || (parseErr == nil) != c.gone {
+				t.Fatal(parseErr, err)
+			}
+			// shop is in config.json too, and there without the connection: what the
+			// person saved over it is not known.
+			seeds := []config.AgentConfig{{Name: "shop", Bin: "bash"}}
+			g.ad.projects = web.NewProfileManager(seeds, nil, config.RuntimeHost, nil, ps, func([]config.AgentConfig) {})
+			g.start()
+			if err := g.eng.Svc.Tick(time.Now()); err != nil {
+				t.Errorf("the tick: %v", err)
+			}
+			v, err := g.wire.View("main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, checkErr := g.wire.Check(t.Context(), "main", "")
+			if c.gone {
+				if !strings.Contains(v.AppsGone, "project proj") {
+					t.Errorf("the case proves nothing: %+v", v)
+				}
+				return
+			}
+			if v.AppsGone != "" || !strings.Contains(v.AppsError, "the app fixture in the project") || !strings.Contains(v.AppsError, "projects file cannot be read") || v.File != "" || v.MayCheck {
+				t.Errorf("gone %q, error %q, may check %v", v.AppsGone, v.AppsError, v.MayCheck)
+			}
+			if checkErr == nil {
+				t.Error("a check offers a file without the apps")
+			}
+			for project, state := range map[string]permission.State{"proj": permission.Approved, "shop": permission.Trial} {
+				if r := g.record(project); r.state != state || r.instance.Paused != "" || !r.instance.Enabled || r.target.NarrowedBy != permission.PremadeRole {
+					t.Errorf("%s is %s, paused %q, %+v", project, r.state, r.instance.Paused, r.target)
+				}
+				for what, err := range map[string]error{
+					"project":     second(appsProject(g.ad.projects, nil)(project)),
+					"connections": second(appsConns(g.ad.projects)(project)),
+				} {
+					if err == nil || errors.Is(err, apps.ErrNoProject) {
+						t.Errorf("%s of %s: %v", what, project, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
 
 // An app whose needs cannot be read is named, and never left out.
 func TestUnattendedAppsUnreadable(t *testing.T) {
