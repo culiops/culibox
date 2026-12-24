@@ -38,6 +38,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // Triggers of the runs the scheduler asks for (runs.trigger).
@@ -143,6 +144,13 @@ type Config struct {
 	Live func(store.Instance) apps.Live
 	// Gate is asked before a slot runs and before a Run now. nil: always open.
 	Gate Gate
+	// Tick is called before each look at the instances, so once at the start and
+	// then at least once a minute (apps.Service.Tick: approvals whose end came).
+	// BeforeTrial is called before a Run trial is judged, and may pause the
+	// instance (apps.Service.BeforeTrial: the project changed since the confirm).
+	// Neither is called with the scheduler's lock held. nil: nothing is done.
+	Tick        func(now time.Time) error
+	BeforeTrial func(store.Instance) error
 	// Clock nil = the real clock. Location nil = time.Local, the host's zone
 	// (D7). The store must count "today" on the same clock (store.SetClock).
 	Clock    Clock
@@ -676,8 +684,8 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.skipped(in, one(j.slot), class, reason)
 	case errors.Is(err, store.ErrNotRunnable):
 		s.quiet(in, j.slot) // turned off since
-	case errors.Is(err, store.ErrNotApproved):
-		s.quiet(in, j.slot) // back in trial since: the closed gate's quiet slot (E5)
+	case notApproved(err):
+		s.quiet(in, j.slot) // back in trial since, or it ended: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
 		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+notStartedWords(in, err))
@@ -710,6 +718,18 @@ func manualWords(trigger string) string {
 // errors, which are not the person's words.
 var internalPrefixes = strings.NewReplacer("apps store: ", "", "runner: ", "")
 
+// notApproved says whether the claim was refused because no approval lets the
+// run start now.
+func notApproved(err error) bool {
+	for _, e := range []error{store.ErrNotApproved, store.ErrNoRequest, permission.ErrTrialOnly, permission.ErrNotApproved,
+		permission.ErrEnded, permission.ErrNotYet} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
 // notStartedWords is why the runner refused an accepted Run now or Run trial
 // before its claim, in the words an up-front refusal (manualRun's refuse)
 // uses for the same reason; in is the instance as read after the refusal.
@@ -724,8 +744,10 @@ func notStartedWords(in store.Instance, err error) string {
 		return "this app is " + why
 	case errors.Is(err, store.ErrNotRunnable):
 		return "this app was turned off or paused before the run started"
-	case errors.Is(err, store.ErrNotApproved):
-		return apps.ReasonWaitingApproval
+	case notApproved(err):
+		var why *apps.Refusal
+		errors.As(apps.Refused(err, time.Time{}), &why)
+		return why.Words
 	case errors.Is(err, store.ErrAlreadyApproved):
 		return reasonApproved
 	case errors.Is(err, store.ErrBusy):
@@ -777,10 +799,15 @@ func (s *Scheduler) RunTrial(instanceID, actor string) error {
 }
 
 func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
-	// The gate's live half reads the host's AWS files: before the lock.
+	// These read the host's AWS files: before the lock.
 	in, err := s.cfg.Store.GetInstance(instanceID)
 	if err != nil {
 		return err
+	}
+	if trigger == TriggerTrial && s.cfg.BeforeTrial != nil {
+		if err := s.cfg.BeforeTrial(in); err != nil {
+			log.Printf("apps: %s/%s: comparing the project with the confirm before a trial: %v", in.Project, in.App, err)
+		}
 	}
 	lv := s.cfg.Live(in)
 	s.mu.Lock()
@@ -810,6 +837,8 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 		return refuse(lv.Hold) // not runnable at all, trial or not (an unread account)
 	case trigger == TriggerTrial && open:
 		return refuse(reasonApproved)
+	case trigger == TriggerTrial && lv.Request != nil && lv.Request.State != permission.Trial:
+		return refuse(why) // it ended or was stopped: another trial is not the way on
 	case trigger != TriggerTrial && !open:
 		return refuse(why)
 	}
@@ -889,9 +918,26 @@ func (s *Scheduler) Start() {
 	}
 }
 
+// minute is Config.Tick. The same error every minute is logged once.
+func (s *Scheduler) minute(said *string) {
+	if s.cfg.Tick == nil || s.ctx.Err() != nil {
+		return
+	}
+	now := ""
+	if err := s.cfg.Tick(s.cfg.Clock.Now()); err != nil {
+		now = err.Error()
+	}
+	if now != "" && now != *said {
+		log.Printf("apps: schedule: the approvals: %s", now)
+	}
+	*said = now
+}
+
 func (s *Scheduler) loop() {
 	defer s.loopWG.Done()
+	said := ""
 	for {
+		s.minute(&said)
 		next := s.tick()
 		now := s.cfg.Clock.Now()
 		wait := pollMax

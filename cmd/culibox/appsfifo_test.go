@@ -48,7 +48,7 @@ func TestAppsEngineWithAFIFOAWSConfig(t *testing.T) {
 			eng.Wait(5 * time.Second)
 		}
 	})
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 
 	t.Setenv("AWS_CONFIG_FILE", pipe)
 	ran := make(chan error, 1)

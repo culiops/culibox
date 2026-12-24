@@ -54,6 +54,7 @@ func TestRunReadiesOnlyARunThatWouldStart(t *testing.T) {
 	}
 	none("turned off")
 	r.st.SetEnabled(testInst, true)
+	r.approve() // turning off stopped the approval
 	r.st.SetPaused(testInst, apps.PausedBudgetCeiling, "this month's paid-API limit is reached")
 	if _, err := run(); !errors.Is(err, store.ErrNotRunnable) {
 		t.Fatalf("paused: %v", err)
