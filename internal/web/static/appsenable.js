@@ -32,6 +32,8 @@ const APPS_EN_AGAIN_TICK_NOTE = "It continues where it stopped: its data and his
 const APPS_EN_OWN_NOTE = "Nothing runs on its schedule until you run a trial and approve what it did.";
 const APPS_EN_AGAIN_OWN_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_OWN_NOTE;
 const APPS_EN_KEEPS_OWN_NOTE = "It continues where it stopped: its data and history are kept, and it keeps your approval.";
+// A confirm-again that does not go on with the approval (the server's rule too, preview.keeps_approval).
+const APPS_EN_NEW_TRIAL = "It needs a new trial after this, and your approval of what it did.";
 const APPS_EN_NO_TRIAL = "It is on, but its trial did not start";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
@@ -271,13 +273,12 @@ function appsEnAck(st, r, shown) {
 }
 
 // appsEnTargets: who the app would sign in as, on each connection it uses: the server's targets, of the very power the press is bound to
-// (power_digest). Without one, each connection it uses, with nobody named. An older server has no targets: none.
+// (power_digest). Without one, a single target with nobody named: which connection cannot be read is not said. An older server has no targets: none.
 function appsEnTargets(r) {
   if (!Array.isArray(r.targets)) return [];
   const isObj = (x) => !!x && typeof x === "object";
   if (r.power_digest !== "") return r.targets.filter(isObj);
-  const conns = appsEnArr(r.sources).filter((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "").map((s) => s.connection);
-  return [...new Set(conns)].map((connection) => ({ connection, identity: "" }));
+  return appsEnArr(r.sources).some((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "") ? [{ connection: "", identity: "" }] : [];
 }
 
 // appsEnView: everything the dialog draws.
@@ -300,6 +301,8 @@ function appsEnView(st) {
   if (!r) return v;
   const again = r.existing === true && r.enabled !== true;
   if (enable) v.note = again ? (appsEnKeeps(r) ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
+  // Without a digest the server did not work out whether the approval goes on.
+  else if (r.existing === true && r.keeps_approval === false && appsEnStr(r.power_digest) !== "") v.note = APPS_EN_NEW_TRIAL;
   if (enable && appsEnDated(r)) v.term = appsTermField(st.term);
   if (appsEnRunsTrial(st, r)) {
     v.confirmLabel = "Turn on and run a trial";
@@ -381,6 +384,6 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
     appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText, appsEnTerm, appsEnResult,
-    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
+    APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_NEW_TRIAL, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }

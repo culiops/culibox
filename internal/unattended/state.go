@@ -60,6 +60,9 @@ type State struct {
 	// MayPass: only the weekly check made the phase broken, and for something
 	// that lets nobody do more than was approved. When it is over, the apps go on.
 	MayPass bool `json:"may_pass,omitempty"`
+	// Records is, while turning on, the role that each live approval named before
+	// that, by project and app, "" for the person's own sign-in.
+	Records map[string]string `json:"records,omitempty"`
 	// TurningOff: Turn off was pressed and is not finished; the phase is broken.
 	TurningOff bool `json:"turning_off,omitempty"`
 	// KeyGone: this Turn off deleted the key itself, so not finding one later is
@@ -227,6 +230,9 @@ func (s states) name(all *os.Root, id string) string {
 // alone is a setup that lost its state, and a stop in between must not look like
 // one.
 func (s states) create(st State) error {
+	if err := s.markUsed(); err != nil {
+		return fmt.Errorf("note that there is a setup: %w", err)
+	}
 	if err := s.write(st); err != nil {
 		return err
 	}

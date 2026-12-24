@@ -108,6 +108,10 @@ type Deps struct {
 	// project holds itself, with an empty name: its write role counts too.
 	Conns func() []config.AWSConnection
 	Apps  func(connection string) ([]AppsOn, error)
+	// LiveRoles are the apps whose newest record is live and names a role of its
+	// own. Some can stand beside an error. A write window asks it, so it must not
+	// wait for a project or for anything else that can hang.
+	LiveRoles func() ([]LiveRole, error)
 	// Resign writes a new record for every app on the connection, for how it
 	// signs in now, in one store write. It asks SignIn with resigning set, and
 	// may call Signs, RoleFor and Role, but nothing else of Setup.
@@ -130,6 +134,9 @@ type Deps struct {
 	Now    func() time.Time // nil = time.Now
 }
 
+// LiveRole is an app whose approval, or trial, names a role of its own.
+type LiveRole struct{ Project, App, Connection, Account string }
+
 // Setup sets up, checks, turns on and turns off that a connection's apps run
 // without a sign-in.
 type Setup struct {
@@ -147,6 +154,12 @@ type Setup struct {
 	// pressing are the connections whose Turn on is writing now. A state "turning
 	// on" without one is what a write that failed left; settle finishes it.
 	pressing map[string]bool
+	// deleted are the setups whose key this process deleted, by id: that there is
+	// none at the next press is no doubt then.
+	deleted map[string]bool
+	// ends say how the last Turn on of a setup ended, by its id, for when that
+	// could not be written. They are gone after a restart.
+	ends map[string]turnOnEnd
 	// left are the apps that the last Turn off of a connection could not give
 	// another sign-in. It is gone after a restart; the apps then say themselves
 	// that they wait.
@@ -177,10 +190,13 @@ func New(d Deps) *Setup {
 	if d.AccountOf == nil {
 		d.AccountOf = func(c config.AWSConnection) string { return awsscope.AccountOf(c.RoleARN) }
 	}
+	if d.LiveRoles == nil {
+		d.LiveRoles = func() ([]LiveRole, error) { return nil, nil }
+	}
 	if d.Caller == nil {
 		d.Caller = callerARN
 	}
-	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
+	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, ends: map[string]turnOnEnd{}, deleted: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
 		doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
 		tried: map[string]time.Time{}, late: map[string]string{}}
 }
@@ -220,6 +236,9 @@ func (s *Setup) lookup(connection string) (st State, ok bool, err error) {
 				return State{}, false, d.err()
 			}
 		}
+	}
+	if st.Phase == PhaseTurningOn && s.endOf(st.ID) == endRefused {
+		st.Undoing = true // which could not be written
 	}
 	return st, ok, nil
 }
@@ -265,6 +284,26 @@ func (s *Setup) isStopping(connection string) bool {
 	s.memo.Lock()
 	defer s.memo.Unlock()
 	return s.stopping[connection]
+}
+
+type turnOnEnd int
+
+const (
+	endUnknown turnOnEnd = iota
+	endOn                // all approvals name the new roles, only the state is old
+	endRefused           // the person was told no
+)
+
+func (s *Setup) endOf(id string) turnOnEnd {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	return s.ends[id]
+}
+
+func (s *Setup) setEnd(id string, end turnOnEnd) {
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	s.ends[id] = end
 }
 
 func (s *Setup) isPressing(connection string) bool {
@@ -605,6 +644,9 @@ func (s *Setup) start(connection, actor string) error {
 		if lost(apps) { // a new setup would hide that they do not run
 			return fmt.Errorf("%w; press Turn off first", ErrLost)
 		}
+		// Nothing is left that an unfinished Turn off could be about: no setup, and
+		// no approval that names a role.
+		s.setStopping(connection, false)
 	}
 	if ok {
 		if st.TurningOff || s.isStopping(connection) {
@@ -864,6 +906,12 @@ func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 		rep.Unpinned = nil
 		return rep, found{}
 	}
+	// This check asks for more than the weekly one does, so that one's own look
+	// says what a failure means for the apps.
+	failOn := func(reader AccountReader, f *failure) (Report, found) {
+		rep.Stops = p.st.Phase == PhaseOn && s.weeklyLook(ctx, p.st, reader, p.ca, p.apps).stops()
+		return fail(f)
+	}
 	reader, err := s.d.Account(ctx, p.conn)
 	if err != nil {
 		return fail(failed(StepSignIn, "CuliBox could not read AWS through this connection. Sign in to AWS, then press Check again."))
@@ -881,10 +929,10 @@ func (s *Setup) check(ctx context.Context, p plan) (Report, found) {
 			delete(s.pasted, p.st.ID)
 			s.memo.Unlock()
 		}
-		return fail(bad)
+		return failOn(reader, bad)
 	}
 	if bad := s.trySessions(ctx, p, f); bad != nil {
-		return fail(bad)
+		return failOn(reader, bad)
 	}
 	pass(StepSessions, "Each app gets its own role, and another app's certificate is refused.")
 	rep.OK, rep.Unpinned, rep.Notes, rep.Digest = true, f.Unpinned, p.notes(f), p.digest(f)
@@ -1009,10 +1057,17 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	}
 	next := State{ID: before.ID, Connection: connection, DefHash: defHash(now.conn), Region: before.Region, Partition: before.Partition, Account: before.Account,
 		Phase: PhaseTurningOn, AnchorARN: f.Anchor, ProfileARN: f.Profile, Applied: now.roles, NotAfter: before.NotAfter, CheckedAt: s.d.Now(),
-		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before}
+		AcceptedUnpinned: accepted, Noted: f.Noted, Digest: rep.Digest, Before: &before, Records: map[string]string{}}
+	for _, a := range now.apps {
+		if a.Live {
+			next.Records[recordOf(a)] = a.Role
+		}
+	}
 	s.setPressing(connection, true)
 	defer s.setPressing(connection, false)
+	s.setEnd(before.ID, endUnknown)
 	undone := func(err error, left string) error {
+		s.setEnd(before.ID, endRefused)
 		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, actor, "setup "+before.ID+", "+left))
 	}
 	const asBefore = "the approvals are as they were"
@@ -1030,7 +1085,7 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 	if err != nil {
 		left, writeErr := asBefore, s.states.write(before)
 		if writeErr != nil {
-			left = "not finished: " + asBefore + ", and the state still says that it is being turned on. The next start corrects that"
+			left = "not finished: " + asBefore + ", and the state still says that it is being turned on. CuliBox tries again by itself"
 		}
 		return undone(errors.Join(err, writeErr), left)
 	}
@@ -1041,9 +1096,9 @@ func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acce
 		}
 		return undone(errors.Join(fmt.Errorf("nothing was turned on: %w", err), undoErr), left)
 	}
-	next.Phase, next.Before = PhaseOn, nil
-	if err := s.states.write(next); err != nil {
-		return fmt.Errorf("it is on, but CuliBox could not finish writing that down and will do so at its next start: %w", err)
+	if err := s.states.write(next.isOn()); err != nil {
+		s.setEnd(next.ID, endOn)
+		return fmt.Errorf("it is on, but CuliBox could not write that down. It tries again by itself. If it is restarted before that, look here whether this is still on: %w", err)
 	}
 	s.setDoubt(next.ID, false)
 	return nil
@@ -1057,11 +1112,9 @@ const notUndone = "not finished: some approvals may still name the apps' own rol
 // roles would, after a stop, be taken for a change that nobody approved, and end
 // them. s.mu is held.
 func (s *Setup) undo(st State, actor string) error {
-	if !st.Undoing {
-		st.Undoing = true
-		if err := s.states.write(st); err != nil {
-			return err
-		}
+	st.Undoing = true // lookup may say so of one that the disk does not have
+	if err := s.states.write(st); err != nil {
+		return err
 	}
 	if err := s.d.Resign(st.Connection, actor, "turning on is undone"); err != nil {
 		return err
@@ -1085,55 +1138,67 @@ func (s *Setup) allNamed(st State) error {
 	return nil
 }
 
-// settle finishes or undoes a Turn on that was cut off. The approvals decide:
-// they were all written, or none. s.mu is held.
+// settle finishes or undoes a Turn on that was cut off. This process knows how it
+// ended (ends). After a restart the approvals say it: they were all written, or
+// none, and State.Records has how they were. When none of them had to change, they
+// cannot say whether that Turn on was refused, so what was accepted before it comes
+// back. Nothing is finished while a Turn off is not. s.mu is held.
 func (s *Setup) settle(connection string) error {
 	st, ok, err := s.lookup(connection)
-	if err != nil || !ok || st.Phase != PhaseTurningOn {
+	if err != nil || !ok || st.Phase != PhaseTurningOn || s.isStopping(connection) {
 		return nil // plan says what is wrong with it
 	}
-	const undone = "turning on was cut off and is undone"
-	failed := func(err error) error {
-		return errors.Join(err, s.d.Audit(ActionOnUndone, connection, recoverActor, "setup "+st.ID+", "+notUndone))
-	}
-	if st.Undoing {
-		if err := s.undo(st, recoverActor); err != nil {
-			return failed(err)
+	recovered := func(err error, what string) error {
+		if err != nil {
+			return err
 		}
-		return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+undone)
+		return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", turning on was cut off and is "+what)
+	}
+	undo := func() error {
+		if err := s.undo(st, recoverActor); err != nil {
+			return errors.Join(err, s.d.Audit(ActionOnUndone, connection, recoverActor, "setup "+st.ID+", "+notUndone))
+		}
+		return recovered(nil, "undone")
+	}
+	switch {
+	case st.Undoing:
+		return undo()
+	case s.endOf(st.ID) == endOn:
+		return recovered(s.states.write(st.isOn()), "finished")
 	}
 	apps, err := s.apps(connection)
 	if err != nil {
 		return fmt.Errorf("read the apps of this connection: %w", err)
 	}
-	old := State{ID: st.ID, Account: st.Account, Partition: st.Partition}
-	if st.Before.Phase == PhaseOn || st.Before.Phase == PhaseBroken {
-		old.Applied = st.Before.Applied
-	}
-	// An approval that names a role only the old list has was not rewritten. One
-	// that names a role of the new list was, or did not need to be.
-	// One that is neither was left alone, and the others have to go back.
-	stale, named, mixed := false, false, false
+	written, off, other := false, false, false
 	for _, a := range apps {
-		_, isNew := st.applied(a.Role)
-		_, isOld := old.applied(a.Role)
-		stale, named, mixed = stale || a.Live && !isNew, named || isNew, mixed || a.Live && !isNew && !isOld
-	}
-	done := named && !stale
-	next, detail := *st.Before, undone
-	if done {
-		next, detail = st, "turning on was cut off and is finished"
-		next.Phase, next.Before = PhaseOn, nil
-	}
-	if named && mixed {
-		if err := s.undo(st, recoverActor); err != nil {
-			return failed(err)
+		if !a.Live {
+			continue
 		}
-	} else if err := s.states.write(next); err != nil {
-		return err
+		_, isNew := st.applied(a.Role)
+		was, had := st.Records[recordOf(a)]
+		written = written || isNew && had && was != a.Role
+		off = off || a.Role == "" && was != ""
+		other = other || !isNew
 	}
-	return s.d.Audit(ActionRecovered, connection, recoverActor, "setup "+st.ID+", "+detail)
+	switch {
+	case off: // only a Turn off does that, and it could not write its state
+		return s.turnOff(connection, recoverActor)
+	case written && other: // some were left alone, so the others have to go back
+		return undo()
+	case written:
+		return recovered(s.states.write(st.isOn()), "finished")
+	}
+	return recovered(s.states.write(*st.Before), "undone")
 }
+
+// isOn is a state "turning on" once that is finished.
+func (st State) isOn() State {
+	st.Phase, st.Before, st.Records = PhaseOn, nil, nil
+	return st
+}
+
+func recordOf(a AppsOn) string { return a.Project + "/" + a.App }
 
 // settled is the setup of a connection after settle.
 func (s *Setup) settled(connection string) (State, bool, error) {
@@ -1148,6 +1213,7 @@ func (s *Setup) settled(connection string) (State, bool, error) {
 const (
 	noKeyNote     = "CuliBox found no key to delete here. If a copy may exist, disable the trust anchor in AWS."
 	copyMayBeLeft = "no, a copy of the key may be left" // for the audit row
+	unwrittenNote = "CuliBox could not write down that this is turned off. The apps are stopped and it tries again by itself, but after a restart before that they may run again. To be sure, disable the trust anchor in AWS."
 	unsureNote    = "The key may still exist. To be sure, disable the trust anchor in AWS. Correct what is wrong here, then press Turn off again."
 )
 
@@ -1193,9 +1259,10 @@ func (s *Setup) turnOff(connection, actor string) error {
 	var early []error // matter only when the end is not reached
 	for i := range active {
 		st := &active[i]
-		st.Phase, st.TurningOff, st.Before, st.Broken = PhaseBroken, true, nil, capital(ErrStopping.Error())+"."
-		st.Undoing, st.MayPass = false, false
-		early = append(early, s.states.write(*st))
+		st.stop()
+		if err := s.states.write(*st); err != nil {
+			early = append(early, err, errors.New(unwrittenNote))
+		}
 	}
 	resignErr := s.d.Resign(connection, actor, "the apps use your own sign-in again")
 	if resignErr != nil {
@@ -1210,11 +1277,11 @@ func (s *Setup) turnOff(connection, actor string) error {
 	if unknown && loadErr == nil { // whose key is where is not known
 		stray, other, strayErr = s.stray(list, all)
 	}
-	clear := loadErr == nil
+	clear, noKey := loadErr == nil, false
 	for _, st := range active {
 		note := ""
 		if !st.KeyGone {
-			switch err := s.d.Keys.Delete(st.ID); {
+			switch err := s.deleteKey(st.ID); {
 			case errors.Is(err, ErrNoKey):
 				note = noKeyNote
 			case err != nil:
@@ -1233,6 +1300,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 		if note == "" {
 			note = st.Note
 		}
+		noKey = noKey || note == noKeyNote
 		if err := s.states.write(State{ID: st.ID, Connection: connection, Region: st.Region, Partition: st.Partition, Account: st.Account,
 			AnchorARN: st.AnchorARN, Phase: PhaseOff, Note: note}); err != nil {
 			errs, clear = append(errs, err), false
@@ -1244,6 +1312,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 			errs, clear = append(errs, err), false
 		} else if !had {
 			s.setNoKey(connection, true)
+			noKey = true
 		}
 	}
 	if clear {
@@ -1254,6 +1323,8 @@ func (s *Setup) turnOff(connection, actor string) error {
 	finished := "yes"
 	if !clear || resignErr != nil {
 		finished = "no"
+	} else if noKey { // it may be under another name: a Keychain item has the path of the data folder in it
+		finished = copyMayBeLeft
 	}
 	switch {
 	case !unknown || loadErr != nil:
@@ -1285,6 +1356,53 @@ func (s *Setup) turnOff(connection, actor string) error {
 	return errors.Join(errs...)
 }
 
+// stop makes st the state of a Turn off that is not finished.
+func (st *State) stop() {
+	st.Phase, st.TurningOff, st.Before, st.Broken = PhaseBroken, true, nil, capital(ErrStopping.Error())+"."
+	st.Undoing, st.MayPass, st.Records = false, false, nil
+}
+
+// stopAgain goes on with the Turn offs whose state could not be written: only the
+// memory of this process stops those apps. Once the state can be written, that is
+// one more press; until then nothing is done, and no row is written.
+func (s *Setup) stopAgain() error {
+	s.memo.Lock()
+	names := sortedKeys(s.stopping)
+	s.memo.Unlock()
+	var errs []error
+	for _, name := range names {
+		errs = append(errs, s.stopOne(name))
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Setup) stopOne(connection string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.isStopping(connection) {
+		return nil // the press was still running, and finished it
+	}
+	list, _, err := s.states.load()
+	written := false
+	for _, st := range list {
+		if st.Connection != connection || st.Phase == PhaseOff || st.TurningOff {
+			continue
+		}
+		st.stop()
+		if err = s.states.write(st); err != nil {
+			break
+		}
+		written = true
+	}
+	if err != nil {
+		return fmt.Errorf("the Turn off of the connection %s is not finished: %w", connection, err)
+	}
+	if !written {
+		return nil // the state says it already, and the page what to do
+	}
+	return s.turnOff(connection, recoverActor)
+}
+
 func (s *Setup) auditOff(connection, actor string, ids []string, finished string) error {
 	if err := s.d.Audit(ActionOff, connection, actor, "setup "+cmp.Or(strings.Join(ids, " "), "unknown")+", finished: "+finished); err != nil {
 		return fmt.Errorf("it was turned off, but the audit log could not be written: %w", err)
@@ -1292,10 +1410,22 @@ func (s *Setup) auditOff(connection, actor string, ids []string, finished string
 	return nil
 }
 
+// deleteKey is Keys.Delete, and still says yes for a key that it deleted before.
+func (s *Setup) deleteKey(id string) error {
+	err := s.d.Keys.Delete(id)
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	if errors.Is(err, ErrNoKey) && s.deleted[id] {
+		return nil
+	}
+	s.deleted[id] = s.deleted[id] || err == nil
+	return err
+}
+
 // drop deletes the key and all that is left of a damaged setup. had is whether
 // there was a key.
 func (s *Setup) drop(id string) (had bool, err error) {
-	err = s.d.Keys.Delete(id)
+	err = s.deleteKey(id)
 	if err != nil && !errors.Is(err, ErrNoKey) {
 		return false, errors.Join(err, errors.New(unsureNote))
 	}
@@ -1332,9 +1462,24 @@ type SetupItem struct {
 // strayErr says that it could not be asked for such a key. It runs a program on
 // macOS, so what an app's step asks (lookup) does not come here: a record without
 // a setup is refused there anyway.
+//
+// With the setting off it is asked only when something here says that there ever
+// was a setup: the folder, usedFile, or an app's record. Who never used this
+// must not lose a write window to a Keychain that fails or is silent, nor read
+// about it. What is missed then is a key whose data folder was replaced whole,
+// until the setting is on.
 func (s *Setup) load() (list []State, damaged []damagedSetup, strayErr, err error) {
+	return s.loadWith(s.d.LiveRoles)
+}
+
+func (s *Setup) loadWith(live func() ([]LiveRole, error)) (list []State, damaged []damagedSetup, strayErr, err error) {
 	if list, damaged, err = s.states.load(); err != nil {
 		return nil, nil, nil, err
+	}
+	if !s.d.Enabled() && !s.states.used() {
+		if roles, _ := live(); len(roles) == 0 {
+			return list, damaged, nil, nil
+		}
 	}
 	stray, _, strayErr := s.stray(list, damaged)
 	return list, append(damaged, stray...), strayErr, nil
@@ -1499,12 +1644,16 @@ func (s *Setup) Recover() error {
 // broken at once, until a person looks. One that only takes something away has to
 // be there at a second look some minutes later, and once it is over the apps go
 // on: it may be one odd answer of AWS.
+//
+// Before that, and whatever the setting says, it goes on with a Turn off that
+// could not be written.
 func (s *Setup) Recheck(ctx context.Context) error {
+	errs := []error{s.stopAgain()}
 	if !s.d.Enabled() {
-		return nil
+		return errors.Join(errs...)
 	}
 	list, _, err := s.states.load()
-	errs := []error{err}
+	errs = append(errs, err)
 	for _, st := range list {
 		tried := false
 		if st.Phase == PhaseTurningOn {
@@ -1590,39 +1739,8 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 		s.setLate(st.ID, capital(err.Error())+".")
 		return fmt.Errorf("the weekly check of the connection %s: read its apps: %w", st.Connection, err)
 	}
-	// Two files are right: the one that was approved, and the current one, which a
-	// person may have applied without pressing Turn on yet. So a role that only one
-	// of them has may be there or not.
-	e := expected{st: st, conns: s.d.Conns(), certPEM: ca.CertPEM(), anchor: st.AnchorARN, profile: st.ProfileARN}
-	current := rolesOf(st.ID, apps)
-	in := func(list []AppRole, r AppRole) bool {
-		return slices.ContainsFunc(list, func(o AppRole) bool { return st.roleARN(o) == st.roleARN(r) })
-	}
-	for _, r := range st.Applied {
-		if in(current, r) {
-			e.roles = append(e.roles, r)
-		} else {
-			e.also = append(e.also, r)
-		}
-	}
-	for _, r := range current {
-		if !in(st.Applied, r) {
-			e.also = append(e.also, r)
-		}
-	}
-	f, bad := e.readOnly(ctx, reader, func(string, string) {})
-	if bad == nil {
-		for _, u := range f.Unpinned {
-			if !slices.Contains(st.AcceptedUnpinned, u.ARN) {
-				bad = failed(StepOthers, "Another profile now opens the role %s to CuliBox's certificate: %s.", u.ARN, u.Why)
-				break
-			}
-		}
-	}
-	if bad == nil {
-		bad = st.Noted.changed(st, f.Noted)
-	}
-	if bad != nil && bad.unread {
+	bad := s.weeklyLook(ctx, st, reader, ca, apps)
+	if bad != nil && !bad.stops() {
 		s.setLate(st.ID, bad.text)
 		return fmt.Errorf("the weekly check of the connection %s: %s", st.Connection, bad.text)
 	}
@@ -1658,6 +1776,41 @@ func (s *Setup) recheck(ctx context.Context, st State) error {
 	now.Phase, now.Broken, now.MayPass = PhaseBroken, "The weekly check found a change in AWS. "+bad.text, bad.less
 	err = s.states.write(now)
 	return errors.Join(err, s.d.Audit(ActionBroken, st.Connection, recoverActor, "setup "+st.ID+", "+bad.step+" differs from what was approved"))
+}
+
+// weeklyLook compares AWS with what was approved in st, as the weekly check
+// does. It changes nothing and opens no session. nil: all is as approved.
+func (s *Setup) weeklyLook(ctx context.Context, st State, reader AccountReader, ca *CA, apps []AppsOn) *failure {
+	// Two files are right: the one that was approved, and the current one, which a
+	// person may have applied without pressing Turn on yet. So a role that only one
+	// of them has may be there or not.
+	e := expected{st: st, conns: s.d.Conns(), certPEM: ca.CertPEM(), anchor: st.AnchorARN, profile: st.ProfileARN}
+	current := rolesOf(st.ID, apps)
+	in := func(list []AppRole, r AppRole) bool {
+		return slices.ContainsFunc(list, func(o AppRole) bool { return st.roleARN(o) == st.roleARN(r) })
+	}
+	for _, r := range st.Applied {
+		if in(current, r) {
+			e.roles = append(e.roles, r)
+		} else {
+			e.also = append(e.also, r)
+		}
+	}
+	for _, r := range current {
+		if !in(st.Applied, r) {
+			e.also = append(e.also, r)
+		}
+	}
+	f, bad := e.readOnly(ctx, reader, func(string, string) {})
+	if bad != nil {
+		return bad
+	}
+	for _, u := range f.Unpinned {
+		if !slices.Contains(st.AcceptedUnpinned, u.ARN) {
+			return failed(StepOthers, "Another profile now opens the role %s to CuliBox's certificate: %s.", u.ARN, u.Why)
+		}
+	}
+	return st.Noted.changed(st, f.Noted)
 }
 
 // SignIn is how an app signs in on a connection now: with t, or own, the
@@ -1717,10 +1870,13 @@ func (s *Setup) Signs(connection string) (bool, error) {
 // TrustNeeded reports whether a write window in the account must leave the apps'
 // trust alone. The setting does not matter: switched off, the apps stop, but
 // what lets them in is still in AWS. It errs on yes: a state that cannot be read
-// may be of any account. unsure then says what is wrong and what to do; it is ""
-// when the account is known to have it.
+// may be of any account, and so may a key that cannot be looked for (see load for
+// when it is). When a setup is lost, the apps' records still name its account: AWS
+// lets them in until somebody presses Turn off. unsure then says what is wrong and
+// what to do; it is "" when the account is known to have it.
 func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
-	list, damaged, strayErr, err := s.load()
+	live := sync.OnceValues(s.d.LiveRoles)
+	list, damaged, strayErr, err := s.loadWith(live)
 	if slices.ContainsFunc(list, func(st State) bool {
 		return st.Account == account && (st.Phase == PhaseTurningOn || st.Phase == PhaseOn || st.Phase == PhaseBroken)
 	}) {
@@ -1734,6 +1890,17 @@ func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
 	}
 	if strayErr != nil {
 		return true, capital(strayErr.Error()) + "."
+	}
+	roles, err := live()
+	for _, r := range roles {
+		// A setup that is there says itself whether it is on. After a Turn off a
+		// record can still name a role, and the key for it is deleted.
+		if r.Account == account && !slices.ContainsFunc(list, func(st State) bool { return st.Connection == r.Connection && st.Account == account }) {
+			return true, fmt.Sprintf("CuliBox lost the setup of the connection %s, and the app %s in the project %s is still approved for an AWS role of its own. Under Credentials press Turn off for that connection, or turn the app off. What you applied in AWS still lets that app in: also run terraform destroy there, or disable the trust anchor.", r.Connection, r.App, r.Project)
+		}
+	}
+	if err != nil && (len(roles) > 0 || s.states.used()) {
+		return true, "Which apps are approved for an AWS role of their own cannot be read: " + err.Error() + "."
 	}
 	return false, ""
 }

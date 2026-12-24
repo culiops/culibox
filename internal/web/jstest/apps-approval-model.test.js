@@ -59,6 +59,26 @@ test("the count is of different reads; one is a thing; two accounts are both nam
     'May read 2 things in accounts "sandbox" and "prod", until 24 Mar 2027');
 });
 
+widths("an app whose runs AWS does not limit says so beside what it may read", (o) => {
+  const text = (targets) => line(model(card({ approval: approval({ targets }) }), o), "approval").text;
+  for (const narrowed_by of ["not_narrowed", "", undefined, "something_new"]) {
+    assert.strictEqual(text([target({ connection: "sso-full", narrowed_by })]), 'May read 5 things in account "sso-full", but its runs are not limited to them, until 24 Mar 2027', String(narrowed_by));
+  }
+  assert.strictEqual(text([target(), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs on "own" are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "not_narrowed" }), target({ connection: "own", narrowed_by: "not_narrowed" })]),
+    'May read 5 things in accounts "sandbox" and "own", but its runs are not limited to them, until 24 Mar 2027');
+  assert.strictEqual(text([target({ narrowed_by: "premade_role" })]), 'May read 5 things in account "sandbox", until 24 Mar 2027');
+});
+
+test("See: an approval that was taken over from an older CuliBox names the day its days count from, not a day it was approved", () => {
+  const said = (over) => M.appsSeeList(approval(Object.assign({ approved_where: "an older CuliBox", approved_at: "2026-12-21T05:00:00+07:00" }, over))).approved;
+  assert.strictEqual(said(), "Approved in an older CuliBox. Its 90 days count from 21 Dec 2026.");
+  assert.strictEqual(said({ term: "until_stopped" }), "Approved in an older CuliBox.");
+  // The very words of the server.
+  assert.match(fs.readFileSync(path.join(__dirname, "../../apps/requests.go"), "utf8"), /approvedOlder = "an older CuliBox"/);
+});
+
 test("an app that reads websites only names those", () => {
   const l = line(model(card({ approval: approval({ targets: [], paid: [], hosts: ["api.example.net"] }) })), "approval");
   assert.strictEqual(l.text, "May reach 1 website, until 24 Mar 2027");
@@ -432,14 +452,23 @@ test("Stop: the button and the dialog's words", () => {
 test("Stop always says how long access a run already has can last, for each kind of connection, whether a run is going or not", () => {
   const notes = (targets, over) => M.appsOffAsk(card(Object.assign({ approval: approval({ targets }) }, over))).notes;
   const own = (narrowed_by) => target({ connection: "own", narrowed_by });
+  const sso = (narrowed_by) => target({ connection: "sso", identity: "AWSReservedSSO_Reader", narrowed_by });
   const SHORT = "Access a run already has ends within 15 minutes.";
   const LONG = 'Access a run already has on "own" is not limited, and can last for hours after this.';
+  const OTHER = "Access a run already has on the other connections ends within 15 minutes.";
+  // AWS may limit a permission set only since the last run: the record does not keep that, so the line holds for both.
+  const EITHER = (on) => "Access a run already has" + on + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.";
   for (const over of [{}, RUNNING]) {
     assert.deepStrictEqual(notes([target()], over), [SHORT]);
     assert.deepStrictEqual(notes([own("premade_role")], over), [SHORT]);
     assert.deepStrictEqual(notes([own("not_narrowed")], over), [LONG]);
     assert.deepStrictEqual(notes([own("something_new")], over), [LONG], "a way of narrowing the page does not know is not called limited");
-    assert.deepStrictEqual(notes([target(), own("not_narrowed")], over), [LONG, "Access a run already has on the other connections ends within 15 minutes."]);
+    assert.deepStrictEqual(notes([target(), own("not_narrowed")], over), [LONG, OTHER]);
+    assert.deepStrictEqual(notes([sso("per_task")], over), [EITHER("")]);
+    assert.deepStrictEqual(notes([target(), sso("per_task")], over), [EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([target(), sso("per_task"), own("not_narrowed")], over), [LONG, EITHER(' on "sso"'), OTHER]);
+    assert.deepStrictEqual(notes([sso("not_narrowed")], over), [LONG.replace("own", "sso")]);
+    assert.deepStrictEqual(notes([target({ identity: "" })], over), [EITHER("")], "nobody is named, so it is not known to be a role");
   }
   assert.deepStrictEqual(notes([], {}), [], "an app with no AWS access has none to end");
 });

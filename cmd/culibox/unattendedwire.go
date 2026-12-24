@@ -106,6 +106,7 @@ func startUnattended(d unattendedDeps) *unattendedWire {
 		Enabled:    func() bool { return d.cfg.AppsUnattended },
 		Conns:      d.conns,
 		Apps:       w.apps,
+		LiveRoles:  w.liveRoles,
 		Resign:     w.resign,
 		Account:    d.reader,
 		Client:     d.client,
@@ -167,6 +168,15 @@ func (w *unattendedWire) apps(connection string) ([]unattended.AppsOn, error) {
 		out[i] = unattended.AppsOn(a)
 	}
 	return out, nil
+}
+
+// liveRoles are the apps whose records name a role of their own.
+func (w *unattendedWire) liveRoles() ([]unattended.LiveRole, error) {
+	e := w.engine.Load()
+	if e == nil {
+		return nil, errNoAppsStore
+	}
+	return e.svc.LiveRoles()
 }
 
 // resign rewrites the records of a connection's apps for how they sign in now.

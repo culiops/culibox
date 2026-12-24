@@ -49,3 +49,23 @@ func TestSigningChanges(t *testing.T) {
 		})
 	}
 }
+
+// The words "when you approved it" need a day a person approved this very power.
+func TestSigningChangesApproved(t *testing.T) {
+	power := func(identity string) permission.Power {
+		return permission.Power{Format: permission.ReadFormat, Targets: []permission.Target{{Provider: permission.ProviderAWS, Connection: "a", Identity: identity, NarrowedBy: permission.PerTask}}}
+	}
+	for name, tc := range map[string]struct {
+		r    permission.Request
+		want bool
+	}{
+		"approved here":                    {permission.Request{ApprovedAt: time.Unix(1, 0), ApprovedWhere: approvedHere}, true},
+		"only a trial":                     {permission.Request{}, false},
+		"taken over from an older CuliBox": {permission.Request{ApprovedAt: time.Unix(1, 0), ApprovedWhere: "an older CuliBox"}, false},
+	} {
+		tc.r.Power = power("role-a")
+		if got := SigningChanges(&tc.r, power("role-b")); len(got) != 1 || got[0].Approved != tc.want {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}

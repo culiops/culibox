@@ -29,6 +29,9 @@ const APPS_RENEW_RUNNING_WHY = "This app is running now: try again when it is do
 const APPS_TERM_LABEL = "Allow this for";
 const APPS_TERMS = [{ value: "90d", label: "90 days, then ask me again" }, { value: "until_stopped", label: "Until I stop it" }];
 const APPS_TERM_DAYS = 90;
+// Where an approval was given that was taken over from a CuliBox without records (internal/apps/requests.go adoptApproval): its approved_at is
+// the day it was taken over, not the day a person approved it.
+const APPS_OLDER = "an older CuliBox";
 // The ways of narrowing that limit a step to the app's own reads. Any other word, or none, is shown as not limited.
 const APPS_LIMITED = ["per_task", "premade_role"];
 const APPS_MISSED_TEXT = "Last run missed: your AWS sign-in had expired.";
@@ -211,21 +214,27 @@ function appsUntil(a) {
 const appsEnd = (a) => (a.term === "until_stopped" && a.ends === "" ? Infinity : Date.parse(a.ends));
 
 // appsMayRead: 'May read 5 things in account "sandbox", until 24 Mar 2027', only for an approval in force ("" for any other). The count is
-// of different reads (the case of an action does not make another one), over every account the app reads.
+// of different reads (the case of an action does not make another one), over every account the app reads. Where AWS does not limit its runs to
+// those reads the sentence says so: they get all that the permission set allows.
 function appsMayRead(a) {
   const until = appsUntil(a);
   if (a.state !== "approved" || until === "") return "";
   const reads = new Set();
   const accounts = new Set();
+  const wide = new Set();
   for (const t of appsObjs(a.targets)) {
     const actions = appsStrs(t.actions);
     for (const x of actions) reads.add(appsStr(t.provider) + " " + x.toLowerCase());
-    if (actions.length) accounts.add('"' + (appsStr(t.connection) || appsStr(t.account)) + '"');
+    if (!actions.length) continue;
+    const name = '"' + (appsStr(t.connection) || appsStr(t.account)) + '"';
+    accounts.add(name);
+    if (!appsLimited(t)) wide.add(name);
   }
   if (reads.size) {
     const names = [...accounts];
     const last = names.pop();
-    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + ", " + until;
+    const but = !wide.size ? "" : ", but its runs" + (wide.size < accounts.size ? " on " + [...wide].join(" and ") : "") + " are not limited to them";
+    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but + ", " + until;
   }
   const hosts = appsStrs(a.hosts).length;
   return hosts ? "May reach " + appsCount(hosts, "website") + ", " + until : "";
@@ -304,7 +313,8 @@ function appsSeeList(approval) {
   if (paid.length) groups.push({ kind: "paid", head: "Paid APIs", signs: null, items: paid, limited: null, note: "" });
   const day = appsHostDay(a.approved_at);
   const where = appsStr(a.approved_where);
-  return { groups, approved: day ? "Approved " + day + (where ? " in " + where : "") : "" };
+  return { groups, approved: day === "" ? "" : where === APPS_OLDER ? "Approved in " + where + "." + (a.term === "90d" ? " Its " + APPS_TERM_DAYS + " days count from " + day + "." : "")
+    : "Approved " + day + (where ? " in " + where : "") };
 }
 
 // appsTermField: the choice of how long, for the Turn on and the renew dialog.
@@ -499,10 +509,15 @@ function appsOffAsk(card) {
   const a = appsApproval(c);
   if (a) {
     const targets = appsObjs(a.targets);
-    const wide = targets.filter((t) => !appsLimited(t)).map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"');
-    const notes = [];
-    if (wide.length < targets.length) notes.push("Access a run already has" + (wide.length ? " on the other connections" : "") + " ends within 15 minutes.");
-    if (wide.length) notes.unshift("Access a run already has on " + wide.join(" and ") + " is not limited, and can last for hours after this.");
+    // Only a role's access is always short. AWS may limit a permission set only since the last run, and the record does not keep that.
+    const wide = targets.filter((t) => !appsLimited(t));
+    const either = targets.filter((t) => appsLimited(t) && !appsStr(t.identity).startsWith("arn:"));
+    const short = targets.length - wide.length - either.length;
+    const on = (list) => " on " + list.map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"').join(" and ");
+    const notes = [], has = "Access a run already has";
+    if (wide.length) notes.push(has + on(wide) + " is not limited, and can last for hours after this.");
+    if (either.length) notes.push(has + (either.length < targets.length ? on(either) : "") + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.");
+    if (short) notes.push(has + (short < targets.length ? " on the other connections" : "") + " ends within 15 minutes.");
     return {
       title: "Stop " + appsStr(c.app) + "?",
       body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",
