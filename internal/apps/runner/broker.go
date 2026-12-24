@@ -28,8 +28,9 @@ import (
 )
 
 // StepAWS is one AWS connection a code step's sources resolved to in its
-// project, the actions those sources declare, and whether the connection can
-// be narrowed to them (false: sso_direct, §8 layer 2 known limit).
+// project, the actions those sources declare, and whether the connection narrows
+// to them by itself (false: sso_direct, which only AWS can narrow afterwards; the
+// audit rows of its credentials say whether it did).
 type StepAWS struct {
 	Connection string
 	Actions    []string
@@ -68,8 +69,9 @@ type StepBroker interface {
 	// sign-in because a mint of this principal found the host's SSO login over.
 	// Read it after the box is gone and before EndStep, which forgets it.
 	SignedOut(id string) []string
-	// Refused is why the approval refused this principal a credential, and did
-	// not allow it since; nil when it did not. The box is told nothing of it.
+	// Refused is why the approval refused this principal a credential, or why one
+	// could not be limited as the approval says (*broker.NarrowingError), and it got
+	// none since; nil when neither happened. The box is told nothing of it.
 	// Read it when SignedOut is read.
 	Refused(id string) error
 }
@@ -88,16 +90,20 @@ type serviceBroker struct {
 	// signIn reads a connection's host sign-in (a local read of the token
 	// cache, no network); a seam for tests.
 	signIn func(ctx context.Context, c config.AWSConnection, now time.Time) broker.SignIn
+	// mayScope: AWS may be asked to limit the credential of an sso_direct
+	// connection. One whose approval says it is limited is limited without it too.
+	mayScope bool
 }
 
 // NewServiceBroker is the StepBroker of a running broker (its hooks) and the
 // reader of a project's named AWS connections (conns). nil when either is
-// missing: then every step that uses AWS is refused.
-func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSConnection, error)) StepBroker {
+// missing: then every step that uses AWS is refused. mayScope is the setting
+// apps_scoped_sso.
+func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSConnection, error), mayScope bool) StepBroker {
 	if h.B == nil || conns == nil {
 		return nil
 	}
-	return &serviceBroker{h: h, conns: conns, accountOf: ConnAccount}
+	return &serviceBroker{h: h, conns: conns, accountOf: ConnAccount, mayScope: mayScope}
 }
 
 // StepAccess resolves each connection by name in the project's config, read
@@ -114,6 +120,9 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	}
 	if err := s.signedIn(scs); err != nil {
 		return stepbox.BrokerAccess{}, err
+	}
+	for i := range scs {
+		scs[i].MayScope = s.mayScope && scs[i].Conn.SSODirect()
 	}
 	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL, Approval: g.Approval})
 	if errors.Is(err, permission.ErrEnded) || errors.Is(err, permission.ErrNotApproved) {

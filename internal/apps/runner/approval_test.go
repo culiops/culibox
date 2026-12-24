@@ -3,9 +3,11 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/permission"
@@ -83,6 +86,12 @@ func (a rigApprovals) Check(ap broker.StepApproval, t permission.Target, now tim
 // realBroker gives the rig a real broker that asks the rig's service, and
 // returns what a step's box gets when it asks for a credential.
 func (r *runRig) realBroker() (ask func(s stepbox.Step) *httptest.ResponseRecorder) {
+	return r.realBrokerOn(config.AWSBinding{SourceProfile: "host-main", RoleARN: testRole, Region: "us-east-1"}, false, func(*broker.Broker) {})
+}
+
+// realBrokerOn is realBroker with the connection as given, the setting
+// apps_scoped_sso, and what else edit gives the broker.
+func (r *runRig) realBrokerOn(main config.AWSBinding, mayScope bool, edit func(*broker.Broker)) (ask func(s stepbox.Step) *httptest.ResponseRecorder) {
 	r.t.Helper()
 	root, err := os.MkdirTemp("/tmp", "ap")
 	if err != nil {
@@ -92,11 +101,12 @@ func (r *runRig) realBroker() (ask func(s stepbox.Step) *httptest.ResponseRecord
 	b := broker.New([]byte("0123456789abcdef0123456789abcdef"), func(string) (broker.SessionView, bool) { return broker.SessionView{}, false }, goodMinter{}, nopRec{})
 	b.SetBoxSource(anyBox{})
 	b.SetApprovals(rigApprovals{r.svc.Approvals(), r})
+	edit(b)
 	cfg := r.runner.cfg
 	cfg.Broker = NewServiceBroker(broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}},
 		func(string) ([]config.AWSConnection, error) {
-			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "host-main", RoleARN: testRole, Region: "us-east-1"}}}, nil
-		})
+			return []config.AWSConnection{{Name: "main", AWSBinding: main}}, nil
+		}, mayScope)
 	cfg.Broker.(*serviceBroker).signIn = func(context.Context, config.AWSConnection, time.Time) broker.SignIn {
 		return broker.SignIn{State: broker.SignInNotSSO}
 	}
@@ -250,7 +260,7 @@ func TestGrantRefusedByTheApproval(t *testing.T) {
 	r.exec.broker = NewServiceBroker(broker.Hooks{B: b, StateRoot: root, EP: broker.Endpoint{BoxURL: "http://172.29.72.1:9999"}},
 		func(string) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: testRole, Region: "us-east-1"}}}, nil
-		})
+		}, false)
 	b.SetApprovals(allowAll{})
 	past := time.Now().Add(-time.Hour)
 	cs := r.cs("collect")
@@ -437,4 +447,89 @@ func TestRunnerWithNothingToAskRunsNoStep(t *testing.T) {
 	if len(r.calls) != 0 {
 		t.Fatalf("boxes %v", r.calls)
 	}
+}
+
+// scoperFunc is AWS narrowing an SSO credential.
+type scoperFunc func(c broker.Creds) (broker.Creds, error)
+
+func (f scoperFunc) Scope(_ context.Context, c broker.Creds, _, _, _ string) (broker.Creds, error) {
+	return f(c)
+}
+
+// An app on an SSO connection, over runs: AWS limits it, then does not allow that
+// any more, and then the person accepts it. The run in between ends in words, with
+// nothing in place of the limited credential.
+func TestRunsWhileAWSLimitsAndStops(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[profile sso-ro]\nsso_account_id = 123456789012\nsso_role_name = ReadOnly\n"+
+		"sso_start_url = https://example.awsapps.com/start\nsso_region = us-east-1\nregion = us-east-1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(dir, "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "none"))
+
+	r := newRunRig(t)
+	r.setProject(func(p *needs.Project) { p.AWSConnections[0].Kind = needs.KindSSODirect })
+	r.confirm()
+	q := r.approve90()
+	if q.Power.Targets[0].NarrowedBy != permission.NotNarrowed {
+		t.Fatalf("record %+v", q)
+	}
+	var lost bool
+	const role = "AWSReservedSSO_ReadOnly_0123456789abcdef"
+	ask := r.realBrokerOn(config.AWSBinding{SourceProfile: "sso-ro", Region: "us-east-1", Mode: config.AWSModeSSODirect}, true, func(b *broker.Broker) {
+		b.SetGate(func(context.Context, broker.Creds, string, string, string) awsprobe.GateResult {
+			return awsprobe.GateResult{State: awsprobe.GateReadOnly, RoleARN: "arn:aws:iam::123456789012:role/aws-reserved/sso.amazonaws.com/" + role}
+		})
+		b.SetScoper(scoperFunc(func(c broker.Creds) (broker.Creds, error) {
+			if lost {
+				return broker.Creds{}, fmt.Errorf("denied: %w", broker.ErrScopeNotAllowed)
+			}
+			return broker.Creds{AccessKeyID: "limited", SecretAccessKey: "l", SessionToken: "lt", Expiration: time.Now().Add(15 * time.Minute),
+				Principal: "arn:aws:sts::123456789012:assumed-role/" + role + "/someone"}, nil
+		}))
+	})
+	collect, got, fails := r.play["collect"], "", false
+	r.play["collect"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		w := ask(s)
+		got = w.Body.String()
+		if w.Code != http.StatusOK || fails {
+			return stepbox.Result{ExitCode: 1}, nil
+		}
+		return collect(f, s)
+	}
+	run := func(key string) []store.Step {
+		t.Helper()
+		got = ""
+		row := r.runNow()
+		if has := strings.Contains(got, key); !has || strings.Contains(got, `"id"`) != (key == `"id"`) {
+			t.Fatalf("the box got %s, want %s", got, key)
+		}
+		return r.steps(row.ID)["collect"]
+	}
+
+	wantStep(t, run(`"limited"`), store.StateSucceeded, ClassOK, "")
+	if now := r.record(); now.ID != q.ID || now.Power.Targets[0].NarrowedBy != permission.PerTask {
+		t.Fatalf("record %+v; want the same one, limited", now)
+	}
+	// AWS refuses a read the app has: not all of its services take a limited
+	// credential. The approval is not what is missing.
+	fails = true
+	wantStep(t, run(`"limited"`), store.StateFailed, ClassCrash, "the step exited with code 1")
+	fails = false
+
+	lost = true
+	st := run(`no live AWS access`)[0]
+	if c, ok := apps.NarrowingLost(st.Reason); st.Class != string(ClassNeedUnmet) || !ok || c != "main" {
+		t.Fatalf("step %s (%s)", st.Class, st.Reason)
+	}
+	in := r.instance()
+	pw, ok := r.svc.WithoutLimit(in, r.svc.Live(in), "main")
+	if !ok {
+		t.Fatal("it is not offered")
+	}
+	if err := r.svc.AcceptNotNarrowed("demo", "fixture", apps.Shown{NeedsHash: in.NeedsHash, PowerDigest: pw.Digest()}, "web"); err != nil {
+		t.Fatal(err)
+	}
+	wantStep(t, run(`"id"`), store.StateSucceeded, ClassOK, "")
 }

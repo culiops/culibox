@@ -202,6 +202,9 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	}, stsMinter, audit)
 	brk.SetSimulator(simulator)
 	brk.SetGate(broker.IAMGate)
+	// Always there: apps_scoped_sso says whether an app's connection may be limited
+	// for the first time, and one that was limited stays so with the setting off.
+	brk.SetScoper(broker.STSScoper{})
 	// The write-role guardrail check reads the write role's policies through
 	// the read role's credential (#331); a window uses the slim session policy
 	// only when it finds the guardrail attached.
