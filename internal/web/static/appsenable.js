@@ -7,10 +7,14 @@
 //   - every pick or tick asks for a new preview (appsEnAsk); only the answer to the newest ask is taken (appsEnTake), so an older answer that
 //     comes late never replaces it;
 //   - the confirm is off while an ask is out, or when what is picked and ticked now is not what the shown preview was asked with (appsEnReady);
-//   - the confirm posts exactly that preview's picks and ticks and its needs_hash (appsEnConfirmBody). The server checks the hash again.
+//   - the confirm posts exactly that preview's picks and ticks, its needs_hash and its power_digest (appsEnConfirmBody). The server checks
+//     both again.
+// Turning on also asks how long the approval lasts, and runs the trial with the same press. A preview without a power_digest is an older
+// server's: it knows neither, and the dialog is then as it was.
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
-// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE and appsUp are read bare.
+// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm and
+// appsWaitNew are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -20,6 +24,9 @@ const APPS_EN_TRIAL_NOTE = "It starts with a trial: nothing runs on its schedule
 // for (preview.keeps_approval); any other needs, or none ever approved, start with a trial again.
 const APPS_EN_KEEPS_NOTE = "It continues where it stopped: its data and history are kept, and it keeps your approval, so it runs on its schedule again.";
 const APPS_EN_AGAIN_NOTE = "It continues where it stopped: its data and history are kept. It starts with a trial: nothing runs on its schedule until you run a trial and approve what it did.";
+const APPS_EN_RUNS_NOTE = "The trial runs once now. Nothing runs on its schedule until you approve what it did.";
+const APPS_EN_AGAIN_RUNS_NOTE = "It continues where it stopped: its data and history are kept. " + APPS_EN_RUNS_NOTE;
+const APPS_EN_NO_TRIAL = "It is on, but its trial did not start";
 const APPS_EN_RISK = "The risk is yours.";
 const APPS_EN_CREDS_FIRST = "acknowledge on Credentials first";
 const APPS_EN_PICK_FIRST = "Choose an AWS connection first";
@@ -41,7 +48,7 @@ function appsEnNew(o) {
   const x = o && typeof o === "object" ? o : {};
   return {
     mode: x.mode === "reconfirm" ? "reconfirm" : "enable", project: appsEnStr(x.project), app: appsEnStr(x.app), lead: appsEnStr(x.lead),
-    picks: {}, pickOptions: {}, acked: {}, params: {}, seq: 0, inflight: false, shown: null, err: "", posting: false,
+    picks: {}, pickOptions: {}, acked: {}, params: {}, term: "90d", seq: 0, inflight: false, shown: null, err: "", posting: false,
   };
 }
 
@@ -127,6 +134,20 @@ function appsEnParam(st, name, value) {
   st.params[name] = value;
 }
 
+// appsEnTerm: how long the approval is to last. It is not part of what the preview shows, so choosing asks nothing.
+function appsEnTerm(st, term) {
+  if (appsIsTerm(term)) st.term = term;
+}
+
+// appsEnDigest: the digest of the power on screen, "" from an older server.
+const appsEnDigest = (r) => appsEnStr(r && r.power_digest);
+
+// appsEnKeeps: an app that was turned off comes back with its approval, so there is no trial to run.
+const appsEnKeeps = (r) => r.existing === true && r.enabled !== true && r.keeps_approval === true;
+
+// appsEnRunsTrial: the press turns the app on and runs its trial.
+const appsEnRunsTrial = (st, r) => st.mode === "enable" && appsEnDigest(r) !== "" && !appsEnKeeps(r);
+
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
   if (st.posting) return { ok: false, why: APPS_EN_POSTING };
@@ -138,10 +159,26 @@ function appsEnReady(st) {
   return { ok: true, why: "" };
 }
 
-// appsEnConfirmBody: the enable / reconfirm body: the shown preview's own picks and ticks, its needs_hash, and the settings.
+// appsEnConfirmBody: the enable / reconfirm body: the shown preview's own picks and ticks, its needs_hash and power_digest, and the settings;
+// turning on adds how long, and the trial. An older server refuses a field it does not know, so it is sent none of the new ones.
 function appsEnConfirmBody(st, params) {
   const b = st.shown.body;
-  return { picks: Object.assign({}, b.picks), acked: Object.assign({}, b.acked), params: params || {}, needs_hash: appsEnStr(st.shown.reply.needs_hash) };
+  const r = st.shown.reply;
+  const out = { picks: Object.assign({}, b.picks), acked: Object.assign({}, b.acked), params: params || {}, needs_hash: appsEnStr(r.needs_hash) };
+  if (appsEnDigest(r) === "") return out;
+  out.power_digest = appsEnDigest(r);
+  if (st.mode === "enable") out.term = st.term;
+  if (appsEnRunsTrial(st, r)) out.run_trial = true;
+  return out;
+}
+
+// appsEnResult: what followed the press, from the enable answer: {started, wait, err}. The app is on in every case. wait: its trial waits for a
+// sign-in, to be drawn in the card (appsmodel.js appsWaitNew; gen is the page's count of projects it held); err: it did not start, and why.
+function appsEnResult(st, reply, gen) {
+  const t = reply && typeof reply === "object" && reply.trial && typeof reply.trial === "object" ? reply.trial : null;
+  if (!t || t.started === true) return { started: !!t, wait: null, err: "" };
+  const wait = appsWaitNew({ op: "trial", project: st.project, app: st.app, gen, reply: t });
+  return { started: false, wait, err: wait ? "" : appsEnCap(appsEnStr(t.error)) || APPS_EN_NO_TRIAL };
 }
 
 // appsEnParamFields: the settings the dialog asks for, with what each holds now: typed, else stored, else the default.
@@ -212,20 +249,28 @@ function appsEnAck(st, r, shown) {
 
 // appsEnView: everything the dialog draws.
 //   -> {title, confirmLabel, lead, wait, summary: [line], actions, ack: [box], off: [line], unmet: [line], sso, picks: [field], params: [field],
-//       note, ready: {ok, why}, err}
+//       term, note, ready: {ok, why}, err}
+// term is the choice of how long ({label, value, options: [{value, label}]}, below the summary); null where it is not asked: a confirm-again
+// keeps the approval's own end, and an older server has no end to choose.
 function appsEnView(st) {
   const r = st.shown ? st.shown.reply : null;
   const enable = st.mode === "enable";
   const v = {
     title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
     confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
-    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], note: "",
+    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
     ready: appsEnReady(st), err: st.err,
     // Try again: the last preview failed and none is out.
     retry: !r && !st.inflight && st.err !== "",
   };
   if (!r) return v;
-  if (enable) v.note = r.existing === true && r.enabled !== true ? (r.keeps_approval === true ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
+  const again = r.existing === true && r.enabled !== true;
+  if (enable) v.note = again ? (appsEnKeeps(r) ? APPS_EN_KEEPS_NOTE : APPS_EN_AGAIN_NOTE) : APPS_EN_TRIAL_NOTE;
+  if (enable && appsEnDigest(r) !== "") v.term = appsTermField(st.term);
+  if (appsEnRunsTrial(st, r)) {
+    v.confirmLabel = "Turn on and run a trial";
+    v.note = again ? APPS_EN_AGAIN_RUNS_NOTE : APPS_EN_RUNS_NOTE;
+  }
   const shown = [];
   v.ack = appsEnAck(st, r, shown);
   // Cut each shown warning out of the summary before it is split: a connection named with the separator would split its own warning.
@@ -286,11 +331,14 @@ function appsEnSeed(app, conn) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  // Under node the SSO line is appsmodel.js's (the page reads it bare).
-  if (typeof APPS_SSO_NOTE === "undefined") globalThis.APPS_SSO_NOTE = require("./appsmodel.js").APPS_SSO_NOTE;
+  // Under node these are appsmodel.js's (the page reads them bare).
+  if (typeof APPS_SSO_NOTE === "undefined") {
+    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew } = require("./appsmodel.js");
+    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew });
+  }
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,
-    appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText,
+    appsEnParamValues, appsEnFit, appsEnSeed, appsEnStale, appsEnWarnText, appsEnTerm, appsEnResult,
     APPS_EN_READING, APPS_EN_FAILED, APPS_EN_TRIAL_NOTE, APPS_EN_KEEPS_NOTE, APPS_EN_AGAIN_NOTE, APPS_EN_RISK, APPS_EN_CREDS_FIRST,
   };
 }

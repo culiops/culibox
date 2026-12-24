@@ -331,6 +331,11 @@ func TestIdentityActionAllowed(t *testing.T) {
 			}
 		}
 	}
+	// The words promise the one sts call an app gets: awsprobe.AppRead refuses
+	// the other one this rule lets through.
+	if !strings.Contains(IdentityRule, "sts:GetCallerIdentity") || strings.Contains(IdentityRule, "sts:GetAccessKeyInfo") {
+		t.Errorf("IdentityRule = %q", IdentityRule)
+	}
 	for _, a := range []string{"", "iam", "GetRole", "sts"} {
 		if IdentityActionAllowed(a) {
 			t.Errorf("IdentityActionAllowed(%q) = true; a string that is not an action fails closed", a)

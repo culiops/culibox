@@ -85,6 +85,9 @@ type MintInput struct {
 	SourceProfile, Region, RoleARN, SessionName, Policy string
 	Duration                                            time.Duration
 	Mode                                                string
+	// Unattended is the app role to open with a certificate instead of a
+	// sign-in; nil: none.
+	Unattended *UnattendedRole
 }
 
 type Minter interface {

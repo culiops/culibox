@@ -259,12 +259,15 @@ func TestAddStepRefusesABadGrant(t *testing.T) {
 		"wildcard sso_direct": {ID: stepID, Box: stepBox, Instance: stepInst, Conns: []StepConn{{Conn: config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}, Actions: []string{"ce:*"}}}, TTL: time.Minute},
 		"twice one conn":      {ID: stepID, Box: stepBox, Instance: stepInst, Conns: []StepConn{good, good}, TTL: time.Minute},
 		"invalid conn":        {ID: stepID, Box: stepBox, Instance: stepInst, Conns: []StepConn{{Conn: config.AWSConnection{Name: "x"}, Actions: stepActions}}, TTL: time.Minute},
-		"policy too large":    {ID: stepID, Box: stepBox, Instance: stepInst, Conns: []StepConn{{Conn: connA(), Actions: manyActions(200)}}, TTL: time.Minute},
+		"policy too large":    {ID: stepID, Box: stepBox, Instance: stepInst, Conns: []StepConn{{Conn: connA(), Actions: manyActions(t, 120)}}, TTL: time.Minute},
 	}
 	for name, g := range bad {
 		if tok, err := b.AddStep(g); err == nil || tok != "" {
 			t.Errorf("%s: AddStep = %q, %v; want refused", name, tok, err)
 		}
+	}
+	if _, err := b.AddStep(bad["policy too large"]); err == nil || !strings.Contains(err.Error(), "STS allows") {
+		t.Errorf("policy too large: %v, want refused for its size", err)
 	}
 	tok := addStep(t, b, stepGrant(good))
 	if tok2, err := b.AddStep(stepGrant(good)); err == nil || tok2 != "" {
@@ -316,17 +319,47 @@ func TestAddStepRefusesIdentityWrites(t *testing.T) {
 	if fm.callCount() != 0 {
 		t.Fatalf("%d mints", fm.callCount())
 	}
-	// The reads and the two sts calls are still granted.
+	// The reads and sts:GetCallerIdentity are still granted.
 	tok := addStep(t, b, stepGrant(StepConn{Conn: connA(), Actions: []string{"ce:GetCostAndUsage", "sts:GetCallerIdentity", "iam:ListRoles"}}))
 	if w := stepCall(b, tok, "a"); w.Code != 200 {
 		t.Fatalf("a read-only grant: %d %s", w.Code, w.Body)
 	}
 }
 
-func manyActions(n int) []string {
-	out := make([]string, n)
-	for i := range out {
-		out[i] = "ce:GetCostAndUsageWithResourcesNumber" + strings.Repeat("X", i%5) + string(rune('A'+i%26)) + string(rune('A'+i/26))
+// An action that is no harmless read is refused at the broker as well, on both
+// kinds of connection: on sso_direct no session policy would hold it back.
+func TestAddStepRefusesWhatIsNoRead(t *testing.T) {
+	ssoDirectFiles(t)
+	b, fm, _, _ := setup(t, nil)
+	sso := config.AWSConnection{Name: "ro", AWSBinding: *ssoDirectBinding()}
+	for _, a := range []string{"ssm:SendCommand", "ssm:sendcommand", "s3:PutBucketPolicy", "kms:CreateGrant", "ecr:GetAuthorizationToken",
+		"sts:GetAccessKeyInfo", "states:GetActivityTask", "s3:GetObject", "secretsmanager:GetSecretValue", "ce:GetNoSuchThing"} {
+		for _, c := range []config.AWSConnection{connA(), sso} {
+			tok, err := b.AddStep(stepGrant(StepConn{Conn: c, Actions: []string{"ce:GetCostAndUsage", a}}))
+			if err == nil || tok != "" || !strings.Contains(err.Error(), awsprobe.AppReadRule) {
+				t.Errorf("%s on %s: AddStep = %q, %v; want refused with the read rule", a, c.Name, tok, err)
+			}
+			if err == nil {
+				b.RemoveStep(stepID)
+			}
+		}
+	}
+	if fm.callCount() != 0 {
+		t.Fatalf("%d mints", fm.callCount())
+	}
+}
+
+// manyActions are n actions an app may declare.
+func manyActions(t *testing.T, n int) []string {
+	t.Helper()
+	var out []string
+	for _, a := range awsprobe.Expand("ec2:Describe*") {
+		if awsprobe.AppRead(a) == nil && len(out) < n {
+			out = append(out, a)
+		}
+	}
+	if len(out) != n {
+		t.Fatalf("only %d actions, want %d", len(out), n)
 	}
 	return out
 }

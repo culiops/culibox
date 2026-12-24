@@ -29,6 +29,7 @@ import (
 	"github.com/culiops/culibox/internal/awsscope"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // StepGrant is what one app code step's box may mint.
@@ -47,6 +48,37 @@ type StepGrant struct {
 	Conns []StepConn
 	// TTL is the backstop: a principal never removed stops minting after it.
 	TTL time.Duration
+	// Approval is the permission request the step runs under.
+	Approval StepApproval
+}
+
+// StepApproval names the permission request a step runs under and what its run
+// was started for.
+type StepApproval struct {
+	RequestID string
+	NeedsHash string
+	Trial     bool
+	Ends      time.Time // when the approval ends; zero: until stopped
+}
+
+// Approvals is what the broker asks for an app credential. It is never called
+// with a lock of the broker held. An error of any kind means refused.
+type Approvals interface {
+	// Narrowing is how the request says connection's credential is narrowed;
+	// read at every mint.
+	Narrowing(requestID, connection string) (permission.Narrowing, error)
+	// Check says whether t, the credential about to leave, is allowed now. It is
+	// asked before the cache is read, and again before a credential leaves.
+	Check(a StepApproval, t permission.Target, now time.Time) error
+	// Narrowed records that a not-narrowed connection was narrowed for the
+	// first time.
+	Narrowed(requestID, connection string) error
+}
+
+// UnattendedRole is the narrow role of one app that a certificate opens, so
+// that its steps on Connection need nobody signed in.
+type UnattendedRole struct {
+	Connection, AnchorARN, ProfileARN, RoleARN, Region, App string
 }
 
 // StepConn is one connection a step may mint for, and its declared actions.
@@ -58,6 +90,11 @@ type StepConn struct {
 	// accepted when it was enabled or reconfirmed. nil: none, and a permission
 	// set that is not read-only is refused. Never set for another kind.
 	Ack *awsprobe.Ack
+	// Unattended is the app role this connection's steps use instead of the
+	// person's sign-in; nil: none.
+	Unattended *UnattendedRole
+	// MayScope: AWS may be asked to narrow an sso_direct credential to Actions.
+	MayScope bool
 }
 
 // stepPrincipal is one registered step. It never changes after AddStep.
@@ -99,8 +136,9 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 // a grant that is not fully specified (an id of the step form, its own box,
 // an instance id, at least one valid connection, each at most once, with valid
 // exact actions, a TTL), an action the identity class rule refuses
-// (awsscope.IdentityActionAllowed), an assume_role connection whose allow-list
-// policy cannot be built (too large, a bad s3_read entry), and an id that is live.
+// (awsscope.IdentityActionAllowed) or that is no harmless read
+// (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
+// be built (too large, a bad s3_read entry), and an id that is live.
 func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if !stepIDRe.MatchString(g.ID) {
 		return "", fmt.Errorf("broker: %q is not a step principal id", g.ID)
@@ -137,6 +175,9 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 			// on every manifest having passed it.
 			if !awsscope.IdentityActionAllowed(a) {
 				return "", fmt.Errorf("broker: step connection %q: %q is refused: %s", c.Name, a, awsscope.IdentityRule)
+			}
+			if err := awsprobe.AppRead(a); err != nil {
+				return "", fmt.Errorf("broker: step connection %q: %w", c.Name, err)
 			}
 		}
 		if !c.SSODirect() {
