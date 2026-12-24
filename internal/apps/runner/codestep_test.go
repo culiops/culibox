@@ -25,6 +25,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 	_ "modernc.org/sqlite"
 )
 
@@ -117,7 +118,7 @@ func newFirstRig(t *testing.T) *rig {
 	if err := st.InsertInstance(in); err != nil {
 		t.Fatal(err)
 	}
-	approveInStore(t, st, testInst, "trial-run")
+	approveInStore(t, st, testInst, "trial-run", permission.Power{Format: permission.ReadFormat})
 	if err := st.InsertRun(store.Run{ID: testRun, InstanceID: testInst, Trigger: "now", State: store.StateRunning, AppVersion: app.Version, NeedsHash: in.NeedsHash}); err != nil {
 		t.Fatal(err)
 	}

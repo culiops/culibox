@@ -516,14 +516,23 @@ func (s *Store) moveReads(tx *sql.Tx, in Instance, hash string, p permission.Pow
 	return err
 }
 
+// ClaimRefusal is why ClaimRun would refuse r for its approval now, nil when it
+// would not: the same rule, asked ahead, before anything is started for a run that
+// cannot be claimed. in is the instance as the caller read it. ClaimRun still has
+// the last word.
+func (s *Store) ClaimRefusal(in Instance, r Run) error {
+	_, err := s.claimRequest(s.db, in, r)
+	return err
+}
+
 // claimRequest is the record's part of the claim: the id of the record that
 // lets r run now, or why none does. in is the instance as the claim's own
 // transaction reads it.
 //
 // The record is asked first, so an approval that ended says so. Then the
 // instance's approval and the needs the run starts under must agree with it.
-func (s *Store) claimRequest(tx *sql.Tx, in Instance, r Run) (string, error) {
-	req, err := latestRequest(tx, in.ID)
+func (s *Store) claimRequest(q querier, in Instance, r Run) (string, error) {
+	req, err := latestRequest(q, in.ID)
 	if errors.Is(err, ErrNotFound) {
 		return "", ErrNoRequest
 	}
