@@ -3231,6 +3231,43 @@
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-head { font-weight: 500; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee .appsee-list { margin: 0; padding-left: 18px; line-height: 1.5; }
     :is(#app-enable-modal, #app-runs-page) .appsee .pfapp-warn { color: var(--warn); }
+    /* Run without a sign-in (unattended.js): the same chrome as Turn on, a little wider for the checks; the body scrolls. */
+    #unatt-modal { width: 580px; max-width: calc(100vw - 24px); max-height: calc(100vh - 40px); }
+    #unatt-modal[open] { display: flex; flex-direction: column; }
+    #unatt-modal #unatt-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #unatt-modal .dbd.pad > * { margin: 0 0 12px; overflow-wrap: anywhere; }
+    #unatt-modal .dbd.pad > *:last-child { margin-bottom: 0; }
+    #unatt-modal p { margin: 0; }
+    #unatt-modal ul { margin: 0; padding: 0; list-style: none; line-height: 1.5; }
+    #unatt-modal :is(.unatt-file, .unatt-apps, .unatt-unpinned) { display: grid; gap: 8px; min-width: 0; }
+    #unatt-modal .unatt-file { padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #unatt-modal .unatt-show { min-width: 0; }
+    #unatt-modal .unatt-show summary { cursor: pointer; }
+    #unatt-modal .unatt-pre { max-height: 260px; margin: 8px 0 0; overflow: auto; white-space: pre; overflow-wrap: normal; }
+    #unatt-modal .unatt-apps ul { display: grid; gap: 8px; }
+    #unatt-modal .unatt-apps li { display: grid; gap: 2px; min-width: 0; }
+    #unatt-modal .unatt-h { font-weight: 500; }
+    #unatt-modal .unatt-reads { font-size: var(--t-sm); }
+    #unatt-modal .unatt-paste { display: flex; flex-direction: column; gap: 6px; }
+    #unatt-modal .unatt-paste textarea { width: 100%; height: auto; padding: 8px 10px; box-sizing: border-box; resize: vertical; font-family: var(--font-mono); font-size: var(--t-sm); }
+    #unatt-modal .unatt-cmd { font-family: var(--font-mono); font-size: var(--t-sm); }
+    #unatt-modal .unatt-steps { display: grid; gap: 6px; }
+    #unatt-modal .unatt-steps li { display: flex; gap: 8px; min-width: 0; }
+    #unatt-modal .unatt-steps li > span:last-child { min-width: 0; }
+    #unatt-modal .unatt-mark { flex: none; width: 1em; }
+    #unatt-modal .unatt-steps .is-ok .unatt-mark { color: var(--ok); }
+    #unatt-modal .unatt-steps .is-bad { color: var(--red); }
+    #unatt-modal .unatt-tick { align-items: flex-start; cursor: pointer; }
+    #unatt-modal :is(.unatt-warn, .unatt-uncovered) { color: var(--warn); }
+    #unatt-modal .unatt-broken { color: var(--red); }
+    /* Its line on Credentials, under the connection it is about, and the setups that no connection shows. */
+    .unatt-row { display: grid; gap: 4px; min-width: 0; }
+    .unatt-row p, .unatt-setup p { margin: 0; overflow-wrap: anywhere; }
+    .unatt-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+    .unatt-state.is-ok { color: var(--ok); }
+    .unatt-state.is-bad, .unatt-err { color: var(--red); }
+    .unatt-setup { display: grid; justify-items: start; gap: 4px; min-width: 0; padding: 10px 0; }
+    .unatt-setup-title { font-weight: 500; }
     /* A run that waits for a sign-in (pfv-apps.js pfappWaitBox) and the sign-in itself, whose parts are the Credentials screen's (credentials.js
        ssoFlowNodes; its rules are scoped to that screen). */
     :is(#pfv, #pf-apps-block) .pfapp-wait-in { display: grid; gap: 6px; min-width: 0; margin-top: 4px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }

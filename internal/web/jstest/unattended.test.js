@@ -116,6 +116,13 @@ test("a check that passed: every note before Turn on, one tick for each role wit
   assert.deepStrictEqual(ids(v), ["on", "check", "off"]);
 });
 
+test("the dialog says that it is on, and the server's reason for an open role is a sentence", () => {
+  assert.strictEqual(U.unattDialog(open(view({ phase: "on", next: "" }))).state, "Runs without you: on");
+  assert.strictEqual(U.unattDialog(open(view())).state, "");
+  const v = U.unattDialog(open(view(), { report: passed({ unpinned: [{ arn: "arn:aws:iam::123456789012:role/ci", profiles: [], why: "it accepts any trust anchor in the account" }] }) }));
+  assert.strictEqual(v.unpinned[0].why, "It accepts any trust anchor in the account.");
+});
+
 test("Turn on needs the digest of a check that passed", () => {
   assert.strictEqual(U.unattOnBody(open(view())), null);
   assert.strictEqual(U.unattOnBody(open(view(), { report: passed({ digest: undefined }) })), null);

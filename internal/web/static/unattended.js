@@ -316,8 +316,8 @@ function unattUnpinnedNode(st, u) {
   cb.disabled = st.busy !== "";
   cb.onchange = () => { unattTick(st, u.arn, cb.checked === true); unattPaint(); };
   row.append(cb, unattMk("span", "t-sm", u.label));
+  el.append(unattMk("p", "unatt-arn mono t-sm", u.arn));
   if (u.why) el.append(unattMk("p", "t-sm", u.why));
-  el.append(unattMk("p", "unatt-arn mono t-sm muted", u.arn));
   if (u.profiles) el.append(unattMk("p", "unatt-arn t-sm muted", u.profiles));
   el.append(row);
   return el;
@@ -327,6 +327,7 @@ function unattKids(st, v) {
   const kids = [];
   const p = (cls, text) => { const e = unattMk("p", cls + " t-sm", text); kids.push(e); return e; };
   if (v.wait) p("unatt-wait muted", v.wait).setAttribute("role", "status");
+  if (v.state) p("unatt-state is-ok", v.state);
   if (v.broken) p("unatt-broken", v.broken);
   for (const w of v.warnings) p("unatt-warn", w);
   if (v.next) p("unatt-next", v.next);
@@ -344,8 +345,8 @@ function unattKids(st, v) {
     box.append(ul);
     kids.push(box);
   }
-  if (v.paste) kids.push(unattPasteNode(st, v.paste));
   if (v.steps.length) kids.push(unattStepsNode(v.steps));
+  if (v.paste) kids.push(unattPasteNode(st, v.paste));
   for (const n of v.notes) p("unatt-note", n);
   for (const u of v.unpinned) kids.push(unattUnpinnedNode(st, u));
   if (v.err) p("dlg-err", v.err).setAttribute("role", "alert");

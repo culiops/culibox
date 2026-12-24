@@ -119,7 +119,7 @@ function unattButtons(st, v) {
   return ids;
 }
 
-// unattDialog: the dialog as {title, wait, next, broken, warnings, apps, file, paste, steps, unpinned, notes, err, always, buttons}.
+// unattDialog: the dialog as {title, wait, state, next, broken, warnings, apps, file, paste, steps, unpinned, notes, err, always, buttons}.
 // buttons: [{id, label, primary, off, why}]; Turn off is there in every state but off, also with a check or a fix under way.
 function unattDialog(st) {
   const v = st.view;
@@ -128,13 +128,14 @@ function unattDialog(st) {
     const why = id === "on" && st.busy === "" && !unattOnBody(st) ? "Accept each role above first" : "";
     return { id, label: say[st.busy === id ? 1 : 0], primary: i === 0 && id !== "off", off: st.busy !== "" || why !== "", why };
   };
-  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", next: "", broken: "", warnings: [], apps: [], file: null, paste: null,
+  const out = { title: 'Run apps on "' + st.connection + '" without a sign-in', wait: "", state: "", next: "", broken: "", warnings: [], apps: [], file: null, paste: null,
     steps: [], unpinned: [], notes: [], err: st.err, always: UNATT_ALWAYS, buttons: [] };
   if (!v) {
     if (st.err !== "") out.buttons = ["read"].map(make);
     else out.wait = "Reading how this connection stands…";
     return out;
   }
+  if (v.phase === "on") out.state = unattRow(v).text;
   out.next = unattStr(v.next);
   out.broken = unattSay(v.broken);
   out.warnings = [v.ends_soon, v.check_late, v.apps_error, v.note].map(unattStr).filter(Boolean);
@@ -148,7 +149,7 @@ function unattDialog(st) {
   }
   out.notes = unattStrs(st.report && st.report.notes);
   out.unpinned = unattUnpinned(st).map((u) => ({
-    arn: u.arn, label: "Accept the role " + u.arn.split("/").pop(), why: unattStr(u.why),
+    arn: u.arn, label: "Accept the role " + u.arn.split("/").pop(), why: unattSay(u.why),
     profiles: unattStrs(u.profiles).length ? "Opened by: " + unattStrs(u.profiles).join(", ") : "", ticked: st.ticks[u.arn] === true,
   }));
   out.buttons = unattButtons(st, v).map(make);
