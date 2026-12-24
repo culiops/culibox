@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/permission"
@@ -71,6 +70,11 @@ type writeCore struct {
 	runners map[string]permission.Runner // by app
 	places  map[string]permission.Place  // by name
 	mint    *permission.Mint             // never handed out: it makes the grants
+
+	// rows is held while audit rows of closed and used requests are written, so
+	// that no row is written twice. It comes after the Service's lock and before
+	// a write of the store.
+	rows sync.Mutex
 }
 
 func newWriteCore() writeCore {
@@ -204,7 +208,8 @@ func (s *Service) AskWrite(ctx context.Context, instanceID, task, reason string,
 
 // DecideWrite takes a person's decision. place is the word of the caller, and
 // nothing here can prove it: only the code of a place, which knows who the person
-// is, may call this, and never a runner or an app.
+// is, may call this, and never a runner or an app. The first runner brings a test
+// that reads the source and names the callers that are allowed.
 //
 // A yes lets the change be made once, within a day of it. A no needs only a
 // place that counts and a name: it refuses a request that waits and voids one
@@ -245,14 +250,14 @@ func (s *Service) DecideWrite(place string, d permission.Decision) error {
 }
 
 func (s *Service) refuseWrite(place string, d permission.Decision) error {
-	closed, err := s.cfg.Store.RefuseWrite(d.RequestID)
+	closed, err := s.cfg.Store.RefuseWrite(d.RequestID, d.By, "a no in "+place)
 	if err != nil {
 		return writeErr(err)
 	}
-	if len(closed) == 0 {
+	if !closed {
 		return ErrWriteDecided
 	}
-	return s.recordClosed(closed[0], d.By, "a no in "+place)
+	return s.tellWrites()
 }
 
 // RunWrite has the app's runner carry out an approved change. It returns when
@@ -291,7 +296,7 @@ func (s *Service) RunWrite(ctx context.Context, requestID string) error {
 func (s *Service) closedErr(r permission.Request, err error) error {
 	err = writeErr(err)
 	if r.State == permission.Void || r.State == permission.Ended {
-		return errors.Join(err, s.recordClosed(r, systemActor, err.Error()))
+		return errors.Join(err, s.tellWrites())
 	}
 	return err
 }
@@ -333,9 +338,7 @@ func (p *slip) Redeem(ctx context.Context, live permission.Fingerprints) (permis
 	if err != nil {
 		return none, err
 	}
-	r, err := p.s.cfg.Store.RedeemWrite(key, p.id, live, func(r permission.Request) error {
-		return p.s.recordWrite(ActionWriteUsed, r, systemActor, "commit "+r.Bound.Commit+" · approved by "+r.ApprovedBy)
-	})
+	r, err := p.redeem(key, live)
 	if err != nil {
 		return none, p.s.closedErr(r, err)
 	}
@@ -343,68 +346,85 @@ func (p *slip) Redeem(ctx context.Context, live permission.Fingerprints) (permis
 	return p.s.writes.mint.Grant(p.run, r.ID, r.Power), nil
 }
 
+// redeem is RedeemWrite with its audit row, and the note that the row is there.
+func (p *slip) redeem(key []byte, live permission.Fingerprints) (permission.Request, error) {
+	p.s.writes.rows.Lock()
+	defer p.s.writes.rows.Unlock()
+	st := p.s.cfg.Store
+	r, err := st.RedeemWrite(key, p.id, live, func(r permission.Request) error {
+		return p.s.recordWrite(ActionWriteUsed, r, systemActor, usedDetail(r))
+	})
+	if err == nil {
+		if err := st.WriteRecorded(r.ID); err != nil { // the row is there, and comes once more
+			log.Printf("apps: the audit row of request %s is not noted: %v", r.ID, err)
+		}
+	}
+	return r, err
+}
+
 // VoidWrite takes back a request that waits or is approved and not used; why is
 // for the audit row. One that is closed already is left alone, and one that was
 // used gives permission.ErrUsed: that change was let go.
 func (s *Service) VoidWrite(requestID, why string) error {
-	voided, err := s.cfg.Store.VoidWrite(requestID)
-	if err != nil {
+	if closed, err := s.cfg.Store.VoidWrite(requestID, systemActor, why); err != nil || !closed {
 		return writeErr(err)
 	}
-	if len(voided) == 0 {
-		return nil
-	}
-	return s.recordClosed(voided[0], systemActor, why)
+	return s.tellWrites()
 }
 
-// tellVoided writes the audit rows of the requests the store voided because
-// their app was turned off, paused, confirmed for something else or lost its
-// approval. The store did that whatever happens here; a row that cannot be
-// written is told and tried again the next time. The caller holds s.mu, so no
-// row is written twice.
-func (s *Service) tellVoided() error {
-	voided, err := s.cfg.Store.UnrecordedVoids()
+// endWrite ends an approved request that nobody used in its time.
+func (s *Service) endWrite(requestID string) error {
+	closed, err := s.cfg.Store.EndWrite(requestID, "approved, and not used in time")
+	if errors.Is(err, permission.ErrUsed) || (err == nil && !closed) {
+		return nil // it was used or closed since the caller looked
+	}
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, v := range voided {
-		if err := s.recordClosed(v.Request, systemActor, v.Why); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		errs = append(errs, s.cfg.Store.VoidRecorded(v.ID))
-	}
-	return errors.Join(errs...)
-}
-
-// endWrite ends an approved request that nobody used in its time. in is its
-// instance: a damaged r does not say whose it is.
-func (s *Service) endWrite(in store.Instance, r permission.Request, now time.Time) error {
-	done, err := s.cfg.Store.MoveRequest(r.ID, permission.Approved, permission.Ended, now)
-	if err != nil || !done {
-		return err
-	}
-	r.Project, r.App, r.State = in.Project, in.App, permission.Ended
-	return s.recordClosed(r, systemActor, "approved, and not used in time")
+	return s.tellWrites()
 }
 
 var closedActions = map[permission.State]string{
 	permission.Refused: ActionWriteRefused,
 	permission.Void:    ActionWriteVoid,
 	permission.Ended:   ActionWriteEnded,
+	permission.Used:    ActionWriteUsed,
 }
 
-// recordClosed writes the row of a request that was closed in the state r says.
-// Closing one never waits for its row, so a row that cannot be written is only
-// told.
-func (s *Service) recordClosed(r permission.Request, actor, why string) error {
-	action := closedActions[r.State]
-	if err := s.recordWrite(action, r, actor, why); err != nil {
-		log.Printf("apps: %s of request %s has no audit row: %v", action, r.ID, err)
-		return fmt.Errorf("the request %s was closed, but the audit row could not be written: %w", r.ID, err)
+// tellWrites writes the audit rows of all requests that were closed and have
+// none yet: by the press that calls it, or because their app was turned off,
+// paused, confirmed for something else or lost its approval. The store closed
+// them whatever happens here; a row that cannot be written is told, and tried
+// again the next time. A used request is among them only when CuliBox stopped,
+// or the store failed, right after it let the change go.
+func (s *Service) tellWrites() error {
+	s.writes.rows.Lock()
+	defer s.writes.rows.Unlock()
+	list, err := s.cfg.Store.UnrecordedWrites()
+	if err != nil {
+		return err
 	}
-	return nil
+	var errs []error
+	for _, v := range list {
+		action, more := closedActions[v.State], v.Why
+		if v.State == permission.Used {
+			more = "recorded again after a stop, the change was let go once"
+			if r, err := s.cfg.Store.GetRequest(v.ID); err == nil && r.Bound != nil {
+				more = usedDetail(r) + " · " + more
+			}
+		}
+		if err := s.recordWrite(action, v.Request, cmp.Or(v.Actor, systemActor), more); err != nil {
+			log.Printf("apps: %s of request %s has no audit row: %v", action, v.ID, err)
+			errs = append(errs, fmt.Errorf("the request %s is %s, but the audit row could not be written: %w", v.ID, v.State, err))
+			continue
+		}
+		errs = append(errs, s.cfg.Store.WriteRecorded(v.ID))
+	}
+	return errors.Join(errs...)
+}
+
+func usedDetail(r permission.Request) string {
+	return "commit " + r.Bound.Commit + " · approved by " + r.ApprovedBy
 }
 
 // Printer makes the prints of requests with the key. A runner or a place gets

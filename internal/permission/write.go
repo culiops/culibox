@@ -1,7 +1,6 @@
 package permission
 
 import (
-	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,7 +90,9 @@ type Runner interface {
 	Propose(ctx context.Context, r Request) (Proposal, error)
 	// Apply carries the change out, with the power s gives and no other. Right
 	// before Redeem it checks that the change is still at the commit of r: the
-	// place was asked when the person decided, which may be a day ago.
+	// place was asked when the person decided, which may be a day ago. What it
+	// carries out is the very content the prints of Redeem are of (a saved plan,
+	// for example), never a plan made again after them.
 	Apply(ctx context.Context, r Request, s Slip) error
 	// Stop ends the Apply of the request with this id. The core does not call
 	// it, also not when the app is turned off: whether a change may be
@@ -135,17 +137,18 @@ func Print(key []byte, requestID, kind string, content []byte) string {
 }
 
 // PolicyContent is what the policy's print is of: all of the power, with the
-// regions, which Digest leaves out. The order in p does not matter.
+// regions, which Digest leaves out. So each region goes in with the digest of
+// what may be done there; one digest and a list of regions would not say which
+// action belongs to which. The order in p does not matter.
 func PolicyContent(p Power) []byte {
-	regions := make([][2]string, 0, len(p.Targets))
+	in := map[string][]Target{}
 	for _, t := range p.Targets {
-		regions = append(regions, [2]string{t.Connection, t.Region})
+		in[t.Region] = append(in[t.Region], t)
 	}
-	slices.SortFunc(regions, func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[0], b[0]), cmp.Compare(a[1], b[1])) })
 	out := []byte(p.Digest())
-	for _, r := range slices.Compact(regions) {
-		out = strconv.AppendQuote(append(out, '\n'), r[0])
-		out = strconv.AppendQuote(append(out, ' '), r[1])
+	for _, region := range slices.Sorted(maps.Keys(in)) {
+		out = strconv.AppendQuote(append(out, '\n'), region)
+		out = append(append(out, ' '), Power{Targets: in[region]}.Digest()...)
 	}
 	return out
 }

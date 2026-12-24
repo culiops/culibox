@@ -636,10 +636,23 @@ func (s *Store) NarrowRequest(id, connection string) (bool, error) {
 // nothing was given. It must not write to this store. key is the key of the
 // prints (permission.Print).
 //
-// A limit: an earlier CuliBox knows no write requests. When one of them turns
+// The limits:
+//
+// An earlier CuliBox knows no write requests. When one of them turns
 // the app off and on again between the approval and its use, no column of the
 // instance tells, and the approval is still good, for at most the 24 hours it
 // had. No released CuliBox has an app that makes changes.
+//
+// An end counts from the first time it is seen, and is seen while CuliBox runs.
+// When the time of an approved request runs out while CuliBox is closed, and the
+// clock is set back before it starts again, the request is good once more until
+// the clock reaches its end.
+//
+// The audit log does not wait for the disk, and this store does for a write
+// request. After a power cut the row of an ask or a yes may be missing; the row of
+// the use names who approved it. The row of a use or of a close is written again
+// from its mark (rowDue), unless the power went when the mark was already gone
+// from the disk and the row was not yet on it: nobody orders those two writes.
 
 // openWrites is the condition of the permission_requests_open_writes index.
 const openWrites = `mode = 'single_use' AND state IN ('waiting', 'approved')`
@@ -695,30 +708,48 @@ func voidStale(tx *sql.Tx) error {
     AND i.enabled = 1 AND i.paused = '' AND i.needs_hash = permission_requests.needs_hash))`)
 }
 
-// voidOpen voids the open write requests that fit where and keeps why with each,
-// for its audit row (UnrecordedVoids). It reads none of their other JSON, so a
-// damaged one is voided too. why and where are SQL.
+// voidOpen voids the open write requests that fit where. why and where are SQL.
 func voidOpen(tx *sql.Tx, why, where string, args ...any) error {
-	_, err := tx.Exec(`UPDATE permission_requests SET state = 'void', extra = json_set(
-  CASE WHEN json_valid(extra) THEN CASE json_type(extra) WHEN 'object' THEN extra ELSE '{}' END ELSE '{}' END,
-  '$.void_why', `+why+`) WHERE `+openWrites+` AND `+where, args...)
+	_, err := closeOpen(tx, `'void'`, `''`, why, where, args...)
 	return err
 }
 
-// VoidedWrite is a write request that a change of its app voided.
-type VoidedWrite struct {
-	permission.Request // its id, project, app, instance, mode and state
-	Why                string
+// closeOpen closes the open write requests that fit where, each marked for its
+// audit row, and reports whether there was one. It needs nothing else of them to
+// be readable, so a damaged one is closed too. All the texts are SQL.
+func closeOpen(tx *sql.Tx, to, actor, why, where string, args ...any) (bool, error) {
+	res, err := tx.Exec(`UPDATE permission_requests SET state = `+to+`, `+rowDue(actor, why)+`
+  WHERE `+openWrites+` AND `+where, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
-// UnrecordedVoids are the write requests that were voided with a change of their
-// app and have no audit row yet, oldest first: the store takes the power away and
-// does not write that row. VoidRecorded says that one has it, so a row that could
-// not be written, or a stop in between, only delays it. Those that VoidWrite,
-// RedeemWrite or MoveRequest closed are not here, their caller has them.
-func (s *Store) UnrecordedVoids() ([]VoidedWrite, error) {
+// rowDue is the part of an UPDATE that marks a write request: its audit row is
+// not known to be written (UnrecordedWrites). The mark is set in the write that
+// closes or uses the request and lives in extra, whatever is in there. actor and
+// why are SQL.
+func rowDue(actor, why string) string {
+	return `extra = json_set(
+  CASE WHEN json_valid(extra) THEN CASE json_type(extra) WHEN 'object' THEN extra ELSE '{}' END ELSE '{}' END,
+  '$.row_due', json_object('actor', ` + actor + `, 'why', ` + why + `))`
+}
+
+// UnrecordedWrite is a write request that is closed or used and may have no
+// audit row about that.
+type UnrecordedWrite struct {
+	permission.Request        // its id, project, app, instance, mode and state
+	Actor, Why         string // "" when it was CuliBox itself, or there is nothing to say
+}
+
+// UnrecordedWrites are the write requests that were closed or used, by whatever
+// function, and are not noted by WriteRecorded since, oldest first. So a row that
+// could not be written, or a stop in between, only delays it.
+func (s *Store) UnrecordedWrites() ([]UnrecordedWrite, error) {
 	if s.ReadOnly() {
-		return nil, nil // nothing here was voided by this CuliBox
+		return nil, nil // nothing here was closed by this CuliBox
 	}
 	// An earlier CuliBox may have turned an app off, and nothing was written since.
 	if n, err := countOpenWrites(s.db); err != nil {
@@ -728,18 +759,18 @@ func (s *Store) UnrecordedVoids() ([]VoidedWrite, error) {
 			return nil, err
 		}
 	}
-	rows, err := s.db.Query(`SELECT id, project, app, instance_id, mode, state, why FROM (
-  SELECT rowid AS n, id, project, app, instance_id, mode, state,
-    CASE WHEN json_valid(extra) THEN json_extract(extra, '$.void_why') END AS why
-  FROM permission_requests WHERE mode = 'single_use' AND state = 'void') WHERE why IS NOT NULL ORDER BY n`)
+	rows, err := s.db.Query(`SELECT id, project, app, instance_id, mode, state,
+    COALESCE(json_extract(extra, '$.row_due.actor'), ''), COALESCE(json_extract(extra, '$.row_due.why'), '')
+  FROM permission_requests WHERE mode = 'single_use' AND state NOT IN ('waiting', 'approved')
+    AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.row_due') END IS NOT NULL ORDER BY rowid`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []VoidedWrite
+	var out []UnrecordedWrite
 	for rows.Next() {
-		var v VoidedWrite
-		if err := rows.Scan(&v.ID, &v.Project, &v.App, &v.InstanceID, &v.Mode, &v.State, &v.Why); err != nil {
+		var v UnrecordedWrite
+		if err := rows.Scan(&v.ID, &v.Project, &v.App, &v.InstanceID, &v.Mode, &v.State, &v.Actor, &v.Why); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -747,11 +778,13 @@ func (s *Store) UnrecordedVoids() ([]VoidedWrite, error) {
 	return out, rows.Err()
 }
 
-// VoidRecorded notes that the audit row of a voided write request is written.
-func (s *Store) VoidRecorded(id string) error {
+// WriteRecorded notes that the audit row of a closed or used write request is
+// written. On purpose it does not wait for the disk: the audit log does not
+// either, and a power cut that takes the row should take this note too.
+func (s *Store) WriteRecorded(id string) error {
 	return s.tx(func(tx *sql.Tx) error {
-		_, err := tx.Exec(`UPDATE permission_requests SET extra = json_remove(extra, '$.void_why')
-  WHERE id = ? AND state = 'void' AND json_valid(extra)`, id)
+		_, err := tx.Exec(`UPDATE permission_requests SET extra = json_remove(extra, '$.row_due')
+  WHERE id = ? AND mode = 'single_use' AND json_valid(extra)`, id)
 		return err
 	})
 }
@@ -917,14 +950,15 @@ func (s *Store) WriteReady(key []byte, id string) (permission.Request, error) {
 // RedeemWrite spends the one use of an approved write request. In one write it
 // reads the state, the dates, the instance, the power and the prints, compares
 // the prints with live, those of what is about to be done, and marks the request
-// used. Only a nil error gives the request back with its power.
+// used. Only a nil error gives the request back with its power. record has written
+// the audit row then, and the caller notes that (WriteRecorded).
 //
 // A request that can never be good again is closed at once, or it would come
 // back when the clock is set back or the app turned on again: ended when its
 // time is over, void when the instance is off, paused or confirmed for other
 // needs, and when the power or live is not what was approved. Then it returns
 // the reason, and the record in that state without a power; the caller writes
-// the audit row of it.
+// its audit row from UnrecordedWrites.
 func (s *Store) RedeemWrite(key []byte, id string, live permission.Fingerprints, record func(permission.Request) error) (permission.Request, error) {
 	return s.spendWrite(key, id, &live, record)
 }
@@ -962,7 +996,11 @@ func (s *Store) spendWrite(key []byte, id string, live *permission.Fingerprints,
 				return refused
 			}
 			out = permission.Request{ID: r.ID, Project: r.Project, App: r.App, InstanceID: r.InstanceID, Mode: r.Mode, State: to}
-			_, err := tx.Exec(`UPDATE permission_requests SET state = ? WHERE id = ?`, to, r.ID)
+			why := refused.Error()
+			if errors.Is(refused, ErrNotRunnable) {
+				why = "the app was off or paused"
+			}
+			_, err := closeOpen(tx, `'`+string(to)+`'`, `''`, `?`, `id = ?`, strings.ToValidUTF8(why, "?"), r.ID)
 			return err
 		}
 		if live == nil {
@@ -970,7 +1008,7 @@ func (s *Store) spendWrite(key []byte, id string, live *permission.Fingerprints,
 			return nil
 		}
 		r.State, r.UsedAt = permission.Used, now
-		if _, err := tx.Exec(`UPDATE permission_requests SET state = ?, used_at = ? WHERE id = ?`, r.State, toSec(r.UsedAt), r.ID); err != nil {
+		if _, err := tx.Exec(`UPDATE permission_requests SET state = ?, used_at = ?, `+rowDue(`''`, `''`)+` WHERE id = ?`, r.State, toSec(r.UsedAt), r.ID); err != nil {
 			return err
 		}
 		out = r
@@ -983,22 +1021,31 @@ func (s *Store) spendWrite(key []byte, id string, live *permission.Fingerprints,
 }
 
 // VoidWrite voids a write request that waits or is approved and not used, and
-// returns it, without its power, in a list of one. One that is closed already
-// stays as it is and gives none, with permission.ErrUsed when it was used: that change
-// was let go. ErrNotFound for an unknown id.
-func (s *Store) VoidWrite(id string) ([]permission.Request, error) {
-	return s.closeWrite(id, `'void'`)
+// reports whether it did. by and why are for its audit row, which the caller
+// writes from UnrecordedWrites. One that is closed already stays as it is
+// (false), with permission.ErrUsed when it was used: that change was let go.
+// ErrNotFound for an unknown id.
+func (s *Store) VoidWrite(id, by, why string) (bool, error) {
+	return s.closeWrite(id, `'void'`, by, why)
 }
 
 // RefuseWrite is a person's no: VoidWrite, but a request that still waits
 // becomes refused.
-func (s *Store) RefuseWrite(id string) ([]permission.Request, error) {
-	return s.closeWrite(id, `CASE state WHEN 'waiting' THEN 'refused' ELSE 'void' END`)
+func (s *Store) RefuseWrite(id, by, why string) (bool, error) {
+	return s.closeWrite(id, `CASE state WHEN 'waiting' THEN 'refused' ELSE 'void' END`, by, why)
 }
 
-func (s *Store) closeWrite(id, to string) (closed []permission.Request, err error) {
+// EndWrite ends an approved write request that nobody used, as VoidWrite does.
+// The caller read that its time is over (DueRequests).
+func (s *Store) EndWrite(id, why string) (bool, error) {
+	return s.closeWrite(id, `'ended'`, "", why)
+}
+
+func (s *Store) closeWrite(id, to, by, why string) (closed bool, err error) {
 	err = s.durableTx(func(tx *sql.Tx) error {
-		if closed, err = closeWrites(tx, to, `id = ?`, id); err != nil || len(closed) > 0 {
+		// Text that is not UTF-8 would make a mark nobody can read.
+		by, why := strings.ToValidUTF8(by, "?"), strings.ToValidUTF8(why, "?")
+		if closed, err = closeOpen(tx, to, `?`, `?`, `id = ?`, by, why, id); err != nil || closed {
 			return err
 		}
 		var state permission.State
@@ -1012,29 +1059,5 @@ func (s *Store) closeWrite(id, to string) (closed []permission.Request, err erro
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return closed, nil
-}
-
-// closeWrites reads no JSON and no dates, so a damaged record is closed too. to
-// and where are SQL.
-func closeWrites(tx *sql.Tx, to, where, arg string) ([]permission.Request, error) {
-	rows, err := tx.Query(`UPDATE permission_requests SET state = `+to+`
-  WHERE `+openWrites+` AND `+where+`
-  RETURNING id, project, app, instance_id, mode, state`, arg)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []permission.Request
-	for rows.Next() {
-		var r permission.Request
-		if err := rows.Scan(&r.ID, &r.Project, &r.App, &r.InstanceID, &r.Mode, &r.State); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return closed && err == nil, err
 }

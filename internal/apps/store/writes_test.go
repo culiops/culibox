@@ -283,20 +283,21 @@ func TestRefuseWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]permission.State{"w1": permission.Refused, "w2": permission.Void} {
-		if got, err := s.RefuseWrite(id); err != nil || len(got) != 1 || got[0].ID != id || got[0].State != want {
-			t.Errorf("RefuseWrite(%s) = %+v, %v; want %s", id, got, err, want)
+		if ok, err := s.RefuseWrite(id, "you", "a no"); err != nil || !ok {
+			t.Errorf("RefuseWrite(%s) = %v, %v", id, ok, err)
 		}
-		if got, err := s.RefuseWrite(id); err != nil || len(got) != 0 {
-			t.Errorf("RefuseWrite(%s) again = %+v, %v", id, got, err)
+		if ok, err := s.RefuseWrite(id, "you", "a no"); err != nil || ok {
+			t.Errorf("RefuseWrite(%s) again = %v, %v", id, ok, err)
 		}
+		wantDue(t, s, id, want, "you", "a no")
 	}
 	if _, err := s.ApproveWrite(writeKey, yes("w1", reqT0), "culibox", recordedFor); !errors.Is(err, ErrRequestChanged) {
 		t.Errorf("a yes after the no: %v", err)
 	}
-	if got, err := s.RefuseWrite("w3"); !errors.Is(err, permission.ErrUsed) || len(got) != 0 {
-		t.Errorf("a used one: %+v, %v", got, err)
+	if ok, err := s.RefuseWrite("w3", "you", "a no"); !errors.Is(err, permission.ErrUsed) || ok {
+		t.Errorf("a used one: %v, %v", ok, err)
 	}
-	if _, err := s.RefuseWrite("req-i1"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.RefuseWrite("req-i1", "you", "a no"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the app's own approval: %v", err)
 	}
 	wantState(t, s, "req-i1", permission.Trial)
@@ -330,6 +331,8 @@ func TestRedeemWriteOnce(t *testing.T) {
 	if given != 1 || rows != 1 {
 		t.Fatalf("%d grants, %d audit rows", given, rows)
 	}
+	// Until it is noted that the row is there, it is asked for again.
+	wantDue(t, s, "w1", permission.Used, "", "")
 }
 
 func TestRedeemWriteRefused(t *testing.T) {
@@ -342,7 +345,7 @@ func TestRedeemWriteRefused(t *testing.T) {
 		live   permission.Fingerprints
 		before func(*Store, *time.Time) error
 		want   error
-		state  permission.State
+		state  permission.State // what it is then
 	}{
 		{"another plan", other, nil, permission.ErrOtherPlan, permission.Void},
 		{"no print", missing, nil, permission.ErrBadBinding, permission.Approved},
@@ -365,7 +368,7 @@ func TestRedeemWriteRefused(t *testing.T) {
 			return err
 		}, permission.ErrBadBinding, permission.Approved},
 		{"clock set back", good, func(_ *Store, now *time.Time) error { *now = reqT0.Add(-time.Minute); return nil }, permission.ErrNotYet, permission.Approved},
-		{"voided", good, func(s *Store, _ *time.Time) error { _, err := s.VoidWrite("w1"); return err }, permission.ErrNotApproved, permission.Void},
+		{"voided", good, func(s *Store, _ *time.Time) error { _, err := s.VoidWrite("w1", "", ""); return err }, permission.ErrNotApproved, permission.Void},
 		{"app deleted", good, func(s *Store, _ *time.Time) error { return s.DeleteInstance("i1", "2026-12") }, ErrNotFound, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -387,6 +390,12 @@ func TestRedeemWriteRefused(t *testing.T) {
 			wantState(t, s, "w1", c.state)
 			if closed := c.state == permission.Void && c.name != "voided" || c.state == permission.Ended; closed != (r.State == c.state) {
 				t.Errorf("RedeemWrite gives back %+v, the record is %s", r, c.state)
+			} else if closed {
+				why := err.Error()
+				if c.want == ErrNotRunnable {
+					why = "the app was off or paused"
+				}
+				wantDue(t, s, "w1", c.state, "", why)
 			}
 		})
 	}
@@ -405,7 +414,7 @@ func TestRedeemWriteRefused(t *testing.T) {
 		if _, err := s.RedeemWrite(writeKey, "req-i1", good, recordedFor); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("RedeemWrite: %v", err)
 		}
-		if _, err := s.VoidWrite("req-i1"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.VoidWrite("req-i1", "", ""); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("VoidWrite: %v", err)
 		}
 		wantState(t, s, "req-i1", permission.Approved)
@@ -427,24 +436,74 @@ func TestVoidWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"w1", "w2"} {
-		if v, err := s.VoidWrite(id); err != nil || len(v) != 1 || v[0].ID != id || v[0].Project != "p" || v[0].App != "a" || v[0].State != permission.Void {
-			t.Errorf("VoidWrite(%s) = %+v, %v", id, v, err)
+		if ok, err := s.VoidWrite(id, "you", "bad \xff"); err != nil || !ok {
+			t.Errorf("VoidWrite(%s) = %v, %v", id, ok, err)
 		}
+		wantDue(t, s, id, permission.Void, "you", "bad ?")
 	}
 	wantState(t, s, "w2", permission.Void)
-	if v, err := s.VoidWrite("w3"); len(v) > 0 || !errors.Is(err, permission.ErrUsed) {
+	if ok, err := s.VoidWrite("w3", "", ""); ok || !errors.Is(err, permission.ErrUsed) {
 		t.Errorf("a used one: %v", err)
 	}
-	if v, err := s.VoidWrite("w2"); len(v) > 0 || err != nil {
+	if ok, err := s.VoidWrite("w2", "", ""); ok || err != nil {
 		t.Errorf("a void one: %v", err)
 	}
-	if _, err := s.VoidWrite("nope"); !errors.Is(err, ErrNotFound) {
+	if _, err := s.VoidWrite("nope", "", ""); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an unknown one: %v", err)
 	}
-	// The caller has their rows to write itself.
-	if v, err := s.UnrecordedVoids(); err != nil || len(v) != 0 {
-		t.Errorf("UnrecordedVoids = %+v, %v", v, err)
+}
+
+// wantDue checks that the audit row of a request is asked for, then notes it as
+// written.
+func wantDue(t *testing.T, s *Store, id string, st permission.State, by, why string) {
+	t.Helper()
+	due := func() []UnrecordedWrite {
+		list, err := s.UnrecordedWrites()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.DeleteFunc(list, func(v UnrecordedWrite) bool { return v.ID != id })
 	}
+	if v := due(); len(v) != 1 || v[0].State != st || v[0].Actor != by || v[0].Why != why || v[0].Project != "p" || v[0].App != "a" {
+		t.Errorf("the row of %s: %+v; want %s by %q, %q", id, v, st, by, why)
+	}
+	if err := s.WriteRecorded(id); err != nil {
+		t.Fatal(err)
+	}
+	if v := due(); len(v) != 0 {
+		t.Errorf("written, and still asked for: %+v", v)
+	}
+}
+
+func TestEndWrite(t *testing.T) {
+	s, in, _ := writeStore(t)
+	ask(t, s, writeReq("w1", in))
+	say(t, s, yes("w1", reqT0))
+	if ok, err := s.EndWrite("w1", "too late"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	wantState(t, s, "w1", permission.Ended)
+	wantDue(t, s, "w1", permission.Ended, "", "too late")
+	if ok, err := s.EndWrite("w1", "too late"); ok || err != nil {
+		t.Errorf("again: %v, %v", ok, err)
+	}
+}
+
+// Whatever is in extra, it does not keep the other rows from being written.
+func TestDamagedMarks(t *testing.T) {
+	s, in, _ := writeStore(t)
+	for i, extra := range []string{`x`, ``, `[]`, `7`, `{"row_due":"x"}`, `{"row_due":7}`, `{"row_due":[]}`, `{"row_due":{"actor":{},"why":[1]}}`} {
+		id := string(rune('a' + i))
+		ask(t, s, writeReq(id, in))
+		if _, err := s.db.Exec(`UPDATE permission_requests SET state = 'void', extra = ? WHERE id = ?`, extra, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(t, s, writeReq("w1", in))
+	if _, err := s.VoidWrite("w1", "you", "x"); err != nil {
+		t.Fatal(err)
+	}
+	wantDue(t, s, "w1", permission.Void, "you", "x")
 }
 
 // drive is one call of a store function that changes an instance, and what the
@@ -601,6 +660,9 @@ func TestInstanceWritesVoidTheOpenWrites(t *testing.T) {
 				if _, err := s.RedeemWrite(writeKey, "w3", writePrints("w3", "plan"), recordedFor); err != nil {
 					t.Fatal(err)
 				}
+				if err := s.WriteRecorded("w3"); err != nil {
+					t.Fatal(err)
+				}
 				// Damage does not keep a request alive.
 				if _, err := s.db.Exec(`UPDATE permission_requests SET power = '{', extra = 'x' WHERE id = 'w1'`); err != nil {
 					t.Fatal(err)
@@ -623,7 +685,7 @@ func TestInstanceWritesVoidTheOpenWrites(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Fatalf("states %v, want %v", got, want)
 				}
-				list, err := s.UnrecordedVoids()
+				list, err := s.UnrecordedWrites()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -640,7 +702,7 @@ func TestInstanceWritesVoidTheOpenWrites(t *testing.T) {
 	}
 }
 
-func TestVoidRecordedOnce(t *testing.T) {
+func TestVoidedWritesAreToldOnce(t *testing.T) {
 	s, in, _ := writeStore(t)
 	ask(t, s, writeReq("w1", in))
 	if _, err := s.db.Exec(`UPDATE permission_requests SET extra = '{"later":7}' WHERE id = 'w1'`); err != nil {
@@ -650,13 +712,13 @@ func TestVoidRecordedOnce(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE instances SET enabled = 0`); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := s.UnrecordedVoids(); err != nil || len(list) != 1 || list[0].Why != off {
-		t.Fatalf("UnrecordedVoids = %+v, %v", list, err)
+	if list, err := s.UnrecordedWrites(); err != nil || len(list) != 1 || list[0].Why != off {
+		t.Fatalf("UnrecordedWrites = %+v, %v", list, err)
 	}
-	if err := s.VoidRecorded("w1"); err != nil {
+	if err := s.WriteRecorded("w1"); err != nil {
 		t.Fatal(err)
 	}
-	if list, err := s.UnrecordedVoids(); err != nil || len(list) != 0 {
+	if list, err := s.UnrecordedWrites(); err != nil || len(list) != 0 {
 		t.Fatalf("after its row: %+v, %v", list, err)
 	}
 	var extra string

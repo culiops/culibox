@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,23 @@ func TestThePolicyPrintIsOfThePower(t *testing.T) {
 		if err := r.PowerPrinted(printKey); !errors.Is(err, ErrOtherPlan) {
 			t.Errorf("another %s: %v", what, err)
 		}
+	}
+	// The regions of one connection: which action belongs to which one.
+	in := func(region, action string) Target {
+		t := approvedWrite().Power.Targets[0]
+		t.Region, t.Actions = region, []string{action}
+		return t
+	}
+	two := approvedWrite()
+	two.Power.Targets = []Target{in("north", "db:Delete"), in("south", "db:Read")}
+	two.Bound.Prints.Policy = Print(printKey, two.ID, PrintPolicy, PolicyContent(two.Power))
+	slices.Reverse(two.Power.Targets)
+	if err := two.PowerPrinted(printKey); err != nil {
+		t.Errorf("the same targets in another order: %v", err)
+	}
+	two.Power.Targets = []Target{in("north", "db:Read"), in("south", "db:Delete")}
+	if err := two.PowerPrinted(printKey); !errors.Is(err, ErrOtherPlan) {
+		t.Errorf("the regions are swapped: %v", err)
 	}
 	for what, key := range map[string][]byte{"no key": nil, "another key": []byte(strings.Repeat("j", PrintKeyBytes))} {
 		r := approvedWrite()

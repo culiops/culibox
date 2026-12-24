@@ -788,7 +788,7 @@ func TestStoppedBetweenRunAndRedeem(t *testing.T) {
 				return
 			}
 			w.wantState(t, r.ID, permission.Void)
-			if err := w.svc.tellVoided(); err != nil {
+			if err := w.svc.tellWrites(); err != nil {
 				t.Fatal(err)
 			}
 			w.wantAudit(t, ActionWriteAsked, ActionWriteApproved, ActionWriteVoid)
@@ -828,7 +828,7 @@ func TestAnAppTurnedOffVoidsItsWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.au.events = nil
-	if err := errors.Join(w.st.SetEnabled(writeInstance, false), w.svc.tellVoided(), w.svc.tellVoided()); err != nil {
+	if err := errors.Join(w.st.SetEnabled(writeInstance, false), w.svc.tellWrites(), w.svc.tellWrites()); err != nil {
 		t.Fatal(err)
 	}
 	w.wantState(t, waiting.ID, permission.Void)
@@ -896,16 +896,21 @@ func TestWritesWithoutAnAuditRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.wantState(t, off.ID, permission.Void)
-	if err := w.svc.tellVoided(); err == nil || !strings.Contains(err.Error(), "audit") {
-		t.Errorf("tellVoided: %v", err)
+	if err := w.svc.tellWrites(); err == nil || !strings.Contains(err.Error(), "audit") {
+		t.Errorf("tellWrites: %v", err)
 	}
-	// The rows that are missing (the first request still waited) are written as
-	// soon as they can be, and once.
+	// The rows that are missing are written as soon as they can be, once, and as
+	// they would have been: the first request still waited, the last one got a no.
 	w.au.failOn, w.au.events = "", nil
-	if err := errors.Join(w.svc.tellVoided(), w.svc.tellVoided()); err != nil {
+	if err := errors.Join(w.svc.tellWrites(), w.svc.tellWrites()); err != nil {
 		t.Fatal(err)
 	}
-	w.wantAudit(t, ActionWriteVoid, ActionWriteVoid)
+	w.wantAudit(t, ActionWriteVoid, ActionWriteVoid, ActionWriteVoid, ActionWriteVoid, ActionWriteRefused)
+	for i, want := range []string{"the app was turned off", "x", permission.ErrOtherPlan.Error() + ": the plan is another one", "the app was turned off", "a no in culibox"} {
+		if e := w.au.events[i]; !strings.HasSuffix(e.Detail, " · "+want) || (e.Actor == "web") != (i == 4) {
+			t.Errorf("row %d: %+v, want %q", i, e, want)
+		}
+	}
 }
 
 // Every way the service turns an app off, pauses it or confirms it for something
@@ -1011,6 +1016,23 @@ func TestDeleteSaysWhatWasOpen(t *testing.T) {
 	}
 }
 
+// Requests that cannot be read are not taken for none.
+func TestDeleteNeedsToReadTheRequests(t *testing.T) {
+	w := newAppWriteRig(t)
+	w.approved(t)
+	_, token, err := w.svc.DeleteFacts("proj", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.au.events = nil
+	w.exec(t, `ALTER TABLE permission_requests RENAME COLUMN task TO other`)
+	if err := w.svc.Delete("proj", "fixture", token, "web"); err == nil {
+		t.Error("deleted")
+	}
+	w.wantAudit(t)
+	w.get(t, w.in)
+}
+
 // The rows that are still missing are about records that go with the app.
 func TestDeleteWritesTheMissingRowsFirst(t *testing.T) {
 	w := newAppWriteRig(t)
@@ -1090,6 +1112,76 @@ func TestTickEndsWritesWithoutAudit(t *testing.T) {
 		t.Errorf("Tick: %v", err)
 	}
 	w.wantState(t, r.ID, permission.Ended)
+	w.au.failOn, w.au.events = "", nil
+	w.tick(t)
+	w.tick(t)
+	w.wantAudit(t, ActionWriteEnded)
+}
+
+// CuliBox stopped after the store closed or used a request, and before its row
+// was sure to be there: the next start writes it.
+func TestAStopDoesNotLoseARow(t *testing.T) {
+	w := newAppWriteRig(t)
+	used, voided := w.approved(t), w.approved(t)
+	if err := w.svc.RunWrite(t.Context(), used.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.au.events = nil
+	w.tick(t)
+	w.wantAudit(t) // its row is there
+	w.exec(t, `UPDATE permission_requests SET extra = json_set(extra, '$.row_due', json('{}')) WHERE id = ?`, used.ID)
+	if ok, err := w.st.VoidWrite(voided.ID, "web", "x"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	svc := New(w.svc.cfg)
+	if err := errors.Join(svc.Reconcile(), svc.Tick(w.clock())); err != nil {
+		t.Fatal(err)
+	}
+	w.wantAudit(t, ActionWriteUsed, ActionWriteVoid)
+	if e := w.au.events[0]; e.Name != "proj/fixture" || e.Detail != "request "+used.ID+" · commit c1 · approved by web · recorded again after a stop, the change was let go once" {
+		t.Errorf("row %+v", e)
+	}
+}
+
+// Ticks that go on during a change and a no do not write their rows twice.
+func TestRowsAreWrittenOnce(t *testing.T) {
+	w := newAppWriteRig(t)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				if err := w.svc.Tick(w.clock()); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}()
+	var want []string
+	for range 20 {
+		r, no := w.approved(t), w.ask(t)
+		if err := w.svc.RunWrite(t.Context(), r.ID); err != nil {
+			t.Error(err)
+		}
+		if err := w.svc.DecideWrite(permission.PlaceCuliBox, permission.Decision{RequestID: no.ID, By: "web"}); err != nil {
+			t.Error(err)
+		}
+		want = append(want, r.ID, no.ID)
+	}
+	close(stop)
+	<-done
+	var got []string
+	for _, e := range w.writeRows() {
+		if e.Action == ActionWriteUsed || e.Action == ActionWriteRefused {
+			got = append(got, strings.Fields(e.Detail)[1])
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("%d rows, want %d", len(got), len(want))
+	}
 }
 
 // The credentials of an app's runs come from the app's own approval. A request

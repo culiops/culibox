@@ -650,11 +650,12 @@ func (s *Service) beforePremade(instanceID, connection string, approved bool) (*
 // ---- time and older stores ----
 
 // Tick is the work of about once a minute: it ends the approvals, of the apps
-// and of single changes, whose end is before now, reconciles what is left with the instances, and asks for a new
-// confirm where the app's reads reach another place, or sign in as somebody
-// else, than its record says. It also writes the audit rows that voided requests
-// for a change still need, such as those of a pause by the runner. One app in the way does not keep the others from
-// it; the errors come back joined.
+// and of single changes, whose end is before now, reconciles what is left with
+// the instances, and asks for a new confirm where the app's reads reach another
+// place, or sign in as somebody else, than its record says. It also writes the
+// audit rows that requests for a change still need, such as those of a pause by
+// the runner. One app in the way does not keep the others from it; the errors
+// come back joined.
 func (s *Service) Tick(now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -667,7 +668,7 @@ func (s *Service) Tick(now time.Time) error {
 		}
 		end := func() error { return s.closeRequest(in, r, permission.Ended, "", now) }
 		if r.Mode == permission.SingleUse {
-			end = func() error { return s.endWrite(in, r, now) }
+			end = func() error { return s.endWrite(r.ID) }
 		}
 		if err := end(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", auditName(in.Project, in.App), err))
@@ -682,7 +683,7 @@ func (s *Service) Tick(now time.Time) error {
 			return err
 		}
 		return s.pauseIfChanged(in, false)
-	}), s.tellVoided())
+	}), s.tellWrites())
 	return errors.Join(errs...)
 }
 
@@ -696,7 +697,7 @@ func (s *Service) Reconcile() error {
 	defer s.mu.Unlock()
 	now := s.cfg.Now()
 	err := s.eachInstance(func(in store.Instance) error { return s.reconcileLocked(in, now) })
-	return errors.Join(err, s.tellVoided())
+	return errors.Join(err, s.tellWrites())
 }
 
 func (s *Service) eachInstance(do func(store.Instance) error) error {
