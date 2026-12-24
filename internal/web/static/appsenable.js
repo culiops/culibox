@@ -13,8 +13,8 @@
 // server's: it knows neither, and the dialog is then as it was.
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
-// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm and
-// appsWaitNew are read bare.
+// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
+// appsWaitNew, appsSignsLine and appsSigningLines are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -256,9 +256,20 @@ function appsEnAck(st, r, shown) {
   return out;
 }
 
+// appsEnTargets: who the app would sign in as, on each connection it uses: the server's targets, of the very power the press is bound to
+// (power_digest). Without one, each connection it uses, with nobody named. An older server has no targets: none.
+function appsEnTargets(r) {
+  if (!Array.isArray(r.targets)) return [];
+  const isObj = (x) => !!x && typeof x === "object";
+  if (r.power_digest !== "") return r.targets.filter(isObj);
+  const conns = appsEnArr(r.sources).filter((s) => isObj(s) && s.on === true && s.aws === true && appsEnStr(s.connection) !== "").map((s) => s.connection);
+  return [...new Set(conns)].map((connection) => ({ connection, identity: "" }));
+}
+
 // appsEnView: everything the dialog draws.
-//   -> {title, confirmLabel, lead, wait, summary: [line], actions, ack: [box], off: [line], unmet: [line], sso, picks: [field], params: [field],
-//       term, note, ready: {ok, why}, err}
+//   -> {title, confirmLabel, lead, changed: [line], wait, summary: [line], signs: [{text, full}], actions, ack: [box], off: [line],
+//       unmet: [line], sso, picks: [field], params: [field], term, note, ready: {ok, why}, err}
+// changed: what is another sign-in than in the app's record; signs: who it signs in as now.
 // term is the choice of how long ({label, value, options: [{value, label}]}, below the summary); null where it is not asked: a confirm-again
 // keeps the approval's own end, and an older server has no end to choose.
 function appsEnView(st) {
@@ -266,8 +277,8 @@ function appsEnView(st) {
   const enable = st.mode === "enable";
   const v = {
     title: enable ? "Turn on " + st.app + " in " + st.project : "Confirm " + st.app + " again",
-    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, wait: r ? "" : st.err ? "" : APPS_EN_READING,
-    summary: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
+    confirmLabel: enable ? "Turn on" : "Confirm", lead: st.lead, changed: [], wait: r ? "" : st.err ? "" : APPS_EN_READING,
+    summary: [], signs: [], actions: "", ack: [], off: [], unmet: [], sso: "", picks: [], params: [], term: null, note: "",
     ready: appsEnReady(st), err: st.err,
     // Try again: the last preview failed and none is out.
     retry: !r && !st.inflight && st.err !== "",
@@ -289,6 +300,9 @@ function appsEnView(st) {
   for (const w of shown) text = text.replace(w, "");
   const segs = text.split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
   v.summary = segs.map(appsEnCap);
+  const targets = appsEnTargets(r);
+  v.signs = targets.map((t) => appsSignsLine(t, targets.length > 1));
+  v.changed = appsSigningLines(r.signing, targets.length > 1);
   const actions = appsEnArr(r.actions).filter((a) => typeof a === "string" && a !== "");
   if (actions.length) v.actions = "AWS actions: " + actions.join(", ");
   const labelOf = {};
@@ -344,8 +358,8 @@ function appsEnSeed(app, conn) {
 if (typeof module !== "undefined" && module.exports) {
   // Under node these are appsmodel.js's (the page reads them bare).
   if (typeof APPS_SSO_NOTE === "undefined") {
-    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew } = require("./appsmodel.js");
-    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew });
+    const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines } = require("./appsmodel.js");
+    Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines });
   }
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,

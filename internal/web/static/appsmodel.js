@@ -210,26 +210,70 @@ function appsPrice(usd) {
   return "$" + (Number(n.toFixed(2)) === n ? n.toFixed(2) : String(n));
 }
 
+const appsLimited = (t) => APPS_LIMITED.includes(t.narrowed_by);
+
+// appsSignsAs: the words after "signs in" for a target's identity ("" when there is none). whole: its full name, not the role's short one.
+function appsSignsAs(t, whole) {
+  const id = appsStr(t.identity);
+  if (id === "") return "";
+  const role = /^arn:[^:]*:iam::\d*:role\/(?:.*\/)?([^/]+)$/.exec(id);
+  if (role) return (t.narrowed_by === "premade_role" ? "as its own role " : "as the role ") + (whole ? id : role[1]);
+  if (id.startsWith("AWSReservedSSO_") && !whole) return "with the permission set " + id.slice("AWSReservedSSO_".length);
+  return "as " + id;
+}
+
+// appsSignsLine: who the app signs in as on one connection: {text, full}. named: the line says which connection. full is the whole name, ""
+// when the text has all of it.
+function appsSignsLine(t, named) {
+  const on = named ? 'On "' + appsStr(t.connection) + '" ' : "";
+  const as = appsSignsAs(t);
+  if (as === "") return { text: on + "CuliBox cannot read who it signs in as", full: "" };
+  const id = appsStr(t.identity);
+  return { text: (on ? on + "it signs in " : "Signs in ") + as + (t.narrowed_by === "premade_role" ? ", without you" : ""), full: id.startsWith("arn:") && !as.endsWith(id) ? id : "" };
+}
+
+// appsSigningLines: what changed in how the app signs in, a line for each connection: the server's record against what is there now (signing, on
+// the card and in the preview). named: each line says which connection.
+function appsSigningLines(signing, named) {
+  return appsObjs(signing).map((c) => {
+    const [was, now] = [c.was, c.now].map((t) => (t && typeof t === "object" ? t : {}));
+    const then = c.approved === true ? "when you approved it" : "before";
+    const on = named ? 'On "' + appsStr(c.connection) + '" it ' : "It ";
+    const moved = appsStr(was.account) !== appsStr(now.account);
+    const out = [];
+    if (moved || appsStr(was.identity) !== appsStr(now.identity) || appsSignsAs(was) !== appsSignsAs(now)) {
+      const whole = !moved && appsSignsAs(was) === appsSignsAs(now); // two roles with one short name
+      const say = (t) => (appsSignsAs(t, whole) || "as someone CuliBox cannot read") + (moved ? " in account " + (appsStr(t.account) || "unknown") : "");
+      out.push(on + "signed in " + say(was) + " " + then + ", and signs in " + say(now) + " now.");
+    }
+    if (appsLimited(was) !== appsLimited(now)) {
+      out.push(appsLimited(was) ? "AWS limited it to this app's reads then, and does not now." : "AWS did not limit it to this app's reads then, and does now.");
+    }
+    return out.join(" ");
+  }).filter((x) => x !== "");
+}
+
 // appsSeeList: what stands behind See, and in the renew dialog.
-//   -> {groups: [{kind: "actions" | "hosts" | "paid", head, items: [text], limited: true | false | null, note}], approved}
-// One "actions" group for each account; its note says whether a step gets these reads only. approved is "" before it is approved.
+//   -> {groups: [{kind: "actions" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note}], approved}
+// One "actions" group for each account: who the app signs in as there, and its note says whether a step gets these reads only. approved is ""
+// before it is approved.
 function appsSeeList(approval) {
   const a = approval && typeof approval === "object" ? approval : {};
   const groups = [];
   for (const t of appsObjs(a.targets)) {
     const name = appsStr(t.connection);
     const id = appsStr(t.account);
-    const limited = APPS_LIMITED.includes(t.narrowed_by);
+    const limited = appsLimited(t);
     groups.push({
-      kind: "actions", head: "Account " + (name ? '"' + name + '"' + (id ? " (" + id + ")" : "") : id), items: appsStrs(t.actions),
+      kind: "actions", head: "Account " + (name ? '"' + name + '"' + (id ? " (" + id + ")" : "") : id), signs: appsSignsLine(t), items: appsStrs(t.actions),
       limited, note: limited ? "Limited to these reads" : "Not limited to these reads",
     });
   }
   const hosts = appsStrs(a.hosts);
-  if (hosts.length) groups.push({ kind: "hosts", head: "Websites", items: hosts, limited: null, note: "" });
+  if (hosts.length) groups.push({ kind: "hosts", head: "Websites", signs: null, items: hosts, limited: null, note: "" });
   const paid = appsObjs(a.paid).map((p) => appsStr(p.name) + ": " + appsPrice(p.usd_per_request) + " a request, up to " + appsCount(appsNum(p.per_run_requests), "request")
     + " a run, at most " + appsMoney(p.per_month_usd) + " a month");
-  if (paid.length) groups.push({ kind: "paid", head: "Paid APIs", items: paid, limited: null, note: "" });
+  if (paid.length) groups.push({ kind: "paid", head: "Paid APIs", signs: null, items: paid, limited: null, note: "" });
   const day = appsHostDay(a.approved_at);
   const where = appsStr(a.approved_where);
   return { groups, approved: day ? "Approved " + day + (where ? " in " + where : "") : "" };
@@ -418,19 +462,23 @@ function appsRunning(c) {
   return c.state === "running" || !!(c.running && typeof c.running === "object" && c.running.state === "running");
 }
 
-// appsOffAsk: the Stop confirm (askConfirm's options). Stopping ends the approval, so a run in progress gets no new access; a step on a
-// connection that is not limited holds what it was given until that ends by itself, and the dialog says so while a run is going.
+// appsOffAsk: the Stop confirm (askConfirm's options). Stopping ends the approval, so a run in progress gets no new access; what a run was
+// given before that ends by itself, and the dialog says when, for each kind of connection: also with no run going, since one that ended a
+// moment ago can have left some.
 // On a card without an approval (an older server) it is Turn off: future runs only, a run in progress is left to finish.
 function appsOffAsk(card) {
   const c = card && typeof card === "object" ? card : {};
   const a = appsApproval(c);
   if (a) {
-    const wide = appsObjs(a.targets).some((t) => !APPS_LIMITED.includes(t.narrowed_by));
+    const targets = appsObjs(a.targets);
+    const wide = targets.filter((t) => !appsLimited(t)).map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"');
+    const notes = [];
+    if (wide.length < targets.length) notes.push("Access a run already has" + (wide.length ? " on the other connections" : "") + " ends within 15 minutes.");
+    if (wide.length) notes.unshift("Access a run already has on " + wide.join(" and ") + " is not limited, and can last for hours after this.");
     return {
       title: "Stop " + appsStr(c.app) + "?",
       body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",
-      notes: appsRunning(c) && wide ? ["The AWS access that run already has ends by itself, within hours."] : [],
-      confirmLabel: "Stop",
+      notes, confirmLabel: "Stop",
     };
   }
   return {
@@ -516,6 +564,7 @@ function appsCardModel(card, o) {
   // Only what it may read now: not after the end, not before an approval that starts later, and not while it waits for a confirm.
   const waits = appsStr(c.paused) === "need_reconfirm" || appsObjs(c.problems).some((p) => (APPS_FIX[appsStr(p.fix)] || {}).id === "confirm");
   const mayRead = approval && !waits && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
+  for (const text of appsSigningLines(c.signing, appsObjs(approval && approval.targets).length > 1)) lines.push({ kind: "signing", text });
   if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
   if (notice) lines.push(notice);
   const actions = hasProblem || readOnly ? [] : appsActions(c);
@@ -646,7 +695,7 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
+    appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
     appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel, appsWaitMissed, appsWidenAsk,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };

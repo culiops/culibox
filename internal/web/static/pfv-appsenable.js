@@ -370,11 +370,17 @@ function pfappenPaint() {
   const v = appsEnView(st);
   const kids = [];
   if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
+  for (const line of v.changed) kids.push(pfappenMk("p", "appen-changed c-amber t-sm", line));
   if (v.wait) kids.push(pfappenMk("p", "appen-wait muted t-sm", v.wait));
   if (v.summary.length) {
     const ul = pfappenMk("ul", "appen-sum t-sm");
     for (const line of v.summary) ul.append(pfappenMk("li", null, line));
     kids.push(ul);
+  }
+  for (const l of v.signs) {
+    const p = pfappenMk("p", "appen-signs t-sm", l.text);
+    if (l.full) p.append(pfappenMk("span", "appsigns-full mono muted", l.full));
+    kids.push(p);
   }
   if (v.actions) kids.push(pfappenMk("p", "appen-actions muted t-sm", v.actions));
   for (const line of v.off) kids.push(pfappenMk("p", "appen-off muted t-sm", line));
