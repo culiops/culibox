@@ -78,7 +78,12 @@ func (a *unattendedAWS) TrustAnchors(context.Context) ([]unattended.TrustAnchor,
 	return a.anchors, nil
 }
 
-func (a *unattendedAWS) TrustAnchor(context.Context, string) (unattended.TrustAnchor, error) {
+func (a *unattendedAWS) TrustAnchor(_ context.Context, arn string) (unattended.TrustAnchor, error) {
+	for _, x := range a.anchors {
+		if x.ARN == arn {
+			return x, nil
+		}
+	}
 	return unattended.TrustAnchor{}, unattended.ErrNotFound
 }
 
@@ -199,7 +204,7 @@ func newUnattendedRig(t *testing.T) *unattendedRig {
 	g.ad = ad
 	g.d = unattendedDeps{cfg: config.Config{AppsUnattended: true}, dataDir: ad.dataDir, audit: log,
 		conns:  func() []config.AWSConnection { return pj.conns },
-		keys:   unattendedKeysHook{unattended.NewKeys(ad.dataDir), hook},
+		keys:   unattendedKeysHook{unattended.NewFileKeys(ad.dataDir), hook},
 		reader: func(context.Context, config.AWSConnection) (unattended.AccountReader, error) { return g.aws, nil },
 		client: unattended.Client{HTTP: srv.Client(), Endpoint: srv.URL},
 		caller: func(_ context.Context, _ config.AWSConnection, s unattended.Session) (string, error) {
@@ -323,6 +328,17 @@ func (g *unattendedRig) phase() unattended.Phase {
 		g.t.Fatal(err)
 	}
 	return v.Phase
+}
+
+// connect gives a project the connection, or takes it away.
+func (g *unattendedRig) connect(project string, yes bool) {
+	g.pj.mu.Lock()
+	defer g.pj.mu.Unlock()
+	p := g.pj.projects[project]
+	if p.AWSConnections = nil; yes {
+		p.AWSConnections = []string{"main"}
+	}
+	g.pj.projects[project] = p
 }
 
 // ready is set up, applied and checked: the digest to turn on with.
@@ -480,6 +496,59 @@ func TestUnattendedCrash(t *testing.T) {
 	}
 }
 
+// Turn on wrote a record and puts it back, because it left another app alone. A
+// stop in the middle of that costs nobody an approval.
+func TestUnattendedCrashWhileUndoing(t *testing.T) {
+	g := newUnattendedRig(t)
+	was := g.record("proj")
+	g.startBare()
+	digest := g.ready()
+	g.connect("shop", false)
+	rows := 0
+	g.crashAt(func(what string) bool {
+		if what == apps.ActionPermissionRenewed {
+			rows++
+		}
+		if rows == 2 {
+			g.connect("shop", true)
+		}
+		return rows == 2
+	}, func() { _ = g.wire.TurnOn(context.Background(), "main", digest, nil, "web") })
+	g.want("after the start", "own")
+	if g.phase() != unattended.PhaseWaiting || !g.record("proj").ends.Equal(was.ends) {
+		t.Errorf("phase %s, %+v", g.phase(), g.record("proj"))
+	}
+}
+
+// An app that was first turned on while its connection runs without a sign-in
+// never signed in as the person. Turn off says that it waits.
+func TestUnattendedTurnOffNamesWhoIsLeft(t *testing.T) {
+	g := newUnattendedRig(t)
+	g.startBare()
+	if err := g.wire.TurnOn(t.Context(), "main", g.ready(), nil, "web"); err != nil {
+		t.Fatal(err)
+	}
+	g.pj.mu.Lock()
+	g.pj.projects["late"] = config.AgentConfig{Name: "late", AWSConnections: []string{"main"}}
+	g.pj.mu.Unlock()
+	in := enableFixtureIn(t, g.eng.Svc, "late")
+	if err := g.wire.TurnOff("main", "web"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		v, err := g.wire.View("main")
+		if err != nil || v.Phase != unattended.PhaseOff || !strings.Contains(v.Note, "fixture in the project late") || strings.Contains(v.Note, "proj,") || strings.Contains(v.Note, "shop") {
+			t.Errorf("%v, phase %s, %q", err, v.Phase, v.Note)
+		}
+		if err := g.eng.Svc.Tick(time.Now()); err != nil {
+			t.Error(err)
+		}
+	}
+	if got, err := g.eng.Store.GetInstance(in.ID); err != nil || got.Paused == "" {
+		t.Errorf("%v, paused %q", err, got.Paused)
+	}
+}
+
 // A damaged state is not known, and not a no: nothing is written over it, the
 // gate is shut, and a mended state goes on as before.
 func TestUnattendedDamagedState(t *testing.T) {
@@ -521,16 +590,7 @@ func TestUnattendedDamagedState(t *testing.T) {
 func TestUnattendedAppWithoutTheConnection(t *testing.T) {
 	g := newUnattendedRig(t)
 	digest := g.ready()
-	project := g.pj.projects["proj"]
-	drop := func(yes bool) {
-		p := project
-		if yes {
-			p.AWSConnections = nil
-		}
-		g.pj.mu.Lock()
-		g.pj.projects["proj"] = p
-		g.pj.mu.Unlock()
-	}
+	drop := func(yes bool) { g.connect("proj", !yes) }
 	drop(true)
 	if err := g.wire.TurnOn(t.Context(), "main", digest, nil, "web"); err == nil || !strings.Contains(err.Error(), "fixture in the project proj") || g.phase() != unattended.PhaseWaiting {
 		t.Errorf("%v, phase %s", err, g.phase())
@@ -623,7 +683,7 @@ func TestUnattendedRecheckRuns(t *testing.T) {
 	}
 	g.stop()
 	g.aws.mu.Lock()
-	g.aws.anchors[0].Enabled = false
+	g.aws.profiles[0].Seconds = 3600
 	g.aws.mu.Unlock()
 	g.d.now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
 	g.start()
@@ -633,7 +693,8 @@ func TestUnattendedRecheckRuns(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Error("nobody looked")
+	v, _ := g.wire.View("main")
+	t.Errorf("nobody looked: %s", v.CheckLate)
 }
 
 // The setting decides, and its absence means off.

@@ -181,6 +181,7 @@ type rig struct {
 	s        *Setup
 	aws      *account
 	dir      string
+	sec      *fakeSecurity // the Keychain, when the keys are there
 	now      time.Time
 	enabled  bool
 	window   bool // a write window is open
@@ -213,11 +214,24 @@ var (
 	reads5 = append([]string{"cloudwatch:GetMetricData", "ec2:DescribeInstances"}, reads3...)
 )
 
+// onKeychain makes every new rig keep its keys as CuliBox does on macOS.
+var onKeychain bool
+
+func (g *rig) keys() Keys {
+	if g.sec != nil {
+		return newKeychainKeys(g.dir, g.sec.run)
+	}
+	return NewFileKeys(g.dir)
+}
+
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	g := &rig{t: t, aws: newAccount(t), dir: t.TempDir(), now: t0, enabled: true, signedIn: true,
 		conns: []config.AWSConnection{sandbox("sandbox")}, records: map[string]record{},
 		before: func(string) {}, after: func(string) {}}
+	if onKeychain {
+		g.sec = &fakeSecurity{items: map[string]string{}}
+	}
 	g.aws.policies["agentbox-agent-write"] = []awsprobe.RolePolicy{{ARN: "arn:aws:iam::aws:policy/PowerUserAccess", Doc: `{"Statement":{"Effect":"Allow","NotAction":"iam:*","Resource":"*"}}`}}
 	g.app("web", "1cost", reads3, permission.Approved)
 	g.app("web", "idle", []string{"ec2:DescribeInstances"}, permission.Trial)
@@ -237,7 +251,7 @@ func newRig(t *testing.T) *rig {
 
 // restart is CuliBox stopped and started: only the disk and the store stay.
 func (g *rig) restart() {
-	g.s = New(Deps{Keys: rigKeys{NewKeys(g.dir), g}, Dir: g.dir, Enabled: func() bool { return g.enabled },
+	g.s = New(Deps{Keys: rigKeys{g.keys(), g}, Dir: g.dir, Enabled: func() bool { return g.enabled },
 		Conns: func() []config.AWSConnection { return g.conns }, Apps: g.appsOn, Resign: g.resign,
 		Account: func(context.Context, config.AWSConnection) (AccountReader, error) {
 			if !g.signedIn {

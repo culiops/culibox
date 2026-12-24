@@ -49,13 +49,16 @@ func (s *Server) handleUnattendedList(w http.ResponseWriter, r *http.Request) {
 	s.writeUnattendedSetups(w)
 }
 
-// writeUnattendedSetups answers with the list. One that cannot be read is an
-// answer too: "error" then says what to correct.
+// writeUnattendedSetups answers with the list. One that cannot be read, or
+// not all of it, is an answer too: "error" then says what to correct.
 func (s *Server) writeUnattendedSetups(w http.ResponseWriter) {
 	list, err := s.Unattended.Setups()
+	if list == nil {
+		list = []unattended.SetupItem{}
+	}
 	body := map[string]any{"setups": list}
 	if err != nil {
-		body = map[string]any{"setups": []unattended.SetupItem{}, "error": sentences(err)}
+		body["error"] = sentences(err)
 	}
 	writeJSON(w, http.StatusOK, body)
 }

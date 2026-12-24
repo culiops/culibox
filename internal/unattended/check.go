@@ -63,7 +63,13 @@ type failure struct {
 	step, text string
 	unread     bool
 	gone       bool // an ARN that was asked for is not there
+	// less: what was found lets nobody do more than was approved, only less. It
+	// may be an odd answer of AWS, or be over in an hour. Without a word about
+	// it a difference counts as more.
+	less bool
 }
+
+func (f *failure) onlyLess() *failure { f.less = true; return f }
 
 func failed(step, format string, args ...any) *failure {
 	return &failure{step: step, text: fmt.Sprintf(format, args...)}
@@ -92,9 +98,11 @@ func unread(ctx context.Context, step, what string, err error) *failure {
 // expected is what the account should hold. anchor and profile are ARNs to look
 // at; "" finds them by the names the file gives them.
 type expected struct {
-	st              State // the setup: its id, account and region
-	conns           []config.AWSConnection
-	roles           []AppRole
+	st    State // the setup: its id, account and region
+	conns []config.AWSConnection
+	roles []AppRole
+	// also are roles that may be missing. One that is there has to be exact too.
+	also            []AppRole
 	certPEM         string
 	anchor, profile string
 }
@@ -181,7 +189,7 @@ func (e expected) checkAnchor(ctx context.Context, r AccountReader) (string, *fa
 		if NotFound(err) {
 			f := failed(StepAnchor, "AWS has no trust anchor %s in %s. %s", e.anchor, e.where(), applyFile)
 			f.gone = true
-			return "", f
+			return "", f.onlyLess()
 		} else if err != nil {
 			return "", unread(ctx, StepAnchor, "the trust anchor", err)
 		}
@@ -203,9 +211,11 @@ func (e expected) checkAnchor(ctx context.Context, r AccountReader) (string, *fa
 	case !e.st.inPlace(a.ARN, "trust-anchor"):
 		return "", failed(StepAnchor, "The trust anchor is not in %s.", e.where())
 	case !a.Enabled:
-		return "", failed(StepAnchor, "The trust anchor %s is disabled in AWS. Enable it, then press Check again.", e.name())
+		return "", failed(StepAnchor, "The trust anchor %s is disabled in AWS. Enable it, then press Check again.", e.name()).onlyLess()
 	case !oneCert(a.Bundle, e.certPEM):
-		return "", failed(StepAnchor, "The trust anchor %s does not hold exactly one certificate, CuliBox's own. Someone may have added another one: look at who changed it in CloudTrail. %s", e.name(), applyFile)
+		f := failed(StepAnchor, "The trust anchor %s does not hold exactly one certificate, CuliBox's own. Someone may have added another one: look at who changed it in CloudTrail. %s", e.name(), applyFile)
+		f.less = strings.TrimSpace(a.Bundle) == ""
+		return "", f
 	}
 	return a.ARN, nil
 }
@@ -227,7 +237,7 @@ func (e expected) checkProfile(all []Profile) (Profile, *failure) {
 	if len(mine) == 0 {
 		f := failed(StepProfile, "There is no profile named %s in %s: the file was not applied completely. %s", e.name(), e.where(), applyFile)
 		f.gone = e.profile != ""
-		return Profile{}, f
+		return Profile{}, f.onlyLess()
 	}
 	if len(mine) > 1 {
 		return Profile{}, failed(StepProfile, "There are %d profiles named %s in %s. Delete the ones the file did not make, then press Check again.", len(mine), e.name(), e.where())
@@ -237,15 +247,17 @@ func (e expected) checkProfile(all []Profile) (Profile, *failure) {
 	case !e.st.inPlace(p.ARN, "profile"):
 		return Profile{}, failed(StepProfile, "The profile is not in %s.", e.where())
 	case !p.Enabled:
-		return Profile{}, failed(StepProfile, "The profile %s is disabled in AWS. Enable it, then press Check again.", e.name())
+		return Profile{}, failed(StepProfile, "The profile %s is disabled in AWS. Enable it, then press Check again.", e.name()).onlyLess()
 	case p.Seconds != sessionSeconds:
-		return Profile{}, failed(StepProfile, "The profile %s gives sessions of %d seconds, not %d. %s", e.name(), p.Seconds, sessionSeconds, applyFile)
+		f := failed(StepProfile, "The profile %s gives sessions of %d seconds, not %d. %s", e.name(), p.Seconds, sessionSeconds, applyFile)
+		f.less = p.Seconds < sessionSeconds
+		return Profile{}, f
 	}
 	if what := p.extra(); what != "" {
 		return Profile{}, failed(StepProfile, "The profile %s has %s, which the file does not set. Someone changed it after the file made it. %s", e.name(), what, applyFile)
 	}
 	for _, arn := range p.Roles {
-		if !slices.ContainsFunc(e.roles, func(r AppRole) bool { return e.st.roleARN(r) == arn }) {
+		if !slices.ContainsFunc(slices.Concat(e.roles, e.also), func(r AppRole) bool { return e.st.roleARN(r) == arn }) {
 			return Profile{}, failed(StepProfile, "The profile %s opens %s, which is not in the current file. %s", e.name(), arn, applyFile)
 		}
 	}
@@ -281,11 +293,13 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 		from    []string
 		missing bool
 		wrong   string
+		less    bool
 		err     error
 	}
-	got := make([]answer, len(e.roles))
-	each(len(e.roles), func(i int) {
-		role, a := e.roles[i], &got[i]
+	roles := slices.Concat(e.roles, e.also)
+	got := make([]answer, len(roles))
+	each(len(roles), func(i int) {
+		role, a := roles[i], &got[i]
 		name := role.Name(e.st.ID)
 		have, err := r.Role(ctx, name)
 		if NotFound(err) || err == nil && have.ARN != e.st.roleARN(role) || !slices.Contains(ours.Roles, e.st.roleARN(role)) {
@@ -304,7 +318,7 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 		case slices.ContainsFunc(policies, func(p awsprobe.RolePolicy) bool { return p.ARN != "" }):
 			a.wrong = "a policy attached that the file does not have"
 		case len(policies) != 1:
-			a.wrong = fmt.Sprintf("%d policies, not one", len(policies))
+			a.wrong, a.less = fmt.Sprintf("%d policies, not one", len(policies)), len(policies) == 0
 		default:
 			var same bool
 			if a.from, same = readsAre(policies[0].Doc, role.Actions); !same {
@@ -315,22 +329,31 @@ func (e expected) checkRoles(ctx context.Context, r AccountReader, ours Profile,
 	var missing []string
 	for i, a := range got {
 		if a.err != nil {
-			return nil, unread(ctx, StepRoles, "the role "+e.roles[i].Name(e.st.ID), a.err)
+			return nil, unread(ctx, StepRoles, "the role "+roles[i].Name(e.st.ID), a.err)
 		}
-		if a.missing {
-			missing = append(missing, e.roles[i].App)
+		if a.missing && i < len(e.roles) {
+			missing = append(missing, roles[i].App)
+		}
+	}
+	changed := func(i int) *failure {
+		return failed(StepRoles, "The role %s of the app %s has %s. Someone changed it after the file made it. %s", roles[i].Name(e.st.ID), roles[i].App, got[i].wrong, applyFile)
+	}
+	// What gives more comes first: it must not hide behind what gives less.
+	for i, a := range got {
+		if a.wrong != "" && !a.less {
+			return nil, changed(i)
 		}
 	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
-		return nil, failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile)
+		return nil, failed(StepRoles, "AWS has no role with the current reads for: %s. The file that was applied is older or was not applied completely. %s", strings.Join(slices.Compact(missing), ", "), applyFile).onlyLess()
 	}
 	for i, a := range got {
 		if a.wrong != "" {
-			return nil, failed(StepRoles, "The role %s of the app %s has %s. Someone changed it after the file made it. %s", e.roles[i].Name(e.st.ID), e.roles[i].App, a.wrong, applyFile)
+			return nil, changed(i).onlyLess()
 		}
 		if len(a.from) > 0 && !slices.ContainsFunc(a.from, public) {
-			return nil, failed(StepRoles, "The file's only_from holds the app %s to %s. No address there is one that AWS can see, so AWS would refuse every read. Correct only_from in the file. %s", e.roles[i].App, strings.Join(a.from, ", "), applyFile)
+			return nil, failed(StepRoles, "The file's only_from holds the app %s to %s. No address there is one that AWS can see, so AWS would refuse every read. Correct only_from in the file. %s", roles[i].App, strings.Join(a.from, ", "), applyFile).onlyLess()
 		}
 		from = append(from, a.from...)
 	}
@@ -405,7 +428,7 @@ func (e expected) checkWindows(ctx context.Context, r AccountReader) *failure {
 	var goods [][]string
 	for _, w := range writers {
 		if NotFound(w.err) {
-			return failed(StepWindows, "%s names the write role %s, which AWS does not have. Take it off the connection, or create it with docs/aws/agent-role.", capital(w.conn), w.arn)
+			return failed(StepWindows, "%s names the write role %s, which AWS does not have. Take it off the connection, or create it with docs/aws/agent-role.", capital(w.conn), w.arn).onlyLess()
 		} else if w.err != nil {
 			return unread(ctx, StepWindows, "the policies of the write role "+w.arn, w.err)
 		}

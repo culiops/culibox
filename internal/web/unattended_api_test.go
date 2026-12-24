@@ -20,6 +20,7 @@ type fakeUnattended struct {
 	calls []string
 	err   error
 	gone  bool // the connection was removed
+	some  bool // the list of setups is not complete, and not empty
 }
 
 func (f *fakeUnattended) note(s ...string) error {
@@ -51,10 +52,10 @@ func (f *fakeUnattended) TurnOff(c, actor string) error { return f.note("off", c
 
 func (f *fakeUnattended) Setups() ([]unattended.SetupItem, error) {
 	f.calls = append(f.calls, "setups")
-	if f.err != nil {
+	if f.err != nil && !f.some {
 		return nil, f.err
 	}
-	return []unattended.SetupItem{{ID: "0a0a0a0a", Damaged: true, Text: "why"}}, nil
+	return []unattended.SetupItem{{ID: "0a0a0a0a", Damaged: true, Text: "why"}}, f.err
 }
 
 func (f *fakeUnattended) TurnOffSetup(id, actor string) error { return f.note("off setup", id, actor) }
@@ -81,6 +82,10 @@ func TestUnattendedAPISetups(t *testing.T) {
 	f.err = errors.New("the folder has mode 0755")
 	if w = do(srv.handleUnattendedList, storeReq("GET", unattendedListPath, "", "", credCookie)); w.Code != 200 || !strings.Contains(w.Body.String(), `"error":"The folder has mode 0755."`) || !strings.Contains(w.Body.String(), `"setups":[]`) {
 		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	f.some = true
+	if w = do(srv.handleUnattendedList, storeReq("GET", unattendedListPath, "", "", credCookie)); !strings.Contains(w.Body.String(), `"error":"The folder has mode 0755."`) || !strings.Contains(w.Body.String(), `"id":"0a0a0a0a"`) {
+		t.Errorf("those that are known are not there: %s", w.Body)
 	}
 	f.err = unattended.ErrNoSetup
 	if w = do(srv.handleUnattended, storeReq("POST", unattendedPath+"setups/0b0b0b0b/off", "", origin, credCookie)); w.Code != 404 || !strings.Contains(w.Body.String(), "no_setup") {
@@ -201,7 +206,7 @@ func TestUnattendedAPIErrors(t *testing.T) {
 func TestUnattendedAPIHoldsNoKey(t *testing.T) {
 	dir := t.TempDir()
 	conn := config.AWSConnection{Name: "sandbox", AWSBinding: config.AWSBinding{SourceProfile: "sso", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "eu-west-1"}}
-	real := unattended.New(unattended.Deps{Keys: unattended.NewKeys(dir), Dir: dir, Enabled: func() bool { return true },
+	real := unattended.New(unattended.Deps{Keys: unattended.NewFileKeys(dir), Dir: dir, Enabled: func() bool { return true },
 		Conns: func() []config.AWSConnection { return []config.AWSConnection{conn} },
 		Apps: func(string) ([]unattended.AppsOn, error) {
 			return []unattended.AppsOn{{Project: "web", App: "1cost", Actions: []string{"ce:GetCostAndUsage"}}}, nil

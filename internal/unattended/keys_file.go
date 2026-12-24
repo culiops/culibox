@@ -1,5 +1,3 @@
-//go:build !darwin
-
 package unattended
 
 import (
@@ -19,8 +17,10 @@ const (
 	saveTakes  = time.Minute // far longer than any save runs
 )
 
-// NewKeys keeps the keys in <dataDir>/unattended/<id>/ca.pem.
-func NewKeys(dataDir string) Keys { return fileKeys{foldersOf(dataDir)} }
+// NewFileKeys keeps the keys in <dataDir>/unattended/<id>/ca.pem. It is built on
+// macOS too, where only tests use it: they must never touch the login Keychain
+// of who runs them.
+func NewFileKeys(dataDir string) Keys { return fileKeys{foldersOf(dataDir)} }
 
 // fileKeys keeps each key in a file only this user can read, in a folder only
 // this user can enter. A place that is not so is refused, not repaired: somebody
@@ -128,6 +128,10 @@ func (k fileKeys) Load(id string) (*CA, error) {
 	return nil, fmt.Errorf("the key is not used: %w", err)
 }
 
+// Any finds nothing: a key is in the folder of its setup, and whoever lists the
+// folders finds that.
+func (k fileKeys) Any() (string, error) { return "", ErrNoKey }
+
 // Delete does not ask whether the place is safe to read from: getting rid of a
 // key must work there most of all. It only refuses to follow a link, and leaves
 // the link in place, so that asking again does not get a better answer.
@@ -185,7 +189,8 @@ func (k fileKeys) Delete(id string) error {
 	return nil
 }
 
-// empty removes everything in the folder of one key but the state, and then the
+// empty removes everything in the folder of one key but the state and the name
+// of the connection, which its setup removes itself, and then the
 // folder when nothing is left. Everything, because a save that was cut off may
 // have left a key under another name.
 func empty(all *os.Root, id string, was fs.FileInfo) error {
@@ -203,7 +208,7 @@ func empty(all *os.Root, id string, was fs.FileInfo) error {
 	}
 	stays := false
 	for _, e := range entries {
-		if e.Name() == stateFile {
+		if e.Name() == stateFile || e.Name() == nameFile {
 			stays = true
 			continue
 		}

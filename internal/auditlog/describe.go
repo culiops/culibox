@@ -1214,6 +1214,8 @@ func unattendedParts(r rawRow) []Part {
 		head = "Stopped running apps without a sign-in"
 	case "unattended_recovered":
 		head = "Cleared up after a stop while turning on running apps without a sign-in" // the detail says which way
+	case "unattended_mended":
+		head = "Started again running apps without a sign-in"
 	default:
 		return nil
 	}
