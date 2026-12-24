@@ -175,14 +175,8 @@ func SSOAccountOf(ctx context.Context, profile string) (string, error) {
 // role AWS makes for a permission set has a random suffix after that name, which
 // no host file has.
 func SSOIdentityOf(ctx context.Context, profile string) (string, error) {
-	sc, err := loadProfile(ctx, profile)
-	if err != nil {
-		return "", err
-	}
-	if sc.SSORoleName == "" {
-		return "", fmt.Errorf("profile %q has no sso_role_name", profile)
-	}
-	return "AWSReservedSSO_" + sc.SSORoleName, nil
+	_, identity, err := ssoProfileIdentity(ctx, profile)
+	return identity, err
 }
 
 // loadProfile reads one profile from the host's shared config files, as the

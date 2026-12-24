@@ -1043,6 +1043,73 @@ func TestStoppedApprovalMakesNoCredential(t *testing.T) {
 	}
 }
 
+// What the approval refused a step is kept for the run, as the check said it, and
+// only while it stands: the box is told nothing.
+func TestStepRefusedSaysWhatTheApprovalSaid(t *testing.T) {
+	onBothKinds(t, func(t *testing.T, s *appStep) {
+		stop := fmt.Errorf("%w: it was stopped", permission.ErrNotApproved)
+		tok := addStep(t, s.b, stepGrant(s.sc))
+		if s.call(tok).Code != 200 || s.b.StepRefused(stepID) != nil {
+			t.Fatalf("an allowed step: refused = %v", s.b.StepRefused(stepID))
+		}
+		s.ap.mu.Lock()
+		s.ap.refuse = func(int) error { return stop }
+		s.ap.mu.Unlock()
+		refusedPlainly(t, s.call(tok))
+		if err := s.b.StepRefused(stepID); err != stop {
+			t.Fatalf("refused = %v; want the check's own error", err)
+		}
+		if err := s.b.StepRefused("step-ffffffffffffffff"); err != nil {
+			t.Fatalf("another step: %v", err)
+		}
+		// A check that failed once and then allows: the step was not refused.
+		s.ap.mu.Lock()
+		s.ap.refuse = nil
+		s.ap.mu.Unlock()
+		if s.call(tok).Code != 200 || s.b.StepRefused(stepID) != nil {
+			t.Fatalf("allowed again: refused = %v", s.b.StepRefused(stepID))
+		}
+		s.ap.mu.Lock()
+		s.ap.refuse = func(int) error { return stop }
+		s.ap.mu.Unlock()
+		refusedPlainly(t, s.call(tok))
+		s.b.RemoveStep(stepID)
+		if err := s.b.StepRefused(stepID); err != nil {
+			t.Fatalf("a step that is gone: %v", err)
+		}
+	})
+}
+
+// A step whose approval ended is told apart from one whose lifetime is over,
+// also when another step starts in between.
+func TestStepRefusedByTheEndOfTheApproval(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ttl, approval time.Duration
+		want          error
+	}{
+		"the approval ended": {time.Hour, 10 * time.Minute, permission.ErrEnded},
+		"the lifetime ended": {10 * time.Minute, time.Hour, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			onBothKinds(t, func(t *testing.T, s *appStep) {
+				g := stepGrant(s.sc)
+				g.TTL, g.Approval.Ends = tc.ttl, s.now.Add(tc.approval)
+				tok := addStep(t, s.b, g)
+				*s.now = s.now.Add(10 * time.Minute)
+				if tc.want != nil {
+					other := stepGrant(s.sc)
+					other.ID, other.Box = "step-ffffffffffffffff", "ab-step-ffffffffffffffff"
+					addStep(t, s.b, other)
+				}
+				refusedPlainly(t, s.call(tok))
+				if err := s.b.StepRefused(stepID); !errors.Is(err, tc.want) || (tc.want == nil) != (err == nil) {
+					t.Fatalf("refused = %v; want %v", err, tc.want)
+				}
+			})
+		})
+	}
+}
+
 // The approval stops while the credential is being made: nothing is handed out
 // or cached, and no row says that a credential was issued.
 func TestStopDuringTheMint(t *testing.T) {

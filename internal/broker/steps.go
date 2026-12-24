@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -83,7 +84,8 @@ type Approvals interface {
 }
 
 // SetApprovals installs what every app credential is checked against. Call it
-// before the broker serves; without it every app step is refused.
+// once, before anything can start a step (AddStep); without it every app step is
+// refused. Sessions never ask it, so the broker may serve them already.
 func (b *Broker) SetApprovals(a Approvals) { b.approvals = a }
 
 // UnattendedRole is the narrow role of one app that a certificate opens, so
@@ -108,7 +110,7 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. It never changes after AddStep.
+// stepPrincipal is one registered step. Only refused changes after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection   // as granted; a step never elevates (serveStep never reads Elevate)
@@ -117,6 +119,10 @@ type stepPrincipal struct {
 	expires               time.Time
 	approval              StepApproval        // the request every credential is checked against
 	actions               map[string][]string // per connection, the declared actions
+	// refused is, per connection, why the approval last refused its credential,
+	// until it allows one again ("" for the end of the approval, which does not
+	// come back). stepRegistry.mu guards it.
+	refused map[string]error
 }
 
 // live reports whether the step may still mint at now: inside its lifetime, and
@@ -124,7 +130,12 @@ type stepPrincipal struct {
 // counted from the start, the approval ends at a date, and after a sleep or a
 // change of the clock the two disagree.
 func (sp *stepPrincipal) live(now time.Time) bool {
-	return now.Before(sp.expires) && (sp.approval.Ends.IsZero() || now.Before(sp.approval.Ends))
+	return now.Before(sp.expires) && !sp.ended(now)
+}
+
+// ended reports whether the approval of the step is over at now.
+func (sp *stepPrincipal) ended(now time.Time) bool {
+	return !sp.approval.Ends.IsZero() && !now.Before(sp.approval.Ends)
 }
 
 // target is a credential of connection c as the permission request sees it: who
@@ -134,10 +145,45 @@ func (sp *stepPrincipal) target(c config.AWSConnection, account, identity string
 		Region: c.Region, NarrowedBy: n, Actions: slices.Clone(sp.actions[c.Name])}
 }
 
-// allowed asks sp's permission request about t, now; any error is a refusal, and
-// so is a check that panics, or does not answer before approvalTimeout or the
-// shutdown. Never call it with a lock held: it reads a store.
+// allowed asks sp's permission request about t, now; any error is a refusal, which
+// is kept for the run (StepRefused). Never call it with a lock held: it reads a
+// store.
 func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
+	err := b.askApproval(sp, t)
+	b.noteRefused(sp, t.Connection, err)
+	return err
+}
+
+// noteRefused keeps why the approval refused sp a credential of connection; nil
+// forgets it. b.mu may be held.
+func (b *Broker) noteRefused(sp *stepPrincipal, connection string, err error) {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	if err == nil {
+		delete(sp.refused, connection)
+		return
+	}
+	sp.refused[connection] = err
+}
+
+// StepRefused is why the approval refused the live step id a credential, as the
+// check of the approval said it, or permission.ErrEnded when its end came; nil
+// when it refused nothing that it did not allow since. It is for the run, which
+// says it to the person: the box is told nothing. Read it when the box is gone
+// and before RemoveStep, which forgets it.
+func (b *Broker) StepRefused(id string) error {
+	b.steps.mu.Lock()
+	defer b.steps.mu.Unlock()
+	sp := b.steps.steps[id]
+	if sp == nil || len(sp.refused) == 0 {
+		return nil
+	}
+	return sp.refused[slices.Min(slices.Collect(maps.Keys(sp.refused)))]
+}
+
+// askApproval is the question of allowed. A check that panics, or does not answer
+// before approvalTimeout or the shutdown, is a refusal too.
+func (b *Broker) askApproval(sp *stepPrincipal, t permission.Target) error {
 	if b.approvals == nil {
 		return errNoApprovals
 	}
@@ -251,7 +297,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
 	}
 	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{},
-		approval: ap, actions: map[string][]string{}, expires: now.Add(g.TTL)}
+		approval: ap, actions: map[string][]string{}, refused: map[string]error{}, expires: now.Add(g.TTL)}
 	for _, sc := range g.Conns {
 		c := sc.Conn
 		if err := c.Validate(); err != nil {
@@ -305,7 +351,7 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		b.steps.steps = map[string]*stepPrincipal{}
 	}
 	for id, old := range b.steps.steps {
-		if !old.live(now) {
+		if !now.Before(old.expires) { // one whose approval ended stays, refused, for StepRefused
 			delete(b.steps.steps, id)
 			gone = append(gone, id)
 		}
@@ -368,6 +414,9 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	}
 	switch {
 	case !sp.live(now):
+		if sp.ended(now) {
+			b.noteRefused(sp, "", permission.ErrEnded)
+		}
 		deny(OutcomeDeniedSession, whyNoStep)
 		return true
 	case subtle.ConstantTimeCompare([]byte(nonce), []byte(sp.nonce)) != 1:
@@ -511,7 +560,10 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	// Still the live principal: a RemoveStep during the mint wins (it forgets
 	// the cache after it unregisters, so nothing cached here outlives it), and so
 	// does the end of its time.
-	if b.stepOf(sid) != sp || !sp.live(b.now()) {
+	if at := b.now(); b.stepOf(sid) != sp || !sp.live(at) {
+		if sp.ended(at) {
+			b.noteRefused(sp, "", permission.ErrEnded)
+		}
 		b.mu.Unlock()
 		bad := row
 		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint
@@ -567,6 +619,9 @@ func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err er
 	mounts = append([]box.Mount{{Host: dir, Box: BoxDir}}, sock...)
 	return mounts, append(BoxEnv(bs, h.EP.BoxURL), TokenEnv+"="+tok), nil
 }
+
+// StepRefused is why the approval refused step id a credential (Broker.StepRefused).
+func (h Hooks) StepRefused(id string) error { return h.B.StepRefused(id) }
 
 // EndStep removes step id's principal and releases its box's socket. Call it
 // once the box is gone.

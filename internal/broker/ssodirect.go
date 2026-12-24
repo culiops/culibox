@@ -152,6 +152,9 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 	var gone *Row
 	if step != nil && out.status == http.StatusOK && (b.stepOf(fk.ck.sid) != step.sp || !step.sp.live(b.now())) {
 		// RemoveStep won (it unregisters, then forgets), or the step's time is over: nothing leaves.
+		if step.sp.ended(b.now()) {
+			b.noteRefused(step.sp, "", permission.ErrEnded)
+		}
 		if b.ssoFlights[fk] == f {
 			delete(b.ssoFlights, fk)
 		}
