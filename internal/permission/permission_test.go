@@ -75,7 +75,7 @@ var targetChanges = []powerChange{
 	{"action case", func(p *Power) { p.Targets[0].Actions[0] = strings.ToUpper(p.Targets[0].Actions[0]) }, "", false},
 	{"action named twice", func(p *Power) { p.Targets[0].Actions = append(p.Targets[0].Actions, p.Targets[0].Actions[0]) }, "", false},
 	{"other region", func(p *Power) { p.Targets[0].Region = "elsewhere" }, "", false},
-	{"one more action", func(p *Power) { p.Targets[0].Actions = append(p.Targets[0].Actions, "extra:Thing") }, "extra:Thing", true},
+	{"one more action", func(p *Power) { p.Targets[0].Actions = append(p.Targets[0].Actions, "extra:Thing") }, `"extra:Thing"`, true},
 	{"no action named", func(p *Power) { p.Targets[0].Actions = nil }, "action", true},
 	{"other provider", func(p *Power) { p.Targets[0].Provider = "another" }, "provider", true},
 	{"other connection", func(p *Power) { p.Targets[0].Connection = "third" }, "connection", true},
@@ -98,10 +98,10 @@ var powerChanges = append(slices.Clone(targetChanges), []powerChange{
 	{"fewer paid requests", func(p *Power) { p.PaidAPIs[0].PerRunRequests = 19 }, "", true},
 	{"lower monthly limit", func(p *Power) { p.PaidAPIs[0].PerMonthUSD = 4 }, "", true},
 	{"other format", func(p *Power) { p.Format = "culibox.read/2" }, "format", true},
-	{"one more host", func(p *Power) { p.Hosts = append(p.Hosts, "new.example.org") }, "new.example.org", true},
+	{"one more host", func(p *Power) { p.Hosts = append(p.Hosts, "new.example.org") }, `"new.example.org"`, true},
 	{"base of an approved wildcard", func(p *Power) { p.Hosts[1] = "example.com" }, "example.com", true},
 	{"name that ends like a wildcard", func(p *Power) { p.Hosts[1] = "badexample.com" }, "badexample.com", true},
-	{"new paid API", func(p *Power) { p.PaidAPIs = append(p.PaidAPIs, PaidAPI{Name: "Other"}) }, "Other", true},
+	{"new paid API", func(p *Power) { p.PaidAPIs = append(p.PaidAPIs, PaidAPI{Name: "Other"}) }, `"Other"`, true},
 	{"the same paid API twice", func(p *Power) { p.PaidAPIs = append(p.PaidAPIs, p.PaidAPIs[0]) }, "paid API", true},
 	{"higher price", func(p *Power) { p.PaidAPIs[0].USDPerRequest = 0.02 }, "price", true},
 	{"price that is no number", func(p *Power) { p.PaidAPIs[0].USDPerRequest = math.NaN() }, "price", true},
@@ -158,6 +158,14 @@ func TestCovers(t *testing.T) {
 				t.Fatal("an empty approval covered a power")
 			}
 		})
+		t.Run("no format on either side", func(t *testing.T) {
+			p := clonePower(approved)
+			p.Format = ""
+			ok, why := Covers(p, p)
+			checkCovered(t, ok, why, "format")
+			ok, why = Covers(Power{}, Power{})
+			checkCovered(t, ok, why, "format")
+		})
 		t.Run("host wider than the approved one", func(t *testing.T) {
 			live := clonePower(approved)
 			live.Hosts = []string{"*.com"}
@@ -213,19 +221,29 @@ func TestCoversTarget(t *testing.T) {
 			ok, why := Power{Format: ReadFormat}.CoversTarget(live)
 			checkCovered(t, ok, why, "connection")
 		})
-		// Not known on the approved side alone, and on both sides.
-		for _, field := range []string{"account", "identity"} {
-			t.Run("approved without "+field, func(t *testing.T) {
-				p, l := clonePower(approved), live
-				if field == "account" {
-					p.Targets[0].Account = ""
-				} else {
-					p.Targets[0].Identity = ""
-				}
-				ok, why := p.CoversTarget(l)
-				checkCovered(t, ok, why, field)
+		// Not known on the approved side alone, and on both sides: two unknown
+		// values are not the same value.
+		for _, tc := range []struct {
+			name, why string
+			unset     func(l *Target)
+		}{
+			{"provider", "provider", func(l *Target) { l.Provider = "" }},
+			{"connection", "connection", func(l *Target) { l.Connection = "" }},
+			{"account", "account", func(l *Target) { l.Account = "" }},
+			{"identity", "identity", func(l *Target) { l.Identity = "" }},
+			{"narrowing", "narrowed", func(l *Target) { l.NarrowedBy = "" }},
+			{"known narrowing", "narrowed", func(l *Target) { l.NarrowedBy = "other" }},
+			{"action", "action", func(l *Target) { l.Actions = nil }},
+		} {
+			t.Run("approved without "+tc.name, func(t *testing.T) {
+				p := clonePower(approved)
+				tc.unset(&p.Targets[0])
+				ok, why := p.CoversTarget(live)
+				checkCovered(t, ok, why, tc.why)
 				ok, why = p.CoversTarget(p.Targets[0])
-				checkCovered(t, ok, why, field)
+				checkCovered(t, ok, why, tc.why)
+				ok, why = Covers(p, p)
+				checkCovered(t, ok, why, tc.why)
 			})
 		}
 	})
@@ -253,19 +271,82 @@ func TestDigest(t *testing.T) {
 				t.Errorf("%s: digest differs = %v, want %v", tc.name, !tc.digest, tc.digest)
 			}
 		}
-		// What the store writes and reads back is the same power.
-		b, err := json.Marshal(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var back Power
-		if err := json.Unmarshal(b, &back); err != nil {
-			t.Fatal(err)
-		}
-		if back.Digest() != base {
+		if throughJSON(t, p).Digest() != base {
 			t.Fatal("the digest changed on the way through JSON")
 		}
 	})
+}
+
+// TestDigestOfEmptyLists: a list with nothing in it and no list are the same
+// power. The needs give the first, the store reads back the second.
+func TestDigestOfEmptyLists(t *testing.T) {
+	forBoth(t, func(t *testing.T, p Power) {
+		for _, tc := range []struct {
+			name       string
+			none, zero func(p *Power)
+		}{
+			{"targets", func(p *Power) { p.Targets = nil }, func(p *Power) { p.Targets = []Target{} }},
+			{"actions", func(p *Power) { p.Targets[0].Actions = nil }, func(p *Power) { p.Targets[0].Actions = []string{} }},
+			{"hosts", func(p *Power) { p.Hosts = nil }, func(p *Power) { p.Hosts = []string{} }},
+			{"paid APIs", func(p *Power) { p.PaidAPIs = nil }, func(p *Power) { p.PaidAPIs = []PaidAPI{} }},
+			{"body", func(p *Power) { p.Body = nil }, func(p *Power) { p.Body = json.RawMessage{} }},
+		} {
+			none, zero := clonePower(p), clonePower(p)
+			tc.none(&none)
+			tc.zero(&zero)
+			if none.Digest() != zero.Digest() {
+				t.Errorf("%s: nil and empty have two digests", tc.name)
+			}
+		}
+		bare := clonePower(p)
+		bare.Hosts, bare.PaidAPIs, bare.Body = []string{}, []PaidAPI{}, nil
+		if back := throughJSON(t, bare); back.Digest() != bare.Digest() {
+			t.Error("the digest of a power with targets only changed on the way through JSON")
+		}
+	})
+}
+
+// TestDigestKeepsBytesApart: a value that is not UTF-8 is still its own value.
+func TestDigestKeepsBytesApart(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(p *Power, v string)
+	}{
+		{"format", func(p *Power, v string) { p.Format = v }},
+		{"provider", func(p *Power, v string) { p.Targets[0].Provider = v }},
+		{"connection", func(p *Power, v string) { p.Targets[0].Connection = v }},
+		{"account", func(p *Power, v string) { p.Targets[0].Account = v }},
+		{"identity", func(p *Power, v string) { p.Targets[0].Identity = v }},
+		{"narrowing", func(p *Power, v string) { p.Targets[0].NarrowedBy = Narrowing(v) }},
+		{"action", func(p *Power, v string) { p.Targets[0].Actions[0] = v }},
+		{"host", func(p *Power, v string) { p.Hosts[0] = v }},
+		{"paid API", func(p *Power, v string) { p.PaidAPIs[0].Name = v }},
+		{"body", func(p *Power, v string) { p.Body = json.RawMessage(`"` + v + `"`) }},
+	} {
+		a, b := awsPower(), awsPower()
+		tc.set(&a, "a\xff")
+		tc.set(&b, "a\xfe")
+		if a.Digest() == b.Digest() {
+			t.Errorf("%s: two values share a digest", tc.name)
+		}
+		if ok, _ := Covers(a, b); ok {
+			t.Errorf("%s: one value covers the other", tc.name)
+		}
+	}
+}
+
+// throughJSON is p as the store writes it and reads it back.
+func throughJSON(t *testing.T, p Power) Power {
+	t.Helper()
+	b, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back Power
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	return back
 }
 
 var now = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
@@ -299,6 +380,10 @@ func TestUsable(t *testing.T) {
 		{"until stopped, not started", with(func(r *Request) { r.Term, r.EndsAt, r.StartsAt = TermUntilStopped, time.Time{}, now.Add(time.Hour) }), false, now, ErrNotYet},
 		{"until stopped with an end", with(func(r *Request) { r.Term = TermUntilStopped }), false, ends, ErrEnded},
 		{"90 days without an end", with(func(r *Request) { r.EndsAt = time.Time{} }), false, now, ErrNotApproved},
+		{"no start", with(func(r *Request) { r.StartsAt = time.Time{} }), false, now, ErrNotApproved},
+		{"until stopped, no start", with(func(r *Request) { r.Term, r.StartsAt, r.EndsAt = TermUntilStopped, time.Time{}, time.Time{} }), false, now, ErrNotApproved},
+		{"90 days and an hour", with(func(r *Request) { r.EndsAt = r.EndsAt.Add(time.Hour) }), false, now, nil},
+		{"longer than 90 days", with(func(r *Request) { r.EndsAt = r.EndsAt.Add(time.Hour + time.Second) }), false, now, ErrNotApproved},
 		{"unknown term", with(func(r *Request) { r.Term = "forever" }), false, now, ErrNotApproved},
 		{"no term", with(func(r *Request) { r.Term, r.EndsAt = "", time.Time{} }), false, now, ErrNotApproved},
 		{"single use", with(func(r *Request) { r.Mode = SingleUse }), false, now, ErrNotApproved},

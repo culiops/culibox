@@ -150,6 +150,9 @@ type Request struct {
 // thing it does not. Asking for less is covered. Another account, identity or
 // way of narrowing is not, in either direction: those are other approvals.
 func Covers(approved, live Power) (ok bool, why string) {
+	if approved.Format == "" || live.Format == "" {
+		return false, "the format of the approval is not known"
+	}
 	if approved.Format != live.Format {
 		return false, fmt.Sprintf("the approval has the format %q, not %q", approved.Format, live.Format)
 	}
@@ -160,7 +163,7 @@ func Covers(approved, live Power) (ok bool, why string) {
 	}
 	for _, h := range live.Hosts {
 		if !slices.ContainsFunc(approved.Hosts, func(a string) bool { return hostCovers(a, h) }) {
-			return false, "the approval does not name the host " + h
+			return false, fmt.Sprintf("the approval does not name the host %q", h)
 		}
 	}
 	if ok, why := paidCovers(approved.PaidAPIs, live.PaidAPIs); !ok {
@@ -217,7 +220,7 @@ func (p Power) CoversTarget(t Target) (ok bool, why string) {
 	}
 	for _, a := range t.Actions {
 		if !slices.Contains(approved, fold(a)) {
-			return false, fmt.Sprintf("the approval does not name the action %s on the connection %q", a, t.Connection)
+			return false, fmt.Sprintf("the approval does not name the action %q on the connection %q", a, t.Connection)
 		}
 	}
 	return true, ""
@@ -242,18 +245,18 @@ func hostCovers(approved, host string) bool {
 func paidCovers(approved, live []PaidAPI) (bool, string) {
 	left := sortedPaid(approved)
 	for _, l := range sortedPaid(live) {
-		why := "the approval does not name the paid API " + l.Name
+		why := fmt.Sprintf("the approval does not name the paid API %q", l.Name)
 		at := slices.IndexFunc(left, func(a PaidAPI) bool {
 			// Written as "not at most", so that a value that is no number refuses.
 			switch {
 			case a.Name != l.Name:
 				return false
 			case !(l.USDPerRequest <= a.USDPerRequest):
-				why = "the price of the paid API " + l.Name + " is higher than approved"
+				why = fmt.Sprintf("the price of the paid API %q is higher than approved", l.Name)
 			case !(l.PerRunRequests <= a.PerRunRequests):
-				why = "the paid API " + l.Name + " may make more requests in a run than approved"
+				why = fmt.Sprintf("the paid API %q may make more requests in a run than approved", l.Name)
 			case !(l.PerMonthUSD <= a.PerMonthUSD):
-				why = "the limit for a month of the paid API " + l.Name + " is higher than approved"
+				why = fmt.Sprintf("the limit for a month of the paid API %q is higher than approved", l.Name)
 			default:
 				return true
 			}
@@ -290,14 +293,16 @@ func canonicalBody(b json.RawMessage) (body string, ok bool) {
 }
 
 // fold makes the spelling of an action comparable. ASCII only: a letter from
-// another alphabet must not become the one it looks like.
+// another alphabet must not become the one it looks like. Byte by byte, so that
+// text that is not UTF-8 keeps its own bytes.
 func fold(action string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
+	b := []byte(action)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
 		}
-		return r
-	}, action)
+	}
+	return string(b)
 }
 
 func foldAll(actions []string) []string {
@@ -310,6 +315,8 @@ func foldAll(actions []string) []string {
 
 // Digest names the power: 64 hex, the same for the same power in any order,
 // another one when anything Covers compares differs. The region is not in it.
+// Text goes in quoted: JSON writes every byte that is not UTF-8 as the same
+// character, and two values would share a digest.
 func (p Power) Digest() string {
 	type target struct {
 		Provider, Connection, Account, Identity, NarrowedBy string
@@ -323,10 +330,11 @@ func (p Power) Digest() string {
 		Paid      []paid
 		Body      string
 		BadBody   bool
-	}{V: "power/1", Format: p.Format, Hosts: sortedUnique(p.Hosts)}
+	}{V: "power/1", Format: strconv.Quote(p.Format), Hosts: quoteAll(sortedUnique(p.Hosts))}
 
 	for _, t := range p.Targets {
-		n := target{Provider: t.Provider, Connection: t.Connection, Account: t.Account, Identity: t.Identity, NarrowedBy: string(t.NarrowedBy)}
+		n := target{Provider: strconv.Quote(t.Provider), Connection: strconv.Quote(t.Connection), Account: strconv.Quote(t.Account),
+			Identity: strconv.Quote(t.Identity), NarrowedBy: strconv.Quote(string(t.NarrowedBy))}
 		// Actions of one target written in two parts are one list, as in CoversTarget.
 		at := slices.IndexFunc(doc.Targets, func(o target) bool {
 			return o.Provider == n.Provider && o.Connection == n.Connection && o.Account == n.Account &&
@@ -339,20 +347,20 @@ func (p Power) Digest() string {
 		doc.Targets[at].Actions = append(doc.Targets[at].Actions, foldAll(t.Actions)...)
 	}
 	for i := range doc.Targets {
-		doc.Targets[i].Actions = sortedUnique(doc.Targets[i].Actions)
+		doc.Targets[i].Actions = quoteAll(sortedUnique(doc.Targets[i].Actions))
 	}
 	slices.SortFunc(doc.Targets, func(a, b target) int {
 		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Connection, b.Connection), cmp.Compare(a.Account, b.Account),
 			cmp.Compare(a.Identity, b.Identity), cmp.Compare(a.NarrowedBy, b.NarrowedBy))
 	})
 	for _, a := range sortedPaid(p.PaidAPIs) {
-		doc.Paid = append(doc.Paid, paid{a.Name, number(a.USDPerRequest), number(a.PerMonthUSD), strconv.Itoa(a.PerRunRequests)})
+		doc.Paid = append(doc.Paid, paid{strconv.Quote(a.Name), number(a.USDPerRequest), number(a.PerMonthUSD), strconv.Itoa(a.PerRunRequests)})
 	}
 	body, ok := canonicalBody(p.Body)
 	if !ok {
 		body, doc.BadBody = string(p.Body), true
 	}
-	doc.Body = body
+	doc.Body = strconv.Quote(body)
 
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -365,7 +373,20 @@ func (p Power) Digest() string {
 // number is f as text: JSON has no form for a value that is no number.
 func number(f float64) string { return strconv.FormatFloat(f, 'g', -1, 64) }
 
+// quoteAll keeps nil as nil.
+func quoteAll(in []string) []string {
+	var out []string
+	for _, s := range in {
+		out = append(out, strconv.Quote(s))
+	}
+	return out
+}
+
+// sortedUnique is nil for an empty list too: JSON writes the two differently.
 func sortedUnique(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
 	out := slices.Clone(in)
 	slices.Sort(out)
 	return slices.Compact(out)
@@ -394,8 +415,13 @@ func (r Request) Usable(trial bool, now time.Time) error {
 		switch {
 		case trial:
 			return ErrNotApproved
-		case r.EndsAt.IsZero() && r.Term != TermUntilStopped:
-			return ErrNotApproved // an end that got lost must not read as "until stopped"
+		case r.StartsAt.IsZero():
+			return ErrNotApproved
+		case r.Term == Term90Days && (r.EndsAt.IsZero() || r.EndsAt.After(r.Term.End(r.StartsAt).Add(time.Hour))):
+			// An end that got lost must not read as "until stopped", nor a wrong
+			// one as a longer approval. The hour: 90 days counted in local time
+			// move with daylight saving.
+			return ErrNotApproved
 		case now.Before(r.StartsAt):
 			return ErrNotYet
 		case !r.EndsAt.IsZero() && !now.Before(r.EndsAt):
