@@ -18,7 +18,7 @@ import (
 // the instance says the same for the needs. Every write here keeps the two in
 // step:
 //
-//   - an approved record is written only while the instance is approved for the
+//   - an approved record is written only while the instance is on and approved for the
 //     same needs on the same trial run (settleApproval);
 //   - a record that becomes void, or is followed by a new trial, takes the
 //     approval of the instance with it, in the same write;
@@ -69,9 +69,18 @@ func readRequest(r scanner) (permission.Request, error) {
 			return q, fmt.Errorf("apps store: what the approval record %s is bound to cannot be read: %w", q.ID, err)
 		}
 	}
+	for _, sec := range []int64{created, approved, starts, ends, used} {
+		if sec < 0 || sec > maxSec {
+			return q, fmt.Errorf("apps store: the approval record %s has a time that cannot be: %d", q.ID, sec)
+		}
+	}
 	q.CreatedAt, q.ApprovedAt, q.StartsAt, q.EndsAt, q.UsedAt = fromSec(created), fromSec(approved), fromSec(starts), fromSec(ends), fromSec(used)
 	return q, nil
 }
+
+// maxSec is the last second of the year 9999. A time beyond it, or below 0, is
+// damage: far enough out it would wrap around when it is compared.
+const maxSec = 253402300799
 
 func toSec(t time.Time) int64 {
 	if t.IsZero() {
@@ -135,6 +144,8 @@ func (s *Store) insertLive(tx *sql.Tx, in Instance, r permission.Request) error 
 		return errors.New("apps store: the approval record is for another app")
 	case r.NeedsHash == "":
 		return errors.New("apps store: an approval record needs the hash of what was shown")
+	case r.Power.Format == "":
+		return errors.New("apps store: an approval record needs the format of its power")
 	}
 	if err := r.Usable(r.State == permission.Trial, r.StartsAt); err != nil {
 		return fmt.Errorf("apps store: the approval record could never be used: %w", err)
@@ -164,12 +175,12 @@ func clearApproval(tx *sql.Tx, instanceID string) (sql.Result, error) {
 func settleApproval(tx *sql.Tx, instanceID string, old permission.State, r *permission.Request) error {
 	if r != nil && r.State == permission.Approved {
 		var agrees int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM instances WHERE id = ? AND approved_hash = needs_hash AND approved_hash = ? AND approved_trial_run = ?`,
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM instances WHERE id = ? AND enabled = 1 AND approved_hash = needs_hash AND approved_hash = ? AND approved_trial_run = ?`,
 			instanceID, r.NeedsHash, r.TrialRun).Scan(&agrees); err != nil {
 			return err
 		}
 		if agrees == 0 {
-			return fmt.Errorf("%w: the app is not approved for this record", ErrRequestChanged)
+			return fmt.Errorf("%w: the app is off, or not approved for this record", ErrRequestChanged)
 		}
 		return nil
 	}
@@ -290,9 +301,15 @@ type Replacement struct {
 // ReplaceRequest makes r the live record of the instance, only while latestID
 // is still its newest reusable record ("" when it has none): ErrRequestChanged
 // otherwise. A live one becomes old; one that ended or was stopped stays as it
-// is. An approved r needs the instance to be approved for the same needs on the
-// same trial run (ErrRequestChanged); an r in trial clears that approval.
-// ErrNotFound for an unknown instance. One write.
+// is. r is for the needs the instance is confirmed with. An approved r needs the
+// instance to be on and approved for them on the same trial run
+// (ErrRequestChanged); an r in trial clears that approval. ErrNotFound for an
+// unknown instance. One write.
+//
+// latestID says which record the caller saw, not which state it was in then. So
+// the caller holds one lock from reading the record to this write (the apps
+// service its mutex), as every writer of records does; SetConfirmed has the same
+// rule.
 func (s *Store) ReplaceRequest(instanceID, latestID string, old permission.State, r permission.Request) error {
 	return s.ReplaceRequests([]Replacement{{InstanceID: instanceID, LatestID: latestID, Old: old, Request: r}})
 }
@@ -324,6 +341,9 @@ func (s *Store) replaceRequest(tx *sql.Tx, p Replacement) error {
 	}
 	if latest != p.LatestID {
 		return ErrRequestChanged
+	}
+	if p.Request.NeedsHash != in.NeedsHash {
+		return fmt.Errorf("%w: the app is confirmed for other needs than this record", ErrRequestChanged)
 	}
 	old := permission.State("")
 	if state == permission.Trial || state == permission.Approved {
@@ -478,6 +498,9 @@ func (s *Store) claimRequest(tx *sql.Tx, in Instance, r Run) (string, error) {
 	}
 	if err != nil {
 		return "", err
+	}
+	if req.Power.Format == "" {
+		return "", ErrNotApproved // it does not say what it allows
 	}
 	trial := r.Trigger == TriggerTrial
 	// A trial of an approved app is one whose project changed since: it runs
