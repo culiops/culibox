@@ -274,6 +274,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
 	s.mu.Lock()
 	oldIDs, oldComplete, wasStopped := slices.Clone(s.claudeSessionIDs), s.costComplete, s.stopped
+	mayRun := s.Runtime == config.RuntimeBox && s.agentKind && !s.agentGone
 	s.mu.Unlock()
 	// The replacement is a new session that resumes the old conversation: its
 	// cost is everything the old one spent plus its own.
@@ -284,10 +285,15 @@ func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
 	// record (stopped or ended) next to its replacement, and reopening it would
 	// run a second agent on the same conversation. The in-memory row stays until
 	// removeSession: a shell stays blocked until its parent's replacement exists.
+	// The record of an agent that may still run in its box stays, as one that never
+	// comes back as a row: removeSession decides about it.
 	m.mu.Lock()
 	sc := m.sidecar
 	m.mu.Unlock()
-	if sc != nil {
+	switch {
+	case sc != nil && mayRun:
+		sc.setLeft(s.ID, false)
+	case sc != nil:
 		sc.remove(s.ID)
 	}
 	if wasStopped {

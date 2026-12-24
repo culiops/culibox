@@ -222,7 +222,7 @@ function psBody(now) {
       { id: "group " + g.label, key: "", make: () => cameHomeMk("h2", "ps-group", g.label) },
       ...g.rows.map((r) => psRowItem(r, now)),
     ]),
-    ...(st.partial ? [psPartial(st)] : !st.rows.length && empty ? [psLine("empty", "ps-msg", empty)] : []),
+    ...(st.partial ? (st.failed ? [] : [psPartial(st)]) : !st.rows.length && empty ? [psLine("empty", "ps-msg", empty)] : []),
     ...(st.rows.length < st.total && st.rows.length ? [{ id: "next", key: "", make: psMoreButton, update: (el) => psWaitPaint(el.querySelector("button"), "list", "Show more", "Reading…") }] : []),
     { id: "keep", key: "", make: psKeepLine },
     ...(unmatched ? [psLine("unmatched", "ps-status", unmatched)] : []),

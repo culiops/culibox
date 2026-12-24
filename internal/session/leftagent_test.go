@@ -305,6 +305,31 @@ func TestUnknownAgentOutlivesARestart(t *testing.T) {
 	}
 }
 
+// The row that a restart replaces is gone, the record of its agent is not.
+func TestReplacedRowKeepsItsUnknownAgent(t *testing.T) {
+	r := newMustRig(t, config.RuntimeBox)
+	path := filepath.Join(t.TempDir(), "sessions.json")
+	if err := r.m.SetSidecarPath(path); err != nil {
+		t.Fatal(err)
+	}
+	r.chat(t)
+	r.boxes.endAnswers(false, errors.New("no docker"))
+	first, err := r.start(t, r.spec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientDies(t, first)
+	next := r.m.restoreDead("claude-9", sessionMeta{Agent: "claude", Cwd: r.cwd, Runtime: config.RuntimeBox, Created: time.Now()}, time.Now())
+	r.m.replaceRow(first, next, "")
+	sc, err := openSidecar(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md, kept := sc.all()[first.ID]; !kept || !md.Left || md.EndAsked || nLeft(r.m) != 1 {
+		t.Fatalf("kept %v, %+v, %d left", kept, md, nLeft(r.m))
+	}
+}
+
 // Many of them do not pile up.
 func TestLeftAgentsBounded(t *testing.T) {
 	recs := map[string]sessionMeta{}

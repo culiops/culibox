@@ -460,6 +460,19 @@ test("a list that lacks a place: one read at a time, none while nobody looks or 
   assert.strictEqual(t.box.calls.length, 3);
 });
 
+test("a list that lacks a place and then fails says that it failed, not that it is being read or empty", async () => {
+  let ans = LIST([], { partial: true });
+  const t = make({ list: () => { if (ans instanceof Error) throw ans; return ans; } });
+  await t.open();
+  ans = err(500, "", "x");
+  await tick(t, 1500);
+  assert.deepStrictEqual(t.text("ps-msg"), ["Past sessions could not be loaded.Try again"]);
+  ans = LIST([R(1)]);
+  t.btn("Try again").click();
+  await settle();
+  assert.deepStrictEqual([t.text("ps-title"), t.text("ps-msg")], [["T1"], []]);
+});
+
 test("a list that still lacks a place after a minute stops asking and offers Try again", async () => {
   const t = make({ list: () => LIST(many(1), { partial: true }) });
   await t.open();
