@@ -131,8 +131,8 @@ INSERT INTO instances (id, project, app, version, enabled, confirmed_needs, need
 		t.Fatalf("a first record for an instance that had none: %v", err)
 	}
 	wantState(t, s, "q1", permission.Trial)
-	// The column of runs came too, once.
-	if err := s.addRunRequest(); err != nil {
+	// The added columns came too, once.
+	if err := s.addColumns(); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.InsertRun(Run{ID: "r1", InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1"}); err != nil {
@@ -141,6 +141,73 @@ INSERT INTO instances (id, project, app, version, enabled, confirmed_needs, need
 	if r, err := s.GetRun("r1"); err != nil || r.RequestID != "q1" {
 		t.Errorf("run %+v, %v; want it under q1", r, err)
 	}
+	if err := s.InsertStep(Step{RunID: "r1", Step: "a", Attempt: 1, State: StateFailed, NoLimit: NoLimit{Connection: "c", Code: "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.NoLimits("q1"); err != nil || len(got) != 1 {
+		t.Errorf("NoLimits = %+v, %v", got, err)
+	}
+}
+
+// Only the newest run of a record says that a credential could not be limited,
+// whatever the clock said, and a slot that was skipped is no run of it.
+func TestNoLimitsOfTheNewestRun(t *testing.T) {
+	s, _ := openTemp(t)
+	clockAt(s, reqT0)
+	in := inst("i1", "p", "a")
+	insertTrial(t, s, in)
+	lost := NoLimit{Connection: "main", Code: "AccessDenied", Lost: true}
+	at := reqT0
+	run := func(id string, steps ...NoLimit) {
+		t.Helper()
+		at = at.Add(-time.Hour) // the clock goes back all the time
+		r := Run{ID: id, InstanceID: "i1", Trigger: TriggerTrial, State: StateRunning, AppVersion: "1", NeedsHash: "h1", CreatedAt: at}
+		if err := s.InsertRun(r); err != nil {
+			t.Fatal(err)
+		}
+		for i, n := range steps {
+			st := Step{RunID: id, Step: string(rune('a' + i)), Attempt: 1, State: StateRunning, NotNarrowed: true}
+			if err := s.InsertStep(st); err != nil {
+				t.Fatal(err)
+			}
+			st.State, st.NotNarrowed, st.NoLimit = StateFailed, false, n
+			if err := s.UpdateStep(st); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ListSteps(id); err != nil || got[i] != st {
+				t.Fatalf("step %+v, %v; want %+v", got, err, st)
+			}
+		}
+		r.State = StateFailed
+		if err := s.UpdateRun(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(record string, w ...NoLimit) {
+		t.Helper()
+		if got, err := s.NoLimits(record); err != nil || !slices.Equal(got, w) {
+			t.Fatalf("NoLimits(%s) = %+v, %v; want %+v", record, got, err, w)
+		}
+	}
+	want("req-i1")
+	want("")
+	run("r1", NoLimit{}, lost)
+	want("req-i1", lost)
+	if err := s.InsertRun(Run{ID: "skip", InstanceID: "i1", Trigger: "schedule", State: StateSkipped, AppVersion: "1", CreatedAt: reqT0}); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1", lost)
+	if _, err := s.db.Exec(`UPDATE steps SET no_limit = '{'`); err != nil {
+		t.Fatal(err)
+	}
+	want("req-i1") // what cannot be read says nothing
+	run("r2", lost)
+	run("r3", NoLimit{})
+	want("req-i1")
+	if err := s.ReplaceRequest("i1", "req-i1", permission.Void, trialReq("q2", in)); err != nil {
+		t.Fatal(err)
+	}
+	want("q2")
 }
 
 // The trials of a record go over to its successor only when both are in trial
@@ -188,7 +255,7 @@ func TestReplaceTakesTrialsAndWaitsForIdle(t *testing.T) {
 	}
 }
 
-// A CuliBox that does not know the table, nor runs.request_id, finds every
+// A CuliBox that does not know the table, nor the added columns, finds every
 // column it reads in a file this one made, and can still add a run.
 func TestOldBinaryStillReadsTheStore(t *testing.T) {
 	s, _ := openTemp(t)
@@ -211,8 +278,8 @@ func TestOldBinaryStillReadsTheStore(t *testing.T) {
 	}
 	for table, cols := range want {
 		got := have[table]
-		if table == "runs" {
-			got = slices.DeleteFunc(slices.Clone(got), func(c string) bool { return c == "request_id" })
+		if added := map[string]string{"runs": "request_id", "steps": "no_limit"}[table]; added != "" {
+			got = slices.DeleteFunc(slices.Clone(got), func(c string) bool { return c == added })
 		}
 		if !reflect.DeepEqual(got, cols) {
 			t.Errorf("table %s has %v, an older CuliBox wants %v", table, have[table], cols)
@@ -225,6 +292,12 @@ func TestOldBinaryStillReadsTheStore(t *testing.T) {
 	}
 	if r, err := s.GetRun("old"); err != nil || r.RequestID != "" {
 		t.Errorf("run %+v, %v; want one without a record", r, err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO steps (run_id, step, attempt, state) VALUES ('old', 'a', 1, 'failed')`); err != nil {
+		t.Errorf("an older CuliBox cannot add a step: %v", err)
+	}
+	if st, err := s.ListSteps("old"); err != nil || len(st) != 1 || st[0].NoLimit != (NoLimit{}) {
+		t.Errorf("steps %+v, %v", st, err)
 	}
 	if !slices.Contains(have["permission_requests"], "extra") {
 		t.Errorf("permission_requests has no extra column: %v", have["permission_requests"])
