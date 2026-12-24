@@ -6,8 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 )
 
 func TestOnConnection(t *testing.T) {
@@ -113,6 +115,47 @@ func TestOnConnectionOfAnotherProject(t *testing.T) {
 	if _, err := r.svc.OnConnection("another"); err == nil || !strings.Contains(err.Error(), "the app fixture in the project proj") {
 		t.Errorf("whether the project has the connection is not known: %v", err)
 	}
+}
+
+func TestLiveRoles(t *testing.T) {
+	r := newRig(t, fixtureCatalog(t, nil))
+	in, _ := r.into(t, permission.Approved)
+	r.enable(t, "other") // signs in as the person
+	see := func(when string, bad bool, want ...unattended.LiveRole) {
+		t.Helper()
+		got, err := r.svc.LiveRoles()
+		if (err != nil) != bad || !slices.Equal(got, want) {
+			t.Errorf("%s: %+v, %v; want %+v", when, got, err, want)
+		}
+	}
+	see("the person's sign-in", false)
+	r.exec(t, `UPDATE permission_requests SET power = replace(power, '"per_task"', '"premade_role"') WHERE instance_id = ?`, in.ID)
+	rec, err := r.svc.Request(in.ID)
+	if err != nil || rec.Power.Targets[0].NarrowedBy != permission.PremadeRole {
+		t.Fatalf("%v, %+v", err, rec.Power.Targets)
+	}
+	at := rec.Power.Targets[0]
+	mine := unattended.LiveRole{Project: in.Project, App: in.App, Connection: at.Connection, Account: at.Account}
+	see("its own role", false, mine)
+
+	// Whoever holds the service's lock may be waiting for a folder that hangs.
+	r.svc.mu.Lock()
+	done := make(chan struct{})
+	go func() { see("while the service is busy", false, mine); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Error("it waits for the service")
+	}
+	r.svc.mu.Unlock()
+	<-done
+
+	r.exec(t, `UPDATE permission_requests SET state = 'stopped' WHERE instance_id = ?`, in.ID)
+	see("stopped", false)
+	r.exec(t, `UPDATE permission_requests SET power = '{' WHERE instance_id = ?`, in.ID)
+	see("damaged, and stopped", false)
+	r.exec(t, `UPDATE permission_requests SET state = 'approved' WHERE instance_id = ?`, in.ID)
+	see("damaged", true)
 }
 
 // A project that is gone keeps nobody from any connection. Its app is marked for

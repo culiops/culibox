@@ -1085,6 +1085,128 @@ func TestOnTheKeychain(t *testing.T) {
 	}
 }
 
+// The setup is lost while it is on. AWS still lets the apps in, and their records
+// say so, so no write window may change that, whatever the setting says.
+func TestTrustNeededWhenTheSetupIsLost(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		for _, marked := range []bool{true, false} {
+			t.Run(fmt.Sprintf("setting %v, marker %v", on, marked), func(t *testing.T) {
+				g := onRig(t)
+				if err := os.RemoveAll(filepath.Join(g.dir, keysFolder)); err != nil {
+					t.Fatal(err)
+				}
+				if !marked {
+					if err := os.Remove(filepath.Join(g.dir, usedFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				g.enabled = on
+				g.restart()
+				if yes, why := g.s.TrustNeeded(tfTestAcct); !yes || !strings.Contains(why, "connection sandbox") || !strings.Contains(why, "Turn off") {
+					t.Errorf("%v, %q", yes, why)
+				}
+				if needed(g.s, "111122223333") {
+					t.Error("also for an account that has none")
+				}
+				if err := g.s.TurnOff("sandbox", "web"); err != nil {
+					t.Error(err)
+				}
+				if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+					t.Errorf("after Turn off: %q", why)
+				}
+			})
+		}
+	}
+	t.Run("turned off, and one app was left alone", func(t *testing.T) {
+		g := onRig(t)
+		g.alone = "idle"
+		if err := g.s.TurnOff("sandbox", "web"); err != nil || g.records["web/idle"].target.NarrowedBy != permission.PremadeRole {
+			t.Fatal(err)
+		}
+		if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+			t.Errorf("the key is deleted: %q", why)
+		}
+	})
+	t.Run("the apps store cannot be read", func(t *testing.T) {
+		g := newRig(t)
+		g.rolesErr = errors.New("no store")
+		if yes, why := g.s.TrustNeeded(tfTestAcct); yes {
+			t.Errorf("never used: %q", why)
+		}
+		if err := os.WriteFile(filepath.Join(g.dir, usedFile), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if yes, why := g.s.TrustNeeded(tfTestAcct); !yes || !strings.Contains(why, "no store") {
+			t.Errorf("with a trace: %v, %q", yes, why)
+		}
+	})
+}
+
+// Turn off could not read the folder, and the person deleted it. A new setup is
+// not the one that was to be turned off.
+func TestSetUpAfterAnUnfinishedTurnOff(t *testing.T) {
+	g := onRig(t)
+	folder := filepath.Join(g.dir, keysFolder)
+	if err := os.Chmod(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err == nil || g.outcome() != "person" {
+		t.Fatalf("%v, the apps get %s", err, g.outcome())
+	}
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if v := g.start("sandbox"); v.Phase != PhaseWaiting || !v.MayCheck {
+		t.Errorf("%s, may check %v, %q", v.Phase, v.MayCheck, v.Next)
+	}
+	id := g.state().ID
+	g.now = g.now.Add(time.Hour)
+	if err := g.s.Recheck(bg); err != nil {
+		t.Error(err)
+	}
+	if st := g.state(); st.ID != id || st.Phase != PhaseWaiting || len(g.secrets()) != 1 {
+		t.Errorf("%+v, %d keys", st, len(g.secrets()))
+	}
+	g.turnOn("sandbox")
+}
+
+// The key was deleted, and only writing that failed. That it is not there at the
+// next press is no doubt.
+func TestTurnOffAgainAfterTheKeyIsDeleted(t *testing.T) {
+	for name, damaged := range map[string]bool{"a setup": false, "a damaged one": true} {
+		t.Run(name, func(t *testing.T) {
+			g := onRig(t)
+			id := g.state().ID
+			dir := filepath.Join(g.dir, keysFolder, id)
+			press := func() error { return g.s.TurnOff("sandbox", "web") }
+			if damaged {
+				press = func() error { return g.s.TurnOffSetup(id, "web") }
+				if err := os.WriteFile(filepath.Join(dir, stateFile), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			g.after = func(what string) {
+				if what == "delete" {
+					g.blockState(true)
+				}
+			}
+			err := press()
+			g.after = func(string) {}
+			if err == nil || len(g.secrets()) != 0 {
+				t.Fatalf("the case proves nothing: %v, %d keys", err, len(g.secrets()))
+			}
+			g.blockState(false)
+			if err := press(); err != nil {
+				t.Error(err)
+			}
+			rows := g.rows(ActionOff)
+			if !strings.HasSuffix(rows[len(rows)-1].detail, "finished: yes") || g.view("sandbox").Note != "" {
+				t.Errorf("%+v, %q", rows, g.view("sandbox").Note)
+			}
+		})
+	}
+}
+
 // Who never used this and has the setting off loses no write window to a Keychain
 // that fails or is silent: it is not asked. Any trace of a setup, and it is.
 func TestTrustNeededWithoutATrace(t *testing.T) {

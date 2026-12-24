@@ -675,6 +675,21 @@ func TestUnattendedOffAsksNoKeychain(t *testing.T) {
 		}
 	}
 	off("only the records are left", true)
+	g.d.keys, g.d.cfg.AppsUnattended = keys, true
+	g.startBare()
+	if yes, why := g.wire.TrustNeeded(unattendedAcct); !yes || !strings.Contains(why, "main") {
+		t.Errorf("the setup is lost while it is on: %v, %q", yes, why)
+	}
+	if yes, why := g.wire.TrustNeeded("111122223333"); yes {
+		t.Errorf("another account: %q", why)
+	}
+	// Without the apps store nobody can say what its records name.
+	if err := os.WriteFile(filepath.Join(g.ad.dataDir, "unattended-used"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if yes, why := startUnattended(g.d).TrustNeeded("111122223333"); !yes || !strings.Contains(why, "apps store") {
+		t.Errorf("no apps store: %v, %q", yes, why)
+	}
 }
 
 // While the projects file cannot be read, a stored project is not known to be

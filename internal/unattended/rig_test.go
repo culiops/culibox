@@ -179,6 +179,7 @@ type row struct{ action, name, actor, detail string }
 // in one write.
 type rig struct {
 	loads    atomic.Int32 // calls of Keys.Load
+	rolesErr error        // the apps store cannot be read
 	t        *testing.T
 	s        *Setup
 	aws      *account
@@ -255,13 +256,14 @@ func newRig(t *testing.T) *rig {
 func (g *rig) restart() {
 	g.s = New(Deps{Keys: rigKeys{g.keys(), g}, Dir: g.dir, Enabled: func() bool { return g.enabled },
 		Conns: func() []config.AWSConnection { return g.conns }, Apps: g.appsOn, Resign: g.resign,
-		OwnRole: func() bool {
-			for _, r := range g.records {
-				if r.target.NarrowedBy == permission.PremadeRole {
-					return true
+		LiveRoles: func() (out []LiveRole, err error) {
+			for name, r := range g.records {
+				if live(r) && r.target.NarrowedBy == permission.PremadeRole {
+					project, app, _ := strings.Cut(name, "/")
+					out = append(out, LiveRole{Project: project, App: app, Connection: r.target.Connection, Account: r.target.Account})
 				}
 			}
-			return false
+			return out, g.rolesErr
 		},
 		Account: func(context.Context, config.AWSConnection) (AccountReader, error) {
 			if !g.signedIn {

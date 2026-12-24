@@ -108,8 +108,10 @@ type Deps struct {
 	// project holds itself, with an empty name: its write role counts too.
 	Conns func() []config.AWSConnection
 	Apps  func(connection string) ([]AppsOn, error)
-	// OwnRole reports whether the newest record of any app names a role of its own.
-	OwnRole func() bool
+	// LiveRoles are the apps whose newest record is live and names a role of its
+	// own. Some can stand beside an error. A write window asks it, so it must not
+	// wait for a project or for anything else that can hang.
+	LiveRoles func() ([]LiveRole, error)
 	// Resign writes a new record for every app on the connection, for how it
 	// signs in now, in one store write. It asks SignIn with resigning set, and
 	// may call Signs, RoleFor and Role, but nothing else of Setup.
@@ -132,6 +134,9 @@ type Deps struct {
 	Now    func() time.Time // nil = time.Now
 }
 
+// LiveRole is an app whose approval, or trial, names a role of its own.
+type LiveRole struct{ Project, App, Connection, Account string }
+
 // Setup sets up, checks, turns on and turns off that a connection's apps run
 // without a sign-in.
 type Setup struct {
@@ -149,6 +154,9 @@ type Setup struct {
 	// pressing are the connections whose Turn on is writing now. A state "turning
 	// on" without one is what a write that failed left; settle finishes it.
 	pressing map[string]bool
+	// deleted are the setups whose key this process deleted, by id: that there is
+	// none at the next press is no doubt then.
+	deleted map[string]bool
 	// ends say how the last Turn on of a setup ended, by its id, for when that
 	// could not be written. They are gone after a restart.
 	ends map[string]turnOnEnd
@@ -182,13 +190,13 @@ func New(d Deps) *Setup {
 	if d.AccountOf == nil {
 		d.AccountOf = func(c config.AWSConnection) string { return awsscope.AccountOf(c.RoleARN) }
 	}
-	if d.OwnRole == nil {
-		d.OwnRole = func() bool { return false }
+	if d.LiveRoles == nil {
+		d.LiveRoles = func() ([]LiveRole, error) { return nil, nil }
 	}
 	if d.Caller == nil {
 		d.Caller = callerARN
 	}
-	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, ends: map[string]turnOnEnd{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
+	return &Setup{d: d, states: states{foldersOf(d.Dir), d.Keys}, stopping: map[string]bool{}, pressing: map[string]bool{}, ends: map[string]turnOnEnd{}, deleted: map[string]bool{}, left: map[string][]AppsOn{}, noKey: map[string]bool{},
 		doubt: map[string]bool{}, pasted: map[string]pastedARNs{},
 		tried: map[string]time.Time{}, late: map[string]string{}}
 }
@@ -636,6 +644,9 @@ func (s *Setup) start(connection, actor string) error {
 		if lost(apps) { // a new setup would hide that they do not run
 			return fmt.Errorf("%w; press Turn off first", ErrLost)
 		}
+		// Nothing is left that an unfinished Turn off could be about: no setup, and
+		// no approval that names a role.
+		s.setStopping(connection, false)
 	}
 	if ok {
 		if st.TurningOff || s.isStopping(connection) {
@@ -1264,7 +1275,7 @@ func (s *Setup) turnOff(connection, actor string) error {
 	for _, st := range active {
 		note := ""
 		if !st.KeyGone {
-			switch err := s.d.Keys.Delete(st.ID); {
+			switch err := s.deleteKey(st.ID); {
 			case errors.Is(err, ErrNoKey):
 				note = noKeyNote
 			case err != nil:
@@ -1393,10 +1404,22 @@ func (s *Setup) auditOff(connection, actor string, ids []string, finished string
 	return nil
 }
 
+// deleteKey is Keys.Delete, and still says yes for a key that it deleted before.
+func (s *Setup) deleteKey(id string) error {
+	err := s.d.Keys.Delete(id)
+	s.memo.Lock()
+	defer s.memo.Unlock()
+	if errors.Is(err, ErrNoKey) && s.deleted[id] {
+		return nil
+	}
+	s.deleted[id] = s.deleted[id] || err == nil
+	return err
+}
+
 // drop deletes the key and all that is left of a damaged setup. had is whether
 // there was a key.
 func (s *Setup) drop(id string) (had bool, err error) {
-	err = s.d.Keys.Delete(id)
+	err = s.deleteKey(id)
 	if err != nil && !errors.Is(err, ErrNoKey) {
 		return false, errors.Join(err, errors.New(unsureNote))
 	}
@@ -1440,11 +1463,17 @@ type SetupItem struct {
 // about it. What is missed then is a key whose data folder was replaced whole,
 // until the setting is on.
 func (s *Setup) load() (list []State, damaged []damagedSetup, strayErr, err error) {
+	return s.loadWith(s.d.LiveRoles)
+}
+
+func (s *Setup) loadWith(live func() ([]LiveRole, error)) (list []State, damaged []damagedSetup, strayErr, err error) {
 	if list, damaged, err = s.states.load(); err != nil {
 		return nil, nil, nil, err
 	}
-	if !s.d.Enabled() && !s.states.used() && !s.d.OwnRole() {
-		return list, damaged, nil, nil
+	if !s.d.Enabled() && !s.states.used() {
+		if roles, _ := live(); len(roles) == 0 {
+			return list, damaged, nil, nil
+		}
 	}
 	stray, _, strayErr := s.stray(list, damaged)
 	return list, append(damaged, stray...), strayErr, nil
@@ -1832,10 +1861,12 @@ func (s *Setup) Signs(connection string) (bool, error) {
 // trust alone. The setting does not matter: switched off, the apps stop, but
 // what lets them in is still in AWS. It errs on yes: a state that cannot be read
 // may be of any account, and so may a key that cannot be looked for (see load for
-// when it is). unsure then says what is wrong and what to do; it is ""
-// when the account is known to have it.
+// when it is). When a setup is lost, the apps' records still name its account: AWS
+// lets them in until somebody presses Turn off. unsure then says what is wrong and
+// what to do; it is "" when the account is known to have it.
 func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
-	list, damaged, strayErr, err := s.load()
+	live := sync.OnceValues(s.d.LiveRoles)
+	list, damaged, strayErr, err := s.loadWith(live)
 	if slices.ContainsFunc(list, func(st State) bool {
 		return st.Account == account && (st.Phase == PhaseTurningOn || st.Phase == PhaseOn || st.Phase == PhaseBroken)
 	}) {
@@ -1849,6 +1880,17 @@ func (s *Setup) TrustNeeded(account string) (needed bool, unsure string) {
 	}
 	if strayErr != nil {
 		return true, capital(strayErr.Error()) + "."
+	}
+	roles, err := live()
+	for _, r := range roles {
+		// A setup that is there says itself whether it is on. After a Turn off a
+		// record can still name a role, and the key for it is deleted.
+		if r.Account == account && !slices.ContainsFunc(list, func(st State) bool { return st.Connection == r.Connection && st.Account == account }) {
+			return true, fmt.Sprintf("CuliBox lost the setup of the connection %s, and the app %s in the project %s is still approved for an AWS role of its own. Under Credentials press Turn off for that connection, or turn the app off.", r.Connection, r.App, r.Project)
+		}
+	}
+	if err != nil && (len(roles) > 0 || s.states.used()) {
+		return true, "Which apps are approved for an AWS role of their own cannot be read: " + err.Error() + "."
 	}
 	return false, ""
 }

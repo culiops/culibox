@@ -106,7 +106,7 @@ func startUnattended(d unattendedDeps) *unattendedWire {
 		Enabled:    func() bool { return d.cfg.AppsUnattended },
 		Conns:      d.conns,
 		Apps:       w.apps,
-		OwnRole:    w.ownRole,
+		LiveRoles:  w.liveRoles,
 		Resign:     w.resign,
 		Account:    d.reader,
 		Client:     d.client,
@@ -170,18 +170,13 @@ func (w *unattendedWire) apps(connection string) ([]unattended.AppsOn, error) {
 	return out, nil
 }
 
-// ownRole reports whether an app's record names a role of its own. A store that
-// cannot be read says nothing: Set up leaves its own trace in the data folder.
-func (w *unattendedWire) ownRole() bool {
+// liveRoles are the apps whose records name a role of their own.
+func (w *unattendedWire) liveRoles() ([]unattended.LiveRole, error) {
 	e := w.engine.Load()
 	if e == nil {
-		return false
+		return nil, errNoAppsStore
 	}
-	yes, err := e.svc.OwnRole()
-	if err != nil {
-		log.Printf("running without a sign-in: whether an app's record names a role of its own: %v", err)
-	}
-	return yes
+	return e.svc.LiveRoles()
 }
 
 // resign rewrites the records of a connection's apps for how they sign in now.
