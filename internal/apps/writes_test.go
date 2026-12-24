@@ -1143,6 +1143,24 @@ func TestAStopDoesNotLoseARow(t *testing.T) {
 	}
 }
 
+// From the use of a request until its row is noted no other row is written, or a
+// Tick in between would take the row for a missing one.
+func TestNoRowsBesideAUse(t *testing.T) {
+	w := newAppWriteRig(t)
+	r := w.approved(t)
+	held := false
+	w.au.onRecord = func(e broker.CredEvent) {
+		if e.Action == ActionWriteUsed {
+			if held = !w.svc.writes.rows.TryLock(); !held {
+				w.svc.writes.rows.Unlock()
+			}
+		}
+	}
+	if err := w.svc.RunWrite(t.Context(), r.ID); err != nil || !held {
+		t.Errorf("RunWrite: %v, the lock is held: %v", err, held)
+	}
+}
+
 // Ticks that go on during a change and a no do not write their rows twice.
 func TestRowsAreWrittenOnce(t *testing.T) {
 	w := newAppWriteRig(t)
