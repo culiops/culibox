@@ -587,6 +587,30 @@ func TestNarrowingErrorCauses(t *testing.T) {
 	}
 }
 
+// Of two connections the cause that stays is told, wherever its name sorts: the
+// next run ends on it too.
+func TestTheLastingCauseIsTold(t *testing.T) {
+	lasting := &NarrowingError{Connection: "x", Code: "AccessDenied", Lost: true}
+	passing := &NarrowingError{Connection: "y", Code: "Timeout"}
+	for name, c := range map[string]struct {
+		a, b error
+		want error
+	}{
+		"the first one":   {lasting, passing, lasting},
+		"the second one":  {passing, lasting, lasting},
+		"only a passing":  {passing, nil, passing},
+		"neither lasting": {errScopeBroken, passing, passing},
+	} {
+		b, _ := answers(t)
+		sp := b.stepOf(stepID)
+		b.noteUnnarrowed(sp, "a", c.a)
+		b.noteUnnarrowed(sp, "b", c.b)
+		if err := b.StepRefused(stepID); err != c.want {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+}
+
 // Two requests at once while the record becomes per_task: the first was let start
 // without the limit, and AWS then refuses it one, so its credential is the wide
 // one. Only the second leaves.
