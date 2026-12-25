@@ -249,7 +249,7 @@ function spawnBoxRefusalLine(o) {
     return u.line + " " + u.consequence;
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
-  // Only for the two reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
+  // Only for the reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
   if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) {
     const step = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return "Boxes can't start right now: " + daemon + "." + (step ? " " + step : "");

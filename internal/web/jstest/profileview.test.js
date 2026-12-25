@@ -526,7 +526,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   const host = byId(pfvReadView(hostIn({ boxRuntime: "runc", boxDaemonReason: reason })), "folder");
   assert.deepStrictEqual(host.lines, ["/home/you/runbooks", "New session opens on: Host", "Boxes can't start right now: Docker is not running."]);
   assert.ok(!host.tone, "a host profile does not need a box: muted, never red");
-  // An unclassified failure is not refused at spawn (only the two named ones are): the consequence is softer.
+  // An unclassified failure is not refused at spawn (only the named ones are): the consequence is softer.
   const other = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "run `culibox doctor` for details" })), "folder");
   assert.deepStrictEqual(other.lines.slice(2), ["Boxes can't start right now: run `culibox doctor` for details.", "Sessions of this project may fail to start."]);
   const denied = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "no permission to use Docker" })), "folder");

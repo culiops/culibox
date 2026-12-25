@@ -486,12 +486,18 @@ func (c CLIClient) HasRuntime(ctx context.Context, name string) (bool, error) {
 
 // SeccompActive reports whether the docker daemon applies a seccomp profile to
 // containers by default: "name=seccomp" is listed in SecurityOptions without
-// "profile=unconfined". Read-only. An error means docker could not say.
+// "profile=unconfined". Read-only. ErrDockerDesktop: the daemon is Docker Desktop,
+// which reports seccomp off, and turning it on would not make boxes work there.
+// Any other error means docker could not say.
 func (c CLIClient) SeccompActive(ctx context.Context) (bool, error) {
-	out, err := c.run(ctx, "info", "--format", "{{json .SecurityOptions}}")
+	out, err := c.run(ctx, "info", "--format", "{{json .SecurityOptions}}"+infoWhoFormat)
 	if err != nil {
 		return false, err
 	}
+	if infoSaysDesktop(out) {
+		return false, ErrDockerDesktop
+	}
+	out, _, _ = strings.Cut(out, "\n"+infoOSPrefix)
 	var opts []string
 	if err := json.Unmarshal([]byte(out), &opts); err != nil {
 		return false, fmt.Errorf("docker info: unreadable SecurityOptions: %w", err)

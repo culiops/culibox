@@ -15,7 +15,7 @@ import (
 // a second; this only caps the hung one.
 const ProbeTimeout = 5 * time.Second
 
-// The two ways a docker that is installed can be unusable, as a probe sees them.
+// The ways a docker that is installed can be unusable, as a probe sees them.
 // Anything else a probe reports is unclassified (DaemonReason says to run
 // doctor). The error text of a classified error still carries docker's own
 // words, for the log; the web layer never shows it (DaemonReason does).
@@ -26,18 +26,50 @@ var (
 	// ErrDockerDenied: the endpoint is there and this user may not use it (not in
 	// the docker group).
 	ErrDockerDenied = errors.New("no permission to use the docker daemon")
+	// ErrDockerDesktop: the daemon answers and is Docker Desktop, which cannot run
+	// CuliBox's boxes on Linux, WSL included (#119): it runs in a VM of its own.
+	// macOS never asks this: its boxes run in CuliBox's own VM.
+	ErrDockerDesktop = errors.New("the docker daemon is Docker Desktop")
 )
 
+// IsDockerDesktop reads `docker info`'s OperatingSystem and Name, the daemon's own
+// words for itself. "Docker Desktop (containerized)" was seen on WSL2.
+func IsDockerDesktop(operatingSystem, name string) bool {
+	return strings.Contains(strings.ToLower(operatingSystem), "docker desktop") || strings.EqualFold(name, "docker-desktop")
+}
+
+// The two lines a probe adds to its `docker info` format so the same call also
+// says whether the daemon is Docker Desktop. Prefixed: the output can carry a
+// warning of the CLI's own.
+const (
+	infoOSPrefix   = "culibox-os="
+	infoNamePrefix = "culibox-name="
+	infoWhoFormat  = "\n" + infoOSPrefix + "{{.OperatingSystem}}\n" + infoNamePrefix + "{{.Name}}"
+)
+
+// infoSaysDesktop reads those two lines from a `docker info` output.
+func infoSaysDesktop(out string) bool {
+	var osName, name string
+	for _, l := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(l, infoOSPrefix); ok {
+			osName = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(l, infoNamePrefix); ok {
+			name = strings.TrimSpace(v)
+		}
+	}
+	return IsDockerDesktop(osName, name)
+}
+
 // Ping asks the daemon to answer and classifies a failure: ErrDockerNotRunning,
-// ErrDockerDenied, or the raw error. Read-only and cheap (`docker info` on a
-// healthy host; a stopped daemon refuses at once). Callers bound it with
-// ProbeTimeout.
+// ErrDockerDenied, ErrDockerDesktop, or the raw error. Read-only and cheap
+// (`docker info` on a healthy host; a stopped daemon refuses at once). Callers
+// bound it with ProbeTimeout.
 func (c CLIClient) Ping(ctx context.Context) error {
 	// Not c.run: WaitDelay is set for this probe only. A child that outlives docker
 	// and keeps its output pipe open would otherwise hold CombinedOutput (and the
 	// caller's "refresh running" flag) past ctx; the other docker calls are left as
 	// they were, since a long-running one may rely on its pipe.
-	cmd := c.command(ctx, "info", "--format", "{{.ServerVersion}}")
+	cmd := c.command(ctx, "info", "--format", "{{.ServerVersion}}"+infoWhoFormat)
 	cmd.WaitDelay = time.Second
 	out, err := cmd.CombinedOutput()
 	if errors.Is(err, exec.ErrWaitDelay) {
@@ -51,6 +83,9 @@ func (c CLIClient) Ping(ctx context.Context) error {
 	if err != nil && ctx.Err() != nil {
 		// A killed child reads "signal: killed"; say what ended it.
 		return fmt.Errorf("docker info: %w", ctx.Err())
+	}
+	if err == nil && infoSaysDesktop(string(out)) {
+		return ErrDockerDesktop
 	}
 	return classifyDaemonErr(err)
 }
@@ -76,7 +111,7 @@ func classifyDaemonErr(err error) error {
 	return err
 }
 
-// The two short reasons the page matches word for word (profileview.js
+// The short reasons the page matches word for word (profileview.js
 // pfvUnavailable and pfvDaemonRefuses, spawnpreview.js spawnBoxRefusalLine), and
 // the fix that goes with each. The reasons never change: new words go in the
 // fixes, which every surface shows beside the reason (doctor, box setup, init,
@@ -84,8 +119,10 @@ func classifyDaemonErr(err error) error {
 const (
 	ReasonDockerNotRunning = "Docker is not running"
 	ReasonDockerDenied     = "no permission to use Docker"
+	ReasonDockerDesktop    = "Docker Desktop is not supported on Linux"
 	FixDockerNotRunning    = "Start the Docker service (for example `sudo systemctl start docker`)."
 	FixDockerDenied        = "Add your user to the docker group, then sign in again."
+	FixDockerDesktop       = "Install Docker Engine on this Linux system. On WSL, first turn off Docker Desktop's WSL integration for it."
 )
 
 // DaemonReason is the plain sentence for a probe error ("" for nil), for the
@@ -99,6 +136,8 @@ func DaemonReason(err error) string {
 		return ReasonDockerNotRunning
 	case errors.Is(err, ErrDockerDenied):
 		return ReasonDockerDenied
+	case errors.Is(err, ErrDockerDesktop):
+		return ReasonDockerDesktop
 	}
 	return "run `culibox doctor` for details"
 }
@@ -111,8 +150,26 @@ func DaemonFix(err error) string {
 		return FixDockerNotRunning
 	case errors.Is(err, ErrDockerDenied):
 		return FixDockerDenied
+	case errors.Is(err, ErrDockerDesktop):
+		return FixDockerDesktop
 	}
 	return ""
+}
+
+// DaemonRefusal is the refusal of a boxed spawn for a classified probe error, as
+// ErrBoxUnavailable: the reason and the fix sentence, shown to the user as is. nil
+// for nil and for any other probe failure: the spawn's own docker calls report what
+// is wrong, and a refusal here would be a guess.
+func DaemonRefusal(err error) error {
+	fix := DaemonFix(err)
+	if fix == "" {
+		return nil
+	}
+	refusal := fmt.Errorf("%w: %s. %s", ErrBoxUnavailable, DaemonReason(err), fix)
+	if errors.Is(err, ErrDockerDesktop) {
+		return WithNext(refusal, NextDockerEngineDoc)
+	}
+	return refusal
 }
 
 // DaemonFixFor is DaemonFix for a caller that holds the short reason (as
@@ -123,6 +180,8 @@ func DaemonFixFor(reason string) string {
 		return FixDockerNotRunning
 	case ReasonDockerDenied:
 		return FixDockerDenied
+	case ReasonDockerDesktop:
+		return FixDockerDesktop
 	}
 	return ""
 }

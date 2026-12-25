@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
@@ -880,6 +881,9 @@ func (s *Server) handleStoreInit(w http.ResponseWriter, r *http.Request) {
 	if s.SeccompProbe != nil {
 		on, err := s.SeccompProbe()
 		switch {
+		case errors.Is(err, box.ErrDockerDesktop):
+			writeErrCode(w, http.StatusConflict, "The store was not created: "+box.ReasonDockerDesktop+". "+box.FixDockerDesktop, "seccomp_off")
+			return
 		case err != nil:
 			log.Printf("store init: seccomp probe: %v", err)
 			writeErrCode(w, http.StatusConflict, "Could not check whether Docker seccomp is on, so the store was not created. Try again in a moment.", "seccomp_unknown")

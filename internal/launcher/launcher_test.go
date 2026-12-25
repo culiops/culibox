@@ -1074,3 +1074,13 @@ func TestLauncherLibraryFor(t *testing.T) {
 		t.Fatal("a profile without a list has nil")
 	}
 }
+
+// Docker Desktop reports seccomp off, and turning it on would not make boxes work there: the refusal names Docker
+// Desktop and how to replace it, not seccomp.
+func TestSeccompGateNamesDockerDesktop(t *testing.T) {
+	g := SeccompGate(func() (bool, error) { return false, fmt.Errorf("%w: raw", box.ErrDockerDesktop) }, func() bool { return true })
+	err := g()
+	if !errors.Is(err, box.ErrBoxUnavailable) || errors.Is(err, box.ErrSeccompOff) || !strings.Contains(err.Error(), box.ReasonDockerDesktop) || strings.Contains(err.Error(), "raw") {
+		t.Fatalf("refusal = %v", err)
+	}
+}

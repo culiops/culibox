@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
@@ -641,6 +642,18 @@ func TestStoreInitSeccompOff409(t *testing.T) {
 	}
 	if len(a.store.inits) != 0 {
 		t.Fatal("Init ran")
+	}
+}
+
+func TestStoreInitDockerDesktop409(t *testing.T) {
+	a := initStoreRoutes(t, secretstore.Status{Platform: "linux", PassphraseMode: true})
+	a.srv.SeccompProbe = okProbe(false, box.ErrDockerDesktop)
+	code, m, _ := a.call("POST", "/api/store/init", `{"passphrase":"correct horse battery"}`)
+	if code != 409 || m["code"] != "seccomp_off" || len(a.store.inits) != 0 {
+		t.Fatalf("%d %v, inits %d", code, m, len(a.store.inits))
+	}
+	if msg := m["error"].(string); !strings.Contains(msg, "Docker Desktop is not supported on Linux. Install Docker Engine") || strings.Contains(msg, "Turn it on") {
+		t.Fatalf("message: %v", msg)
 	}
 }
 

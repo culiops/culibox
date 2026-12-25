@@ -7,10 +7,37 @@ The short version is the [Quick start in the README](../README.md#quick-start). 
 What a release install (the installer or a tarball) needs:
 
 - Linux, or macOS 13+ on Apple Silicon (Intel is untested for the boxed tier).
-- Docker Engine. On macOS, `colima` and `docker` instead (`culibox init` offers to install them with `brew`). Not Docker Desktop on Linux. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked. `culibox doctor` warns about it in its "docker host files" row before the first boxed session.
+- Docker Engine. On macOS, `colima` and `docker` instead (`culibox init` offers to install them with `brew`). Not Docker Desktop on Linux. On Linux the docker daemon must run on the same machine and see host files as they are (a local Docker Engine). A VM-backed or remote daemon (for example Docker Desktop for Linux or a remote docker context) is not supported for boxed sessions: CuliBox refuses to start a box there, because it cannot confirm the box got the folder that was checked. `culibox doctor` warns about it in its "docker host files" row before the first boxed session. On Windows, see [Docker Desktop and WSL](#docker-desktop-and-wsl).
 - Claude Code (`claude`), signed in with a Claude subscription. Anthropic API keys and Amazon Bedrock are not supported. Other terminal programs can be configured as agents (a shell, for example), but status, usage and reply features are Claude Code only.
 - Disk: the box image is about 4 GB. `culibox init` downloads it (on macOS it also creates the box VM).
 - [abduco](https://www.brain-dump.org/projects/abduco/). It is required; the daemon will not start without it. Release tarballs and `setup.sh` put it next to `culibox`. CuliBox uses the `abduco` in the same folder as the `culibox` binary first, then one on `PATH` (see `abduco_bin` in [docs/CONFIG.md](CONFIG.md)). Building from source, you install it yourself: see [From source (manual)](#from-source-manual).
+
+### Docker Desktop and WSL
+
+CuliBox runs in a WSL 2 distribution on Windows, but its boxes do not run on Docker Desktop, there or on any other Linux: Docker Desktop's daemon lives in a VM of its own, where CuliBox can neither confirm which folder a box got nor reach the box's network. A box start then says `Docker Desktop is not supported on Linux`. On macOS Docker Desktop does not matter: boxes run in CuliBox's own VM.
+
+To get boxes on WSL, use Docker Engine inside the distribution instead:
+
+1. In Docker Desktop, open **Settings**, **Resources**, **WSL integration**, and turn it off for the distribution CuliBox runs in. Docker Desktop keeps working for Windows and for your other distributions.
+2. In the distribution, install [Docker Engine](https://docs.docker.com/engine/install/).
+3. Let your user use it:
+
+       sudo usermod -aG docker "$USER"
+
+4. In PowerShell, run `wsl --shutdown`, then open the distribution again.
+5. Check that Docker answers, and that it is not Docker Desktop:
+
+       docker info --format '{{.OperatingSystem}}'
+
+6. Run `culibox init` again. It sets the boxes up.
+
+If Docker does not start by itself, the distribution runs without systemd: start it with `sudo service docker start`, or turn systemd on in `/etc/wsl.conf` (see [Microsoft's guide](https://learn.microsoft.com/windows/wsl/systemd)).
+
+If the box image download fails with `error getting credentials`, `~/.docker/config.json` still names Docker Desktop's helper: remove its `"credsStore"` line.
+
+On other Linux systems with Docker Desktop, quit it, run `docker context use default`, and do steps 2 to 6 (sign out and in again instead of step 4).
+
+Until then you can use CuliBox without boxes: answer yes to `Go on without boxes for now?` in `culibox init`. Sessions then start on Host, which is not contained.
 
 ## Install with setup.sh
 
@@ -57,7 +84,7 @@ On another machine, such as a remote server? Forward the port from your laptop w
 
 | Step | What it asks | Why |
 |---|---|---|
-| Dependencies | `abduco`, `docker` and `claude` must be on your `PATH` (and `colima` on macOS). On macOS it asks, per missing program, whether to `brew install` it (default No). On Linux it asks nothing: it prints the install commands and stops. | Boxes need Docker, and the agent is Claude Code. Do not start `culibox serve` yet after a stop here: with no config file it runs sessions on your host, not in a box. On Linux it also checks that the Docker daemon is running and that you may use it. |
+| Dependencies | `abduco`, `docker` and `claude` must be on your `PATH` (and `colima` on macOS). On macOS it asks, per missing program, whether to `brew install` it (default No). On Linux it asks nothing: it prints the install commands and stops. | Boxes need Docker, and the agent is Claude Code. Do not start `culibox serve` yet after a stop here: with no config file it runs sessions on your host, not in a box. On Linux it also checks that the Docker daemon is running, that you may use it, and that it can run boxes. With Docker Desktop, or with Docker's seccomp profile off, it cannot: init prints how to fix that and asks `Go on without boxes for now? [y/N]`. No stops there. Yes goes on with Host only: the token and box setup steps are skipped, and New session starts on Host. Fix Docker later and run `culibox init` again to get boxes. |
 | Data root | Nothing. It creates `~/.local/share/culibox` (or `$CULIBOX_HOME`), mode 0700. | Config, the login token, the store and logs live there. |
 | Workspace folder | `Workspace folder:`. Give one project folder. If it is a git repo, boxed sessions work on a private copy: your files and checked-out branch are not touched, and the agent's work comes back as `box/<branch>` branches. Any other folder is shared read/write: the agent can change everything in it, and nothing outside it. If the folder is not a repo but holds git repos, init warns that those repos can never get a private copy once a box runs on it (see [CLONE-MODE.md](CLONE-MODE.md#a-git-repo-boxes-as-a-private-copy), "A folder boxed in place before it was a repo") and asks `Use this folder anyway? [y/N]`. Answering No asks for the folder again, so you can give one repo. On a fresh install (no config file yet) there is no folder to guess, so it also says `No project yet? Press Enter to start at Desk`, with the path (`~/culibox`): an empty answer makes [Desk](FEATURES.md#run-and-steer), a folder CuliBox owns for notes and the user guides, and makes it the default folder for New session. Init makes Desk whether you give a project or not, and prints where. If that path already holds a folder CuliBox did not make, init says why, goes on without Desk and asks for a project folder as before; the Desk button then offers another folder. With a config file already there, Enter keeps its `default_cwd` and init does not make Desk: the first click on the Desk button does. | This is only the default for New session. You can pick other folders later. It cannot be your home folder or CuliBox's own folders. |
 | VM size (macOS only) | CPUs and RAM for the box VM. Enter accepts the proposal. | The box VM runs the boxes on a Mac. |

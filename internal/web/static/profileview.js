@@ -164,10 +164,10 @@ function pfvUnavailable(reason, refused, next) {
   };
 }
 
-// pfvDaemonRefuses: the daemon reason (/api/meta box_daemon_reason) is one of the two the box layer's Prepare refuses every
+// pfvDaemonRefuses: the daemon reason (/api/meta box_daemon_reason) is one the box layer's Prepare refuses every
 // boxed session for. Any other (the doctor pointer) is not refused there: the spawn's own docker calls may still work.
 function pfvDaemonRefuses(daemon) {
-  return /^(Docker is not running|no permission to use Docker)$/.test(pfvText(daemon));
+  return /^(Docker is not running|no permission to use Docker|Docker Desktop is not supported on Linux)$/.test(pfvText(daemon));
 }
 
 // pfvRefusedWithoutBox: a session of this profile is refused when there is no box layer. It asks for box: the stored profile's

@@ -48,6 +48,8 @@ func TestLinuxLayerSaysWhyTheDaemonCannotBeUsed(t *testing.T) {
 		{"healthy", "", 0, "", false, ""},
 		{"stopped", stoppedText, 1, "Docker is not running", true, "Start the Docker service (for example `sudo systemctl start docker`)."},
 		{"not permitted", deniedText, 1, "no permission to use Docker", true, "Add your user to the docker group, then sign in again."},
+		// WSL: the daemon answers, and is Docker Desktop.
+		{"docker desktop", "culibox-os=Docker Desktop (containerized)\nculibox-name=docker-desktop", 0, "Docker Desktop is not supported on Linux", true, "Install Docker Engine on this Linux system. On WSL, first turn off Docker Desktop's WSL integration for it."},
 		// Neither class: shown with the doctor pointer, but not a refusal of its own: the
 		// spawn's later docker calls say what failed, and a refusal here would be a guess.
 		{"other", "error getting credentials - err: exit status 1", 1, "run `culibox doctor` for details", false, ""},

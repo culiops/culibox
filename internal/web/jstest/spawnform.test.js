@@ -7,7 +7,7 @@ const {
   BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
   runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText,
   spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, SPAWN_BOX_OWNED_LINE,
-  spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC,
+  spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC, SPAWN_DOCKER_ENGINE_DOC,
   PERM_MODE_LABELS, PERM_MODE_LINES, CRIT_RM_COPY, permModeLabel, permModeLine, permModeLineFor, enumOwnsLegacyBypass, legacyBypassKeyFromDefs, legacyKeysOwnedByEnum, effectiveMode, effectiveBypass, critRmView,
 } = require("../static/spawnform.js");
 const { spawnRuntimeDefault } = require("../static/tier.js");
@@ -412,6 +412,7 @@ test("spawnNextControl: one control per kind, the labels the brief gives", () =>
   assert.deepStrictEqual(spawnNextControl(nx({ kind: "setup_image" })), { label: "Set up box…", act: "setup_image" });
   assert.deepStrictEqual(spawnNextControl(nx({ kind: "vm_folders" })), { label: "Open VM folders", act: "vm_folders" });
   assert.deepStrictEqual(spawnNextControl(nx({ kind: "seccomp_doc" })), { label: "How to turn it back on", act: "link", href: SPAWN_SECCOMP_DOC });
+  assert.deepStrictEqual(spawnNextControl(nx({ kind: "docker_engine_doc" })), { label: "How to install Docker Engine", act: "link", href: SPAWN_DOCKER_ENGINE_DOC });
   assert.deepStrictEqual(spawnNextControl(nx({ kind: "copy", command: "culibox box setup -recreate" })), { label: "Copy", act: "copy", command: "culibox box setup -recreate" });
   assert.deepStrictEqual(spawnNextControl(nx({ kind: "report" })), { label: "Report it…", act: "report" });
 });
@@ -432,7 +433,7 @@ test("spawnNextControl: an end_sessions list with no live session reads as Try a
 
 test("spawnNextControl: no kind restarts CuliBox or the box VM, and none runs box setup: the commands only travel as Copy text", () => {
   const acts = new Set();
-  for (const kind of ["end_sessions", "retry", "setup_image", "vm_folders", "restart_serve", "seccomp_doc", "copy", "report"]) {
+  for (const kind of ["end_sessions", "retry", "setup_image", "vm_folders", "restart_serve", "seccomp_doc", "docker_engine_doc", "copy", "report"]) {
     const c = spawnNextControl(nx({ kind, command: "culibox box setup -recreate", sessions: [{ id: "a", name: "n" }] }));
     if (c) acts.add(c.act);
   }
@@ -443,6 +444,12 @@ test("spawnNextControl: no kind restarts CuliBox or the box VM, and none runs bo
 
 test("the seccomp doc link is the STORE.md heading Task 9 writes, on the repo's main branch", () => {
   assert.strictEqual(SPAWN_SECCOMP_DOC, "https://github.com/culiops/culibox/blob/main/docs/STORE.md#dockers-seccomp-profile");
+});
+
+test("the Docker Engine doc link is a heading INSTALL.md has", () => {
+  assert.strictEqual(SPAWN_DOCKER_ENGINE_DOC, "https://github.com/culiops/culibox/blob/main/docs/INSTALL.md#docker-desktop-and-wsl");
+  const md = require("node:fs").readFileSync(require("node:path").join(__dirname, "../../../docs/INSTALL.md"), "utf8");
+  assert.match(md, /^#+ Docker Desktop and WSL$/m);
 });
 
 test("spawnEndConfirm: the brief's words, danger and focusCancel, the names as plain strings", () => {

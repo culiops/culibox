@@ -50,7 +50,7 @@ func dockerHostFilesRow(v box.DaemonView) Result {
 func dockerHostFilesVerdict(v box.DaemonView) Result {
 	const ck = "docker host files"
 	const remedy = "Not supported: install Docker Engine on this host (see Requirements at " + dockerRequirementsURL + ")."
-	if strings.Contains(strings.ToLower(v.OperatingSystem), "docker desktop") || strings.EqualFold(v.Name, "docker-desktop") {
+	if box.IsDockerDesktop(v.OperatingSystem, v.Name) {
 		return Result{Warn, ck, "docker is Docker Desktop: its daemon runs in a VM that does not see host files as they are, so every boxed session is refused. " + remedy}
 	}
 	// docker prints a normalised endpoint (a DOCKER_HOST with no scheme is

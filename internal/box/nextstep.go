@@ -25,6 +25,9 @@ const (
 	NextRestartServe NextStep = "restart_serve"
 	// NextSeccompDoc: Docker's seccomp is off; the docs say how to turn it on.
 	NextSeccompDoc NextStep = "seccomp_doc"
+	// NextDockerEngineDoc: Docker is Docker Desktop on Linux; the docs say how to
+	// put Docker Engine in its place.
+	NextDockerEngineDoc NextStep = "docker_engine_doc"
 	// NextCopy: the fix is a command CuliBox never runs for the user; the page
 	// shows it with a Copy button.
 	NextCopy NextStep = "copy"

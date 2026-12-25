@@ -57,7 +57,7 @@ func DockerRootDir(ctx context.Context, d Docker, view func(context.Context) (bo
 	if err != nil {
 		return "", unavailDockerSilent
 	}
-	if strings.Contains(strings.ToLower(v.OperatingSystem), "docker desktop") || strings.EqualFold(v.Name, "docker-desktop") {
+	if box.IsDockerDesktop(v.OperatingSystem, v.Name) {
 		return "", unavailDockerDesk
 	}
 	if remoteEndpoint(v.Endpoint) {

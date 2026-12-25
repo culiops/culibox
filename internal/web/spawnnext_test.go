@@ -58,6 +58,7 @@ func TestSpawnErrNextKinds(t *testing.T) {
 		{"setup_image", box.WithNext(base, box.NextSetupImage), "setup_image", ""},
 		{"vm_folders", box.WithNext(base, box.NextVMFolders), "vm_folders", ""},
 		{"restart_serve", box.WithNext(base, box.NextRestartServe), "restart_serve", ""},
+		{"docker_engine_doc", box.DaemonRefusal(box.ErrDockerDesktop), "docker_engine_doc", ""},
 		{"seccomp_doc", fmt.Errorf("x: %w", box.ErrSeccompOff), "seccomp_doc", ""},
 		{"copy", box.WithNextCommand(base, "culibox box setup -recreate"), "copy", "culibox box setup -recreate"},
 		{"tag survives a wrap", fmt.Errorf("spawn: %w", box.WithNext(base, box.NextRetry)), "retry", ""},

@@ -781,6 +781,9 @@ func SeccompGate(probe func() (bool, error), storeExists func() bool) func() err
 			return nil
 		}
 		on, err := probe()
+		if errors.Is(err, box.ErrDockerDesktop) {
+			return box.DaemonRefusal(err) // the real cause, not the seccomp it reports off
+		}
 		if err != nil {
 			log.Printf("seccomp: could not read docker's security options (%v); boxed spawn refused", err)
 			return box.ErrSeccompOff
