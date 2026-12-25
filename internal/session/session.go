@@ -2288,9 +2288,11 @@ type Manager struct {
 	peekMu    sync.Mutex
 	peekCache map[string]peekEntry
 
-	// remoteMu guards remoteCache, like peekMu its cache (remoteTailOf).
-	remoteMu    sync.Mutex
-	remoteCache map[string]remoteCached
+	// remoteMu guards the two caches, like peekMu its own: remoteTailOf's and
+	// helperAsks'. A map in remoteHelpers is replaced, never changed.
+	remoteMu      sync.Mutex
+	remoteCache   map[string]remoteCached
+	remoteHelpers map[string]map[string]helperSeen
 
 	// usageMu guards usageWide, UsageFor's cache of the widened (multi-MB)
 	// transcript read, one entry per session, dropped by peekForget. Separate

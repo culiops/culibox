@@ -445,48 +445,75 @@ const claudeHelperLog = "model-calls"
 // conversation does not show. Host only: it reads the folder beside the
 // conversation. Whatever it does not know counts as yes: another folder, a link,
 // too many entries, a file that cannot be read.
-func claudeHelperAsks(conversation string, since time.Time) bool {
+//
+// seen is what an earlier call gave: a file with the same size and time is not
+// read again.
+func claudeHelperAsks(conversation string, since time.Time, seen map[string]helperSeen) (asks bool, now map[string]helperSeen) {
 	dir := filepath.Join(strings.TrimSuffix(conversation, ".jsonl"), "subagents")
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err != nil {
-		return !os.IsNotExist(err)
+		return !os.IsNotExist(err), nil
 	}
 	defer f.Close()
 	es, err := f.ReadDir(claudeHelpersMax + 1)
 	if err != nil && err != io.EOF || len(es) > claudeHelpersMax {
-		return true
+		return true, seen
 	}
+	now = map[string]helperSeen{}
 	for _, e := range es {
-		switch {
-		case e.IsDir() && e.Name() == claudeHelperLog:
-		case !e.Type().IsRegular(),
-			strings.HasSuffix(e.Name(), ".jsonl") && helperFileAsks(filepath.Join(dir, e.Name()), since):
-			return true
+		if e.IsDir() && e.Name() == claudeHelperLog {
+			continue
 		}
+		if !e.Type().IsRegular() {
+			asks = true
+			continue
+		}
+		if !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		h, hit := seen[path]
+		if fi, err := e.Info(); err != nil || !hit || h.size != fi.Size() || !h.mtime.Equal(fi.ModTime()) {
+			if h, hit = helperFileAsks(path, since); !hit {
+				asks = true // not known: asked again the next time
+				continue
+			}
+		}
+		now[path] = h
+		asks = asks || h.asks
 	}
-	return false
+	return asks, now
+}
+
+// helperSeen is what one helper's conversation said.
+type helperSeen struct {
+	size  int64
+	mtime time.Time
+	asks  bool
 }
 
 // helperFileAsks reports whether the conversation of one helper ends in a call
-// without a result, or cannot be read. One that was not written since the session
-// began is an earlier run's.
-func helperFileAsks(path string, since time.Time) bool {
+// without a result; known is false when it cannot be read. One that was not
+// written since the session began is an earlier run's.
+func helperFileAsks(path string, since time.Time) (h helperSeen, known bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return true
+		return h, false
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return true
+		return h, false
 	}
+	h = helperSeen{size: fi.Size(), mtime: fi.ModTime()}
 	if fi.ModTime().Before(since) {
-		return false
+		return h, true
 	}
 	b, cut, err := readUsageTail(f, fi)
 	if err != nil {
-		return true
+		return h, false
 	}
 	t, ok := parseClaudeRecords(b, cut, since, true)
-	return !ok || len(t.calls) > 0
+	h.asks = !ok || len(t.calls) > 0
+	return h, true
 }

@@ -337,6 +337,22 @@ func (s *Session) allowable(lk remoteLook) bool {
 	return s.onHost() && whole && plain && mask.Display(shown) == shown && lk.peek.AskFull != ""
 }
 
+// helperAsks is claudeHelperAsks with what the last call for s has read: there can
+// be hundreds of helpers, and RemoteWaits asks every few seconds.
+func (m *Manager) helperAsks(s *Session, conversation string) bool {
+	m.remoteMu.Lock()
+	seen := m.remoteHelpers[s.ID]
+	m.remoteMu.Unlock()
+	asks, seen := claudeHelperAsks(conversation, s.Created, seen)
+	m.remoteMu.Lock()
+	defer m.remoteMu.Unlock()
+	if m.remoteHelpers == nil {
+		m.remoteHelpers = map[string]map[string]helperSeen{}
+	}
+	m.remoteHelpers[s.ID] = seen
+	return asks
+}
+
 // remoteSession is a live session whose agent can say it waits.
 func (m *Manager) remoteSession(id string) (s *Session, bin string, ok bool) {
 	m.mu.Lock()
@@ -378,7 +394,7 @@ func (m *Manager) RemoteWaits() []RemoteWait {
 				_, w.Choose = claudeQuestions(*lk.call)
 			}
 			w.Deny = lk.kind == RemoteKindPermission && lk.call != nil && closesPrompt(bin)
-			w.Allow = w.Deny && allowsOnce(bin) && s.allowable(lk) && !claudeHelperAsks(lk.path, s.Created)
+			w.Allow = w.Deny && allowsOnce(bin) && s.allowable(lk) && !m.helperAsks(s, lk.path)
 		}
 		out = append(out, w)
 	}
@@ -387,6 +403,11 @@ func (m *Manager) RemoteWaits() []RemoteWait {
 	for id := range m.remoteCache {
 		if !listed[id] {
 			delete(m.remoteCache, id)
+		}
+	}
+	for id := range m.remoteHelpers {
+		if !listed[id] {
+			delete(m.remoteHelpers, id)
 		}
 	}
 	return out
@@ -704,7 +725,7 @@ func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteA
 	}
 	other := false                                       // another agent's prompt may be the one on screen
 	err := m.answerPrompt(s, choice, func(p Peek) bool { // right before the key
-		other = choice == "yes" && claudeHelperAsks(lk.path, s.Created)
+		other = choice == "yes" && m.helperAsks(s, lk.path)
 		return p.askID == lk.call.toolID && !other
 	})
 	switch {

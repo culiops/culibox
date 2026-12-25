@@ -767,6 +767,38 @@ func (a *remoteAgent) helper(name, body string) string {
 	return p
 }
 
+// A look every few seconds does not read hundreds of files again: one with the
+// same size and time says what it said.
+func TestRemoteReadsAHelperOnce(t *testing.T) {
+	a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "make build"}))
+	at := time.Now().Add(-time.Minute)
+	put := func(body string, at time.Time) {
+		p := a.helper("agent-1.jsonl", body+strings.Repeat(" ", 2000-len(body)))
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txText("done")}), at)
+	if !a.wait().Allow {
+		t.Fatal("not offered")
+	}
+	put(helperAsking, at)
+	if !a.wait().Allow {
+		t.Fatal("the same file was read again")
+	}
+	put(helperAsking, at.Add(time.Second))
+	if a.wait().Allow {
+		t.Fatal("a changed file was not read")
+	}
+	a.m.mu.Lock()
+	delete(a.m.sessions, "s1")
+	a.m.mu.Unlock()
+	a.wait()
+	if len(a.m.remoteHelpers) != 0 {
+		t.Fatal("an ended session is kept")
+	}
+}
+
 func TestRemoteAllowTypesOneKeyOnHostOnly(t *testing.T) {
 	bash := func(in map[string]any) []string {
 		return []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", in)}
