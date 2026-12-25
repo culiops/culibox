@@ -560,8 +560,17 @@ func (s *Service) dress(ctx context.Context, c *conn, sn snapshot) {
 // dressOne corrects one message. It reports false when the channel cannot do
 // that now.
 func (s *Service) dressOne(ctx context.Context, c *conn, sn snapshot, m message) bool {
+	// One at a time from the state to the buttons, else an older state could be
+	// drawn over a newer one.
+	c.draw.Lock()
+	defer c.draw.Unlock()
 	now := s.d.Now()
 	s.mu.Lock()
+	m, ok, err := s.db.message(m.channel, m.id, m.item)
+	if err != nil || !ok {
+		s.mu.Unlock()
+		return err == nil
+	}
 	it, ok, err := s.db.item(m.item)
 	if err != nil || !ok || now.Before(c.retry["dress:"+m.id].next) {
 		s.mu.Unlock()
