@@ -107,9 +107,9 @@ func (s *Service) gate(c *conn, e Event) (channelRow, *no) {
 }
 
 // check says whether an answer may reach what it is for: steps 1 to 5. id is the
-// item a button names, "" for a reply. listed: it is a button of "For which
+// item a button names, "" for a reply. fromList: it is a button of "For which
 // one?". can picks the capability the answer needs.
-func (s *Service) check(c *conn, e Event, id string, listed bool, can func(Can) bool) (asked, *no) {
+func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can) bool) (asked, *no) {
 	// 1 and 2.
 	r, n := s.gate(c, e)
 	if n != nil {
@@ -123,13 +123,13 @@ func (s *Service) check(c *conn, e Event, id string, listed bool, can func(Can) 
 		return a, &no{"changed", sayChanged}
 	}
 	switch {
-	case listed && msg.kind == msgWhich:
+	case fromList && msg.kind == msgWhich:
 		// The person picked from a list; the answer is for the message that
 		// shows the item itself.
 		if msg, ok, err = s.db.shown(r.name, id); err != nil || !ok {
 			return a, &no{"not_read", sayNotRead}
 		}
-	case listed || msg.kind != msgItem || id != "" && id != msg.item:
+	case fromList || msg.kind != msgItem || id != "" && id != msg.item:
 		return a, &no{"changed", sayChanged}
 	case msg.content == "":
 		return a, &no{"not_read", sayNotRead}
@@ -298,7 +298,11 @@ func (s *Service) tell(c *conn, r channelRow, e Event, say string) (toast string
 	if e.Kind == EventTap && units(say) <= toastMax {
 		return say
 	}
-	m := Message{Line: say}
+	line, more, _ := strings.Cut(say, "\n")
+	m := Message{Line: line}
+	if more != "" {
+		m.Foot = strings.Split(more, "\n")
+	}
 	if strings.Contains(say, sayOpen) {
 		m.Buttons = c.open(r.address, "/")
 	}
@@ -403,7 +407,7 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 	m := Message{Title: sayWhich, ReplyTo: e.OwnID}
 	var buttons []Button
 	for i, it := range open[:min(len(open), whichMax)] {
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s", i+1, titleOf(Entry{Project: it.project, Title: it.title})))
+		m.Foot = append(m.Foot, fmt.Sprintf("%d %s", i+1, listed(Entry{Project: it.project, Title: it.title})))
 		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opWhich + ":" + it.id})
 	}
 	if c.ch.Caps().Buttons {
@@ -890,7 +894,7 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 		if o.Kind.Waits() {
 			state = "waits, " + waited(now.Sub(o.Since))
 		}
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s · %s", i+1, titleOf(o.Entry), state))
+		m.Foot = append(m.Foot, fmt.Sprintf("%d %s · %s", i+1, listed(o.Entry), state))
 		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opList + ":" + strconv.Itoa(i)})
 	}
 	if more := len(refs) - summaryMax; more > 0 {

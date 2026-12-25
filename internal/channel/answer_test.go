@@ -49,7 +49,7 @@ func TestAnswerChecks(t *testing.T) {
 		say    string
 		why    string
 	}{
-		"1 paused":                       {before: func(r *rig, _ *fakeMsg) { r.ok(r.s.Pause(chat, "web")) }, say: sayPaused, why: "paused"},
+		"1 paused":                       {before: func(r *rig, _ *fakeMsg) { r.ok(r.s.db.exec(`UPDATE channels SET paused = 1, drop_queue = 0`)) }, say: sayPaused, why: "paused"},
 		"1 the queue is not dropped yet": {before: func(r *rig, _ *fakeMsg) { r.ok(r.s.db.setDrop(chat, true)) }, say: sayPaused, why: "paused"},
 		"2 somebody else":                {event: func(e *Event) { e.From.ID = "78" }},
 		"2 somebody without an id":       {event: func(e *Event) { e.From.ID = "" }},
@@ -447,6 +447,9 @@ func TestCommands(t *testing.T) {
 	r := newRig(t, full)
 	r.command("dance")
 	equal(t, "unknown", r.last().text, sayCommands)
+	r.command("help")
+	equal(t, "help", r.last().text, sayHelp)
+	equal(t, "lines", len(r.last().m.Foot), 1)
 	r.command("status")
 	equal(t, "nothing", r.last().text, sayNoSession)
 	r.finished("1", "p1", "Done.")

@@ -508,7 +508,7 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 		}
 		items = append(items, it)
 		if n := len(items); n <= summaryMax {
-			lines = append(lines, fmt.Sprintf("%d %s", n, titleOf(e.Entry)))
+			lines = append(lines, fmt.Sprintf("%d %s", n, listed(e.Entry)))
 			buttons = append(buttons, Button{Text: fmt.Sprint(n), Data: opView + ":" + it.id})
 		}
 		rows = append(rows, message{channel: r.name, item: it.id, ref: e.key(), kind: msgSummary, sentAt: now, buttons: modeNone})
