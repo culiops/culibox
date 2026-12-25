@@ -17,6 +17,8 @@ import (
 const (
 	sayPaused      = "CuliBox is paused."
 	sayPausedNow   = "Paused. Only CuliBox can turn it on again."
+	sayNoPause     = "That did not work. Open CuliBox to pause."
+	sayOff         = "This project is Off for this chat."
 	sayChanged     = "This message is not the one CuliBox sent. Open CuliBox to answer."
 	sayGone        = "It is not waiting for this any more."
 	sayAnswersOff  = "Answers are off for this project."

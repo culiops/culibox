@@ -59,8 +59,11 @@ func (c *conn) Take(_ context.Context, e Event) string {
 	}
 	switch e.Kind {
 	case EventPair:
-		s.takePair(c, e)
-		return ""
+		if !s.paired(c, e.From) {
+			s.takePair(c, e)
+			return ""
+		}
+		e.Kind, e.Text = EventCommand, "start" // the person opened a link again
 	case EventTap:
 		return s.takeTap(c, e)
 	case EventReply:
@@ -104,8 +107,9 @@ func (s *Service) gate(c *conn, e Event) (channelRow, *no) {
 }
 
 // check says whether an answer may reach what it is for: steps 1 to 5. id is the
-// item a button names, "" for a reply. can picks the capability the answer needs.
-func (s *Service) check(c *conn, e Event, id string, can func(Can) bool) (asked, *no) {
+// item a button names, "" for a reply. listed: it is a button of "For which
+// one?". can picks the capability the answer needs.
+func (s *Service) check(c *conn, e Event, id string, listed bool, can func(Can) bool) (asked, *no) {
 	// 1 and 2.
 	r, n := s.gate(c, e)
 	if n != nil {
@@ -119,13 +123,13 @@ func (s *Service) check(c *conn, e Event, id string, can func(Can) bool) (asked,
 		return a, &no{"changed", sayChanged}
 	}
 	switch {
-	case msg.kind == msgWhich:
+	case listed && msg.kind == msgWhich:
 		// The person picked from a list; the answer is for the message that
 		// shows the item itself.
 		if msg, ok, err = s.db.shown(r.name, id); err != nil || !ok {
 			return a, &no{"not_read", sayNotRead}
 		}
-	case msg.kind != msgItem || id != "" && id != msg.item:
+	case listed || msg.kind != msgItem || id != "" && id != msg.item:
 		return a, &no{"changed", sayChanged}
 	case msg.content == "":
 		return a, &no{"not_read", sayNotRead}
@@ -317,15 +321,16 @@ func (s *Service) countStrangers(now time.Time) {
 
 // --- pairing ---
 
+func (s *Service) paired(c *conn, p Person) bool {
+	r, ok, err := s.db.channel(c.drv.Name)
+	return err == nil && ok && p.ID != "" && p.ID == r.person.ID
+}
+
 // takePair pairs the first private chat that brings the code. Everything else
 // is a stranger.
 func (s *Service) takePair(c *conn, e Event) {
 	r, ok, err := s.db.channel(c.drv.Name)
 	if err != nil || !ok {
-		return
-	}
-	if r.person.ID != "" && e.From.ID == r.person.ID && e.Private {
-		c.say(r, e.OwnID, Message{Line: sayConnected + "\n" + sayHelp, Buttons: c.open(r.address, "/")})
 		return
 	}
 	now := s.d.Now()
@@ -357,6 +362,7 @@ func (s *Service) takeCommand(c *conn, r channelRow, e Event) {
 	case "pause":
 		if err := s.pause(r, r.actor()); err != nil {
 			s.d.Logf("channels: pause %s: %v", r.name, err)
+			s.tell(c, r, e, sayNoPause)
 			return
 		}
 		s.tell(c, r, e, sayPausedNow)
@@ -380,6 +386,16 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 		s.report("read the open items", err)
 		return
 	}
+	rt, err := s.rights(r)
+	if err != nil {
+		s.report("read the levels", err)
+		return
+	}
+	sn := s.snap()
+	open = slices.DeleteFunc(open, func(it item) bool {
+		o, ok := sn.waiting(it.source, it.ref, it.prompt)
+		return !ok || !rt.of(sn, o).AtLeast(LevelName)
+	})
 	if len(open) == 0 {
 		s.tell(c, r, e, sayNoneWait)
 		return
@@ -435,7 +451,7 @@ func (s *Service) takeReply(c *conn, e Event) string {
 		s.takeText(c, r, e)
 		return ""
 	}
-	a, n := s.check(c, e, "", canText)
+	a, n := s.check(c, e, "", false, canText)
 	if n != nil {
 		return s.refuseText(c, e, a, n)
 	}
@@ -504,7 +520,7 @@ func (s *Service) takeTap(c *conn, e Event) string {
 	if id == "" {
 		id = "?" // never "any item"
 	}
-	a, n := s.check(c, e, id, can)
+	a, n := s.check(c, e, id, op == opWhich, can)
 	if n != nil {
 		if op == opWhich {
 			return s.refuseText(c, e, a, n)
@@ -753,6 +769,9 @@ func (s *Service) show(c *conn, r channelRow, e Event, source, ref string) strin
 	})
 	if !ok {
 		return sayGone
+	}
+	if rt, err := s.rights(r); err != nil || !rt.of(sn, o).AtLeast(LevelName) {
+		return sayOff
 	}
 	s.bg(func(ctx context.Context) {
 		if o.Kind == KindWorking {
