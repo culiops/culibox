@@ -168,12 +168,16 @@ function drawerKeptStill() {
 // drawerHoldOnFollow: focus moved to `next.sessionId` (drawerFollowFocus). True
 // when the drawer must stay on its session instead: a dirty buffer, asked
 // about now (once), or already kept by a Cancel. Discard follows focus, tree
-// included (syncFocusedTree); Cancel records the keep.
+// included (syncFocusedTree); Cancel records the keep. When its own session has
+// ended under the person's typing, nobody asked to go elsewhere: Cancel gives the
+// keyboard back to the file, not to the terminal the closing dialog gives it to.
 function drawerHoldOnFollow(next) {
   if (!drawerWouldDiscard(drawerState, next)) { drawerKept = null; return false; }
   if (drawerAsking || drawerKeptStill()) return true;
+  const at = typeof filesHasKeys === "function" && filesHasKeys() && !terminalTabFor(drawerState.sessionId) ? document.activeElement : null;
   drawerConfirmLeave().then((ok) => {
     if (ok) { drawerDiscard(); syncFocusedTree(); return; }
+    if (at) keysBack(at);
     const gens = new Map();
     for (const [key, v] of dockViewers) if (dockDirtyKey(key)) gens.set(key, v.generation());
     drawerKept = { sid: dockViewersSid, gens };
@@ -318,8 +322,35 @@ function dockFocusShown() {
 // gone go with them (a caller has asked about a dirty one), and the state is kept
 // and stored. Showing what is now active is dockShow's.
 function dockCommit(sid, next) {
-  if (sid === dockViewersSid) for (const key of dockRemoved(dockStateOf(sid), next)) dockDropViewer(key);
+  for (const key of dockRemoved(dockStateOf(sid), next)) {
+    if (sid === dockViewersSid) dockDropViewer(key);
+    dockLeft.delete(dockLeftKey(sid, key)); // a closed tab opens afresh
+  }
   dockSetState(sid, next);
+}
+
+// dockLeft: what a tab showed when its viewer was let go because its session went out of view (the viewer's leave()): the editor's
+// cursor, selection, folds and scroll, Code or Changes, Preview or Source, an image's zoom, the folded sections of All changes. The
+// viewer made in its place is given it (`left`), so a session comes back as it was left. For this page only: a reload has the
+// stored scroll. One entry per tab, gone when the tab is closed.
+const dockLeft = new Map(); // dockLeftKey -> what leave() said
+
+function dockLeftKey(sid, key) { return JSON.stringify([sid, key]); }
+
+// dockLeftTake hands over what the tab was left showing, once.
+function dockLeftTake(sid, key) {
+  const k = dockLeftKey(sid, key);
+  const left = dockLeft.get(k);
+  dockLeft.delete(k);
+  return left;
+}
+
+// dockLeftPrune: the sessions not in `live` are gone, and what their tabs showed with them. A pane of files (null) is no session.
+function dockLeftPrune(live) {
+  for (const k of [...dockLeft.keys()]) {
+    const sid = JSON.parse(k)[0];
+    if (sid !== null && !live.has(sid)) dockLeft.delete(k);
+  }
 }
 
 // dockDropViewer lets go of one viewer.
@@ -338,8 +369,9 @@ function dockDropViewer(key) {
 // `restored`: its first read of a file that is gone closes it instead of parking an
 // error on a path that no longer exists. `o` says what this very open asked for.
 function dockMount(sid, tab, o) {
+  const kept = dockLeftTake(sid, tab.key);
   if (tab.review) { // the All changes tab (reviewall.js): no file, a view of the Changes list
-    const rv = new ReviewAllTab(sid, { host: drawerToolbarHost });
+    const rv = new ReviewAllTab(sid, { host: drawerToolbarHost, left: kept });
     rv.onUpdate = () => drawerPaint(true);
     dockViewers.set(tab.key, rv);
     dockViewersSid = sid;
@@ -358,6 +390,7 @@ function dockMount(sid, tab, o) {
     fromDiffer: asked ? o.fromDiffer : undefined,
     differ: asked ? o.differ : undefined,
     view: asked ? o.view : undefined,
+    left: asked && (o.line || o.view || o.pick) ? undefined : kept, // a line or a view asked for is where to be, not the place it was left at
     host: drawerToolbarHost,
   });
   v.onUpdate = () => drawerPaint(true);
@@ -402,7 +435,7 @@ function dockShow(o) {
 }
 
 // dockParkAll lets go of the viewers of the shown session, remembering each one's
-// scroll for when it comes back. `keepDirty` (the crossing into mobile) keeps a
+// scroll and what it showed (dockLeft) for when it comes back. `keepDirty` (the crossing into mobile) keeps a
 // viewer that holds an edit, detached and whole, instead; `keepAll` (the dock put
 // aside while a pane is maximized, app.js drawerAside) keeps every one.
 function dockParkAll(keepDirty, keepAll) {
@@ -413,6 +446,7 @@ function dockParkAll(keepDirty, keepAll) {
       v.el.remove();
       continue;
     }
+    if (typeof v.leave === "function") dockLeft.set(dockLeftKey(dockViewersSid, key), v.leave());
     dockDropViewer(key);
   }
 }
@@ -541,6 +575,7 @@ function dockCrumbsReveal(path) {
   dockTreeReveal(); // a folded explorer cannot show the row: open its column
   if (typeof dockSecOpen === "function") dockSecOpen("tree"); // and a collapsed tree its rows (P3)
   if (where === "root") {
+    if (typeof ftBackEnd === "function") ftBackEnd();
     if (typeof ftTreeEl !== "undefined" && ftTreeEl) ftTreeEl.scrollTop = 0;
     return;
   }

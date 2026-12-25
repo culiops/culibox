@@ -27,7 +27,7 @@ function page() {
   doc.createElementNS = (_ns, t) => new Node(t, doc);
   const box = {
     document: doc, window: { getSelection: () => null }, console, AbortController, Promise, JSON, Date: PinnedDate,
-    lastSessions: [], paneViewRenderers: {}, replyFocused: false, replyDraft: null, repliesEnabled: true,
+    lastSessions: [], paneViewRenderers: {}, replyFocused: false, replyDrafts: new Map(), repliesEnabled: true,
     composers: [],
     fetch: async () => ({ status: 200, json: async () => ({ claude: true, events: [], more: false, files: [], summary: {} }) }),
     api: async () => ({ tools: [] }),

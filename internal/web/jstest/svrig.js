@@ -114,9 +114,9 @@ function rig(o) {
   Object.assign(p.ctx, { positionDrawer() {}, dockRefit() {}, drawerHasUnsaved: () => !!r.unsaved, encodeURIComponent, WeakSet });
   p.run('let drawerState = { open: null, sessionId: "b", pinned: false };');
   p.ctx.applyDrawer = (next, op) => { p.drawer.hidden = true; p.run("paintDrawerMax(false, false)"); if (op && op.after) op.after(); };
-  for (const n of ["paintDrawerMax", "setDrawerMax", "dockShowTerminal", "drawerDesktop", "revealShell", "spawnShellIn", "spawnShellRun", "resolveCellNeighbour"]) p.run(fnSource("app.js", n));
+  for (const n of ["paintDrawerMax", "setDrawerMax", "dockShowTerminal", "drawerDesktop", "revealShell", "spawnShellIn", "spawnShellRun", "keysHeld", "keysBack", "resolveCellNeighbour"]) p.run(fnSource("app.js", n));
   p.run(fnSource("tier.js", "shellSpawnPlan"));
-  p.run("var shellSpawning = new WeakSet(); var ACTION_SLOW_TIMEOUT_MS = 1;");
+  p.run("var shellSpawning = new WeakSet(); var ACTION_SLOW_TIMEOUT_MS = 1; var keysSeq = 0;");
   Object.assign(p.ctx, {
     currentShellProfile: async () => p.ctx.window.shellProfile, pendingToast: () => () => {}, openSpawnDialog: () => { r.form = true; },
     toastFailText: (what, e) => ({ text: "Could not " + what + ": " + e.message, detail: "" }), spawnRefusedLocked: () => false,

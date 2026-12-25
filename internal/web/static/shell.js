@@ -417,6 +417,7 @@ function focusTerminal() {
   if (!shouldRefocusTerminal(document.querySelectorAll("dialog[open]").length)) return;
   const tab = typeof focusedTerminal === "function" ? focusedTerminal() : null;
   if (tab && tab.term) tab.term.focus();
+  if (typeof dockTakeKeys === "function") dockTakeKeys(); // not at a terminal behind Files in Full mode
 }
 
 // openDialog: on desktop, Settings, Analytics and Audit open as pages in the

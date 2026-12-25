@@ -226,3 +226,14 @@ test("dockRatioFromPointer of a pane with no size is the default, never NaN", ()
 test("dockRatioFromPointer treats an unknown placement as below", () => {
   assert.strictEqual(d.dockRatioFromPointer("left", rect, 0, 250), 0.5);
 });
+
+test("keptHalf: the half a session was left with is stored, and nothing else is taken for one", () => {
+  const { keptHalf, newKept, normalizeKept } = require("../static/shelldock.js");
+  const st = Object.assign(newKept(), { ids: ["s1"], active: "s1" });
+  const kept = keptHalf(st, "shell", true);
+  assert.deepStrictEqual([kept.half, kept.halfFiles, st.half], ["shell", true, undefined], "the state handed in is not changed");
+  assert.deepStrictEqual(normalizeKept(JSON.parse(JSON.stringify(kept))), kept);
+  assert.deepStrictEqual(keptHalf(kept, null), st);
+  assert.deepStrictEqual(keptHalf(kept, "agent"), Object.assign({}, st, { half: "agent" }));
+  for (const half of ["pane", "", null, 1, {}]) assert.deepStrictEqual(normalizeKept(Object.assign({}, st, { half, halfFiles: true })), st);
+});

@@ -253,7 +253,7 @@ test("every menu icon kind a page script passes is an ICON_MENU key", () => {
 // ---- the tab switcher ---------------------------------------------------------------------------------------------------
 function switcher(width, tabs, activeIdx, sessions, profiles) {
   const menu = el("div");
-  const calls = { placed: [], closed: [], focusedCell: [], activated: [], closedTab: [] };
+  const calls = { placed: [], closed: [], focusedCell: [], activated: [], closedTab: [], filesBack: [] };
   const cell = {
     tabs, activeTab: tabs[activeIdx == null ? 0 : activeIdx],
     activate: (t) => calls.activated.push(t.id), closeTab: (t) => calls.closedTab.push(t.id),
@@ -267,7 +267,7 @@ function switcher(width, tabs, activeIdx, sessions, profiles) {
     closeSessionMenu: (r) => calls.closed.push(r),
     setFocusedCell: (c) => calls.focusedCell.push(c === cell),
     placeSessionMenu: (m, a) => calls.placed.push(a),
-    sessionMenuAnchor: null, sessionMenuSid: "x",
+    sessionMenuAnchor: null, sessionMenuSid: "x", drawerBackLate: () => calls.filesBack.push(1),
     // The row's facts are deskshell.js's own (tested there); the Claude mark, the terminal, the tier chip's glyph and a
     // file's kind glyph (fileIcon) are the real icons.js, iconmap.js and filekinds.js.
     lastSessions: sessions || [], profiles: profiles || [],
@@ -275,6 +275,7 @@ function switcher(width, tabs, activeIdx, sessions, profiles) {
   });
   const app = read("app.js");
   run(fnSrc(app, "deskChipIcon") + "\n" + fnSrc(app, "kitTabRow") + "\n" + fnSrc(app, "openTabSwitcher") + "\nglobalThis.openTabSwitcher = openTabSwitcher;");
+  cell.pick = run("(function " + /\n  (pick\(tab\) \{[\s\S]*?\n  \})/.exec(read("tabs.js"))[1] + ")"); // the real one, on this cell
   return { menu, calls, ctx, cell, classes, open: (anchor) => ctx.openTabSwitcher(anchor || {}, cell) };
 }
 const term = { id: "t1", kind: "terminal", title: () => "agent-box" };
@@ -441,6 +442,7 @@ test("desktop: a row closes the menu, focuses the pane and activates its tab; a 
   assert.deepStrictEqual(t.calls.closed, [false]);
   assert.deepStrictEqual(t.calls.focusedCell, [true]);
   assert.deepStrictEqual(t.calls.activated, ["v1"]);
+  assert.strictEqual(t.calls.filesBack.length, 1, "Files put aside for a prompt may come back with it");
   t.menu.children[0].children[1].onclick();
   assert.deepStrictEqual(t.calls.closed, [false, false]);
   assert.deepStrictEqual(t.calls.closedTab, ["t1"]);

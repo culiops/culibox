@@ -52,7 +52,7 @@ function attnChipBuild() {
     // The session the chip names (the first off-screen one of a shared cause), not the next in the cycle.
     if (!attnModel) return;
     const sess = (lastSessions || []).find((x) => x.id === attnModel.sid);
-    openTerminal(attnModel.sid, (sess && sess.name) || attnModel.sid);
+    openTerminal(attnModel.sid, (sess && sess.name) || attnModel.sid, { agent: true });
   };
   const x = document.createElement("button");
   x.type = "button";

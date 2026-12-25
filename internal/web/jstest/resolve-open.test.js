@@ -250,7 +250,7 @@ test("drawerShowFile and dockMount carry the options to the EditorTab of the tab
     dockRemoved: () => [],
     dockViewersSid: null,
     dockViewers: new Map(),
-    dockCommit() {},
+    dockCommit() {}, dockLeftTake: () => undefined,
     dockShow: (o) => shown.push(o),
     dockTreeFold() {},
     dockPin: (st) => st,

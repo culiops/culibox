@@ -110,7 +110,7 @@ function goFor(sessions, currentId) {
   const opened = [];
   const ctx = {
     lastSessions: sessions, selectedSessionId: () => currentId, nextNeedsYou: desk.nextNeedsYou,
-    openTerminal: (id, name) => opened.push([id, name]),
+    openTerminal: (id, name, o) => opened.push([id, name, !!(o && o.agent)]),
   };
   vm.runInNewContext(cut(app, "function goNextNeedsYou(") + "\nthis.ret = goNextNeedsYou();", ctx);
   return { ret: ctx.ret, opened };
@@ -121,9 +121,16 @@ const turn = { id: "t", name: "turn-one", activity: "waiting", need: "turn", att
 const work = { id: "w", name: "work-one", activity: "working" };
 
 test("goNextNeedsYou: opens the next one through openTerminal (the Mod+digit focus path), ask then turn then ask", () => {
-  assert.deepStrictEqual(goFor([work, turn, ask], "a").opened, [["t", "turn-one"]]);
-  assert.deepStrictEqual(goFor([work, turn, ask], "t").opened, [["a", "ask-one"]]);
-  assert.deepStrictEqual(goFor([work, turn, ask], "w").opened, [["a", "ask-one"]]);
+  assert.deepStrictEqual(goFor([work, turn, ask], "a").opened, [["t", "turn-one", true]], "its agent, not what was left in front of it");
+  assert.deepStrictEqual(goFor([work, turn, ask], "t").opened, [["a", "ask-one", true]]);
+  assert.deepStrictEqual(goFor([work, turn, ask], "w").opened, [["a", "ask-one", true]]);
+});
+
+test("Open terminal in a row's menu and on the phone's sheet asks for the agent, not for what was left in front of it", () => {
+  const opened = [];
+  vm.runInNewContext(cut(app, "function runSessionAction(") + "\nrunSessionAction('open-terminal', { id: 's1', name: 'docs' });",
+    { openTerminal: (id, name, o) => opened.push([id, name, !!(o && o.agent)]) });
+  assert.deepStrictEqual(opened, [["s1", "docs", true]]);
 });
 
 test("goNextNeedsYou: with none it does nothing, and the key is still consumed", () => {

@@ -132,8 +132,10 @@ function shellSpawnRoute(placement, mobile, linked = true) {
 // draws it: a pane draws the state of the session in its front tab. The state is
 // kept in the browser only, under its own key, one entry per parent session:
 //
-//   {placement, ratio, active, hidden, ids, closed}
+//   {placement, ratio, active, hidden, ids, closed, half?, halfFiles?}
 //
+// `half` is there while the session is behind another tab of its pane and one half,
+// "agent" or "shell", filled the pane when it was left (keptHalf).
 // `ids` are the shells that belong in the dock, in tab order (a shell the phone
 // shows as a tab stays in: a wider window docks it again). `closed` are shells
 // whose view the user closed from the dock: they are not docked again when the
@@ -161,7 +163,7 @@ function keptIds(a) {
 function normalizeKept(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const ids = keptIds(raw.ids);
-  return {
+  const st = {
     placement: dockPlacementOf(raw.placement),
     ratio: clampDockRatio(raw.ratio),
     active: ids.includes(raw.active) ? raw.active : ids[0] || null,
@@ -169,6 +171,20 @@ function normalizeKept(raw) {
     ids,
     closed: keptIds(raw.closed).filter((id) => !ids.includes(id)),
   };
+  return keptHalf(st, raw.half, raw.halfFiles === true);
+}
+
+// keptHalf: the state with the half that fills the pane when its session comes back to the front ("agent" or "shell"; anything else:
+// both show), and whether Files stood beside that half. Returns a new state.
+function keptHalf(st, half, files) {
+  const s = Object.assign({}, st);
+  delete s.half;
+  delete s.halfFiles;
+  if (half === "agent" || half === "shell") {
+    s.half = half;
+    if (files) s.halfFiles = true;
+  }
+  return s;
 }
 
 // keptJoin: shell `id` is in the dock (appended when new) and is the active one;
@@ -324,6 +340,6 @@ function revealPlan(model, shellId, parent, mobile) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DOCK_PLACEMENTS, newDock, dockAdd, dockRemove, dockSetPlacement, clampDockRatio, normalizeDock, placeShell, dockRatioFromPointer, shellSpawnRoute, revealPlan,
-    SHELL_DOCKS_KEY, newKept, normalizeKept, shellRuns, keptJoin, keptLeave, keptMembers, storedKeptMap, parseShellDocks, shellDocksText, keptFromLegacy, readShellDocks, writeShellDocks,
+    SHELL_DOCKS_KEY, newKept, normalizeKept, keptHalf, shellRuns, keptJoin, keptLeave, keptMembers, storedKeptMap, parseShellDocks, shellDocksText, keptFromLegacy, readShellDocks, writeShellDocks,
   };
 }

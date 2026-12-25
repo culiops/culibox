@@ -186,7 +186,7 @@ function svTypePrompt(sid, item) {
   if (closePageHolds(() => svTypePrompt(sid, it))) return false;
   let typed = false;
   editorRunLeavingFull(() => {
-    openTerminal(sid, row.name || sid);
+    openTerminal(sid, row.name || sid, { agent: true });
     typed = svPasteNow(sid, it, svPromptGate);
   });
   return typed;

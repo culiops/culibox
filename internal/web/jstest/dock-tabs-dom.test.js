@@ -49,6 +49,7 @@ function page(over) {
     discardEdits() { this.typed = false; this.gen++; }
     crumbNote() { return this.typed ? "Unsaved · Ctrl+S to save" : ""; }
     dispose() { this.disposed = true; }
+    leave() { return { of: this.path, at: this.at || 0 }; }
     onHide() { this.calls.push("hide"); }
     onShow() { this.calls.push("show"); }
     onAttach() { this.calls.push("attach"); }
@@ -469,6 +470,63 @@ test("switching session parks the shown session's viewers (scroll remembered) an
   assert.deepEqual(names(p.live()), [b], "back on a: one viewer, the active tab's, at its scroll");
   assert.equal(p.viewer(b).opts.scroll, 30);
   assert.equal(p.viewer(b).opts.restored, true);
+});
+
+test("a session's files come back as they were left: the viewer made in place of the parked one is given what that one showed", async () => {
+  const p = page();
+  const [a, b, c] = files(3);
+  p.show(a, { preview: false });
+  p.show(b, { preview: false });
+  p.viewer(a).at = 7;
+  p.viewer(b).at = 9;
+  p.drawer({ open: "files", sessionId: "b", pinned: false });
+  p.show(a, { preview: false });
+  assert.equal(p.viewer(a).opts.left, undefined, "the same file in another session is that session's own");
+  p.drawer({ open: "files", sessionId: "a", pinned: false });
+  assert.deepEqual({ ...p.viewer(b).opts.left }, { of: b, at: 9 });
+  p.show(a, { preview: false }); // pressed in the tree: it is the same tab, as it was left
+  assert.deepEqual({ ...p.viewer(a).opts.left }, { of: a, at: 7 });
+  p.drawer({ open: null, sessionId: "a", pinned: false });
+  p.drawer({ open: "files", sessionId: "a", pinned: false });
+  assert.deepEqual({ ...p.viewer(a).opts.left }, { of: a, at: 0 }, "the dock closed and opened again too, with what was left last");
+  p.drawer({ open: "files", sessionId: "b", pinned: false });
+  p.drawer({ open: "files", sessionId: "a", pinned: false });
+  p.show(b, { line: 12, preview: false });
+  assert.equal(p.viewer(b).opts.left, undefined, "a link that names a line is asking for that line");
+  await p.ctx.dockCloseTab("v:" + a);
+  p.show(a, { preview: false });
+  assert.equal(p.viewer(a).opts.left, undefined, "a closed tab opens afresh");
+  p.show(c, { preview: false });
+  assert.equal(p.viewer(c).opts.left, undefined);
+});
+
+test("what the tabs of a session showed goes when the session does; a pane of files has no session and keeps its own", () => {
+  const p = page();
+  const [a, b, c] = files(3);
+  const at = (sid) => p.drawer({ open: "files", sessionId: sid, pinned: false });
+  p.show(a, { preview: false });
+  at("b");
+  p.show(b, { preview: false });
+  at(null);
+  p.show(c, { preview: false });
+  at("other");
+  p.run('dockLeftPrune(new Set(["b"]))');
+  for (const [sid, file, left] of [["a", a, false], ["b", b, true], [null, c, true]]) {
+    at(sid);
+    assert.equal(p.viewer(file).opts.left !== undefined, left, String(sid));
+  }
+});
+
+test("what a file showed goes with it when it is deleted while its session is parked", () => {
+  const p = page();
+  const [a, b] = files(2);
+  p.show(a, { preview: false });
+  p.drawer({ open: "files", sessionId: "b", pinned: false });
+  p.show(b, { preview: false });
+  p.ctx.dockForget(a);
+  p.drawer({ open: "files", sessionId: "a", pinned: false });
+  p.show(a, { preview: false });
+  assert.equal(p.viewer(a).opts.left, undefined);
 });
 
 test("closing the dock and opening it again keeps the tabs", () => {

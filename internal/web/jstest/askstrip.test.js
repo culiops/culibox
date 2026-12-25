@@ -65,6 +65,7 @@ class Node {
   byClass(c) { return this.all((n) => n.cls.has(c)); }
   buttons() { return this.all((n) => n.tag === "button"); }
   focus() {}
+  addEventListener(type, fn) { this["on" + type] = fn; }
 }
 
 // A fake clock, so the 300 ms pending delay and the 2 s "Sent" line can be stepped.
@@ -123,7 +124,7 @@ function page(over) {
   const run = (src) => new vm.Script(src).runInContext(ctx);
   run(read("pending.js").replace(/if \(typeof module[\s\S]*$/, ""));
   run([
-    declSrc(appSrc, "replyFocused"), declSrc(appSrc, "pendingSends"), declSrc(appSrc, "replyDraft"),
+    declSrc(appSrc, "replyFocused"), declSrc(appSrc, "pendingSends"), declSrc(appSrc, "replyDrafts"),
     declSrc(appSrc, "REPLY_SENT_MS"), declSrc(appSrc, "REPLY_ERROR_MS"), declSrc(appSrc, "replyFlash"),
     fnSrc(appSrc, "syncMaskHint"), fnSrc(appSrc, "sendReplyFor"), fnSrc(appSrc, "buildReplyComposer"), fnSrc(appSrc, "buildCardComposer"),
     fnSrc(appSrc, "stripOpenButton"), fnSrc(appSrc, "renderNeedsBody"), fnSrc(appSrc, "pruneReplyFlash"),
@@ -430,6 +431,92 @@ test("F65: a session that left the list takes its leftover line with it", () => 
   assert.match(fnSrc(read("app.js"), "refreshSessionsRun"), /pruneReplyFlash\(\);/);
 });
 
+test("a card's Open and Open to answer ask for the agent, not for what was left in front of it", () => {
+  for (const [s, word] of [[ASK, "Open to answer"], [TURN, "Open"]]) {
+    const p = page();
+    const opened = [];
+    p.box.openTerminal = (id, name, o) => opened.push([id, !!(o && o.agent)]);
+    p.box.renderNeedsBody(s, {}).buttons().find((b) => b.textContent === word).onclick();
+    assert.deepStrictEqual(opened, [[s.id, true]], word);
+  }
+});
+
+test("the rail's reply: what was being typed is there when it is drawn again, and gone once sent; a refused one stays", async () => {
+  const p = page();
+  const el = new Node("div");
+  el.replaceChildren = (...kids) => { el.children = []; el.append(...kids); };
+  p.box.document.getElementById = (id) => (id === "steer-msg" ? el : null);
+  p.box.offerEnableReplies = peek.offerEnableReplies;
+  vm.runInContext(fnSrc(read("steerrail.js"), "railTitle") + "\n" + fnSrc(read("steerrail.js"), "renderMsgSection"), p.box);
+  const kept = () => vm.runInContext("replyDrafts", p.box).get("s1");
+  const draw = () => { p.box.renderMsgSection(TURN); return el.all((n) => n.tag === "input")[0]; };
+  let input = draw();
+  input.value = "half a rep";
+  input.oninput();
+  input = draw();
+  assert.strictEqual(input.value, "half a rep");
+  for (const [status, left] of [[409, "half a rep"], [204, undefined]]) {
+    p.box.fetchImpl = async () => ({ status });
+    await el.buttons().find((b) => b.textContent === "send").onclick();
+    assert.deepStrictEqual([kept(), input.value], [left, left || ""], String(status));
+  }
+  assert.strictEqual(draw().value, "");
+});
+
+test("the phone's reply sheet: what was being typed is there when it is opened again, also a refused one; gone once sent", async () => {
+  const p = page();
+  let sheet = null;
+  const area = () => sheet.all((n) => n.tag === "textarea")[0];
+  Object.assign(p.box, {
+    openSheet: (build) => { sheet = new Node("div"); build(sheet); }, closeSheet: () => { sheet = null; }, encodeURIComponent,
+    sessionDot: () => ({ cls: "dot" }), tierBadge: () => null, acctBadgeEl: () => null, awsBadgeEl: () => null, boxRuntime: "", sessionsLoaded: true,
+    sheetGateInput: () => ({ replyable: true, activity: "waiting", pending: false, need: "turn", reply_ready: true }), peekState: () => ({ text: "", kind: "text" }),
+  });
+  p.box.document.getElementById = () => null;
+  vm.runInContext("var lastPeek = null, repaintReplySheet = null;\n" + fnSrc(read("app.js"), "openReplySheet"), p.box);
+  p.box.openReplySheet(TURN);
+  area().value = "half a rep";
+  area().oninput();
+  p.box.openReplySheet(TURN); // closed, and opened again
+  assert.strictEqual(area().value, "half a rep");
+  const send = async (status) => {
+    p.box.fetchImpl = async () => ({ status, json: async () => ({}) });
+    sheet.buttons().find((b) => /^Send/.test(b.textContent) && b.cls.has("pri")).onclick();
+    await new Promise((r) => setImmediate(r));
+  };
+  await send(409);
+  assert.ok(sheet, "a refused one keeps the sheet open");
+  assert.strictEqual(area().value, "half a rep");
+  p.box.openReplySheet(TURN);
+  assert.strictEqual(area().value, "half a rep");
+  await send(204);
+  assert.strictEqual(sheet, null);
+  p.box.openReplySheet(TURN);
+  assert.strictEqual(area().value, "");
+});
+
+test("what a session was left with goes when the list no longer names it: never while it is stopped or ended, nor for an empty list", () => {
+  const p = page();
+  const said = [];
+  Object.assign(p.box, { dockLeftPrune: (l) => said.push(["dock", ...l]), ftLeftPrune: (l) => said.push(["tree", ...l]), dkcTopsPrune: (l) => said.push(["changes", ...l]) });
+  vm.runInContext("var keptNew = new Set();\n" + fnSrc(read("app.js"), "pruneKept"), p.box);
+  for (const id of ["s1", "stopped", "ended", "gone"]) {
+    const { input } = composer(p, { ...TURN, id });
+    input.value = "for " + id;
+    input.oninput();
+  }
+  const kept = () => [...vm.runInContext("replyDrafts", p.box).keys()];
+  p.box.lastSessions = [];
+  p.box.pruneKept();
+  assert.deepStrictEqual([kept().length, said.length], [4, 0], "an empty list is no proof that they are over");
+  p.box.lastSessions = [TURN, { ...TURN, id: "stopped", stopped: true }, { ...TURN, id: "ended", exited: true }];
+  p.box.pruneKept();
+  assert.deepStrictEqual(kept(), ["s1", "stopped", "ended"]);
+  assert.deepStrictEqual(said, [["dock", "s1", "stopped", "ended"], ["tree", "s1", "stopped", "ended"], ["changes", "s1", "stopped", "ended"]]);
+  const poll = fnSrc(read("app.js"), "refreshSessionsRun");
+  assert.ok(poll.indexOf("pruneKept();") > poll.indexOf("lastSessions = sessions;"), "only a list that was really read gets there: a failed poll returns before it");
+});
+
 test("F65: a second tap while one is in flight sends nothing more", async () => {
   const p = page();
   const { c } = composer(p);
@@ -439,6 +526,27 @@ test("F65: a second tap while one is in flight sends nothing more", async () => 
   assert.strictEqual(p.posts.length, 1);
   settle(204);
   await a;
+});
+
+test("a half-typed reply is kept per session: typing one to another session does not lose the first", async () => {
+  const p = page();
+  const other = { ...TURN, id: "s2", name: "s2" };
+  const a = composer(p);
+  a.input.value = "for one"; a.input.oninput();
+  const b = composer(p, other);
+  assert.strictEqual(b.input.value || "", "", "the other session's box starts empty");
+  b.input.value = "for two"; b.input.oninput();
+  assert.strictEqual(composer(p).input.value, "for one", "the first session's words are still there");
+  assert.strictEqual(composer(p, other).input.value, "for two");
+  p.box.fetchImpl = async () => ({ status: 204 });
+  const again = composer(p);
+  await again.c.send(again.input.value); // sent: this session's draft is spent, the other's is not
+  assert.strictEqual(composer(p).input.value || "", "");
+  assert.strictEqual(composer(p, other).input.value, "for two");
+});
+
+test("no composer is left on the one page-wide draft", () => {
+  for (const f of ["app.js", "steerrail.js"]) assert.doesNotMatch(read(f), /\breplyDraft\b/, f);
 });
 
 test("F65: the phone keeps its Sent toast (sendReplyFor with no options, the Reply… sheet's send; design §5b took the inline reply row)", async () => {

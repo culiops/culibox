@@ -102,7 +102,7 @@ function page(over) {
     document: { hasFocus: () => false, documentElement: { classList: { contains: (c) => c === "sidebar-hidden" && !!ctx.hidden } } },
     window: { focus: () => { calls.focus++; } },
     localStorage: store,
-    openTerminal: (id, name) => calls.opened.push([id, name]),
+    openTerminal: (id, name, o) => calls.opened.push([id, name, !!(o && o.agent)]),
     toggleSidebar: () => { calls.sidebar++; },
     lastSessions: [], sessionsLoaded: true, hidden: false,
   }, over || {});
@@ -178,7 +178,7 @@ test("click: a session note focuses the window and opens it; a batch only shows 
   tick(p, [sess("a")]); tick(p, [ask("a")]);
   p.made[0].onclick();
   assert.strictEqual(p.calls.focus, 1);
-  assert.deepStrictEqual(p.calls.opened, [["a", "n-a"]]);
+  assert.deepStrictEqual(p.calls.opened, [["a", "n-a", true]], "the agent it is about, not what was left in front of it");
   const b = page();
   b.ctx.hidden = true;
   tick(b, [sess("a"), sess("b"), sess("c")]);
@@ -205,7 +205,7 @@ test("click: an SSO cause note and a store note open the first affected session 
   tick(p, [sso("a"), sso("b")]);
   assert.strictEqual(p.made[0].title, "CuliBox");
   p.made[0].onclick();
-  assert.deepStrictEqual(p.calls.opened, [["a", "n-a"]]);
+  assert.deepStrictEqual(p.calls.opened, [["a", "n-a", true]]);
   const q = page();
   const lock = (id) => sess(id, { activity: "waiting", need: "store_locked", attention: "block" });
   tick(q, [sess("x")]);
@@ -213,7 +213,7 @@ test("click: an SSO cause note and a store note open the first affected session 
   const store = q.made.find((n) => n.options.tag === "ab:store");
   assert.ok(store, "a store note");
   store.onclick();
-  assert.deepStrictEqual(q.calls.opened, [["x", "n-x"]]);
+  assert.deepStrictEqual(q.calls.opened, [["x", "n-x", true]]);
 });
 
 test("restart: the mark holds until a poll sees the id live again, then a real crash still notifies Ended", () => {

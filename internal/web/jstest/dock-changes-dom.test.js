@@ -1205,3 +1205,46 @@ test("P3: a root-name press with the tree collapsed opens the tree, where the ro
   assert.strictEqual(p.el("drawer-tree").getAttribute("data-tree-shut"), null);
   assert.strictEqual(p.el("drawer-tree").dataset.rootedit, "1");
 });
+
+test("left and back: a session's Changes list is scrolled where it was, once its rows are in and it can be seen", async () => {
+  const ros = [];
+  const p = page({ ResizeObserver: class { constructor(cb) { ros.push(cb); } observe() {} } });
+  const list = p.el("dock-chg-list");
+  const on = {};
+  list.addEventListener = (ev, fn) => { on[ev] = fn; };
+  list.clientHeight = 200;
+  const many = (dir) => okStatus(Array.from({ length: 30 }, (_, i) => ({ p: dir + i + ".go", x: "M" })));
+  const go = async (sid, root, entries) => {
+    p.st.sid = sid; p.st.root = root;
+    p.run('drawerState = { open: "files", sessionId: ' + JSON.stringify(sid) + ', pinned: false };');
+    list.scrollTop = 0; // the browser's: the rows of another root are other elements
+    p.ctx.dockChangesRender();
+    await p.status(entries);
+    p.ctx.dockChangesRender();
+  };
+  const scroll = (y) => { on.wheel(); list.scrollTop = y; on.scroll(); };
+  await go("s1", "/w", many("a"));
+  assert.ok(p.rows().length > 20);
+  scroll(180);
+  await go("s2", "/v", Object.assign(many("b"), { top: "/v" }));
+  assert.strictEqual(list.scrollTop, 0, "the other session's list is at its own place");
+  scroll(40);
+  await go("s1", "/w", many("a"));
+  assert.strictEqual(list.scrollTop, 180);
+  list.clientHeight = 0; // the dock is closed
+  await go("s2", "/v", Object.assign(many("b"), { top: "/v" }));
+  assert.strictEqual(list.scrollTop, 0);
+  list.clientHeight = 200;
+  ros[0]();
+  assert.strictEqual(list.scrollTop, 40);
+  on.wheel();
+  list.scrollTop = 5;
+  ros[0]();
+  assert.strictEqual(list.scrollTop, 5, "the user's own scroll stands");
+  await go("s1", "/w", many("a"));
+  p.run('dkcTopsPrune(new Set(["s1"]))'); // s2 has left the list
+  await go("s2", "/v", Object.assign(many("b"), { top: "/v" }));
+  assert.strictEqual(list.scrollTop, 0, "nothing is kept for a session that is gone");
+  await go("s1", "/w", many("a"));
+  assert.strictEqual(list.scrollTop, 180);
+});

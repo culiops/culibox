@@ -285,8 +285,8 @@ test("the dock's Own pane takes the shell out of the session's dock; reopening t
 // ---- AC 4, table row 2: the shortcut and the palette never change an existing side ----
 
 function spawner(w) {
-  w.run("var shellSpawning = new WeakSet(); var ACTION_SLOW_TIMEOUT_MS = 1;");
-  for (const n of ["spawnShellIn", "spawnShellRun"]) w.run(fnSource("app.js", n));
+  w.run("var shellSpawning = new WeakSet(); var ACTION_SLOW_TIMEOUT_MS = 1; var keysSeq = 0;");
+  for (const n of ["spawnShellIn", "spawnShellRun", "keysHeld", "keysBack"]) w.run(fnSource("app.js", n));
   w.run(`
     currentShellProfile = async () => "bash";
     resolveCellNeighbour = async (c) => ({ id: cellTerminal(c).id });

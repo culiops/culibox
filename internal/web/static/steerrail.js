@@ -1001,13 +1001,13 @@ function renderMsgSection(s) {
   // Restore an in-progress reply across a rebuild. The poll never rebuilds this
   // composer, but a focus event does — and clicking the ALREADY-active tab of
   // the focused session still runs Cell.activate, so "type a reply, click the
-  // usage chip, lose the reply" was a reachable sequence. replyDraft is the
+  // usage chip, lose the reply" was a reachable sequence. replyDrafts holds the
   // sidebar's existing per-session draft, reused rather than duplicated: one
   // unsent reply per session, wherever it was typed. Like the sidebar's, this
   // restores the TEXT only and never tries to reconstruct focus or the caret —
-  // see replyDraft's declaration for the measured reason.
-  if (typeof replyDraft !== "undefined" && replyDraft && replyDraft.id === s.id) input.value = replyDraft.text;
-  input.oninput = () => { replyDraft = { id: s.id, text: input.value }; };
+  // see replyDrafts' declaration for the measured reason.
+  if (replyDrafts.has(s.id)) input.value = replyDrafts.get(s.id);
+  input.oninput = () => { replyDrafts.set(s.id, input.value); };
 
   // `cur` is the session as the latest poll describes it. Without it the gate
   // would read the object captured when this composer was built, and a session
@@ -1053,7 +1053,7 @@ function renderMsgSection(s) {
       });
       if (res.status === 204) {
         input.value = "";
-        if (replyDraft && replyDraft.id === s.id) replyDraft = null; // sent — nothing left to restore
+        replyDrafts.delete(s.id); // sent — nothing left to restore
         showToast("Sent");
         return;
       }

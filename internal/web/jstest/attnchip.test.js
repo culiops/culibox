@@ -81,7 +81,7 @@ function page(over) {
     mobileActive: () => box.phone,
     jumpOrder: (list) => list,
     visibleSessionIds: () => box.visible,
-    openTerminal: (id, name) => { calls.opened.push([id, name]); },
+    openTerminal: (id, name, o) => { calls.opened.push([id, name, !!(o && o.agent)]); },
     shortcutHint: (id) => (id === "session.nextNeeds" ? "Ctrl+Shift+J" : ""),
     IS_MAC: false,
   }, over || {});
@@ -172,7 +172,7 @@ test("chip: Go opens the session the chip names, not the next in the cycle", () 
   box.attnChipSync();
   assert.match(chipEl(doc).textContent, /^n-a wants to run Bash \u00b7 \+1/);
   chipEl(doc).querySelector(".btn").onclick({});
-  assert.deepStrictEqual(calls.opened, [["a", "n-a"]]);
+  assert.deepStrictEqual(calls.opened, [["a", "n-a", true]], "the agent that asks, not what was left in front of it");
 });
 
 test("chip: Go on a store cause opens its first off-screen session", () => {
@@ -182,7 +182,7 @@ test("chip: Go on a store cause opens its first off-screen session", () => {
   box.visible = new Set();
   box.attnChipSync();
   chipEl(doc).querySelector(".btn").onclick({});
-  assert.deepStrictEqual(calls.opened, [["t1", "n-t1"]]);
+  assert.deepStrictEqual(calls.opened, [["t1", "n-t1", true]]);
 });
 
 test("chip: a dismissal does not outlive its causes", () => {

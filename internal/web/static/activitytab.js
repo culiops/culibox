@@ -9,7 +9,7 @@
 //
 // The host is volatile (a tab close or dock change re-attaches it) and the poll
 // calls update() every 3 s, so nothing the operator did lives in the DOM alone:
-// the filter, the older pages and the reply draft are in actStates / replyDraft,
+// the filter, the older pages and the reply draft are in actStates / replyDrafts,
 // per session, and survive a repaint and a remount. A section repaints only when
 // its signature changes, and a control the operator is using (a filter item, Load
 // older, Scan) is never rebuilt under their keyboard.
@@ -354,7 +354,7 @@ function mountActivity(host, sid0) {
 
   // The reply box. Built once around `live` (a copy of the session entry the poll
   // keeps current) and re-gated each poll, never rebuilt, so a half-typed reply
-  // keeps its caret. The text itself is replyDraft's, shared with every other
+  // keeps its caret. The text itself is replyDrafts', shared with every other
   // reply box.
   const msg = { box: null, txt: null, mask: null, compSlot: null, enSlot: null, live: null, comp: null, enable: null };
   const inputOf = () => (msg.comp ? msg.comp.form.querySelector("input") : null);

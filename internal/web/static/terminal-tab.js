@@ -945,6 +945,17 @@ class TerminalTab {
     });
   }
 
+  // takesKeys: does this terminal get the keyboard as its socket opens? The one the person is at does: its pane was not on the page yet when
+  // it was opened. Not after an answer that found them typing elsewhere (app.js keysBack: keysAway), and a reconnect, which nobody asked
+  // for, does not take it from the place they are typing in.
+  takesKeys() {
+    const again = this.wasOpen, away = this.keysAway;
+    this.wasOpen = true;
+    this.keysAway = false;
+    if (away || (typeof focusedTerminal === "function" && focusedTerminal() !== this)) return false;
+    return !(again && typeof escOwnedBy === "function" && escOwnedBy(document.activeElement) && !this.el.contains(document.activeElement));
+  }
+
   connect() {
     this.term.reset();
     // The server answers a new socket with its output ring, which can hold an old
@@ -979,7 +990,9 @@ class TerminalTab {
     // would otherwise end up holding the cursor while another pane is outlined.
     ws.onopen = () => {
       this.openedAt = Date.now(); this.setStatus("connected"); this.sendResize();
-      if (typeof focusedTerminal !== "function" || focusedTerminal() === this) this.grabFocus();
+      if (!this.takesKeys()) return;
+      this.grabFocus();
+      if (typeof dockTakeKeys === "function") dockTakeKeys(); // Files in Full mode covers it: back to the file
     };
     ws.onmessage = (ev) => {
       // Like onclose: only the current socket is this tab's output.

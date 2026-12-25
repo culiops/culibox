@@ -57,6 +57,9 @@ const dkcParts = new WeakMap(); // row element -> its parts and the row it shows
 let dkcMoreRow = null;        // the "and N more" element, made once
 let dkcView = null;           // the view on screen: Review and a row's click read it
 let dkcRootShown = null;      // the root the header names: a root change ends a root edit
+const dkcTops = new Map();    // session -> where its list was scrolled to, for its return (this page only)
+let dkcTopSid;                // the session the list is drawn for
+let dkcTopBack = null;        // the place it is being put back at, until it is there or the user moves in it: its rows may still be on the way, or the dock closed
 
 function dkcEl(id) { return document.getElementById(id); }
 function dkcRoot() { return typeof ftRoot === "function" ? ftRoot() : ""; }
@@ -456,6 +459,33 @@ function dkcPaintList(el, view, label, rv) {
   nodes.forEach((n, i) => { if (el.children[i] !== n) el.insertBefore(n, el.children[i] || null); });
 }
 
+// dkcTopFollow: the list is drawn for `sid` (`settled`: from git's own answer, not the list kept from last time). Another session than
+// before: it goes to the place that one's list was left at. The first paint after a jump may still be of the other root's rows, so only
+// a later one ends it.
+function dkcTopFollow(list, sid, settled) {
+  if (dkcTopSid === undefined && list.addEventListener) { // the first paint
+    list.addEventListener("scroll", () => { if (dkcTopBack === null && list.clientHeight) dkcTops.set(dkcTopSid, list.scrollTop); });
+    for (const ev of ["wheel", "pointerdown", "keydown", "focusin"]) list.addEventListener(ev, () => { dkcTopBack = null; }, { passive: true });
+    if (typeof ResizeObserver === "function") new ResizeObserver(() => dkcTopApply(list)).observe(list);
+  }
+  const jumped = dkcTopSid !== sid;
+  if (jumped) {
+    dkcTopSid = sid;
+    dkcTopBack = dkcTops.get(sid) || 0;
+  }
+  dkcTopApply(list);
+  if (settled && !jumped && dkcTopBack !== null && list.clientHeight && list.scrollTop >= dkcTopBack - 1) dkcTopBack = null;
+}
+
+// dkcTopsPrune: the sessions not in `live` are gone, and the places of their lists with them.
+function dkcTopsPrune(live) {
+  for (const sid of [...dkcTops.keys()]) if (sid && !live.has(sid)) dkcTops.delete(sid);
+}
+
+function dkcTopApply(list) {
+  if (dkcTopBack !== null && list.clientHeight) list.scrollTop = dkcTopBack;
+}
+
 // dkcPaintStrip: the folded explorer's Changes button carries the count (the same N as the section's header).
 function dkcPaintStrip(n) {
   const el = dkcEl("drawer-strip-count");
@@ -579,6 +609,7 @@ function dockChangesRender() {
   note.title = view.kind === "note" ? view.title : "";
   const who = name ? "changed by " + name : "changed by this session";
   dkcPaintList(dkcEl("dock-chg-list"), view, who, rv);
+  dkcTopFollow(dkcEl("dock-chg-list"), sid, rows && !stale);
   const legend = dkcEl("dock-chg-legend");
   const anyMine = rows && view.rows.some((r) => r.mine);
   legend.hidden = !anyMine;

@@ -66,17 +66,17 @@ function page(over) {
   load(src("dockfit.js"), "dockfit.js");
   load(src("docktabs.js"), "docktabs.js");
   load('const TREE_DEFAULT = 0.4; let drawerSize = { width: null, tree: 0.4 };' +
-    'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null;' +
+    'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null; let dockFullAt = null; let dockFullLeft = null; let dockFullFrom = null;' +
     'let dockLingerTimer = 0; const DOCK_LINGER_MS = 500; let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
   for (const [file, name] of [
     ["app.js", "dockCols"], ["app.js", "dockTreeShare"], ["app.js", "drawerLiveSids"], ["app.js", "paintDrawerMax"], ["app.js", "paintDrawerLayout"],
     ["app.js", "dockTreeReveal"], ["app.js", "dockTreeFold"], ["app.js", "drawerFollowFocus"], ["app.js", "toggleDrawerPin"],
     ["app.js", "paintDrawerHead"], ["app.js", "drawerSessionName"], ["app.js", "paintDrawerTabs"], ["app.js", "positionDrawer"],
     ["app.js", "dockMeasure"], ["app.js", "dockForcesFull"], ["app.js", "applyDrawer"], ["app.js", "drawerPinCheck"], ["filesdrawer.js", "drawerKeepsTree"],
-    ["app.js", "setDrawerMax"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
+    ["app.js", "setDrawerMax"], ["app.js", "dockFullForget"], ["app.js", "dockTakeKeys"], ["tabs.js", "tabWaits"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
     ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
     ["app.js", "dockOpenFromTree"], ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
-    ["tabs.js", "syncFocusedTree"],
+    ["tabs.js", "syncFocusedTree"], ["tabs.js", "hidesPrompt"], ["tabs.js", "paneHasTab"],
   ]) load(fnSource(file, name), file + ":" + name);
   // Stand-ins for what these call into and the tests do not look at. The real positionDrawer is replaced by a spy: the
   // tests that care about it load it again (see the phone test).
@@ -618,6 +618,37 @@ test("applyDrawer carries the pin only while the same session stays open", () =>
   assert.equal(q.run("drawerState.open"), null);
   apply(q, { open: "files", sessionId: "a" }); // reopened: a fresh dock
   assert.equal(q.run("drawerState.pinned"), false);
+});
+
+test("left and back: a jump to a session with no file open ends Full only while that one is shown", () => {
+  const p = page();
+  const max = () => p.els.drawer.dataset.max;
+  const show = (sid, only) => { p.st.treeOnly = only; p.run('drawerState = { open: "files", sessionId: ' + JSON.stringify(sid) + ', pinned: false }; paintDrawerLayout(1190);'); };
+  show("a", false);
+  p.run("setDrawerMax(true); paintDrawerLayout(1190);");
+  show("b", true);
+  assert.equal(max(), undefined, "only the tree: there is nothing to show in full");
+  show("b", false);
+  assert.equal(max(), undefined, "a file opened there opens beside the terminal: Full was never asked for in it");
+  show("a", false);
+  assert.equal(max(), "1");
+  show("a", true); // its last file closed
+  show("a", false);
+  assert.equal(max(), undefined, "that ends it");
+  p.run("setDrawerMax(true); paintDrawerLayout(1190);");
+  show("b", true);
+  p.run("setDrawerMax(false);");
+  show("a", false);
+  assert.equal(max(), undefined, "a press on Exit full elsewhere stands");
+  p.run("setDrawerMax(true); paintDrawerLayout(1190);");
+  show("b", true);
+  p.run('dockFullForget("b")');
+  show("a", false);
+  assert.equal(max(), "1", "another session's pane was pressed");
+  show("b", true);
+  p.run('dockFullForget("a")'); // Cell._press
+  show("a", false);
+  assert.equal(max(), undefined, "its pane was pressed: Full would cover it");
 });
 
 test("closing the dock ends Full mode and the explorer opened from the strip, and hides the dock", () => {

@@ -613,3 +613,64 @@ test("a press on the stage's own scrollbar does not pan; a press on the picture 
   assert.equal(v.stage.captured, 9);
   assert.ok(v.drag);
 });
+
+// --- left and back (a session's viewers are made again when it comes into view) -------------------------------------------
+
+function reopened(p, v, o) {
+  v.onHide();
+  const left = v.leave();
+  v.dispose();
+  const n = p.make(Object.assign({ path: "/p/big.png", kind: "image", meta: { size: 1, mtime: 5 }, left }, o));
+  n.stage.clientWidth = 800; n.stage.clientHeight = 600;
+  n.stage.rect = { left: 100, top: 50 };
+  return n;
+}
+const loads = (v, w, h) => { v.img.naturalWidth = w; v.img.naturalHeight = h; v.img.dispatchEvent({ type: "load" }); };
+
+test("an image is at the zoom and the place it was left at, whichever comes first: the picture or the screen", () => {
+  for (const attachFirst of [true, false]) {
+    const p = page();
+    const v = image(p);
+    press(btn(v, "one"));
+    v.stage.scrollLeft = 333; v.stage.scrollTop = 444;
+    const n = reopened(p, v);
+    if (attachFirst) n.onAttach();
+    loads(n, 2000, 2000);
+    if (!attachFirst) n.onAttach();
+    assert.equal(pct(n), "100%");
+    assert.deepEqual([n.stage.scrollLeft, n.stage.scrollTop], [333, 444]);
+    n.onHide();
+    assert.equal(n.leave().scale, 1);
+  }
+});
+
+test("an image left in Fit, or one whose picture is another size now, is in Fit", () => {
+  const p = page();
+  const fit = reopened(p, image(p));
+  fit.onAttach();
+  loads(fit, 2000, 2000);
+  assert.equal(pct(fit), "30%");
+  const v = image(p);
+  press(btn(v, "one"));
+  const n = reopened(p, v);
+  n.onAttach();
+  loads(n, 1000, 1000);
+  assert.equal(pct(n), "60%");
+});
+
+test("a video is at the moment it was left at, and does not start by itself", () => {
+  const p = page();
+  const v = p.make({ path: "/p/a.mp4", kind: "video" });
+  v.onAttach();
+  v.media.currentTime = 42.5;
+  v.onHide();
+  const left = v.leave();
+  v.dispose();
+  const n = p.make({ path: "/p/a.mp4", kind: "video", left });
+  n.onAttach();
+  n.media.duration = 90;
+  n.media.dispatchEvent({ type: "loadedmetadata" });
+  assert.equal(n.media.currentTime, 42.5);
+  assert.ok(!n.media.autoplay);
+  assert.equal(n.leave().time, 42.5);
+});
