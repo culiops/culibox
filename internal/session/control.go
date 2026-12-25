@@ -27,6 +27,14 @@ var (
 	ErrNotBlocked    = errors.New("session is not waiting on a prompt")
 	ErrPromptChanged = errors.New("the prompt changed")
 	ErrBadChoice     = errors.New("choice must be yes or no")
+	// ErrBoxedYes is Answer's refusal of a yes for a boxed session. The command a
+	// person reads comes from the conversation, which the box writes, and the boxes
+	// of one project share the folder it is in: one could show a harmless command
+	// over another's real one. "no" stays: it approves nothing.
+	ErrBoxedYes = errors.New("open the terminal to allow this: the prompt of a boxed session can be changed by another session of the project")
+	// ErrAnswerBusy is the refusal of Answer and SendMessage while another answer
+	// is on its way: one from outside the page can take a minute (RemoteAnswer).
+	ErrAnswerBusy = errors.New("Another answer is being sent to this session. Try again in a moment.") //nolint:staticcheck // shown as it is
 	// ErrTooSoon is escGate's refusal: a second Esc to the same session
 	// within escDebounceWindow of the previous one. Shared by Interrupt and
 	// Answer("no") — see escGate.
@@ -594,7 +602,8 @@ func (a answerState) equal(b answerState) bool {
 //  1. the choice is yes|no (checked first, so a malformed call probes nothing);
 //  2. a claude session (ErrNotClaude);
 //  3. the operator opted in to replies (ErrNotReplyable);
-//  4. the session is live (ErrNotLive) — mirrors Interrupt;
+//  4. the session is live (ErrNotLive) — mirrors Interrupt — and, for a yes, not
+//     in a box (ErrBoxedYes);
 //  5. Claude Code's live registry says it is blocked on a prompt RIGHT NOW
 //     (ErrNotBlocked) — never inferred from silence or the transcript alone;
 //  6. the current AskFull exists (exactly one pending call, short enough) and
@@ -616,8 +625,7 @@ func (a answerState) equal(b answerState) bool {
 // debounce, so two Esc (from either action) within escDebounceWindow refuse
 // as ErrTooSoon rather than risk the double-Esc rewind menu.
 func (m *Manager) Answer(id, choice, askSHA256 string) error {
-	key, err := answerKey(choice)
-	if err != nil {
+	if _, err := answerKey(choice); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -650,14 +658,32 @@ func (m *Manager) Answer(id, choice, askSHA256 string) error {
 		return ErrNotLive
 	}
 
-	s.answerMu.Lock()
-	defer s.answerMu.Unlock()
+	if choice == "yes" && s.boxed() {
+		return ErrBoxedYes
+	}
 
-	p, havePeek, blocked := m.peekAndBlocked(id)
+	if !s.answerMu.TryLock() {
+		return ErrAnswerBusy
+	}
+	defer s.answerMu.Unlock()
+	return m.answerPrompt(s, choice, func(p Peek) bool {
+		return p.AskFull != "" && askHashMatches(p.AskFull, askSHA256)
+	})
+}
+
+// answerPrompt is gates 5 to 7 of Answer and the key itself, shared with
+// RemoteAnswer. same is gate 6: whether the pending call is the one that was
+// shown. s.answerMu is held by the caller.
+func (m *Manager) answerPrompt(s *Session, choice string, same func(Peek) bool) error {
+	key, err := answerKey(choice)
+	if err != nil {
+		return err
+	}
+	p, havePeek, blocked := m.peekAndBlocked(s.ID)
 	if !blocked {
 		return ErrNotBlocked
 	}
-	if !havePeek || p.AskFull == "" || !askHashMatches(p.AskFull, askSHA256) {
+	if !havePeek || p.askID == "" || !same(p) {
 		return ErrPromptChanged
 	}
 	cur := stateOf(p)

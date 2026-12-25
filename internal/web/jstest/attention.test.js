@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { notifyBodyFor } = require("../static/notifymodel.js");
-const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, isSafariUA, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
+const { needsYou, attentionClass, sessionDot, tabNeedWhy, needLabel, cardContent, needsTransitions, NEEDS_REARM_MS, notifyAvailability, notifyRowCopy, isSafariUA, notifyChecked, notifyPoll, sha256Hex, answerState, answerErrorText, refusalText, staleExpanded, maskHint, ssoDoneKeep, ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason } = require("../static/attention.js");
 
 test("needLabel names the two needs, and nothing that is not waiting", () => {
   assert.strictEqual(needLabel({ activity: "waiting", need: "ask" }), "asks");
@@ -399,6 +399,12 @@ test("ssoDoneKeep: the sign-in line stays until the session goes from not workin
 test("answerErrorText words each refusal", () => {
   assert.strictEqual(answerErrorText(409, "the prompt changed"), "The prompt changed — review it again");
   assert.match(answerErrorText(409, "session is not waiting on a prompt"), /no longer waiting/);
+  for (const said of ["Another answer is being sent to this session. Try again in a moment.", "Open the terminal to allow this: the prompt of a boxed session can be changed by another session of the project."]) {
+    assert.strictEqual(answerErrorText(409, said), said);
+    assert.strictEqual(refusalText(said), said);
+  }
+  assert.strictEqual(refusalText("session is not waiting"), "");
+  assert.strictEqual(refusalText(undefined), "");
   assert.match(answerErrorText(429, ""), /too soon/i);
   assert.match(answerErrorText(403, ""), /not enabled/);
   assert.match(answerErrorText(410, ""), /gone/);

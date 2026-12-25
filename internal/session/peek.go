@@ -783,6 +783,11 @@ func (m *Manager) SendMessage(id, text string) error {
 	if !isClaudeBin(bin) {
 		return ErrNotClaude
 	}
+	// One lock with Answer and RemoteAnswer: a line must not land between their keys.
+	if !s.answerMu.TryLock() {
+		return ErrAnswerBusy
+	}
+	defer s.answerMu.Unlock()
 	info := s.Info()
 	// Fail CLOSED on a PeekFor miss. A miss used to yield the zero Peek, whose
 	// pending=false PASSED the third guard — so the one state the guard exists

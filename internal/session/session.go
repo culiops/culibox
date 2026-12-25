@@ -126,12 +126,21 @@ func recordActivity(now, mutedUntil time.Time) bool {
 // noteOutput records PTY output as agent activity unless we are inside the
 // post-control-action grace window. Caller holds s.mu.
 func (s *Session) noteOutput(now time.Time) {
+	s.stir(now)
 	if recordActivity(now, s.activityMutedUntil) {
 		if now.Sub(s.lastActivityAt) >= idleThreshold {
 			s.workStart = now // output after a quiet spell: a stretch of work began
 		}
 		s.lastActivityAt = now
 	}
+}
+
+// stir notes that the terminal moved. Caller holds s.mu.
+func (s *Session) stir(now time.Time) {
+	if now.Sub(s.stirredAt) >= idleThreshold {
+		s.stillAt = now
+	}
+	s.stirredAt = now
 }
 
 // muteActivity suppresses activity attribution for the next attachRepaintGrace,
@@ -1424,9 +1433,20 @@ type Session struct {
 	// answerMu while mu or the Manager's mu is already held.
 	answerMu sync.Mutex
 	// lastAnswered is the pending-prompt identity Answer last wrote a key
-	// for (zero value = none yet). Guarded by answerMu; only Answer touches
+	// for (zero value = none yet). Guarded by answerMu; only answerPrompt touches
 	// it.
 	lastAnswered answerState
+	// remoteActed is the last prompt RemoteAnswer sent a key for ("" = none yet).
+	// Guarded by answerMu, which SendMessage and RemoteAnswer hold too.
+	remoteActed string
+	// stirredAt is when a byte last came from the terminal or went to it, or it was
+	// resized, and inputs counts the latter two. RemoteAnswer goes by these: nothing
+	// is left out, where a mute of activity hides a prompt that opens in it. Guarded
+	// by mu.
+	stirredAt time.Time
+	// stillAt is when a silence of idleThreshold last ended (restless).
+	stillAt time.Time
+	inputs  int64
 
 	// escMu guards lastEscAt, shared by Interrupt (agent Esc) and
 	// Answer("no") so the two paths debounce each other's Esc — see
@@ -1741,6 +1761,8 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 		s.mu.Unlock()
 		return 0, errNoPTY
 	}
+	s.inputs++
+	s.stir(time.Now())
 	if action {
 		s.endInputMute()
 		enter, _ = s.paste.lineBreaks(time.Now(), p)
@@ -1782,6 +1804,8 @@ func (s *Session) Resize(rows, cols uint16) error {
 	defer s.sizeMu.Unlock()
 	s.mu.Lock()
 	s.rows, s.cols = rows, cols
+	s.inputs++
+	s.stir(time.Now())
 	s.muteActivity(time.Now())
 	ptmx := s.ptmx
 	s.mu.Unlock()
@@ -1842,6 +1866,10 @@ func (s *Session) redrawLocked() bool {
 		return false
 	}
 	s.muteActivity(time.Now())
+	if c >= 2 {
+		s.inputs++ // a resize like any other
+		s.stir(time.Now())
+	}
 	s.mu.Unlock()
 	if c < 2 {
 		return false
@@ -2275,6 +2303,12 @@ type Manager struct {
 	// that ordering fragile.
 	peekMu    sync.Mutex
 	peekCache map[string]peekEntry
+
+	// remoteMu guards the two caches, like peekMu its own: remoteTailOf's and
+	// helperAsks'. A map in remoteHelpers is replaced, never changed.
+	remoteMu      sync.Mutex
+	remoteCache   map[string]remoteCached
+	remoteHelpers map[string]map[string]helperSeen
 
 	// usageMu guards usageWide, UsageFor's cache of the widened (multi-MB)
 	// transcript read, one entry per session, dropped by peekForget. Separate
@@ -5043,7 +5077,7 @@ func (m *Manager) List() []Info {
 		out[i].ReplyReady = &ready
 		out[i].Activity, out[i].ActivitySource = regActivity(out[i].Activity, q.act, reg, q.silent)
 		out[i].Activity, out[i].Need, out[i].Ask = needOf(out[i].Activity, out[i].Claude, p, ok, blocked)
-		if out[i].Need == "ask" && out[i].Replyable && blocked && ok {
+		if out[i].Need == "ask" && out[i].Replyable && blocked && ok && out[i].Box == "" { // boxed: ErrBoxedYes
 			out[i].AskFull = p.AskFull
 		}
 		if brk != nil && (out[i].AWS != nil || len(out[i].AWSConnections) > 0) {

@@ -126,6 +126,12 @@ const NEW_GLOBALS = {
   "sidenotices.js": { noticeLayout: "function", noticeSet: "function", noticeEl: "function", noticeReveal: "function" },
   // app.js, tabs.js, pagehost.js and palette.js call these bare.
   "rowseen.js": { SEEN_ARIA: "string", seenRun: "function", seenUnread: "function", seenCanMark: "function", seenMark: "function", seenRelease: "function", ageText: "function", rowSeenWrap: "function", rowSeenPaint: "function", paintRowsSeen: "function" },
+  // Settings > Telegram: shell.js calls the two hooks bare, channels.js the model.
+  "channels.js": { loadChannels: "function", channelsLeave: "function" },
+  "channelsmodel.js": { CHAN_NAME: "string", CHAN_LEVELS: "object", CHAN_WHAT: "string", CHAN_HOST_ASK: "string", CHAN_REVOKE: "string", CHAN_LEAVES: "string", CHAN_TWOSTEP: "string",
+    CHAN_TWOSTEP_URL: "string", CHAN_BOTFATHER_URL: "string", chanIsView: "function", chanModel: "function", chanStatus: "function", chanStatsLine: "function",
+    chanAllOff: "function", chanHostShown: "function", chanSetAll: "function", chanShape: "function", chanOnlyHere: "function", chanAddressNote: "function",
+    chanAwayOptions: "function", chanCode: "function", chanLeft: "function", chanCountdown: "function", chanErrText: "function" },
   // Called bare by sidenotices.js when the layout crosses the phone edge.
   "handbackview.js": { handbackRepaint: "function" },
 };

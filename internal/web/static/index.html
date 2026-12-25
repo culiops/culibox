@@ -21,6 +21,7 @@
   <link rel="stylesheet" href="/kit.css">
   <link rel="stylesheet" href="/phone.css">
   <link rel="stylesheet" href="/desktop.css">
+  <link rel="stylesheet" href="/channels.css">
   <script>/* apply persisted sidebar state before first paint (no flash) */try{if(localStorage.getItem('sidebarHidden')==='1')document.documentElement.classList.add('sidebar-hidden');}catch(e){}</script>
   <script>/* apply persisted font sizes before first paint (no flash) */try{var _fp=JSON.parse(localStorage.getItem('agent-box:fontPrefs')||'{}');var _mob=window.innerWidth<=700;var _d=_mob?{code:['--fs-code',13],markdown:['--fs-md',15],filetree:['--fs-tree',14]}:{code:['--fs-code',12.5],markdown:['--fs-md',14],filetree:['--fs-tree',12]};for(var _k in _d){var _v=Number(_fp[_k]);if(!isFinite(_v))_v=_d[_k][1];_v=Math.min(32,Math.max(8,_v));document.documentElement.style.setProperty(_d[_k][0],_v+'px');}}catch(e){}</script>
   <script>/* apply persisted viewer wrap before first paint (no flash) — mirrors viewerPrefs.getWrap() in viewerprefs.js by hand, since this runs before that file loads; keep the two in step */try{var _vp=JSON.parse(localStorage.getItem('agent-box:viewerPrefs')||'{}');if(_vp&&_vp.wrap===true)document.documentElement.classList.add('viewer-wrap');}catch(e){}</script>
@@ -388,6 +389,7 @@
       <button type="button" class="t" data-tab="creds" role="tab" aria-selected="false" aria-controls="creds"><svg data-uicon="key-round" width="15" height="15" aria-hidden="true"></svg>Credentials</button>
       <button type="button" class="t" data-tab="vmfolders" role="tab" aria-selected="false" aria-controls="vmfolders" hidden><svg data-uicon="hard-drive" width="15" height="15" aria-hidden="true"></svg>VM folders</button>
       <button type="button" class="t" data-tab="wsroots" role="tab" aria-selected="false" aria-controls="wsroots"><svg data-uicon="folders" width="15" height="15" aria-hidden="true"></svg>Workspace roots</button>
+      <button type="button" class="t" data-tab="channels" role="tab" aria-selected="false" aria-controls="channels"><svg data-uicon="message-square-reply" width="15" height="15" aria-hidden="true"></svg>Telegram</button>
       <button type="button" class="t" data-tab="settings" role="tab" aria-selected="false" aria-controls="settings"><svg data-uicon="sliders-horizontal" width="15" height="15" aria-hidden="true"></svg>Appearance</button>
       <button type="button" class="t" data-tab="tokens" role="tab" aria-selected="false" aria-controls="tokens"><svg data-uicon="monitor-smartphone" width="15" height="15" aria-hidden="true"></svg>Device tokens</button>
       <button type="button" class="t" data-tab="accounts" role="tab" aria-selected="false" aria-controls="accounts"><svg data-uicon="circle-user-round" width="15" height="15" aria-hidden="true"></svg>Agent accounts</button>
@@ -713,6 +715,10 @@
       <div class="set-head"></div>
       <div id="lt-body"></div>
     </div>
+    <div class="dbd pad" id="channels" role="tabpanel" hidden>
+      <div class="set-head"></div>
+      <div id="channels-body"></div>
+    </div>
 
     <div class="dft" id="foot-manage">
       <button id="pf-delete" type="button" class="btn dgr" disabled>Delete…</button>
@@ -764,6 +770,10 @@
       <button type="button" class="btn pri" data-close="settings-modal">Done</button>
     </div>
     <div class="dft" id="foot-about" hidden>
+      <span class="grow"></span>
+      <button type="button" class="btn pri" data-close="settings-modal">Done</button>
+    </div>
+    <div class="dft" id="foot-channels" hidden>
       <span class="grow"></span>
       <button type="button" class="btn pri" data-close="settings-modal">Done</button>
     </div>
@@ -1152,6 +1162,8 @@
   <script src="/vmfolders.js"></script>
   <script src="/wsroots.js"></script>
   <script src="/linktrust.js"></script>
+  <script src="/channelsmodel.js"></script>
+  <script src="/channels.js"></script>
   <script src="/store.js"></script>
   <script src="/credentials.js"></script>
   <script src="/libraryfolders.js"></script>
@@ -1284,6 +1296,8 @@
   <script src="/resline.js"></script>
   <script src="/procpanel.js"></script>
   <script src="/safetyhome.js"></script>
+  <script src="/presence.js"></script>
+  <script src="/sessionlink.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

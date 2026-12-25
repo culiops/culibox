@@ -399,6 +399,11 @@ type shutdownSteps struct {
 	// Nil when the apps engine did not start.
 	StopApps func()
 	WaitApps func()
+	// StopChannels ends the chat channels and waits (bounded) for an answer on
+	// its way into a session. It runs right after StopApps, while the sessions
+	// are still attached and before one that a reboot ends reads as ended by
+	// itself. Nil in tests that do not care.
+	StopChannels func()
 	// StopBroker stops the credential broker and closes its audit store. Nil when
 	// the broker is not running (no containment layer, or it could not listen).
 	StopBroker   func(context.Context)
@@ -429,6 +434,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopApps != nil {
 		s.StopApps()
+	}
+	if s.StopChannels != nil {
+		s.StopChannels()
 	}
 	if s.DrainEgress != nil {
 		bound := s.DrainBound

@@ -206,6 +206,21 @@
       }
       window.addEventListener("hashchange", tokenFromHash);
       tokenFromHash();
+
+      // A link to one session (/#session=<id>, from a message on a phone) lands here when
+      // nobody is signed in, and the browser keeps the fragment. The login ends on "/",
+      // without it, so the id waits in this tab's storage and sessionlink.js opens it once.
+      // It is kept only when it looks like a session's id, and is shown nowhere.
+      function sessionFromHash() {
+        const m = /^#session=(.+)$/.exec(location.hash);
+        if (!m) return;
+        try {
+          const id = decodeURIComponent(m[1]);
+          if (/^[A-Za-z0-9._-]{1,80}$/.test(id)) sessionStorage.setItem("culibox:openSession", id);
+        } catch (_) { /* not an id, or storage off: the app opens without it */ }
+      }
+      window.addEventListener("hashchange", sessionFromHash);
+      sessionFromHash();
     })();
   </script>
 </body>

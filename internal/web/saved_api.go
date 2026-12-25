@@ -60,7 +60,17 @@ func viewSaved(it savedprompts.Item) savedView {
 // project take the project's items. Call at boot, with Profiles and CredAudit set.
 func (s *Server) UseSaved(st *savedprompts.Store) {
 	s.Saved = st
-	s.Profiles.SetAfterDelete(s.deleteProjectSaved)
+	s.Profiles.SetAfterDelete(s.afterProjectDelete)
+}
+
+// afterProjectDelete takes what a deleted project leaves behind, so that a new
+// one of the same name starts without it: what chat channels may do for it, and
+// its saved items. It runs under the ProfileManager's lock.
+func (s *Server) afterProjectDelete(project, actor string) error {
+	if s.Channels != nil {
+		s.Channels.Forget(project)
+	}
+	return s.deleteProjectSaved(project, actor)
 }
 
 // savedAuditName is a name for the audit log. The API refuses a name that looks

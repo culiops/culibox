@@ -211,6 +211,11 @@ type Server struct {
 	// Never a typed nil.
 	Unattended UnattendedService
 
+	// Channels carries what waits for a person to a chat and brings the answer
+	// back, behind /api/channels and /api/presence. Nil → they answer 404. Never
+	// a typed nil.
+	Channels ChannelsService
+
 	// Library is the CuliBox Library behind /api/library. Nil → no library
 	// routes. Never a typed nil.
 	Library LibraryService
@@ -478,6 +483,9 @@ func (s *Server) Handler() http.Handler {
 		protected.HandleFunc(unattendedPath, s.handleUnattended)
 		protected.HandleFunc(unattendedListPath, s.handleUnattendedList)
 	}
+	protected.HandleFunc(channelsPath, s.handleChannels)
+	protected.HandleFunc(channelsSubPath, s.handleChannel)
+	protected.HandleFunc(presencePath, s.handlePresence)
 	if s.Library != nil {
 		protected.HandleFunc("/api/library", s.handleLibrary)
 		protected.HandleFunc("/api/library/", s.handleLibrarySub)

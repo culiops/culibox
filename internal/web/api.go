@@ -898,7 +898,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		// ErrNoTranscript joins the two "not right now" reasons rather than the
 		// "never" ones: the transcript may well become readable on the next poll.
 		case errors.Is(err, session.ErrNotWaiting), errors.Is(err, session.ErrPending),
-			errors.Is(err, session.ErrNoTranscript):
+			errors.Is(err, session.ErrNoTranscript), errors.Is(err, session.ErrAnswerBusy):
 			writeErr(w, http.StatusConflict, err.Error())
 		default:
 			// The session died between the guard and the write.
@@ -980,6 +980,10 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			// a 410 (below), but a session that simply isn't live right now
 			// (exited/detached) is a normal, retryable conflict, not "gone".
 			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, session.ErrAnswerBusy):
+			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, session.ErrBoxedYes):
+			writeErr(w, http.StatusConflict, "Open the terminal to allow this: the prompt of a boxed session can be changed by another session of the project.")
 		case errors.Is(err, session.ErrNotBlocked), errors.Is(err, session.ErrPromptChanged):
 			// ErrPromptChanged also covers a repeat answer on an unchanged
 			// prompt (control.go's lastAnswered memo) — the session layer
