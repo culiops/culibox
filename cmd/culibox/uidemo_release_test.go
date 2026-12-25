@@ -21,6 +21,9 @@ func TestNormalBuildHasNoUIDemo(t *testing.T) {
 	if uidemoHealth != nil {
 		t.Fatal("uidemoHealth is set in a build without the uidemo tag")
 	}
+	if uidemoTelegram != nil {
+		t.Fatal("uidemoTelegram is set in a build without the uidemo tag")
+	}
 }
 
 // #343: the scan's base override is a demo hook too. A normal build never reads
@@ -31,36 +34,34 @@ func TestNormalBuildIgnoresTheScanBasesVariable(t *testing.T) {
 	if uidemoScanBases != nil {
 		t.Fatal("uidemoScanBases is set in a build without the uidemo tag")
 	}
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range files {
-		if f == "uidemo_wsroots.go" || strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
+	onlyInUIDemo(t, "CULIBOX_WSROOTS_SCAN_BASES", "uidemo_wsroots.go")
+}
+
+// The address of a made-up Telegram server is a demo switch too.
+func TestNormalBuildIgnoresTheTelegramVariable(t *testing.T) {
+	onlyInUIDemo(t, "CULIBOX_DEMO_TELEGRAM", "uidemo_channels.go")
+}
+
+// onlyInUIDemo fails when a file of the program other than the uidemo-tagged one
+// names the variable.
+func onlyInUIDemo(t *testing.T, name, file string) {
+	t.Helper()
+	for _, glob := range []string{"*.go", "../../internal/*/*.go", "../../internal/channel/*/*.go"} {
+		files, err := filepath.Glob(glob)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(b), "CULIBOX_WSROOTS_SCAN_BASES") {
-			t.Errorf("%s reads CULIBOX_WSROOTS_SCAN_BASES outside the uidemo file", f)
-		}
-	}
-	dirs, err := filepath.Glob("../../internal/*/*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range dirs {
-		if strings.HasSuffix(f, "_test.go") {
-			continue
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(b), "CULIBOX_WSROOTS_SCAN_BASES") {
-			t.Errorf("%s reads CULIBOX_WSROOTS_SCAN_BASES", f)
+		for _, f := range files {
+			if f == file || strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), name) {
+				t.Errorf("%s reads %s", f, name)
+			}
 		}
 	}
 }
