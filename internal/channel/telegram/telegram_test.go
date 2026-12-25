@@ -407,8 +407,9 @@ func TestBreakAndNoDouble(t *testing.T) {
 // TestTooLargeUpdates: what a stranger sends must not block the queue.
 func TestTooLargeUpdates(t *testing.T) {
 	r := newRig(t)
-	big := strings.Repeat("x", 3<<20)
-	alone := strings.Repeat("y", maxBody)
+	r.c.api.most = 8000
+	big := strings.Repeat("x", 3000)
+	alone := strings.Repeat("y", 8000)
 	for _, s := range []string{big, big, alone, big} { // too large together, and one alone
 		r.fake.Say(666, "Stranger", s)
 	}
@@ -428,6 +429,7 @@ func TestTooLargeUpdates(t *testing.T) {
 
 	// The last one in the queue is too large when the queue is thrown away.
 	r = newRig(t)
+	r.c.api.most = 8000
 	r.fake.Say(666, "Stranger", alone)
 	if err := r.c.Drop(t.Context()); err != nil {
 		t.Fatal(err)
