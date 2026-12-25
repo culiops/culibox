@@ -193,7 +193,7 @@ test("default's Host part: a login set aside only in projects that have another 
   const row = (patch) => box.acctRow({ ...TOKEN_DEFAULT, host_login_set_aside: true, ...patch }, null, 0);
   const line = (patch) => labels(row(patch).children[2]);
   for (const host_login of ["usable", "unknown", undefined]) {
-    assert.equal(stateTexts(row({ host_login }))[0], "Host: your Claude login; box token in projects where it was refused", String(host_login));
+    assert.equal(stateTexts(row({ host_login }))[0], "Host: your Claude login; box token in projects whose login was refused", String(host_login));
     assert.deepEqual(line({ host_login }), ["Use my login again", "Replace", "Remove"], String(host_login));
   }
   // The rows above say it already, or nothing stands in for the login.

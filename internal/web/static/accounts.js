@@ -24,7 +24,7 @@ const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
 // With a box token, the `default` row says which login each tier uses instead.
 const ACCT_HOST_OWN = "Host: your Claude login";
 const ACCT_HOST_TOKEN = "Host: box token";
-const ACCT_HOST_SOME_TOKEN = "; box token in projects where it was refused";
+const ACCT_HOST_SOME_TOKEN = "; box token in projects whose login was refused";
 const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked";
 const ACCT_OWN_LOGIN = "Use my login again";
 const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
