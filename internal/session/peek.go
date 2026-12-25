@@ -784,7 +784,9 @@ func (m *Manager) SendMessage(id, text string) error {
 		return ErrNotClaude
 	}
 	// One lock with Answer and RemoteAnswer: a line must not land between their keys.
-	s.answerMu.Lock()
+	if !s.answerMu.TryLock() {
+		return ErrAnswerBusy
+	}
 	defer s.answerMu.Unlock()
 	info := s.Info()
 	// Fail CLOSED on a PeekFor miss. A miss used to yield the zero Peek, whose

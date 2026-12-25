@@ -130,6 +130,7 @@ const (
 	sayNeverStill   = "Its terminal keeps changing by itself, so CuliBox cannot type safely. Open CuliBox to answer."
 	sayNotSeen      = "CuliBox does not see this command in the terminal. Open CuliBox to answer it."
 	sayWarned       = "The terminal shows a warning about this command. Open CuliBox to read it and answer."
+	sayStopped      = "Sending was stopped, so nothing was sent."
 	sayWait         = "Another key was just sent to it. Try again in a moment."
 	sayClosed       = "The question was closed, your answer was not sent."
 	sayMoved        = "The session went on by itself, so your answer was not sent."
@@ -619,7 +620,7 @@ func (m *Manager) remoteText(ctx context.Context, s *Session, lk remoteLook, a R
 		return "", err
 	}
 	s.remoteActed = lk.prompt
-	return m.remoteType(s, at, text, sayMoved)
+	return m.remoteType(ctx, s, at, text, sayMoved)
 }
 
 // remoteChoice answers a question: it closes it, and only at the empty prompt
@@ -654,7 +655,7 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	if err != nil {
 		return "", tooLate(sayClosed)
 	}
-	return m.remoteType(s, at, text, sayClosed)
+	return m.remoteType(ctx, s, at, text, sayClosed)
 }
 
 // remoteReady waits up to max until want holds. want ends the wait with its error.
@@ -676,7 +677,7 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 		}
 		select {
 		case <-ctx.Done():
-			return lk, refuse(sayBusy)
+			return lk, refuse(sayStopped)
 		case <-time.After(remotePoll):
 		}
 	}
@@ -690,7 +691,7 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 // have changed since the guard, and nobody may have typed or resized since the
 // first key. From here on the terminal is touched; moved is what is said when
 // nothing was pasted.
-func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (string, error) {
+func (m *Manager) remoteType(ctx context.Context, s *Session, at remoteLook, text, moved string) (string, error) {
 	same := func() bool {
 		now := m.remoteLookAt(s)
 		return now.conv == at.conv && now.reg == at.reg && now.tail.turn == at.tail.turn && len(now.tail.calls) == 0 && !now.peek.Pending
@@ -703,7 +704,7 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 	}
 	time.Sleep(remoteClearGap)
 	_, _, from := s.terminalNow()
-	if !same() || prompted() {
+	if !same() || prompted() || ctx.Err() != nil {
 		return "", tooLate(moved)
 	}
 	if s.remoteWrite(claudePaste(text)) != nil {
@@ -716,7 +717,7 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 		unchanged := same()
 		silent, sent, _ := s.terminalNow() // last: nothing else is asked before the Enter
 		still := silent >= remoteStill
-		if !unchanged || sent != inputs+2 || !still && time.Since(pasted) >= remoteStillWait {
+		if !unchanged || ctx.Err() != nil || sent != inputs+2 || !still && time.Since(pasted) >= remoteStillWait {
 			return "", tooLate(sayTyped)
 		}
 		if still && !shown {
@@ -765,6 +766,9 @@ func (m *Manager) remoteVerdict(ctx context.Context, s *Session, bin string, lk 
 		return refuse(sayTerminalOnly)
 	}
 	same := func(p Peek) bool { return p.askID == lk.call.toolID }
+	if ctx.Err() != nil {
+		return refuse(sayStopped)
+	}
 	var err error
 	if choice == "no" {
 		err = m.answerPrompt(s, choice, same)
@@ -801,7 +805,9 @@ func (m *Manager) remoteAllow(ctx context.Context, s *Session, command string, s
 			if !same(p) {
 				return false
 			}
-			why = s.showsCommand(command, from, inputs+1)
+			if why = s.showsCommand(command, from, inputs+1); why == "" && ctx.Err() != nil {
+				why = sayStopped
+			}
 			return why == ""
 		})
 		if why == "" {

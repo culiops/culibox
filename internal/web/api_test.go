@@ -510,6 +510,15 @@ func TestMessageEndpoint(t *testing.T) {
 		t.Fatalf("ErrPending: code %d want 409, body %s", rec.Code, rec.Body)
 	}
 
+	// The page shows the words of the refusal.
+	svc = &mockSvc{sendMessageErr: session.ErrAnswerBusy}
+	a = &API{Sessions: svc}
+	rec = httptest.NewRecorder()
+	a.handleSession(rec, messageReq(`{"text":"hello"}`))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Another answer is being sent to this session. Try again in a moment.") {
+		t.Fatalf("ErrAnswerBusy: code %d want 409, body %s", rec.Code, rec.Body)
+	}
+
 	// 410: any other error (e.g. the PTY write failed — the session died
 	// between the guard check and the write).
 	svc = &mockSvc{sendMessageErr: errors.New("write failed")}
@@ -1200,6 +1209,7 @@ func TestAnswerEndpoint(t *testing.T) {
 		{session.ErrNotBlocked, http.StatusConflict},
 		{session.ErrPromptChanged, http.StatusConflict},
 		{session.ErrBoxedYes, http.StatusConflict},
+		{session.ErrAnswerBusy, http.StatusConflict},
 		{session.ErrTooSoon, http.StatusTooManyRequests},
 		{errors.New("write: broken pipe"), http.StatusGone},
 	}

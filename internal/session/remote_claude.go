@@ -52,8 +52,9 @@ const (
 // claudeWaitsFor reads the live status' word for what a waiting agent waits for.
 // Measured on 2.1.358: "permission prompt", "input needed" for a question, and
 // "dialog open" for a menu its person opened (/model, /config), which nobody has
-// to answer. "" is an older version's. fits is false when the word says that the
-// pending call is not what stands on screen.
+// to answer. "" is an older version's. fits is false when the word is another, or
+// says that the pending call is not what stands on screen: then its person is told,
+// and only the terminal can answer it.
 func claudeWaitsFor(word, tool string) (asks, fits bool) {
 	switch word {
 	case "":
@@ -61,9 +62,11 @@ func claudeWaitsFor(word, tool string) (asks, fits bool) {
 	case "permission prompt":
 		return true, tool != claudeQuestionTool
 	case "input needed":
-		return tool != "", tool == claudeQuestionTool
+		return true, tool == claudeQuestionTool
+	case "dialog open":
+		return false, false
 	}
-	return false, false
+	return true, false
 }
 
 // claudePaste is text as one paste. The text holds no control character but line
@@ -107,18 +110,22 @@ func claudeShowsPaste(output []byte, text string) bool {
 const claudePromptEnd = "esctocancel"
 
 // claudeShowsPrompt reports whether text or the terminal's output holds
-// claudePromptEnd, also with up to three characters left out: those that stood in
-// their places before are not drawn again.
+// claudePromptEnd, also with up to three characters left out, one of them in "esc"
+// (a text may well say "to cancel"): those that stood in their places before are
+// not drawn again.
 func claudeShowsPrompt(output string) bool {
 	out := []rune(strings.ToLower(string(drawn(output))))
 	for i := range out {
-		n := 0
-		for _, r := range claudePromptEnd {
+		n, esc := 0, 0
+		for k, r := range claudePromptEnd {
 			if i+n < len(out) && out[i+n] == r {
 				n++
 			}
+			if k < len("esc") {
+				esc = n
+			}
 		}
-		if n >= len(claudePromptEnd)-3 {
+		if esc >= 2 && n >= len(claudePromptEnd)-3 {
 			return true
 		}
 	}

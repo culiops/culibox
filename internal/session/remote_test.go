@@ -79,10 +79,10 @@ type remoteAgent struct {
 func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *remoteAgent {
 	t.Helper()
 	seeWait := remoteSeeWait
-	remoteSeeWait = 300 * time.Millisecond
+	remoteSeeWait = 600 * time.Millisecond
 	t.Cleanup(func() { remoteSeeWait = seeWait })
 	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
-	remoteReadyWait, remoteCloseWait, remotePoll = 150*time.Millisecond, 400*time.Millisecond, 5*time.Millisecond
+	remoteReadyWait, remoteCloseWait, remotePoll = 500*time.Millisecond, 800*time.Millisecond, 5*time.Millisecond
 	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
 	remoteQuiet = 40 * time.Millisecond
 	t.Cleanup(func() {
@@ -362,7 +362,10 @@ func TestRemoteWaitsReadsWhatItWaitsFor(t *testing.T) {
 		{"a prompt of another agent's", "permission prompt", none, RemoteKindPermission, false},
 		{"a menu", "dialog open", none, "", false},
 		{"a menu while a command runs", "dialog open", bash, "", false},
-		{"a word it does not know", "something new", bash, "", false},
+		{"a word it does not know", "sandbox request", bash, RemoteKindPermission, false},
+		{"a word it does not know, without a call", "worker request", none, RemoteKindPermission, false},
+		{"a word it does not know, over a question", "worker request", question, RemoteKindQuestion, false},
+		{"a question of another agent's", "input needed", none, RemoteKindPermission, false},
 		{"a question that the conversation does not show", "input needed", bash, RemoteKindPermission, false},
 		{"a prompt over a question", "permission prompt", question, RemoteKindQuestion, false},
 	} {
@@ -483,6 +486,41 @@ func TestRemoteAnswerTextEndsInABackslash(t *testing.T) {
 	a.add(rtSay("u2", "p2", "look in C:\\"))
 	if !a.m.RemoteArrived("s1", p, receipt) {
 		t.Fatal("not seen in the conversation")
+	}
+}
+
+// The person turns answers off while one is on its way.
+func TestRemoteAnswerStopsWithItsContext(t *testing.T) {
+	for name, c := range map[string]struct {
+		at, want string // the keys at which it is stopped, and all that went in
+	}{
+		"before the paste": {"\x15", rtClear},
+		"before the Enter": {"\x1b[200~", rtPaste("go on")},
+	} {
+		a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+		remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+		ctx, stop := context.WithCancel(context.Background())
+		a.onKeys(func(_ *remoteAgent, chunk string) {
+			if strings.HasPrefix(chunk, c.at) {
+				stop()
+			}
+		})
+		_, err := a.m.RemoteAnswer(ctx, "s1", a.wait().Prompt, RemoteAnswer{Text: "go on"})
+		refusedWith(t, err, true)
+		if got := a.sent(); got != c.want {
+			t.Errorf("%s: terminal got %q, want %q", name, got, c.want)
+		}
+	}
+	a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "make build"}))
+	ctx, stop := context.WithCancel(context.Background())
+	a.paint = func(a *remoteAgent) { stop(); a.draw(rtDialog("", "make build")) }
+	p := a.wait().Prompt
+	_, err := a.m.RemoteAnswer(ctx, "s1", p, RemoteAnswer{Verdict: RemoteAllow, Command: "make build"})
+	refusedWith(t, err, false)
+	_, err = a.m.RemoteAnswer(ctx, "s1", p, RemoteAnswer{Verdict: RemoteDeny})
+	refusedWith(t, err, false)
+	if got := a.sent(); got != "" {
+		t.Errorf("terminal got %q after it was stopped", got)
 	}
 }
 
@@ -619,6 +657,8 @@ func TestClaudeShowsPrompt(t *testing.T) {
 		"\x1b[9Ges\x1b[2Co\x1b[1Cc\x1b[1Cncel":                              true, // cells that were there already
 		"ctrl+x r to report\r\nesc to\r\ncancel":                            true,
 		"? for shortcuts · esc to interrupt":                                false,
+		"No need to cancel it, go on":                                       false,
+		"Do you want to cancel the running job?":                            false,
 		"file it, then cancel the next one":                                 false,
 		"":                                                                  false,
 	} {
@@ -669,11 +709,13 @@ func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 // What is drawn while the paste is looked for is not covered by the silence before.
 func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	remotePoll, remoteStill, remoteStillWait = 50*time.Millisecond, 200*time.Millisecond, time.Second // newRemoteAgent puts them back
 	defer func() { remoteShows = claudeShowsPaste }()
 	remoteShows = func(out []byte, text string) bool {
-		ok := claudeShowsPaste(out, text)
-		a.draw("\x1b[1m●")
-		return ok
+		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-40*time.Millisecond { // just as it would have been long enough
+			a.draw("\x1b[1m●")
+		}
+		return claudeShowsPaste(out, text)
 	}
 	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
 	refusedWith(t, err, true)
@@ -892,24 +934,25 @@ func TestRemoteAnswerSharesTheLock(t *testing.T) {
 	a.s.replyable = true
 	p := a.wait().Prompt
 	a.s.answerMu.Lock()
-	done := make(chan struct{}, 3)
-	go func() { _ = a.m.SendMessage("s1", "one"); done <- struct{}{} }()
-	go func() { _ = a.m.Answer("s1", "no", hexSHA("x")); done <- struct{}{} }()
-	go func() { _, _ = a.answer(p, RemoteAnswer{Text: "two"}); done <- struct{}{} }()
-	left := 3
+	// The page is told at once: an answer from outside it can take a minute.
+	if err := a.m.SendMessage("s1", "one"); !errors.Is(err, ErrAnswerBusy) {
+		t.Errorf("SendMessage: %v", err)
+	}
+	if err := a.m.Answer("s1", "no", hexSHA("x")); !errors.Is(err, ErrAnswerBusy) {
+		t.Errorf("Answer: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { _, _ = a.answer(p, RemoteAnswer{Text: "two"}); close(done) }()
 	select {
 	case <-done:
-		left--
-		t.Error("one did not wait for the lock")
+		t.Error("an answer from outside did not wait for the lock")
 	case <-time.After(80 * time.Millisecond):
 	}
 	if got := a.sent(); got != "" {
 		t.Errorf("terminal got %q while the lock was held", got)
 	}
 	a.s.answerMu.Unlock()
-	for range left {
-		<-done
-	}
+	<-done
 }
 
 var helperAsking = rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txBash("rm -rf /")})
