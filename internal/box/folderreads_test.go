@@ -156,7 +156,11 @@ func TestHungToolsFolderDoesNotHoldBoxStarts(t *testing.T) {
 		wg.Wait()
 	})
 	h.settle(t, 1)
-	if n := runtime.NumGoroutine(); n > before+1 {
+	n := runtime.NumGoroutine()
+	for end := time.Now().Add(5 * time.Second); n > before+1 && time.Now().Before(end); n = runtime.NumGoroutine() {
+		time.Sleep(time.Millisecond) // the last of the twenty may still be on its way out
+	}
+	if n > before+1 {
 		t.Errorf("%d goroutines after twenty more starts, %d before", n, before)
 	}
 	// What the two paths say needs no disk.

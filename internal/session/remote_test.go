@@ -84,7 +84,8 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	t.Cleanup(func() { remoteSeeWait = seeWait })
 	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
 	remoteReadyWait, remoteCloseWait, remotePoll = 500*time.Millisecond, 800*time.Millisecond, 5*time.Millisecond
-	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
+	// remoteStill also has to outlast a stall between a paste and its drawing.
+	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 200*time.Millisecond, time.Second
 	remoteQuiet = 40 * time.Millisecond
 	t.Cleanup(func() {
 		remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet = old[0], old[1], old[2], old[3], old[4], old[5], old[6]
@@ -209,6 +210,13 @@ func (a *remoteAgent) draw(out string) {
 	defer a.s.mu.Unlock()
 	a.s.rb.append([]byte(out))
 	a.s.noteOutput(time.Now())
+}
+
+// slower is for a test whose terminal draws all the time: silence is longer than
+// a stall of a busy machine, or that stall counts as the silence. Before the first key.
+func (a *remoteAgent) slower() {
+	remoteQuiet, remoteStill = 400*time.Millisecond, 400*time.Millisecond // newRemoteAgent puts them back
+	remoteReadyWait, remoteCloseWait, remoteStillWait = 1200*time.Millisecond, 1200*time.Millisecond, 1200*time.Millisecond
 }
 
 // animate draws a dot now and then, as a permission prompt does, until the test
@@ -696,6 +704,9 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
 			a.blind = c.blind
+			if strings.Contains(name, "draws") {
+				a.slower()
+			}
 			a.onKeys(func(a *remoteAgent, chunk string) {
 				if strings.Contains(chunk, "\x1b[200~") && c.react != nil {
 					c.react(a)
@@ -788,6 +799,7 @@ func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 // A mute hides a prompt from the page's clock, never from an answer's.
 func TestRemoteAnswerSeesWhatAMuteHides(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	a.slower()
 	a.animate(true)
 	time.Sleep(50 * time.Millisecond)
 	if act := a.s.Info().Activity; act != "waiting" {
@@ -862,6 +874,7 @@ func TestRemoteAnswerPicksAreTextAfterTheQuestionIsClosed(t *testing.T) {
 func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
 	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
 	p := a.wait().Prompt
+	a.slower()
 	a.animate(true)
 	time.Sleep(20 * time.Millisecond)
 	_, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}})
@@ -888,6 +901,7 @@ func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
 func TestRemoteAnswerTextNamesARestlessTerminal(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
 	p := a.wait().Prompt
+	a.slower()
 	a.animate(true)
 	time.Sleep(20 * time.Millisecond)
 	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
@@ -945,6 +959,9 @@ func TestRemoteAnswerPastesNothingWhenThePromptIsNotEmpty(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+			if strings.Contains(name, "draws") {
+				a.slower()
+			}
 			a.onKeys(func(a *remoteAgent, chunk string) {
 				if chunk == "\x1b" {
 					react(a)
