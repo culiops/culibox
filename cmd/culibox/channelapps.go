@@ -15,10 +15,11 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/store"
 	chat "github.com/culiops/culibox/internal/channel" // main has a variable channel
-	"github.com/culiops/culibox/internal/mask"
+	"github.com/culiops/culibox/internal/web"
 )
 
 const (
@@ -26,18 +27,16 @@ const (
 	channelAppsFor = 24 * time.Hour
 	// channelReport is the file a step keeps as the run's report.
 	channelReport = "report.md"
-	// channelReportRead is how much of a report is looked at for its first
-	// words, and channelReportWords the most of them that is told, in characters.
-	channelReportRead  = 64 << 10
-	channelReportWords = 600
+	// channelFindingsMax is the largest report.json looked at, as on the card.
+	channelFindingsMax = 4 << 20
 	// channelAppsPath: the web UI has no address for one app.
 	channelAppsPath = "/"
 )
 
 // channelApps tells what the apps that are on have to say: a run that failed,
 // an approval that ended, a report that is ready. Nothing of it waits for an
-// answer. Entries reads only the apps store and holds CuliBox's own words; a
-// word of an app's, or of an agent's in it, comes only through Read, masked.
+// answer. Entries reads only the apps store. No word of an app's, or of an
+// agent's in it, is told, not in Read either: this text leaves the machine.
 type channelApps struct {
 	eng *appsEngine
 	now func() time.Time
@@ -167,8 +166,25 @@ func (c *channelApps) keptReport(n store.News) (bool, error) {
 	return false, nil
 }
 
-// Read gives the words the app's page shows: why the run failed, that the
-// approval ended, or how the report begins.
+// channelRunWords is how a run failed, by class, in the words of the app's card
+// (APPS_CLASS_WORDS in appsmodel.js).
+var channelRunWords = map[runner.Class]string{
+	runner.ClassAuth:          "stopped, the AWS sign-in had ended",
+	runner.ClassDeniedTool:    "stopped, the agent asked for a tool it may not use",
+	runner.ClassBudgetHit:     "stopped, a spending cap was reached",
+	runner.ClassQuota:         "stopped, the agent account's usage limit is used up",
+	runner.ClassSchemaInvalid: "failed, the agent's answer had the wrong shape",
+	runner.ClassMissingFile:   "failed, a step did not write a file it promised",
+	runner.ClassCrash:         "failed, a step stopped with an error",
+	runner.ClassTimeout:       "failed, a step ran past its time limit",
+	runner.ClassNeedUnmet:     "did not run, something it needs is missing",
+	runner.ClassCheckFailed:   "finished, but the check of the agent's answer failed",
+}
+
+// Read says how the run failed, that the approval ended, or how many findings of
+// the report are open. All of it is in CuliBox's own words: a stored reason can
+// end in a program's output that was cut before it was stored, and the mask does
+// not know half a secret. The same can be true of any line of a report.
 func (c *channelApps) Read(ref, prompt string) (chat.Content, error) {
 	news, err := c.news()
 	if err != nil {
@@ -182,30 +198,47 @@ func (c *channelApps) Read(ref, prompt string) (chat.Content, error) {
 	case n.RunID == "":
 		return chat.Content{Text: apps.EndedWords(n.At) + "."}, nil
 	case n.State == store.StateFailed:
-		run, err := c.eng.Store.GetRun(n.RunID)
-		if errors.Is(err, store.ErrNotFound) {
-			return chat.Content{}, chat.ErrGone
-		}
-		if err != nil {
-			return chat.Content{}, fmt.Errorf("read the apps store: %w", err)
-		}
-		if run.Reason == "" {
-			return chat.Content{Text: "CuliBox has no reason for it."}, nil
-		}
-		return chat.Content{Text: mask.Display(run.Reason)}, nil
+		return c.failed(n)
 	default:
-		text := c.reportBegins(n)
-		if text == "" {
-			text = "Open CuliBox to read it."
-		}
-		return chat.Content{Text: text}, nil
+		return chat.Content{Text: c.findings(n) + "Open CuliBox to read the report."}, nil
 	}
 }
 
-// reportBegins is the first paragraph of the run's report, masked; "" when it
-// cannot be read. The report is read as the web page reads it: a plain file, no
-// link followed (state.OpenPlain).
-func (c *channelApps) reportBegins(n store.News) string {
+func (c *channelApps) failed(n store.News) (chat.Content, error) {
+	run, err := c.eng.Store.GetRun(n.RunID)
+	if errors.Is(err, store.ErrNotFound) {
+		return chat.Content{}, chat.ErrGone
+	}
+	if err != nil {
+		return chat.Content{}, fmt.Errorf("read the apps store: %w", err)
+	}
+	steps, err := c.eng.Store.ListSteps(n.RunID)
+	if err != nil {
+		return chat.Content{}, fmt.Errorf("read the apps store: %w", err)
+	}
+	words := channelRunWords[runner.Class(run.Class)]
+	switch {
+	case run.CutOff():
+		words = "failed, CuliBox stopped during the run"
+	case run.Class == string(runner.ClassAuth) && run.Reason != "" && !strings.Contains(run.Reason, "AWS"):
+		words = "stopped, the agent account is not signed in" // the card tells the two apart the same way
+	case words == "":
+		words = "failed"
+	}
+	text := strings.ToUpper(words[:1]) + words[1:] + "."
+	for _, st := range steps {
+		if strings.HasPrefix(run.Reason, "step "+st.Step+": ") {
+			text += " Step: " + st.Step + "."
+			break
+		}
+	}
+	return chat.Content{Text: text + "\nOpen CuliBox to read the whole reason."}, nil
+}
+
+// findings counts the open findings of the run's report, as the card does; ""
+// when there is no list or it cannot be read. The file is read as the web page
+// reads it: a plain file, no link followed (state.OpenPlain).
+func (c *channelApps) findings(n store.News) string {
 	dir, err := apps.InstanceDir(c.eng.deps.dataDir, n.InstanceID)
 	if err != nil {
 		return ""
@@ -220,64 +253,23 @@ func (c *channelApps) reportBegins(n store.News) string {
 		return ""
 	}
 	for _, st := range slices.Backward(steps) {
-		f, err := state.OpenPlain(root, filepath.Join("runs", n.RunID, st.Step, channelReport), state.MaxReportBytes)
+		f, err := state.OpenPlain(root, filepath.Join("runs", n.RunID, st.Step, "report.json"), channelFindingsMax)
 		if err != nil {
 			continue
 		}
-		b, err := io.ReadAll(io.LimitReader(f, channelReportRead))
+		open, err := web.OpenFindings(io.LimitReader(f, channelFindingsMax))
 		f.Close()
-		if err != nil {
+		switch {
+		case err != nil:
 			return ""
+		case open == 0:
+			return "No open findings. "
+		case open == 1:
+			return "1 open finding. "
 		}
-		// The mask runs before the cut, which could leave half of a secret.
-		return firstParagraph(mask.Display(strings.ToValidUTF8(string(b), "")), channelReportWords)
+		return strconv.Itoa(open) + " open findings. "
 	}
 	return ""
-}
-
-// firstParagraph is the first lines of a markdown text that say something: no
-// heading, table, picture, rule or code. A text of headings alone gives the
-// first of them. It is cut at max characters.
-func firstParagraph(md string, max int) string {
-	var out []string
-	heading, fence := "", ""
-	for line := range strings.Lines(md) {
-		line = strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(line, fence) {
-				fence = ""
-			}
-			continue
-		}
-		skip := line == ""
-		for _, p := range []string{"```", "~~~"} {
-			if strings.HasPrefix(line, p) {
-				fence, skip = p, true
-			}
-		}
-		if strings.HasPrefix(line, "#") {
-			skip = true
-			if heading == "" {
-				heading = strings.TrimSpace(strings.TrimLeft(line, "#"))
-			}
-		}
-		if strings.HasPrefix(line, "|") || strings.HasPrefix(line, "![") || strings.HasPrefix(line, "<!--") || strings.Trim(line, "-=* ") == "" {
-			skip = true
-		}
-		if !skip {
-			out = append(out, line)
-		} else if len(out) > 0 {
-			break
-		}
-	}
-	text := strings.Join(out, "\n")
-	if text == "" {
-		text = heading
-	}
-	if r := []rune(text); len(r) > max {
-		text = strings.TrimSpace(string(r[:max])) + "…"
-	}
-	return text
 }
 
 // Answer: nothing an app tells waits for one.

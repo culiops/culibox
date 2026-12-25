@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
 	chat "github.com/culiops/culibox/internal/channel"
 	"github.com/culiops/culibox/internal/permission"
@@ -53,11 +54,11 @@ func newChannelAppsRig(t *testing.T) (*channelAppsRig, *channelApps) {
 }
 
 // run adds a run that ended an hour ago, with one step "report" in the same
-// state; report is its report.md, "" for none.
-func (g *channelAppsRig) run(id, trigger, state, reason, report string) {
+// state; report is its report.json, "" for none.
+func (g *channelAppsRig) run(id, trigger, state, class, reason, report string) {
 	g.t.Helper()
 	at := g.now.Add(-time.Hour)
-	if err := g.eng.Store.InsertRun(store.Run{ID: id, InstanceID: g.in.ID, Trigger: trigger, State: state, Reason: reason,
+	if err := g.eng.Store.InsertRun(store.Run{ID: id, InstanceID: g.in.ID, Trigger: trigger, State: state, Class: class, Reason: reason,
 		AppVersion: "1.0.0", CreatedAt: at, StartedAt: at, EndedAt: at}); err != nil {
 		g.t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func (g *channelAppsRig) run(id, trigger, state, reason, report string) {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			g.t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(report), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "report.json"), []byte(report), 0o600); err != nil {
 			g.t.Fatal(err)
 		}
 	}
@@ -90,6 +91,15 @@ func (g *channelAppsRig) entry(list []chat.Entry, title string) chat.Entry {
 	return chat.Entry{}
 }
 
+func (g *channelAppsRig) read(src *channelApps, e chat.Entry, want string) chat.Content {
+	g.t.Helper()
+	got, err := src.Read(e.Ref, e.Prompt)
+	if err != nil || got.Text != want || len(got.Questions) != 0 || got.Command != "" {
+		g.t.Errorf("Read(%s) = %+v, %v; want %q", e.Title, got, err, want)
+	}
+	return got
+}
+
 const (
 	chanRun1 = "00000000000000a1"
 	chanRun2 = "00000000000000a2"
@@ -97,13 +107,14 @@ const (
 	chanRun4 = "00000000000000a4"
 )
 
-func TestChannelAppsEntriesHoldNoWordOfAnApp(t *testing.T) {
+func TestChannelAppsRunsAndReports(t *testing.T) {
 	g, src := newChannelAppsRig(t)
-	key := "AKIA" + strings.Repeat("Q", 16)
-	g.run(chanRun1, "schedule", store.StateFailed, "step fetch: the step stopped; SECRETWORD "+key, "")
-	g.run(chanRun2, "now", store.StateSucceeded, "", "# Weekly report\n\n3 to look at, SECRETWORD "+key+".\nOne more line.\n\n## Findings\n\ntext\n")
-	g.run(chanRun3, store.TriggerTrial, store.StateFailed, "SECRETWORD", "")
-	g.run(chanRun4, "schedule", store.StateSkipped, "SECRETWORD", "")
+	g.run(chanRun1, "schedule", store.StateFailed, "crash", "step report: SECRETWORD", "")
+	g.run(chanRun2, "now", store.StateSucceeded, "ok", "", `{"findings": [
+		{"id": "a", "group": "g", "title": "SECRETWORD", "collapsed": false, "options": [{"id": "real", "label": "Real"}]},
+		{"id": "b", "group": "g", "title": "SECRETWORD", "collapsed": true, "options": [{"id": "real", "label": "Real"}]}]}`)
+	g.run(chanRun3, store.TriggerTrial, store.StateFailed, "crash", "SECRETWORD", "")
+	g.run(chanRun4, "schedule", store.StateSkipped, "skipped_missed", "SECRETWORD", "")
 
 	list := src.Entries()
 	if len(list) != 2 {
@@ -112,32 +123,19 @@ func TestChannelAppsEntriesHoldNoWordOfAnApp(t *testing.T) {
 	if b, _ := json.Marshal(list); strings.Contains(string(b), "SECRETWORD") {
 		t.Errorf("an entry holds a word of the app: %s", b)
 	}
+	failed, ready := g.entry(list, "cost · run failed"), g.entry(list, "cost · report ready")
+	g.read(src, failed, "Failed, a step stopped with an error. Step: report.\nOpen CuliBox to read the whole reason.")
+	g.read(src, ready, "1 open finding. Open CuliBox to read the report.")
 
-	failed := g.entry(list, "cost · run failed")
-	got, err := src.Read(failed.Ref, failed.Prompt)
-	if err != nil || !strings.HasPrefix(got.Text, "step fetch: the step stopped; SECRETWORD") || strings.Contains(got.Text, key) {
-		t.Errorf("failed run: %q, %v", got.Text, err)
-	}
-	ready := g.entry(list, "cost · report ready")
-	got, err = src.Read(ready.Ref, ready.Prompt)
-	if want := "3 to look at, SECRETWORD [masked:aws-key-id].\nOne more line."; err != nil || got.Text != want {
-		t.Errorf("report: %q, %v; want %q", got.Text, err, want)
-	}
-
-	// The files of the run are gone (retention), or are a link to something else.
-	path := filepath.Join(g.dataDir, "apps", g.in.ID, "runs", chanRun2, "report", "report.md")
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(g.dataDir, "other"), []byte("HOSTFILE"), 0o600); err != nil {
+	// The report is a link to something else, or gone (retention).
+	path := filepath.Join(g.dataDir, "apps", g.in.ID, "runs", chanRun2, "report", "report.json")
+	if err := os.Rename(path, filepath.Join(g.dataDir, "other")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(g.dataDir, "other"), path); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := src.Read(ready.Ref, ready.Prompt); err != nil || got.Text != "Open CuliBox to read it." {
-		t.Errorf("a report that is a link: %q, %v", got.Text, err)
-	}
+	g.read(src, ready, "Open CuliBox to read the report.")
 	if len(src.Entries()) != 2 {
 		t.Error("the entries read the run folder")
 	}
@@ -157,6 +155,55 @@ func TestChannelAppsEntriesHoldNoWordOfAnApp(t *testing.T) {
 	if list := src.Entries(); len(list) != 0 {
 		t.Errorf("a day later: %+v", list)
 	}
+}
+
+// The runner cuts a program's error output before it stores it, so a reason can
+// hold half a secret, which no mask knows. None of the reason is told, whatever
+// the class.
+func TestChannelAppsReasonStaysInCuliBox(t *testing.T) {
+	half := strings.Repeat("Q", 9) + "abcdefghij" // the end of a token whose start was cut off
+	for class, want := range map[string]string{
+		"crash":          "Failed, a step stopped with an error. Step: report.",
+		"auth":           "Stopped, the agent account is not signed in. Step: report.",
+		"schema_invalid": "Failed, the agent's answer had the wrong shape. Step: report.",
+		"made_up":        "Failed. Step: report.",
+	} {
+		g, src := newChannelAppsRig(t)
+		g.run(chanRun1, "schedule", store.StateFailed, class,
+			"step report: no result line: the agent ended without a final result; its last error output: "+half+" refused", "")
+		got := g.read(src, g.entry(src.Entries(), "cost · run failed"), want+"\nOpen CuliBox to read the whole reason.")
+		if b, _ := json.Marshal(got); strings.Contains(string(b), half) || strings.Contains(string(b), "refused") {
+			t.Errorf("%s: the reason is told: %s", class, b)
+		}
+	}
+
+	// The words are the card's, and each class of the runner has some.
+	card, err := os.ReadFile("../../internal/web/static/appsmodel.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range runner.AllClasses() {
+		if w := channelRunWords[c]; c != runner.ClassOK && (w == "" || !strings.Contains(string(card), string(c)+`: "`+w+`"`)) {
+			t.Errorf("class %s: %q is not what the card says", c, w)
+		}
+	}
+}
+
+// A run that a stop of CuliBox cut off says so.
+func TestChannelAppsRunCutOff(t *testing.T) {
+	g, src := newChannelAppsRig(t)
+	if ok, err := g.eng.Store.ApproveTrial(g.in.ID, "1.0.0", "h", chanRun3, "you", "culibox", time.Now().Add(-time.Hour)); !ok || err != nil {
+		t.Fatalf("ApproveTrial = %v %v", ok, err)
+	}
+	if err := g.eng.Store.InsertRun(store.Run{ID: chanRun1, InstanceID: g.in.ID, Trigger: "schedule", State: store.StateRunning,
+		NeedsHash: "h", AppVersion: "1.0.0", CreatedAt: g.now.Add(-3 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.eng.Store.MarkOrphansCrashed(g.now); err != nil {
+		t.Fatal(err)
+	}
+	g.read(src, g.entry(src.Entries(), "cost · run failed"),
+		"Failed, CuliBox stopped during the run.\nOpen CuliBox to read the whole reason.")
 }
 
 func TestChannelAppsApprovalEnded(t *testing.T) {
@@ -203,26 +250,10 @@ func TestChannelAppsQuiet(t *testing.T) {
 	if list := src.Entries(); len(list) != 0 {
 		t.Errorf("a run without a report: %+v", list)
 	}
-	g.run(chanRun2, "schedule", store.StateFailed, "why", "")
+	g.run(chanRun2, "schedule", store.StateFailed, "crash", "why", "")
 	want := src.Entries()
 	g.eng.Store.Close()
 	if got := src.Entries(); len(want) != 1 || len(got) != 1 || got[0] != want[0] {
 		t.Errorf("after an error: %+v, want %+v", got, want)
-	}
-}
-
-func TestChannelAppsFirstParagraph(t *testing.T) {
-	long := strings.Repeat("a", 700)
-	for in, want := range map[string]string{
-		"":              "",
-		"# Only a head": "Only a head",
-		"# T\n\n| a |\n|---|\n\n```\ncode\n```\n\n![x](y)\n\n---\nFirst.\nSecond.\n\nThird.": "First.\nSecond.",
-		"First.\n## Next\nmore": "First.",
-		"```\nnever closed":     "",
-		long:                    strings.Repeat("a", 600) + "…",
-	} {
-		if got := firstParagraph(in, channelReportWords); got != want {
-			t.Errorf("firstParagraph(%.40q) = %q, want %q", in, got, want)
-		}
 	}
 }

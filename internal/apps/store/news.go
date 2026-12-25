@@ -56,6 +56,9 @@ func (s *Store) ListNews(since, now time.Time) ([]News, error) {
 	return out, rows.Err()
 }
 
+// CutOff reports whether the run ended because CuliBox stopped during it.
+func (r Run) CutOff() bool { return r.Class == ClassCrash && r.Reason == crashReason }
+
 // AppsOn returns the names of the apps that are on in the project, sorted.
 func (s *Store) AppsOn(project string) ([]string, error) {
 	rows, err := s.db.Query(`SELECT app FROM instances WHERE project = ? AND enabled = 1 ORDER BY app`, project)

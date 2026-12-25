@@ -13,8 +13,8 @@ import (
 
 const root = "../.."
 
-// The five files this batch edits.
-var docFiles = []string{"README.md", "docs/INSTALL.md", "docs/MACOS.md", "docs/UPGRADING.md", "docs/STORE.md"}
+// The files checked for links and house style.
+var docFiles = []string{"README.md", "docs/INSTALL.md", "docs/MACOS.md", "docs/UPGRADING.md", "docs/STORE.md", "docs/TELEGRAM.md"}
 
 func rd(t *testing.T, rel string) string {
 	t.Helper()
@@ -83,7 +83,7 @@ func TestSlug(t *testing.T) {
 
 var linkRE = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 
-// Every relative link in the five files points at a file that exists and, for a .md target, at a heading that exists.
+// Every relative link in docFiles points at a file that exists and, for a .md target, at a heading that exists.
 func TestRelativeLinksResolve(t *testing.T) {
 	for _, f := range docFiles {
 		for _, m := range linkRE.FindAllStringSubmatch(outsideFences(rd(t, f)), -1) {

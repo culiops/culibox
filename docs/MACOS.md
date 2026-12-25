@@ -147,6 +147,16 @@ These files sit in the data directory (default `~/.local/share/culibox`).
   replaced when CuliBox starts with the box VM running, or at the next boxed
   spawn, so connections open through it drop once.
 
+## Telegram
+
+[Telegram](TELEGRAM.md) needs nothing extra on a Mac. It has not been tried on a Mac yet.
+Two things differ from Linux:
+
+- **There is no lock to stop it with.** The bot's token is in the encrypted store, whose key is in
+  the login Keychain, and `culibox store lock` does nothing on a Mac. To stop Telegram at
+  once, press **Pause** in Settings > Telegram, or send `/pause` from your phone.
+- **A Mac that sleeps sends nothing.** Its agents sleep too. After it wakes, CuliBox goes on.
+
 ## Boxed tier (contained sessions)
 
 A boxed session runs in a container inside CuliBox's **own** colima VM, which
