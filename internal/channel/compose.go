@@ -62,6 +62,7 @@ const (
 	lineReach = 200 // a cut moves this far to the end of a line
 	moreParts = 4   // messages "Show all" may send
 	titleMax  = 200
+	lineMax   = 120
 )
 
 // What a button brings back: the operation, then an item id and more.
@@ -216,6 +217,15 @@ func titleOf(e Entry) string {
 	t := oneLine(e.Project)
 	if n := oneLine(e.Title); n != "" {
 		t += " · " + n
+	}
+	return t
+}
+
+// listed is a title as a line of a list: twenty of them must fit one message.
+func listed(e Entry) string {
+	t := titleOf(e)
+	if units(t) > lineMax {
+		t = t[:within(t, lineMax-1)] + "…"
 	}
 	return t
 }
