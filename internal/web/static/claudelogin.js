@@ -55,7 +55,7 @@ function claudeTypeLogin(s) {
   if (now - (claudeLoginTyped.get(s.id) || 0) < CLAUDE_LOGIN_AGAIN_MS) return;
   svHoldEnter(); // the Enter that pressed the button is not the one that sends it
   const name = s.name || s.id;
-  openTerminal(s.id, name);
+  openTerminal(s.id, name, { agent: true }); // over a shell that fills the pane
   const t = terminalTabFor(s.id);
   if (!t || !svConnected(s, t) || !insertVisible(insertViewState(t, name)).ok || !t.sendText("/login")) {
     showToast("Type /login in " + name + ", then press Enter.");
