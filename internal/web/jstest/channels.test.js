@@ -221,6 +221,21 @@ test("the projects: a list each, none for another agent, and a name is compared,
   assert.strictEqual(p.ctl("all").value, "");
 });
 
+test("the line of a shared box comes and goes with the data, and the list it stands under stays the same one", async () => {
+  const p = page(view(on({ levels: { 'we"b': "answer", notes: "name" }, lowered: { 'we"b': "notes" } })));
+  await p.load();
+  const list = p.ctl('level:we"b');
+  const line = p.all(".chan-low");
+  assert.deepStrictEqual(line.map((e) => [e.textContent, e.hidden]), [["Shares a box with notes, so the lower level counts: Name only.", false], ["", true]]);
+  p.srv.next = view(on({ levels: { 'we"b': "answer", notes: "read" }, lowered: { 'we"b': "notes" } }));
+  await p.pick("level:notes", "read");
+  assert.match(line[0].textContent, /counts: Read\.$/);
+  p.srv.view = view(on({ levels: { 'we"b': "answer", notes: "read" } }));
+  await p.later(16);
+  assert.deepStrictEqual([line[0].textContent, line[0].hidden], ["", true]);
+  assert.strictEqual(p.ctl('level:we"b'), list);
+});
+
 test("two lists changed at once are two requests in order; a refused one goes back and says so in its row", async () => {
   const p = page(view(on({ levels: { 'we"b': "read", notes: "read" } })));
   await p.load();

@@ -21,7 +21,7 @@ test("the page's mode: the store first while there is no bot, then the channel's
 test("an answer with nothing in it, or with null lists as Go writes them, is a page and not an error", () => {
   for (const v of [null, undefined, {}, [], "x", { channels: null, projects: null }]) assert.strictEqual(m.chanModel(v).projects.length, 0);
   const x = m.chanModel(view({ projects: [{ name: "a", known: true, apps: null }, null, { known: true }] }, { levels: null, switches: null, person: null, bot: null, stats: null }));
-  assert.deepStrictEqual(x.projects, [{ name: "a", known: true, mayHost: false, level: "off", apps: [] }]);
+  assert.deepStrictEqual(x.projects, [{ name: "a", known: true, mayHost: false, level: "off", lowered: "", apps: [] }]);
   assert.strictEqual(x.away, 10);
   assert.strictEqual(m.chanIsView({ channels: null }), false);
   assert.strictEqual(m.chanIsView(view()), true);
@@ -34,6 +34,14 @@ test("a level or a switch the page does not know is off, a project of another ag
   ] }, { state: "on", levels: { web: "answer", old: "everything", other: "read" }, switches: { web: { cost: true, iam: "yes" } } }));
   assert.deepStrictEqual(x.projects.map((p) => p.level), ["answer", "off", "off", "off"]);
   assert.deepStrictEqual(x.projects[0].apps, [{ name: "cost", title: "Cost report", on: true }, { name: "iam", title: "iam", on: false }]);
+});
+
+test("a project that shares a box with one of a lower level says which, in the words of that one's list", () => {
+  const low = (lowered, levels) => m.chanModel(view({ projects: [{ name: "web", known: true }, { name: "ops", known: true }] }, { state: "on", levels, lowered })).projects.map((p) => p.lowered);
+  assert.deepStrictEqual(low({ web: "ops" }, { web: "answer", ops: "name" }), ["Shares a box with ops, so the lower level counts: Name only.", ""]);
+  assert.deepStrictEqual(low({ web: "ops" }, { web: "answer" }), ["Shares a box with ops, so the lower level counts: Off.", ""], "a level that is missing is Off");
+  assert.deepStrictEqual(low({ web: "gone" }, { web: "read" }), ["Shares a box with gone, so the lower level counts: Off.", ""], "nor is one of a project that is no more");
+  for (const none of [undefined, null, {}, [], "x", { web: "" }, { web: null }, { web: 7 }, { other: "ops" }]) assert.deepStrictEqual(low(none, { web: "answer" }), ["", ""]);
 });
 
 test("who is connected: the name in one clean line, else the account's number", () => {
