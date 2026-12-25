@@ -1854,6 +1854,9 @@ func (s *Session) redrawLocked() bool {
 		return false
 	}
 	s.muteActivity(time.Now())
+	if c >= 2 {
+		s.inputs, s.stirredAt = s.inputs+1, time.Now() // a resize like any other
+	}
 	s.mu.Unlock()
 	if c < 2 {
 		return false

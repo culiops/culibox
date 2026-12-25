@@ -153,6 +153,9 @@ var (
 	remoteWriteMax  = 5 * time.Second  // a write the agent does not read is given up
 )
 
+// remoteShows is a var for the tests.
+var remoteShows = claudeShowsPaste
+
 // RemoteCapable reports whether sessions of this program can be told about.
 func RemoteCapable(bin string) bool { return saysItWaits(bin) }
 
@@ -672,18 +675,19 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 	pasted := time.Now()
 	for {
 		time.Sleep(min(remotePoll, remoteStill))
+		shown := remoteShows(s.printedSince(from), text)
 		unchanged := same()
 		silent, sent, _ := s.terminalNow() // last: nothing else is asked before the Enter
 		still := silent >= remoteStill
 		if !unchanged || sent != inputs+2 || !still && time.Since(pasted) >= remoteStillWait {
 			return "", tooLate(sayTyped)
 		}
+		if still && !shown {
+			return "", tooLate(sayNotShown)
+		}
 		if still {
 			break
 		}
-	}
-	if !claudeShowsPaste(s.printedSince(from), text) {
-		return "", tooLate(sayNotShown)
 	}
 	if s.remoteWrite(claudeEnter) != nil {
 		return "", tooLate(sayTyped)

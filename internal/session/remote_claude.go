@@ -87,15 +87,15 @@ func claudeEnds(text string) string {
 // screen is redrawn cell by cell, so a cell that keeps its character is not in the
 // output, and one stretch has to do. Measured on 2.1.358 with and without a
 // placeholder, over a draft, in shell mode, with 1 to 12 lines and 900
-// characters: always there; at a permission prompt never. A question takes the
-// text as an answer of its own and says how to leave it.
+// characters: always there. A question takes the text as an answer of its own, and
+// so can a permission prompt (its "tab to amend"); both say how to leave them.
 func claudeShowsPaste(output []byte, text string) bool {
 	out, want := string(drawn(string(output))), drawn(text)
+	if strings.Contains(strings.ToLower(out), "esctocancel") && !strings.Contains(strings.ToLower(string(want)), "esctocancel") {
+		return false
+	}
 	if strings.Contains(out, "[Pastedtext#") {
 		return true
-	}
-	if strings.Contains(out, "esctocancel") && !strings.Contains(string(want), "esctocancel") {
-		return false
 	}
 	n := min(len(want), 12)
 	for i := 0; n > 0 && i+n <= len(want); i++ {

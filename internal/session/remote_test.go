@@ -99,6 +99,7 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	a.s.status = statusLive
 	a.s.lastActivityAt = time.Now().Add(-30 * time.Second) // silent, but not so long that "busy" is stale
 	a.s.rb = newRing(64 << 10)
+	a.s.rows, a.s.cols = 40, 120
 	r := pipeTo(t, a.s)
 	go func() {
 		buf := make([]byte, 64<<10)
@@ -542,6 +543,7 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 		"a prompt opened and draws":            {react: func(a *remoteAgent) { a.animate(false) }},
 		"it draws while a resize hides it":     {react: func(a *remoteAgent) { a.animate(true) }},
 		"somebody typed":                       {react: func(a *remoteAgent) { _, _ = a.s.Write([]byte("x")) }},
+		"somebody opened it":                   {react: func(a *remoteAgent) { a.s.ForceRedraw() }},
 		"somebody resized":                     {react: func(a *remoteAgent) { _ = a.s.Resize(24, 80) }},
 		"the terminal does not show the paste": {blind: true},
 		"the box says another turn began":      {react: func(a *remoteAgent) { a.add(rtSay("u9", "p9", "more"), rtText("a9", "x")) }},
@@ -562,6 +564,22 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 				t.Fatalf("terminal got %q, want a paste and no Enter", got)
 			}
 		})
+	}
+}
+
+// What is drawn while the paste is looked for is not covered by the silence before.
+func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	defer func() { remoteShows = claudeShowsPaste }()
+	remoteShows = func(out []byte, text string) bool {
+		ok := claudeShowsPaste(out, text)
+		a.draw("\x1b[1m●")
+		return ok
+	}
+	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, true)
+	if got := a.sent(); got != rtPaste("go on") {
+		t.Fatalf("terminal got %q, want a paste and no Enter", got)
 	}
 }
 
@@ -596,6 +614,7 @@ func TestClaudeShowsPaste(t *testing.T) {
 		{"a letter with marks", "ừ, làm đi", "ừ, làm đi", true},
 		{"a permission prompt", "\x1b[2G●\x1b[2G●", text, false},
 		{"a question", "\x1b[5GRed\x1b[1C❯ file it, then go on with the next one ctrl+g to edit in Vim · esc to cancel", text, false},
+		{"a long one in a prompt's own field", "\x1b[5G4.\x1b[1CNo,\x1b[1C[Pasted\x1b[1Ctext\x1b[1C#1\x1b[1C+11\x1b[1Clines]\x1b[9Gesc\x1b[1Cto\x1b[1Ccancel", strings.Repeat("a line\n", 12), false},
 		{"nothing", "", text, false},
 		{"only colours", "\x1b[1mfile", "\x1b]0;file it, then go on\x07" + "words not on screen", false},
 	} {
