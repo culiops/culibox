@@ -14,10 +14,12 @@
 #channels .chan-sub { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
 #channels .chan-levels { font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
 #channels .chan-levels b { font-weight: 600; color: var(--fg); }
+#channels .chan-top { display: flex; flex-direction: column; gap: var(--sp-3); }
 #channels .chan-next { margin: 0; color: var(--amber); }
 #channels .chan-note { margin: 0; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); overflow-wrap: anywhere; }
 #channels .chan-note:empty { display: none; }
 #channels .chan-note.is-ok { color: var(--ok); }
+#channels .chan-note.is-next { color: var(--amber); }
 #channels .chan-note.is-bad { color: var(--red); }
 #channels :is(.chan-next, .field-error, .field-help, .chan-row > .btn)[hidden] { display: none; }
 #channels .chan-trouble {
@@ -75,14 +77,20 @@
 #channels .chan-host .chan-ask { margin-top: var(--sp-2); }
 
 @media (max-width: 700px) {
-  #channels .chan-card { padding: var(--sp-4) var(--sp-3); }
-  #channels .chan-projects { margin: 0 calc(-1 * var(--sp-3)); }
-  #channels .chan-project { padding: var(--sp-2) var(--sp-3); }
-  #channels .chan-select { width: 160px; }
+  /* The dialog has the cards' own colour here, so a card is a part with a line under it, as wide as the page. */
+  #channels .chan-card { padding: 0 0 var(--sp-4); border-radius: 0; background: none; border-bottom: 1px solid var(--line); }
+  #channels .chan-part:last-child .chan-card { border-bottom: 0; }
+  #channels .chan-projects { margin: 0; }
+  #channels .chan-project { padding: var(--sp-2) 0; }
+  #channels .chan-select { width: 152px; }
+  #channels .chan-apps > .chan-sub { flex: 1 0 100%; }
   /* A phone cannot scan its own screen: the button comes first, the code is for another phone. */
   #channels .chan-pair { flex-direction: column-reverse; align-items: stretch; gap: var(--sp-4); }
   #channels .chan-qr { align-self: center; }
   #channels .chan-qr.is-empty { display: none; }
   #channels .chan-pair-text { align-items: stretch; }
   #channels .chan-pair-text .btn { flex: 1 1 auto; justify-content: center; }
+}
+@media (min-width: 701px) {
+  #channels .chan-what { display: none; } /* the page's head says it */
 }

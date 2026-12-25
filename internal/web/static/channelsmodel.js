@@ -16,6 +16,8 @@ const CHAN_LEVELS = [
   { value: "answer", label: "Read and answer", help: "you can answer it too" },
 ];
 
+// What the page is for: its head on the desktop (settingshead.js has the same line), its first line on a phone, which has no head.
+const CHAN_WHAT = "A message on your phone when an agent waits for you. You can answer it there.";
 // The question of "Answer Host sessions too", word for word (spec 3).
 const CHAN_HOST_ASK = "Text you send can run commands on this machine with your user's rights. Whoever can use your Telegram can do the same.";
 const CHAN_REVOKE = "Then send /revoke to @BotFather, so the old token stops working.";
@@ -180,7 +182,7 @@ function chanErrText(e) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    CHAN_NAME, CHAN_LEVELS, CHAN_HOST_ASK, CHAN_REVOKE, CHAN_LEAVES, CHAN_TWOSTEP, CHAN_TWOSTEP_URL, CHAN_BOTFATHER_URL,
+    CHAN_NAME, CHAN_LEVELS, CHAN_WHAT, CHAN_HOST_ASK, CHAN_REVOKE, CHAN_LEAVES, CHAN_TWOSTEP, CHAN_TWOSTEP_URL, CHAN_BOTFATHER_URL,
     chanName, chanHTTPS, chanIsView, chanModel, chanStatus, chanStatsLine, chanAllOff, chanHostShown, chanSetAll, chanShape,
     chanOnlyHere, chanAddressNote, chanAwayOptions, chanCode, chanLeft, chanCountdown, chanQR, chanErrText,
   };

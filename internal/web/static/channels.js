@@ -8,7 +8,7 @@
 //
 // Classic script: every top-level name starts with chan/CHAN_, but the two settings hooks loadChannels and channelsLeave (shell.js).
 
-const CHAN_PAIR_MS = 2000; // how often the page asks while a phone pairs
+const CHAN_PAIR_MS = 2000; // how often the page asks while it waits for a phone, or for the store (which can be unlocked in the sidebar too)
 const CHAN_SLOW_MS = 15000; // and otherwise
 const CHAN_WAIT_MS = 45000; // the server gives Telegram 30 s
 const CHAN_PATH = "/api/channels";
@@ -16,13 +16,13 @@ const CHAN_PATH = "/api/channels";
 const chanSt = {
   open: false, timer: 0, view: null, failed: "", readAt: 0, reading: false, seq: 0, busy: false,
   ask: "", // the question that is open: notme | disconnect | host
-  note: null, // the last word of a press: { at: "main" | "projects" | "messages", tone: "ok" | "bad", text }
+  note: null, // the last word of a press: { at: "main" | "projects" | "messages", tone: "ok" | "next" | "bad", text }
   code: null, codeBusy: false, codeErr: "", codeOver: false,
   draft: null, // the address as it is typed
   addressSet: false, // this page has filled in the address once
   running: null, // the press under way
   pending: new Set(), // controls whose change is on its way: they are not put back to what the server had
-  table: null, // the controls of the project table: { rows, host, next, say }
+  table: null, // the controls of the project table: { rows, host, next, say }; `say` stands in the row that was changed last
 };
 
 // --- nodes --------------------------------------------------------------------------------------------------------------------------------
@@ -64,11 +64,13 @@ function chanActs(...btns) {
   return d;
 }
 
+const CHAN_TONES = { ok: "chan-note is-ok", next: "chan-note is-next", bad: "chan-note is-bad" };
+
 // chanNote: what the last press in this part said, or nothing.
 function chanNote(at) {
   const n = chanSt.note;
   if (!n || n.at !== at) return null;
-  const p = chanEl("p", "chan-note " + (n.tone === "bad" ? "is-bad" : "is-ok"), n.text);
+  const p = chanEl("p", CHAN_TONES[n.tone], n.text);
   p.setAttribute("role", n.tone === "bad" ? "alert" : "status");
   return p;
 }
@@ -137,7 +139,8 @@ async function chanRead() {
 
 // chanPress: one request of one control. It is off and says what it does until the answer is there; a second press meanwhile does nothing.
 // `busy` is a button's word meanwhile ("" for a list or a tick), `ok` the line shown after it, `at` the part that shows it.
-async function chanPress(ctl, at, busy, run, ok) {
+// `tone` is "next" when that line asks for something.
+async function chanPress(ctl, at, busy, run, ok, tone = "ok") {
   if (chanSt.busy) return false;
   const label = busy ? ctl.textContent : null;
   const focused = document.activeElement === ctl; // a control that is off loses the focus
@@ -157,7 +160,7 @@ async function chanPress(ctl, at, busy, run, ok) {
   if (focused && chanSt.open && (!document.activeElement || document.activeElement === document.body)) ctl.focus();
   done();
   if (!chanSt.open) return !err;
-  chanSt.note = err ? { at, tone: "bad", text: chanErrText(err) } : ok ? { at, tone: "ok", text: ok } : null;
+  chanSt.note = err ? { at, tone: "bad", text: chanErrText(err) } : ok ? { at, tone, text: ok } : null;
   if (!err) chanSt.ask = "";
   if (chanIsView(view)) chanTake(view); else chanPaint();
   // Refused because the page is behind (another tab, a store that locked): show how it is now.
@@ -230,12 +233,9 @@ function chanNoStore() {
 // chanUnlock: the store's own passphrase field (store.js). Where the key is not a passphrase (macOS) Credentials says what is wrong.
 function chanUnlock(title, text) {
   const slot = chanEl("div", "chan-unlock");
-  const draw = () => {
-    if (typeof storeState !== "undefined" && storeState && !storeCanUnlock(storeState)) {
-      slot.replaceChildren(chanActs(chanBtn("creds", "Go to Credentials", "btn-primary", () => openSettings("creds"))));
-    } else renderUnlockForm(slot, () => chanRead(), { kit: true });
-  };
-  draw();
+  if (typeof storeState !== "undefined" && storeState && storeState.platform === "darwin") {
+    slot.append(chanActs(chanBtn("creds", "Go to Credentials", "btn-primary", () => openSettings("creds"))));
+  } else renderUnlockForm(slot, () => chanRead(), { kit: true });
   return chanCard(title, chanEl("p", "chan-p", text), slot);
 }
 
@@ -283,7 +283,7 @@ function chanConnect() {
     say(chanSt.note ? chanSt.note.text : "");
     input.focus();
   });
-  return chanCard("Connect your bot", chanNote("main"), steps, form);
+  return chanCard("Connect your bot", chanEl("p", "chan-p chan-what", CHAN_WHAT), chanNote("main"), steps, form);
 }
 
 // --- pairing ------------------------------------------------------------------------------------------------------------------------------
@@ -388,7 +388,7 @@ function chanAskNode(m) {
   const first = chanSt.ask === "notme" ? "Disconnect? " + (m.person || "That person") + " can then read and answer nothing more."
     : "Disconnect? Nothing more is sent, and CuliBox forgets the bot.";
   return chanAskBox("Disconnect", [first, CHAN_REVOKE], chanBtn("yes", "Disconnect", "btn-danger", async (b) => {
-    if (await chanPress(b, "main", "Disconnecting…", () => chanDo("disconnect"), "Disconnected. " + CHAN_REVOKE)) chanForgetCode();
+    if (await chanPress(b, "main", "Disconnecting…", () => chanDo("disconnect"), "Disconnected. " + CHAN_REVOKE, "next")) chanForgetCode();
   }));
 }
 
@@ -445,7 +445,7 @@ function chanPaintProjects(m, live, note) {
   if (t.host && !chanSt.pending.has(t.host)) t.host.checked = m.hostOK;
   t.next.hidden = !m.projects.some((p) => p.known) || !chanAllOff(m.projects);
   t.say.textContent = note ? note.text : "";
-  t.say.className = "chan-note " + (note && note.tone === "bad" ? "is-bad" : "is-ok");
+  t.say.className = CHAN_TONES[note ? note.tone : "ok"];
   t.say.setAttribute("role", note && note.tone === "bad" ? "alert" : "status");
 }
 
@@ -474,9 +474,11 @@ function chanTick(key, label, on, onchange) {
 }
 
 // chanChange: a list or a tick of the table was changed. It waits for the one before; a refused one goes back to what the server has.
-async function chanChange(ctl, run) {
+// The answer is said at `place`, the row it is about: the list can be longer than the screen.
+async function chanChange(place, ctl, run) {
   chanSt.pending.add(ctl);
   while (chanSt.busy) await chanSt.running;
+  if (chanSt.table) { chanSt.table.say.textContent = ""; place.append(chanSt.table.say); }
   await chanPress(ctl, "projects", "", run, "Saved.");
   chanSt.pending.delete(ctl);
   chanPaint();
@@ -487,26 +489,27 @@ function chanProjects(m, ask) {
   CHAN_LEVELS.filter((l) => l.help).forEach((l, i) => {
     help.append(i ? " " : "", chanEl("b", "", l.label + ":"), " " + l.help + ".");
   });
-  const card = chanCard("What each project may send", help);
+  const top = chanEl("div", "chan-top");
+  top.append(help);
+  const card = chanCard("What each project may send", top);
   const known = m.projects.filter((p) => p.known);
   if (known.length > 1) {
     const all = chanSelect("all", "Set all projects to", [{ value: "", label: "Set all to…" }, ...CHAN_LEVELS], "");
     all.addEventListener("change", () => {
       const levels = chanSetAll(chanModel(chanSt.view).projects, all.value);
       all.value = "";
-      if (levels) chanChange(all, () => chanSet("levels", { levels }));
+      if (levels) chanChange(top, all, () => chanSet("levels", { levels }));
     });
     card.children[0].append(all);
   }
   const t = { rows: new Map(), host: null, next: chanEl("p", "chan-next", "Nothing is sent yet. Choose a level for a project."), say: chanEl("p", "chan-note") };
   chanSt.table = t;
   if (!m.projects.length) card.append(chanEl("p", "chan-p", "There is no project yet. Make one, then choose here what it may send."));
-  card.append(t.next);
+  top.append(t.next, t.say);
   const list = chanEl("ul", "chan-projects");
   for (const p of m.projects) list.append(chanProject(p));
   if (m.projects.length) card.append(list);
   if (chanHostShown(m)) card.append(chanHost(m, ask));
-  card.append(t.say);
   return card;
 }
 
@@ -522,7 +525,7 @@ function chanProject(p) {
   const level = chanSelect("level:" + p.name, "What " + p.name + " may send", CHAN_LEVELS, p.level);
   level.addEventListener("change", () => {
     const levels = { [p.name]: level.value };
-    chanChange(level, () => chanSet("levels", { levels }));
+    chanChange(li, level, () => chanSet("levels", { levels }));
   });
   row.append(level);
   const apps = new Map();
@@ -534,7 +537,7 @@ function chanProject(p) {
     for (const a of p.apps) {
       const l = chanTick("app:" + p.name + ":" + a.name, a.title, a.on, (b) => {
         const on = b.checked;
-        chanChange(b, () => chanSet("switch", { project: p.name, app: a.name, on }));
+        chanChange(li, b, () => chanSet("switch", { project: p.name, app: a.name, on }));
       });
       apps.set(a.name, l.children[0]);
       d.append(l);
@@ -549,7 +552,7 @@ function chanProject(p) {
 function chanHost(m, ask) {
   const d = chanEl("div", "chan-host");
   const l = chanTick("host", "Answer Host sessions too", m.hostOK, (b) => {
-    if (!b.checked) { chanChange(b, () => chanSet("host", { on: false })); return; }
+    if (!b.checked) { chanChange(d, b, () => chanSet("host", { on: false })); return; }
     b.checked = false;
     chanAsk("host");
   });
@@ -557,7 +560,10 @@ function chanHost(m, ask) {
   d.append(l, chanEl("p", "chan-sub chan-under", "A Host session has no box around it. When this is off you can read it in Telegram, but not answer it."));
   if (ask) {
     d.append(chanAskBox("Answer Host sessions too", [CHAN_HOST_ASK],
-      chanBtn("yes", "Turn on", "btn-danger", (b) => chanPress(b, "projects", "Turning on…", () => chanSet("host", { on: true }), "Saved."))));
+      chanBtn("yes", "Turn on", "btn-danger", (b) => {
+        d.append(chanSt.table.say);
+        return chanPress(b, "projects", "Turning on…", () => chanSet("host", { on: true }));
+      })));
   }
   return d;
 }
@@ -645,7 +651,7 @@ function chanClock() {
     }
   }
   chanFirstAddress();
-  const every = chanSt.view && chanModel(chanSt.view).mode === "unpaired" ? CHAN_PAIR_MS : CHAN_SLOW_MS;
+  const every = chanSt.view && ["unpaired", "locked", "store"].includes(chanModel(chanSt.view).mode) ? CHAN_PAIR_MS : CHAN_SLOW_MS;
   if (chanSt.view && !chanSt.busy && Date.now() - chanSt.readAt >= every) chanRead();
 }
 
@@ -667,7 +673,7 @@ function channelsLeave() {
   chanForgetCode();
   const body = chanBody();
   if (!body) return;
-  const token = body.querySelector("#chan-token");
+  const token = chanCtl(body, "token");
   if (token) token.value = "";
   body.replaceChildren();
 }
