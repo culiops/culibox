@@ -36,6 +36,9 @@ type Service struct {
 	stop   sync.Once
 	// sleep waits, or returns false when ctx ends first. Tests replace it.
 	sleep func(ctx context.Context, d time.Duration) bool
+	// watchEvery is the time between two looks at the rights of an answer that is
+	// being delivered.
+	watchEvery time.Duration
 
 	admin sync.Mutex // one change of the settings at a time; taken before mu
 
@@ -77,7 +80,7 @@ func New(d Deps) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{
-		d: d, db: db, sleep: sleepReal,
+		d: d, db: db, sleep: sleepReal, watchEvery: time.Second,
 		conns: map[string]*conn{}, ending: map[string]chan struct{}{}, wrong: map[string]string{},
 		codes: map[string]pairing{}, misses: map[string]int{}, own: map[string]map[int]string{}, refs: map[string]*sync.Mutex{}, said: map[string]string{},
 	}

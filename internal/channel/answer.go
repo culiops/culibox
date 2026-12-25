@@ -26,6 +26,8 @@ const (
 // An empty say is silence.
 type no struct{ why, say string }
 
+func (n *no) Error() string { return n.why }
+
 // asked is what an answer is for, after the checks.
 type asked struct {
 	r    channelRow
@@ -310,10 +312,17 @@ func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *
 	if n != nil {
 		return undo(n)
 	}
-	// A pause also ends a delivery that waits for the session.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(heard, cancel)()
+	// A source may wait most of a minute before it types. A pause or a right that
+	// is taken away in that time ends the delivery, and is the cause ctx keeps.
+	ctx, stop := context.WithCancelCause(ctx)
+	defer context.AfterFunc(heard, func() {
+		if s.ctx.Err() == nil { // else CuliBox stops, and nobody paused it
+			stop(&no{"paused", sayPaused})
+		}
+	})()
+	watched := make(chan struct{})
+	go func() { defer close(watched); s.watch(ctx, a, stop) }()
+	defer func() { stop(nil); <-watched }()
 	src, ref, prompt := a.e.src, a.item.ref, a.item.prompt
 	if a.item.kind != KindFinished {
 		// What waits must say exactly what the answered message said.
@@ -327,18 +336,65 @@ func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *
 	}
 	receipt, err := src.Answer(ctx, ref, prompt, ans)
 	var refusal *Refusal
+	touched := true
 	switch {
+	case err == nil:
+		return receipt, nil, false
 	case errors.Is(err, ErrGone):
 		return undo(&no{"gone", sayGone})
-	case errors.As(err, &refusal) && !refusal.Touched:
-		return undo(&no{"source", refusal.Reason})
-	case refusal != nil:
-		return "", &no{"source_touched", refusal.Reason}, false
-	case err != nil:
+	case !errors.As(err, &refusal):
 		s.d.Logf("channels: an answer for %s was not delivered (%T)", a.e.key(), err)
-		return "", &no{"source_failed", sayNotSeen}, false
+		n = &no{"source_failed", sayNotSeen}
+	case refusal.Touched:
+		n = &no{"source_touched", refusal.Reason}
+	default:
+		n, touched = &no{"source", refusal.Reason}, false
 	}
-	return receipt, nil, false
+	var stopped *no
+	if errors.As(context.Cause(ctx), &stopped) {
+		say := stopped.say
+		if touched {
+			say += " " + n.say // what is left in the session
+		}
+		n = &no{stopped.why, say}
+	}
+	if touched {
+		return "", n, false
+	}
+	return undo(n)
+}
+
+// watch stops a delivery when the level or the Host confirmation it needs is
+// taken away. It looks only at the rights: the prompt goes away by itself when
+// the answer is typed. It returns when ctx ends.
+func (s *Service) watch(ctx context.Context, a asked, stop context.CancelCauseFunc) {
+	t := time.NewTicker(s.watchEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		if n := s.lostRight(a); n != nil {
+			stop(n)
+			return
+		}
+	}
+}
+
+func (s *Service) lostRight(a asked) *no {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok, err := s.db.channel(a.r.name)
+	if err == nil && !ok {
+		return nil // disconnected, which ends the delivery itself
+	}
+	rt, err2 := s.rights(r)
+	if err != nil || err2 != nil {
+		return &no{"level", sayAnswersOff}
+	}
+	return rt.mayAnswer(s.snap(), a.e)
 }
 
 // refuse says no: beside the tap, or as a reply to the person's message.

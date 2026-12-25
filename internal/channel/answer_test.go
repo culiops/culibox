@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -201,6 +202,89 @@ func TestAnAnswerThatWaitsIsStopped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An answer the source holds already, because the session is not silent yet, is
+// stopped too, and the person hears why. By then the prompt may be gone: a key
+// closed the question.
+func TestAnAnswerTheSourceHoldsIsStopped(t *testing.T) {
+	level := func(l Level) func(r *rig) {
+		return func(r *rig) { r.ok(r.s.SetLevels(chat, map[string]Level{"shop": l}, "web")) }
+	}
+	for name, tc := range map[string]struct {
+		stop     func(r *rig)
+		why, say string // say "": the chat cannot be reached any more
+	}{
+		"off":        {level(LevelOff), "level", sayAnswersOff},
+		"read":       {level(LevelRead), "level", sayAnswersOff},
+		"host":       {func(r *rig) { r.ok(r.s.SetHostOK(chat, false, "web")) }, "host", sayHostOff},
+		"forget":     {func(r *rig) { r.s.Forget("shop") }, "level", sayAnswersOff},
+		"pause":      {stops["pause"], "paused", sayPaused},
+		"lock":       {func(r *rig) { stops["lock"](r); r.s.tick() }, "paused", ""},
+		"disconnect": {stops["disconnect"], "paused", ""},
+	} {
+		for _, touched := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, touched %v", name, touched), func(t *testing.T) {
+				r := newRig(t, full)
+				r.s.watchEvery = time.Millisecond
+				r.ok(r.s.SetHostOK(chat, true, "web"))
+				e := r.finished("1", "p1", "")
+				e.Host = true
+				m := r.sent(e, Content{Text: "Done."})
+				at := make(chan struct{})
+				r.src.wait = func(ctx context.Context) error {
+					if touched {
+						r.src.put(Entry{Ref: "1"}, Content{})
+					}
+					close(at)
+					select {
+					case <-ctx.Done():
+						return &Refusal{Reason: "Not at its prompt.", Touched: touched}
+					case <-time.After(5 * time.Second): // only when nothing stops it
+						return nil
+					}
+				}
+				r.ch.in.Take(t.Context(), Event{Kind: EventReply, From: me, Private: true, ID: m.id, Shown: m.text, HasText: true, Text: "go on"})
+				<-at
+				tc.stop(r)
+				r.s.jobs.Wait()
+				equal(t, "answers", len(r.src.given()), 0)
+				equal(t, "row", strings.Join(r.audited(AuditRefused), ";"), AuditRefused+" madeup:77 "+tc.why+" 1")
+				say := tc.say
+				if touched {
+					say += " Not at its prompt."
+				}
+				if tc.say != "" {
+					equal(t, "said", r.last().m.Line, say)
+				}
+				if it, _, _ := r.s.db.itemOf("things", "1", "p1"); it.state == itemAnswered != touched {
+					t.Errorf("the item is %q", it.state)
+				}
+			})
+		}
+	}
+}
+
+// Only the rights stop it: the prompt goes away when the answer is typed.
+func TestAnAnswerIsNotStoppedByItsOwnKeys(t *testing.T) {
+	r := newRig(t, full)
+	r.s.watchEvery = time.Millisecond
+	m := r.sent(r.finished("1", "p1", ""), Content{Text: "Done."})
+	looks := func() int { r.src.mu.Lock(); defer r.src.mu.Unlock(); return r.src.asked }
+	r.src.wait = func(ctx context.Context) error {
+		r.src.put(Entry{Ref: "1"}, Content{})
+		for n := looks(); looks() < n+3; {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Millisecond):
+			}
+		}
+		return ctx.Err()
+	}
+	r.reply(m.id, "go on")
+	equal(t, "said", r.last().text, "✓ Sent to session 1")
+	equal(t, "answers", len(r.src.given()), 1)
 }
 
 // What an agent said does not leave after any of them, also when it stood in
