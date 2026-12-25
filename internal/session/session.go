@@ -946,7 +946,8 @@ type Info struct {
 	// Need says why a waiting claude session needs you: "ask" (blocked on a
 	// permission/choice prompt) or "turn" (it finished its turn); or "sso" (a
 	// bound session, claude or not, whose AWS sign-in on the host has expired;
-	// it replaces "" and "turn", never "ask"). Empty for
+	// it replaces "" and "turn", never "ask"); or "login" (a Host session whose
+	// agent's own sign-in was refused, see applyLoginNeed). Empty for
 	// every other session, including a waiting one whose transcript cannot be
 	// read — that one is still amber, just without a label. Like the registry
 	// raise itself (see needOf), filled by List only.
@@ -957,6 +958,11 @@ type Info struct {
 	// blocked AND replyable — the one case the card can answer (Manager.Answer
 	// refuses every other). Filled by List only.
 	AskFull string `json:"ask_full,omitempty"`
+	// SavedToken goes with Need=="login" (this machine's own sign-in was refused):
+	// what can stand in for it. "saved", "locked" (once the store is unlocked),
+	// "none", or "refused" when the session runs on that very token. Filled by List
+	// only.
+	SavedToken string `json:"saved_token,omitempty"`
 	// Attention is how the session asks for the operator, one word for the
 	// desktop sidebar's groups: "block" (blocked on you), "done" (finished its
 	// turn), "background" (finished its turn, a background task still running)
@@ -1191,6 +1197,10 @@ type Session struct {
 	// accountToken: a boxed session whose env got its account's token
 	// (BoxFile.AccountToken). Set before publication and never mutated.
 	accountToken bool
+	// hostSignIn: which sign-in this Host session of the default account started
+	// with (hostSignInOwn, hostSignInToken), "" for any other session. Set before
+	// publication and never mutated.
+	hostSignIn string
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -4209,6 +4219,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	sess.Bin = bin
 	sess.Account, sess.stateAccount, sess.canonAccount = recAcct, stateAcct, m.canonicalAccount
 	sess.accountToken = runtime == config.RuntimeBox && envNames.AccountToken
+	if runtime != config.RuntimeBox && acct.IsDefault {
+		switch {
+		case envNames.AccountToken:
+			sess.hostSignIn = hostSignInToken
+		case envNames.OwnLogin:
+			sess.hostSignIn = hostSignInOwn
+		}
+	}
 	sess.ConfigDir = cfgDir
 	sess.AWS = binding
 	sess.AWSConns = awsConns
@@ -4281,7 +4299,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if sc != nil {
 		sc.put(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven})
 	}
@@ -5065,8 +5083,11 @@ func (m *Manager) List() []Info {
 				applyStoreNeed(&out[i])
 			}
 		}
+		if in := sessOf[out[i].ID].hostSignIn; ok && p.LoginRefused && in != "" {
+			applyLoginNeed(&out[i], m.savedTokenState(in))
+		}
 		// After the sign-in and store raises above: Need is final here, so Background
-		// can never accompany an "sso" or "store_locked" need.
+		// can never accompany an "sso", "store_locked" or "login" need.
 		out[i].Background = backgroundTurn(reg, out[i].Need)
 		out[i].Attention = attentionOf(out[i])
 		since := sessOf[out[i].ID].stampState(stateWord(out[i]), voidsDone(out[i]), sampled, time.Now())
@@ -5637,6 +5658,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	if runtime == config.RuntimeHost {
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)
 		sess.hostOwnActor = md.HostOwnActor
+		sess.hostSignIn = md.HostSignIn
 		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
 		sess.Login = md.Login
 	}

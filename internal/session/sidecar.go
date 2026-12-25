@@ -89,6 +89,9 @@ type sessionMeta struct {
 	// AccountToken says the box runs on that account's token, so the quota it
 	// reports is the token's. Records from before lack it and read false.
 	AccountToken bool `json:"account_token,omitempty"`
+	// HostSignIn is Session.hostSignIn. Records from before lack it: a refused
+	// sign-in of theirs shows in the terminal only.
+	HostSignIn string `json:"host_sign_in,omitempty"`
 	// ConfigDir is that account's config dir, recorded only for a host-tier
 	// session under a non-default account (usage and peek read transcripts
 	// from it). Stored rather than recomputed so it survives the account

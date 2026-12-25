@@ -8,14 +8,15 @@
 // AWS sign-in counts even while the agent is still running: its AWS calls fail
 // until someone signs in, and nothing about the agent's activity says so. A
 // locked secret store is the same: the session's store-backed credentials
-// cannot be fetched until someone unlocks it.
+// cannot be fetched until someone unlocks it. And so is a login the agent's
+// service refused (claudelogin.js): it answers nothing until that is dealt with.
 function needsYou(s) {
-  return !!s && (s.activity === "waiting" || s.need === "sso" || s.need === "store_locked" || connSSOSources(s).length > 0);
+  return !!s && (s.activity === "waiting" || s.need === "sso" || s.need === "store_locked" || s.need === "login" || connSSOSources(s).length > 0);
 }
 
 // attentionClass: how a session asks for the operator on the desktop sidebar, in
 // one word: "block" (an agent is blocked on you: an ask, an expired sign-in, a
-// locked store, a prompt it cannot name), "done" (it finished its turn),
+// locked store, a refused login, a prompt it cannot name), "done" (it finished its turn),
 // "background" (it finished its turn but reports a background task still
 // running: neutral, nothing is waiting on you) or "" (nothing to look at; an
 // exited session never asks). Everything keyed on "block" or "done" ignores
@@ -32,7 +33,7 @@ function attentionClass(s) {
   if (!s) return "";
   if (s.attention === "block" || s.attention === "done" || s.attention === "background") return s.attention;
   if (s.exited) return "";
-  if (s.need === "ask" || s.need === "sso" || s.need === "store_locked" || connSSOSources(s).length > 0) return "block";
+  if (s.need === "ask" || s.need === "sso" || s.need === "store_locked" || s.need === "login" || connSSOSources(s).length > 0) return "block";
   if (s.need === "turn") return s.background === true ? "background" : "done";
   return s.activity === "waiting" ? "block" : "";
 }
@@ -49,7 +50,10 @@ function connSSOSources(s) {
 // waiting for input: "sso" for an expired AWS sign-in over any other activity,
 // "" otherwise. The tab's dot and tooltip use it so a working agent is not
 // described as waiting for input (the activity itself is never rewritten).
+// "login" is said over "waiting" too: a refused login leaves the agent at its
+// prompt, but input is not what it waits for.
 function tabNeedWhy(s) {
+  if (s && s.need === "login") return "login";
   if (!s || s.activity === "waiting") return "";
   if (s.need === "sso" || connSSOSources(s).length > 0) return "sso";
   return s.need === "store_locked" ? "store" : "";
@@ -84,6 +88,7 @@ function storeLockedText() {
 function needLabel(s) {
   if (s && s.need === "sso") return "AWS sign-in";
   if (s && s.need === "store_locked") return "store locked";
+  if (s && s.need === "login") return "Claude login";
   if (!s || s.activity !== "waiting") return "";
   if (s.need === "ask") return "asks";
   if (s.need === "turn") return "your turn";
@@ -155,6 +160,12 @@ function cardContent(s, opts) {
   // the session is not asking anything, and the fix is the passphrase.
   if (v.need === "store_locked") {
     return { title: "Store locked", text: storeLockedText(), unlock: true, ask: false, reply: false, enableReplies: false };
+  }
+  // A refused login: renderClaudeLoginBody draws the card, and its buttons are the
+  // way on. No reply path: a message would be refused the same way.
+  if (v.need === "login") {
+    const card = typeof claudeLoginCard === "function" ? claudeLoginCard : require("./claudelogin.js").claudeLoginCard;
+    return { text: card(v).text, login: true, ask: false, reply: false, enableReplies: false };
   }
   if (v.need === "ask") {
     return { text: v.ask || summary || "Waiting on a prompt in the terminal.", ask: true, reply: false, enableReplies: on && !!v.claude && !v.replyable };

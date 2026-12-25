@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
@@ -49,6 +50,14 @@ func (a spawnAudit) RecordHostLogin(r session.HostLoginRecord) error {
 	return a.rec.RecordCred(broker.CredEvent{
 		Action: broker.CredHostLogin, Kind: "session", Name: r.Profile, Actor: r.Actor,
 		Detail: spawnEnvID(r.SessionID) + " · account " + r.Account,
+	})
+}
+
+// RecordLoginAside writes login_set_aside: "<session id> · account default".
+func (a spawnAudit) RecordLoginAside(r session.LoginAsideRecord) error {
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredLoginSetAside, Kind: "session", Name: r.Profile, Actor: r.Actor,
+		Detail: spawnEnvID(r.SessionID) + " · account " + account.Default,
 	})
 }
 

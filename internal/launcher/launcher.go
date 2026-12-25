@@ -151,6 +151,9 @@ type Builder interface {
 type SpawnEnvNames struct {
 	Env, Secrets []string
 	AccountToken bool
+	// OwnLogin: a Host start on the default account, whose agent signs in with
+	// this machine's own sign-in: no credential was put in its env.
+	OwnLogin bool
 }
 
 // NamedBuilder is a Builder that also says, for that very Build, the
@@ -1232,6 +1235,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 		if err := l.addDefaultToken(cfg, acct, boxed, env, names); err != nil {
 			return nil, nil, err
 		}
+		names.OwnLogin = !boxed && !hasCredential(env)
 	}
 	return argv, envSlice(env), nil
 }

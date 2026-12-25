@@ -55,6 +55,9 @@ type SessionService interface {
 	Reattach(id string) error
 	Answer(id, choice, askSHA256 string) error
 	Restart(id, actor string) (session.Info, error)
+	// UseSavedToken restarts a live Host session whose sign-in was refused on the
+	// default account's saved token (see session.Manager.UseSavedToken).
+	UseSavedToken(id, actor string) (session.Info, error)
 	// ReopenStopped queues every stopped session for a restart and returns how
 	// many; ReopenState is the progress of that run (see session.Manager).
 	ReopenStopped(actor string) (int, error)
@@ -404,6 +407,9 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 	case errors.Is(err, session.ErrHostLoginAudit):
 		// Nothing was started: the row that records a login on this machine could not be written (#427).
 		return http.StatusServiceUnavailable, session.ErrHostLoginAudit.Error(), "audit_unavailable"
+	case errors.Is(err, session.ErrLoginAsideAudit):
+		// Nothing was changed: the row that says this machine's login is set aside could not be written.
+		return http.StatusServiceUnavailable, session.ErrLoginAsideAudit.Error(), "audit_unavailable"
 	case errors.Is(err, session.ErrResumeAudit):
 		// Nothing was started: the row that says a past conversation goes on could not be written.
 		return http.StatusServiceUnavailable, session.ErrResumeAudit.Error(), "audit_unavailable"
@@ -1003,18 +1009,23 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	// POST /api/sessions/{id}/restart — replace an exited session (still in
 	// retention) with a new one from the same spec; 201 + the new session.
-	if strings.HasSuffix(id, "/restart") {
+	// POST /api/sessions/{id}/use-saved-token — the same for a live Host session
+	// whose sign-in was refused: it goes on with its conversation on the saved token.
+	asRestart := func(sid string, run func(id, actor string) (session.Info, error)) {
 		if !checkMutationGuard(w, r) {
 			return
 		}
-		info, err := a.Sessions.Restart(strings.TrimSuffix(id, "/restart"), spawnActor(r))
+		info, err := run(sid, spawnActor(r))
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusCreated, info)
 		case errors.Is(err, session.ErrNoSession):
 			writeErr(w, http.StatusNotFound, "no such session")
-		case errors.Is(err, session.ErrNotExited), errors.Is(err, session.ErrRestarting):
+		case errors.Is(err, session.ErrNotExited), errors.Is(err, session.ErrRestarting),
+			errors.Is(err, session.ErrNotLive), errors.Is(err, session.ErrLoginNotRefused), errors.Is(err, session.ErrNotEnded):
 			writeErr(w, http.StatusConflict, err.Error())
+		case errors.Is(err, launcher.ErrLoginUnknown):
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
 		case errors.Is(err, session.ErrParentStopped):
 			writeErrCode(w, http.StatusConflict, err.Error(), "parent_stopped")
 		case errors.Is(err, session.ErrNotRestartable):
@@ -1022,13 +1033,19 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		default:
 			// The restarted session's profile name, so a needs_copy suggestion is
 			// <home>/box-clones/<profile>; the label is the fallback.
-			sid := strings.TrimSuffix(id, "/restart")
 			agent := "(restart " + sid + ")"
 			if info, ok := a.Sessions.Get(sid); ok && info.Agent != "" {
 				agent = info.Agent
 			}
 			writeSpawnErr(w, r, a.Sessions, agent, a.Home, err)
 		}
+	}
+	if sid, ok := strings.CutSuffix(id, "/restart"); ok {
+		asRestart(sid, a.Sessions.Restart)
+		return
+	}
+	if sid, ok := strings.CutSuffix(id, "/use-saved-token"); ok {
+		asRestart(sid, a.Sessions.UseSavedToken)
 		return
 	}
 	// POST /api/sessions/{id}/bring-home — "Bring work home now": start the

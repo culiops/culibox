@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/launcher"
@@ -550,4 +551,48 @@ func TestDefaultTokenConcurrentPutDelete(t *testing.T) {
 			t.Fatalf("round %d: pointer %q, value present: %v", round, p, v != "")
 		}
 	}
+}
+
+func TestUseOwnLoginAgain(t *testing.T) {
+	s, _, _ := acctServer(t)
+	rec := &credRows{}
+	s.CredAudit = rec
+	post := func() int { return doJSON(t, s.handleAccount, "POST", "/api/accounts/default/use-own-login", "").Code }
+	if code := post(); code != 204 || len(rec.got) != 0 {
+		t.Fatalf("nothing set aside: %d, rows %+v", code, rec.got)
+	}
+	if _, err := s.Accounts.SetDefaultToken(account.TokenID(account.Default)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Accounts.SetLoginAside("m"); err != nil {
+		t.Fatal(err)
+	}
+	rec.err = errors.New("audit down")
+	if code := post(); code != 503 || s.Accounts.Personal().LoginAside != "m" {
+		t.Fatalf("no audit: %d, mark %q", code, s.Accounts.Personal().LoginAside)
+	}
+	rec.err = nil
+	if code := post(); code != 204 || s.Accounts.Personal().LoginAside != "" || s.Accounts.Personal().TokenSecret == "" {
+		t.Fatalf("%d, %+v", code, s.Accounts.Personal())
+	}
+	if len(rec.got) != 1 || rec.got[0].Action != "login_taken_back" || rec.got[0].Kind != "account" || rec.got[0].Name != "default" {
+		t.Fatalf("rows %+v", rec.got)
+	}
+	if code := doJSON(t, s.handleAccount, "GET", "/api/accounts/default/use-own-login", "").Code; code != 405 {
+		t.Fatalf("GET: %d", code)
+	}
+}
+
+// credRows keeps the audit rows, or refuses them.
+type credRows struct {
+	got []broker.CredEvent
+	err error
+}
+
+func (c *credRows) RecordCred(e broker.CredEvent) error {
+	if c.err != nil {
+		return c.err
+	}
+	c.got = append(c.got, e)
+	return nil
 }

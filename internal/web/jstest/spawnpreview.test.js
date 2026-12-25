@@ -1289,6 +1289,7 @@ test("spawnAcctHint: default's locked token stops a box, and a Host session only
   const unlock = { kind: "locked", text: "Unlock the store and this session signs in with your box token." };
   assert.deepStrictEqual(h(P, def()), unlock);
   assert.deepStrictEqual(h(P, def(), {}), unlock, "no box layer: the session runs on Host");
+  assert.deepStrictEqual(h(P, def({ host_login: "aside" })), h(P, def({})), "a refused login that was set aside, too");
   for (const host_login of ["usable", "unknown", undefined]) assert.strictEqual(h(P, def({ host_login })), null, String(host_login));
   assert.strictEqual(h(P, def({ login_state: "token" })), null);
   for (const name of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) {

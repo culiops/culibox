@@ -63,6 +63,7 @@ type mockSvc struct {
 	answerErr        error
 	restartID        string
 	restartActor     string
+	savedTokenID     string
 	getAgent         string // Get's Info.Agent
 	restartInfo      session.Info
 	restartErr       error
@@ -229,6 +230,10 @@ func (m *mockSvc) Answer(id, choice, sha string) error {
 }
 func (m *mockSvc) Restart(id, actor string) (session.Info, error) {
 	m.restartID, m.restartActor = id, actor
+	return m.restartInfo, m.restartErr
+}
+func (m *mockSvc) UseSavedToken(id, actor string) (session.Info, error) {
+	m.savedTokenID, m.restartActor = id, actor
 	return m.restartInfo, m.restartErr
 }
 func (m *mockSvc) ReopenStopped(actor string) (int, error) {
@@ -1966,5 +1971,42 @@ func TestWriteSpawnErrSpawnEnvAuditIs503(t *testing.T) {
 	}
 	if body["error"] == session.ErrSpawnAudit.Error() {
 		t.Fatalf("the spawn_env refusal shows the Host own-login text: %q", body["error"])
+	}
+}
+
+func TestUseSavedToken(t *testing.T) {
+	svc := &mockSvc{restartInfo: session.Info{ID: "claude-9"}}
+	rec := httptest.NewRecorder()
+	(&API{Sessions: svc}).handleSession(rec, postReq("/api/sessions/claude-3/use-saved-token", ""))
+	if rec.Code != http.StatusCreated || svc.savedTokenID != "claude-3" || svc.restartID != "" || !strings.Contains(rec.Body.String(), `"claude-9"`) {
+		t.Fatalf("code %d, asked for %q, body %s", rec.Code, svc.savedTokenID, rec.Body)
+	}
+	for _, c := range []struct {
+		err  error
+		code int
+		body string
+	}{
+		{session.ErrNoSession, http.StatusNotFound, "no such session"},
+		{session.ErrNotLive, http.StatusConflict, "not running"},
+		{session.ErrLoginNotRefused, http.StatusConflict, "not refused"},
+		{session.ErrNotEnded, http.StatusConflict, "did not end"},
+		{launcher.ErrLoginUnknown, http.StatusServiceUnavailable, "try again"},
+		{session.ErrLoginAsideAudit, http.StatusServiceUnavailable, "audit_unavailable"},
+		{fmt.Errorf("%w (ACCT_X)", launcher.ErrStoreLocked), http.StatusLocked, "store_locked"},
+		{launcher.ErrAccountNoToken, http.StatusBadRequest, "account_no_token"},
+	} {
+		rec := httptest.NewRecorder()
+		(&API{Sessions: &mockSvc{restartErr: c.err}}).handleSession(rec, postReq("/api/sessions/claude-3/use-saved-token", ""))
+		if rec.Code != c.code || !strings.Contains(rec.Body.String(), c.body) || strings.Contains(rec.Body.String(), "ACCT_X") {
+			t.Errorf("%v: %d %s", c.err, rec.Code, rec.Body)
+		}
+	}
+	svc = &mockSvc{}
+	req := postReq("/api/sessions/claude-3/use-saved-token", "")
+	req.Header.Set("Origin", "https://elsewhere.example")
+	rec = httptest.NewRecorder()
+	(&API{Sessions: svc}).handleSession(rec, req)
+	if rec.Code != http.StatusForbidden || svc.savedTokenID != "" {
+		t.Fatalf("another origin: %d", rec.Code)
 	}
 }

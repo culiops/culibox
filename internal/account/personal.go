@@ -54,7 +54,12 @@ type Personal struct {
 	Version int `json:"version"`
 	// TokenSecret is the store id of default's token: TokenID(Default), or
 	// TokenID(BoxAccount) once combined. "" is no token.
-	TokenSecret  string        `json:"token_secret,omitempty"`
+	TokenSecret string `json:"token_secret,omitempty"`
+	// LoginAside marks the machine's own sign-in the person set aside for the
+	// token, after the agent's service refused it: a digest of what the agent
+	// says about that sign-in, never a credential. Another sign-in has another
+	// mark, so it is used again. "" is none.
+	LoginAside   string        `json:"login_aside,omitempty"`
 	Combined     bool          `json:"combined,omitempty"`
 	CombinedAt   time.Time     `json:"combined_at,omitzero"`
 	KeptSeparate bool          `json:"kept_separate,omitempty"`
@@ -202,10 +207,27 @@ func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	}
 	p := s.personalNow()
 	p.TokenSecret = id
+	if id == "" {
+		p.LoginAside = "" // nothing is left to stand in for it
+	}
 	if err := s.writePersonalLocked(p); err != nil {
 		return Resolved{}, err
 	}
 	return s.defaultLocked(), nil
+}
+
+// SetLoginAside records mark as Personal.LoginAside, "" to use the machine's own
+// sign-in again.
+func (s *Store) SetLoginAside(mark string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.takePersonal()()
+	p := s.personalNow()
+	if p.LoginAside == mark {
+		return nil
+	}
+	p.LoginAside = mark
+	return s.writePersonalLocked(p)
 }
 
 // initShapedLocked is the claude-box account as init made it: a Claude account

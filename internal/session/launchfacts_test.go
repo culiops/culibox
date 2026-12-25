@@ -699,7 +699,10 @@ func TestLaunchFactsCoverAccount(t *testing.T) {
 	coverFields(t, []func() factsRig{box, host}, func(r *factsRig) *account.Resolved { return &r.work }, map[string]func(*factsRig){
 		"Account":   inherit,
 		"IsDefault": func(r *factsRig) { r.work.IsDefault = true }, // Host: the user's own settings are what it runs with
-	}, map[string]string{"ConfigDir": "where the account is kept; never in a record"})
+	}, map[string]string{
+		"ConfigDir":  "where the account is kept; never in a record",
+		"LoginAside": "which of the person's sign-ins to the agent's own service it uses, as TokenSecret",
+	})
 }
 
 // And for the definition of an option that is on.

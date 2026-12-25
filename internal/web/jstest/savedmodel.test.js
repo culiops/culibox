@@ -79,7 +79,7 @@ test("svPromptGate refuses an agent that is working or waiting on the person", (
   assert.strictEqual(why({ activity: "waiting", need: "ask" }), "api is waiting on you; answer it first");
   assert.strictEqual(why({ activity: "waiting" }), "api is waiting on you; answer it first");
   assert.strictEqual(why({ need: "something new" }), "api is waiting on you; answer it first");
-  for (const need of ["sso", "store_locked"]) for (const activity of ["idle", "waiting"]) assert.strictEqual(why({ activity, need }), "api needs you first; see its row");
+  for (const need of ["sso", "store_locked", "login"]) for (const activity of ["idle", "waiting"]) assert.strictEqual(why({ activity, need }), "api needs you first; see its row");
   for (const activity of ["detached", "done", "crashed", "something new", undefined]) assert.strictEqual(why({ activity }), "Not connected");
 });
 
@@ -112,7 +112,7 @@ test("svShellGate never lets a command into an agent or another program", () => 
 
 test("svShellGate refuses a shell that needs the person first", () => {
   const why = (o) => { const g = svShellGate(shell(o), term("s1")); assert.strictEqual(g.ok, false); return g.why; };
-  for (const need of ["sso", "store_locked"]) assert.strictEqual(why({ need }), "shell 1 needs you first; see its row");
+  for (const need of ["sso", "store_locked", "login"]) assert.strictEqual(why({ need }), "shell 1 needs you first; see its row");
   for (const need of ["ask", "turn", "something new"]) assert.strictEqual(why({ need }), "shell 1 is waiting on you; answer it first");
   assert.strictEqual(why({ activity: "waiting" }), "shell 1 is waiting on you; answer it first");
   for (const activity of ["detached", "done", "crashed", "something new", undefined]) assert.strictEqual(why({ activity }), "Not connected");

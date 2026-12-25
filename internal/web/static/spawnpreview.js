@@ -1053,7 +1053,7 @@ function spawnAcctHint(o) {
     if (!inBox) {
       // Unlocking changes nothing for a project with a Claude secret or folder of its own.
       const own = spawnDep("hostLoginIsOwn", "./boxlogin.js")(p);
-      return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
+      return p.box_claude_credential && !own && spawnDep("acctHostLoginGone", "./accounts.js")(mine) ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
     }
   }
   if (!inBox) {

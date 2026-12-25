@@ -89,6 +89,17 @@ test("store locked with 1 session reads in the singular", () => {
   assert.equal(run([sess("a")], [s]).notes[0].body, "Secret store locked: 1 session can't fetch credentials");
 });
 
+test("a refused login: one note for the machine, whichever sessions it stops", () => {
+  const mk = (id, saved_token) => sess(id, { activity: "waiting", need: "login", attention: "block", saved_token });
+  const one = run([sess("a")], [mk("a", "saved")]).notes;
+  assert.deepEqual(one.map((n) => [n.tag, n.title, n.body]), [["ab:login", "n-a", "Claude login expired"]]);
+  const two = run([sess("a"), sess("b")], [mk("a", "saved"), mk("b", "refused")]).notes;
+  assert.deepEqual(two.map((n) => [n.tag, n.title, n.body]), [["ab:login", "CuliBox", "Claude login expired · 2 sessions"]]);
+  assert.equal(run([sess("a")], [mk("a", "refused")]).notes[0].body, "The saved Claude token was refused");
+  assert.equal(m.isAskTag("ab:login"), false);
+  assert.deepEqual(m.attnChipModel([mk("a", "saved")], new Set(), "").rest, " needs a Claude login");
+});
+
 test("store note is not repeated when more sessions join", () => {
   const mk = (id) => sess(id, { activity: "waiting", need: "store_locked", attention: "block" });
   const first = run([sess("a"), sess("b")], [mk("a")]);

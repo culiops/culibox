@@ -10,7 +10,9 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -32,6 +34,9 @@ type HostLogin string
 const (
 	HostLoginUsable HostLogin = "usable"
 	HostLoginEnded  HostLogin = "ended"
+	// HostLoginAside: the agent says the sign-in works, but its service refused
+	// it and the person set it aside for the saved token (SetLoginAside).
+	HostLoginAside HostLogin = "aside"
 	// HostLoginUnknown: no answer (missing, failing or slow). Treated as before
 	// the check existed: the session starts without the box token. It is never
 	// kept: the next one who asks starts a check, or joins the one that runs.
@@ -63,17 +68,50 @@ var ( // a test lowers them
 // sign-in is usable". Claude only: enable it for another CLI when it has that.
 func HasLoginStatus(bin string) bool { return IsClaudeBin(bin) }
 
+// loginAnswer is what one check said: the word, and a mark of the sign-in it was
+// about ("" without a word).
+type loginAnswer struct {
+	login HostLogin // usable, ended or unknown
+	mark  string
+}
+
+// given is the answer once the sign-in marked aside is set aside. A check cannot
+// tell a refused sign-in from a working one: measured on Claude Code 2.1.354,
+// `auth status` says loggedIn for an access token that expired and that nothing
+// can renew.
+func (a loginAnswer) given(aside string) HostLogin {
+	if a.login == HostLoginUsable && aside != "" && a.mark == aside {
+		return HostLoginAside
+	}
+	return a.login
+}
+
+// loginMark is a digest of what tells one sign-in from the next in the check's
+// answer: who, how, in which folder, and until when it can be renewed. A digest,
+// because it is written down and the answer names the person's email.
+func loginMark(answer map[string]any) string {
+	h := sha256.New()
+	for _, k := range []string{"authMethod", "email", "orgId", "configDirectory", "loginExpiresAt"} {
+		v, _ := json.Marshal(answer[k])
+		fmt.Fprintf(h, "%s=%s\x00", k, v)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // addDefaultToken puts the default account's box token into a session's
 // finished env, as the last resort: a credential already there wins. A box
 // gets it and refuses when it cannot be read, as for a named account. A Host
-// session gets it only when its own sign-in has ended, and is never refused.
+// session gets it only when its own sign-in has ended or was set aside, and is
+// never refused.
 // The login is asked first, so a usable one costs no store read.
 func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Resolved, boxed bool, env map[string]string, names *SpawnEnvNames) error {
 	if acct.TokenSecret == "" || hasCredential(env) {
 		return nil
 	}
-	if !boxed && l.spawnLogin(cfg, env) != HostLoginEnded {
-		return nil
+	if !boxed {
+		if in := l.spawnLogin(cfg, env).given(acct.LoginAside); in != HostLoginEnded && in != HostLoginAside {
+			return nil
+		}
 	}
 	v, ok, err := l.resolveAccountToken(acct.Account)
 	switch {
@@ -150,13 +188,13 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string)
 // spawnLogin is the check for a spawn: the answer of the same command and env
 // from a few seconds ago, else that of a run, for which it waits
 // loginStatusTimeout at most.
-func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string) HostLogin {
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string) loginAnswer {
 	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
-		return HostLoginUnknown
+		return loginAnswer{login: HostLoginUnknown}
 	}
 	envs := envSlice(env)
-	return l.recent.ask(loginKey(argv, envs), func() HostLogin { return l.hostLogin(argv, envs) })
+	return l.recent.ask(loginKey(argv, envs), func() loginAnswer { return l.hostLogin(argv, envs) })
 }
 
 // hostLogin runs a composed check. It runs in the home folder, never the
@@ -164,10 +202,11 @@ func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string
 // question. It gets its own session, so its whole process group can be killed
 // and an interactive login shell is not stopped for touching the daemon's
 // terminal from the background.
-func (l *AgentLauncher) hostLogin(argv, env []string) HostLogin {
+func (l *AgentLauncher) hostLogin(argv, env []string) loginAnswer {
+	none := loginAnswer{login: HostLoginUnknown}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return HostLoginUnknown
+		return none
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), loginCheckLimit)
 	defer cancel()
@@ -178,12 +217,12 @@ func (l *AgentLauncher) hostLogin(argv, env []string) HostLogin {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 500 * time.Millisecond // a child that left the group may hold the pipe
 	if err := cmd.Start(); err != nil {
-		return HostLoginUnknown
+		return none
 	}
 	_ = cmd.Wait() // the exit status says nothing: an ended login exits 1
 	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if ctx.Err() != nil {
-		return HostLoginUnknown
+		return none
 	}
 	return parseHostLogin(out.buf.Bytes())
 }
@@ -201,7 +240,7 @@ func (h *headBuffer) Write(p []byte) (int, error) {
 
 // parseHostLogin reads the first JSON object in out with a boolean loggedIn: a
 // login shell's rc files may print around it.
-func parseHostLogin(out []byte) HostLogin {
+func parseHostLogin(out []byte) loginAnswer {
 	for i := 0; i < len(out); i++ {
 		if out[i] != '{' {
 			continue
@@ -213,19 +252,19 @@ func parseHostLogin(out []byte) HostLogin {
 		}
 		if in, ok := m["loggedIn"].(bool); ok {
 			if in {
-				return HostLoginUsable
+				return loginAnswer{HostLoginUsable, loginMark(m)}
 			}
-			return HostLoginEnded
+			return loginAnswer{login: HostLoginEnded}
 		}
 		i += int(dec.InputOffset()) - 1
 	}
-	return HostLoginUnknown
+	return loginAnswer{login: HostLoginUnknown}
 }
 
 // loginCache is DefaultHostLogin's last answer and the run in flight.
 type loginCache struct {
 	mu      sync.Mutex
-	answer  HostLogin // usable or ended; "" when there never was one
+	answer  loginAnswer // usable or ended; no word when there never was one
 	at      time.Time
 	running chan struct{} // closed when the run ends; nil when none runs
 }
@@ -236,11 +275,15 @@ type loginCache struct {
 // goes on, and asking again soon gives its answer. A run without an answer
 // changes nothing. HostLoginUnknown is said only when there never was one.
 func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin, checking bool) {
+	aside := ""
+	if acct, err := l.defaultAccount(); err == nil {
+		aside = acct.LoginAside
+	}
 	c := &l.login
 	c.mu.Lock()
-	if c.answer != "" && younger(c.at, loginStatusTTL) {
+	if c.answer.login != "" && younger(c.at, loginStatusTTL) {
 		defer c.mu.Unlock()
-		return c.answer, false
+		return c.answer.given(aside), false
 	}
 	done := c.running
 	if done == nil {
@@ -250,7 +293,7 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 		go func() {
 			answer := l.askDefaultLogin()
 			c.mu.Lock()
-			if c.running = nil; answer != HostLoginUnknown {
+			if c.running = nil; answer.login != HostLoginUnknown {
 				c.answer, c.at = answer, began
 			}
 			c.mu.Unlock()
@@ -265,12 +308,73 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cmp.Or(c.answer, HostLoginUnknown), checking
+	return cmp.Or(c.answer.given(aside), HostLoginUnknown), checking
+}
+
+// defaultAccount is the default account as the account store has it.
+func (l *AgentLauncher) defaultAccount() (account.Resolved, error) {
+	l.mu.RLock()
+	r := l.accounts
+	l.mu.RUnlock()
+	if r == nil {
+		return account.Resolved{}, account.ErrUnknown
+	}
+	return r.Resolve(account.Default)
+}
+
+// ErrLoginUnknown: the agent did not say which sign-in this machine has, so there
+// is nothing to set aside.
+var ErrLoginUnknown = errors.New("Claude did not answer which login this machine has, so nothing was changed; try again in a moment")
+
+// SavedToken says whether the default account's token can stand in for this
+// machine's own sign-in right now: nil, ErrStoreLocked or ErrStoreUnavailable,
+// ErrAccountNoToken, or another error of the source it is kept in. It decrypts
+// nothing.
+func (l *AgentLauncher) SavedToken() error {
+	acct, err := l.defaultAccount()
+	if err != nil {
+		return err
+	}
+	if acct.TokenSecret == "" {
+		return ErrAccountNoToken
+	}
+	_, ok, err := l.readAccountToken(acct.Account, checkPresent)
+	if err != nil {
+		if locked := storeLocked(acct.TokenSecret, err); locked != nil {
+			return locked
+		}
+		return err
+	}
+	if !ok {
+		return ErrAccountNoToken
+	}
+	return nil
+}
+
+// SetLoginAside sets the sign-in this machine has now aside for the saved token:
+// the Host sessions of the default account that start from here on get the token,
+// until another sign-in is there or the person takes this one back
+// (account.Store.SetLoginAside with ""). An ended one needs nothing. It asks the
+// agent afresh.
+func (l *AgentLauncher) SetLoginAside() error {
+	l.mu.RLock()
+	st, ok := l.accounts.(interface{ SetLoginAside(mark string) error })
+	l.mu.RUnlock()
+	if !ok {
+		return account.ErrUnknown
+	}
+	switch a := l.askDefaultLogin(); a.login {
+	case HostLoginUsable:
+		return st.SetLoginAside(a.mark)
+	case HostLoginEnded:
+		return nil
+	}
+	return ErrLoginUnknown
 }
 
 // askDefaultLogin asks the first agent that can answer, with the env a Host
 // session of it would get from its base alone: no project env or secrets.
-func (l *AgentLauncher) askDefaultLogin() HostLogin {
+func (l *AgentLauncher) askDefaultLogin() loginAnswer {
 	l.mu.RLock()
 	var cfg config.AgentConfig
 	found := false
@@ -282,7 +386,7 @@ func (l *AgentLauncher) askDefaultLogin() HostLogin {
 	}
 	l.mu.RUnlock()
 	if !found {
-		return HostLoginUnknown
+		return loginAnswer{login: HostLoginUnknown}
 	}
 	env := l.sessionBaseEnv(cfg.BasePolicy())
 	if _, ok := env["TERM"]; !ok {
@@ -291,7 +395,7 @@ func (l *AgentLauncher) askDefaultLogin() HostLogin {
 	stripBoxOnlyEnv(env)
 	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
-		return HostLoginUnknown
+		return loginAnswer{login: HostLoginUnknown}
 	}
 	return l.hostLogin(argv, envSlice(env))
 }
@@ -305,15 +409,15 @@ type recentLogins struct {
 }
 
 type recentLogin struct {
-	answer HostLogin // usable or ended
-	at     time.Time // when its check began
+	answer loginAnswer // usable or ended
+	at     time.Time   // when its check began
 }
 
 // loginRun is one check in flight. answer is unknown until it ends.
 type loginRun struct {
 	at     time.Time
 	done   chan struct{}
-	answer HostLogin // guarded by recentLogins.mu
+	answer loginAnswer // guarded by recentLogins.mu
 }
 
 // loginKey is a digest of one command and env (sorted, as envSlice gives it).
@@ -339,7 +443,7 @@ func younger(at time.Time, d time.Duration) bool {
 // ask is the answer for key: a recent one, else that of run, waited for until
 // loginStatusTimeout after it began. One run per key goes at a time, and it goes
 // on when nobody waits, so the next one who asks can have its answer.
-func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogin {
+func (r *recentLogins) ask(key [sha256.Size]byte, run func() loginAnswer) loginAnswer {
 	r.mu.Lock()
 	if a, ok := r.answers[key]; ok && younger(a.at, loginReuseTTL) {
 		r.mu.Unlock()
@@ -347,7 +451,7 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogi
 	}
 	c := r.running[key]
 	if c == nil {
-		c = &loginRun{at: time.Now(), done: make(chan struct{}), answer: HostLoginUnknown}
+		c = &loginRun{at: time.Now(), done: make(chan struct{}), answer: loginAnswer{login: HostLoginUnknown}}
 		if r.running == nil {
 			r.running = map[[sha256.Size]byte]*loginRun{}
 		}
@@ -356,7 +460,7 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogi
 			answer := run()
 			r.mu.Lock()
 			delete(r.running, key)
-			if answer != HostLoginUnknown && younger(c.at, loginReuseTTL) {
+			if answer.login != HostLoginUnknown && younger(c.at, loginReuseTTL) {
 				r.put(key, answer, c.at)
 				c.answer = answer
 			}
@@ -380,7 +484,7 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() HostLogin) HostLogi
 // put keeps at most loginReuseMax answers: the old ones go first, and all of
 // them when none is old, which only costs a new check. at is when the check
 // began. The caller holds mu.
-func (r *recentLogins) put(key [sha256.Size]byte, answer HostLogin, at time.Time) {
+func (r *recentLogins) put(key [sha256.Size]byte, answer loginAnswer, at time.Time) {
 	if r.answers == nil {
 		r.answers = map[[sha256.Size]byte]recentLogin{}
 	}

@@ -825,3 +825,28 @@ func TestPersonalWritesTakeTurns(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 }
+
+func TestLoginAside(t *testing.T) {
+	s, data := newStore(t)
+	if _, err := s.SetDefaultToken(ownID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetLoginAside("m1"); err != nil {
+		t.Fatal(err)
+	}
+	s2 := reopen(t, s, data)
+	r, err := s2.Resolve(Default)
+	if err != nil || r.LoginAside != "m1" || r.TokenSecret != ownID {
+		t.Fatalf("reopened: %+v, %v", r, err)
+	}
+	if err := s2.SetLoginAside(""); err != nil || s2.Personal().LoginAside != "" || s2.Personal().TokenSecret != ownID {
+		t.Fatalf("taken back: %+v, %v", s2.Personal(), err)
+	}
+	// Without the token nothing stands in for the sign-in.
+	if err := s2.SetLoginAside("m2"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s2.SetDefaultToken(""); err != nil || r.LoginAside != "" {
+		t.Fatalf("no token: %+v, %v", r, err)
+	}
+}

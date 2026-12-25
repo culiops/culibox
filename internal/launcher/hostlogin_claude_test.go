@@ -348,8 +348,8 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 	key := loginKey([]string{"claude"}, nil)
 	ask := func(answer HostLogin) (HostLogin, bool) {
 		ran := false
-		got := r.ask(key, func() HostLogin { ran = true; return answer })
-		return got, ran
+		got := r.ask(key, func() loginAnswer { ran = true; return loginAnswer{login: answer} })
+		return got.login, ran
 	}
 	age := func(by time.Duration) {
 		r.mu.Lock()
@@ -366,7 +366,7 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 		t.Fatalf("inside the window: %q, ran %v", got, ran)
 	}
 	for _, by := range []time.Duration{loginReuseTTL, time.Hour, -time.Minute} { // the last: the clock was set back
-		r.put(key, HostLoginEnded, time.Now())
+		r.put(key, loginAnswer{login: HostLoginEnded}, time.Now())
 		age(by)
 		if got, ran := ask(HostLoginUsable); got != HostLoginUsable || !ran {
 			t.Fatalf("%v old: %q, ran %v; want a new check", by, got, ran)
@@ -375,12 +375,12 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 
 	// A check that took longer than the window has no usable answer at all.
 	r = &recentLogins{}
-	got := r.ask(key, func() HostLogin {
+	got := r.ask(key, func() loginAnswer {
 		r.mu.Lock()
 		r.running[key].at = time.Now().Add(-loginReuseTTL)
 		r.mu.Unlock()
-		return HostLoginEnded
-	})
+		return loginAnswer{login: HostLoginEnded}
+	}).login
 	if got != HostLoginUnknown || len(r.answers) != 0 {
 		t.Fatalf("an answer from before the window: %q, kept %d", got, len(r.answers))
 	}
@@ -571,7 +571,7 @@ func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
 func TestRecentLoginsStaysSmall(t *testing.T) {
 	var r recentLogins
 	for i := range 5 * loginReuseMax {
-		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), HostLoginEnded, time.Now())
+		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), loginAnswer{login: HostLoginEnded}, time.Now())
 		if len(r.answers) > loginReuseMax {
 			t.Fatalf("%d answers kept, want at most %d", len(r.answers), loginReuseMax)
 		}
@@ -897,5 +897,212 @@ func TestHeadlessDefaultProjectCredential(t *testing.T) {
 				t.Fatalf("read %d times; default's token must not be read", chain.count()+store.count())
 			}
 		})
+	}
+}
+
+// asideAccounts is an account store whose default holds the box token and that
+// keeps the mark of a sign-in set aside.
+type asideAccounts struct {
+	personalAccounts
+	mu      sync.Mutex
+	mark    string
+	noToken bool
+	err     error
+}
+
+func (a *asideAccounts) Resolve(n string) (account.Resolved, error) {
+	r, err := a.personalAccounts.Resolve(n)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.IsDefault {
+		r.LoginAside = a.mark
+		if a.noToken {
+			r.TokenSecret = ""
+		}
+	}
+	return r, err
+}
+
+func (a *asideAccounts) SetLoginAside(mark string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
+	a.mark = mark
+	return nil
+}
+
+func (a *asideAccounts) now() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.mark
+}
+
+// What `auth status` says of a sign-in whose access token expired and that
+// nothing can renew (Claude Code 2.1.354): the same words as for a working one.
+const expiredLogin = `{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com", "orgId": "o1", "configDirectory": "/h/.claude", "loginExpiresAt": null}`
+
+// asideLauncher is a launcher whose claude answers what $D/answer holds.
+func asideLauncher(t *testing.T, cfg func(*config.AgentConfig)) (*AgentLauncher, *asideAccounts, func(answer string)) {
+	t.Helper()
+	hostEnv(t)
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	say := func(answer string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(f.dir, "answer"), []byte(answer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(expiredLogin)
+	c := claudeCfg(f.bin)
+	if cfg != nil {
+		cfg(&c)
+	}
+	l := New([]config.AgentConfig{c}, fakeResolver{}, nil)
+	accts := &asideAccounts{}
+	l.SetAccounts(accts)
+	l.SetAccountTokenStore(savedToken())
+	return l, accts, say
+}
+
+// forget drops the checks kept for a few seconds and a minute.
+func forget(l *AgentLauncher) {
+	l.recent.mu.Lock()
+	clear(l.recent.answers)
+	l.recent.mu.Unlock()
+	l.login.mu.Lock()
+	l.login.at = time.Time{}
+	l.login.mu.Unlock()
+}
+
+// The sign-in is refused, the person takes the saved token: this start and the
+// later ones get it, until another sign-in is there.
+func TestLoginSetAsideGivesTheToken(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	ctx := context.Background()
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken || !names.OwnLogin {
+		t.Fatalf("before: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
+		t.Fatalf("before: %q", got)
+	}
+	if err := l.SetLoginAside(); err != nil {
+		t.Fatal(err)
+	}
+	mark := accts.now()
+	if len(mark) != 64 || strings.Contains(mark, "example") {
+		t.Fatalf("mark %q: want a digest", mark)
+	}
+	// At once: the answers kept from before do not stand in the way.
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken || names.OwnLogin {
+		t.Fatalf("set aside: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginAside {
+		t.Fatalf("set aside: %q", got)
+	}
+	// The person signs in again, with the same account.
+	forget(l)
+	say(strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1))
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || !names.OwnLogin {
+		t.Fatalf("a new sign-in is not used: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
+		t.Fatalf("a new sign-in: %q", got)
+	}
+	// Taken back without one.
+	forget(l)
+	say(expiredLogin)
+	if err := accts.SetLoginAside(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, names := buildEnv(t, l, config.RuntimeHost); !names.OwnLogin {
+		t.Fatalf("taken back: names %+v", names)
+	}
+}
+
+func TestLoginMark(t *testing.T) {
+	base := parseHostLogin([]byte(expiredLogin))
+	if base.login != HostLoginUsable || base.mark == "" {
+		t.Fatalf("%+v", base)
+	}
+	for name, tc := range map[string]struct {
+		answer string
+		same   bool
+	}{
+		"the plan was read later": {strings.Replace(expiredLogin, `"orgId"`, `"subscriptionType": "max", "orgId"`, 1), true},
+		"another expiry":          {strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1), false},
+		"another person":          {strings.Replace(expiredLogin, "a@", "b@", 1), false},
+		"another organisation":    {strings.Replace(expiredLogin, "o1", "o2", 1), false},
+		"another method":          {strings.Replace(expiredLogin, "claude.ai", "console", 1), false},
+		"another folder":          {strings.Replace(expiredLogin, "/h/.claude", "/x", 1), false},
+	} {
+		if got := parseHostLogin([]byte(tc.answer)); (got.mark == base.mark) != tc.same {
+			t.Errorf("%s: same mark %v, want %v", name, got.mark == base.mark, tc.same)
+		}
+	}
+}
+
+func TestSetLoginAsideNeedsAnAnswer(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	say("no")
+	if err := l.SetLoginAside(); !errors.Is(err, ErrLoginUnknown) || accts.now() != "" {
+		t.Fatalf("%v, mark %q", err, accts.now())
+	}
+	say(`{"loggedIn": false}`) // the token stands in as it is
+	if err := l.SetLoginAside(); err != nil || accts.now() != "" {
+		t.Fatalf("%v, mark %q", err, accts.now())
+	}
+	say(expiredLogin)
+	accts.err = errors.New("disk full")
+	if err := l.SetLoginAside(); !errors.Is(err, accts.err) {
+		t.Fatal(err)
+	}
+}
+
+func TestSavedToken(t *testing.T) {
+	l, accts, _ := asideLauncher(t, nil)
+	store := savedToken()
+	l.SetAccountTokenStore(store)
+	if err := l.SavedToken(); err != nil {
+		t.Fatal(err)
+	}
+	store.err = credref.ErrLocked
+	if err := l.SavedToken(); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("locked: %v", err)
+	}
+	store.err, store.vals = nil, nil
+	if err := l.SavedToken(); !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("nothing stored: %v", err)
+	}
+	accts.noToken = true
+	if err := l.SavedToken(); !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("no token: %v", err)
+	}
+	if err := New(nil, fakeResolver{}, nil).SavedToken(); err == nil {
+		t.Fatal("no account store")
+	}
+}
+
+// OwnLogin is only for a session whose 401 is this machine's sign-in's.
+func TestBuildSaysWhichLoginTheSessionUses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  func(*config.AgentConfig)
+		tier string
+		want bool
+	}{
+		"host":              {nil, config.RuntimeHost, true},
+		"box":               {nil, config.RuntimeBox, false},
+		"own key":           {func(c *config.AgentConfig) { c.Env = map[string]string{"ANTHROPIC_API_KEY": "k"} }, config.RuntimeHost, false},
+		"own config folder": {func(c *config.AgentConfig) { c.Env = map[string]string{"CLAUDE_CONFIG_DIR": "/x"} }, config.RuntimeHost, false},
+	} {
+		l, accts, _ := asideLauncher(t, tc.cfg)
+		if _, names := buildEnv(t, l, tc.tier); names.OwnLogin != tc.want {
+			t.Errorf("%s: OwnLogin %v, want %v", name, names.OwnLogin, tc.want)
+		}
+		accts.noToken = true // with no token saved it is still this machine's sign-in
+		if _, names := buildEnv(t, l, tc.tier); names.OwnLogin != tc.want {
+			t.Errorf("%s, no token: OwnLogin %v, want %v", name, names.OwnLogin, tc.want)
+		}
 	}
 }

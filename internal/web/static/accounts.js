@@ -23,8 +23,9 @@ const ACCT_DEFAULT_LINE = "Boxes cannot use this login.";
 const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
 // With a box token, the `default` row says which login each tier uses instead.
 const ACCT_HOST_OWN = "Host: your Claude login";
-const ACCT_HOST_TOKEN = "Host: box token (your login has ended)";
-const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked (your login has ended)";
+const ACCT_HOST_TOKEN = "Host: box token";
+const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked";
+const ACCT_OWN_LOGIN = "Use my login again";
 const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 // What keeps a saved token from being used, after the words for the token itself.
 const ACCT_TOKEN_TAIL = { token_locked: " · unlock the store to start sessions", token_unavailable: " · the macOS Keychain did not give the store key" };
@@ -303,12 +304,48 @@ function acctTokenStateText(state, id, savedAt) {
   return "Token not found" + (id ? " (" + id + ")" : "");
 }
 
-// acctDefaultHostText: which login a Host session of default gets. Only the answer "ended" says the login has ended; a
-// token that is missing or unreadable stands in for nothing (a locked one does once the store is unlocked).
+// acctHostLoginGone: what became of this machine's own login, "" while Host sessions of default sign in with it. "ended": it has no
+// time left. "aside": Claude refused it and the person chose the token instead (claudelogin.js), until a new login.
+function acctHostLoginGone(a) {
+  if (!a) return "";
+  return a.host_login === "ended" ? "has ended" : a.host_login === "aside" ? "was refused" : "";
+}
+
+// acctDefaultHostText: which login a Host session of default gets. A token that is missing or unreadable stands in for
+// nothing (a locked one does once the store is unlocked).
 function acctDefaultHostText(a) {
-  if (!a || a.host_login !== "ended") return ACCT_HOST_OWN;
-  if (a.login_state === "token_locked") return ACCT_HOST_TOKEN_LOCKED;
-  return a.login_state === "token" ? ACCT_HOST_TOKEN : ACCT_HOST_OWN;
+  const gone = acctHostLoginGone(a);
+  const token = !gone ? "" : a.login_state === "token_locked" ? ACCT_HOST_TOKEN_LOCKED : a.login_state === "token" ? ACCT_HOST_TOKEN : "";
+  return token ? token + " (your login " + gone + ")" : ACCT_HOST_OWN;
+}
+
+// acctHostPartDraw: the words that say which login Host uses, and after them the way back while a refused login is set aside.
+// slot holds `said`, the words' element.
+function acctHostPartDraw(slot, said, a) {
+  said.textContent = acctDefaultHostText(a);
+  const has = slot.querySelector(".acct-own");
+  const want = a.host_login === "aside" && said.textContent !== ACCT_HOST_OWN;
+  if (has && !want) has.remove();
+  if (!want || has) return;
+  const b = acctBtn(ACCT_OWN_LOGIN, "btn acct-own", () => acctUseOwnLogin(b));
+  b.title = "New Host sessions sign in with your Claude login (~/.claude)";
+  said.after(b);
+}
+
+// acctUseOwnLogin takes a refused login back. A new login does it by itself; this is for one that works again without one.
+async function acctUseOwnLogin(b) {
+  setAcctErr("");
+  setAcctNote("");
+  b.disabled = true;
+  try {
+    await api("/api/accounts/default/use-own-login", { method: "POST" });
+  } catch (e) {
+    b.disabled = false;
+    setAcctErr("Could not change the login: " + e.message);
+    return;
+  }
+  await loadAccounts();
+  setAcctNote("New Host sessions sign in with your Claude login again.");
 }
 
 // acctSavedShort: ", saved 3 Dec", or "" with no stamp.
@@ -552,7 +589,7 @@ function acctLoginDraw() {
   const d = accountsCache.find((a) => a.default);
   const row = acctRowEl(ACCT_DEFAULT);
   const said = row && Array.from(row.querySelectorAll(".acct-token-state")).find((e) => e.dataset.part === "host");
-  if (d && said) said.textContent = acctDefaultHostText(d);
+  if (d && said) acctHostPartDraw(row, said, d);
   if (acctSpawnShowing() && typeof paintSpawnAcctHint === "function") paintSpawnAcctHint();
 }
 
@@ -923,9 +960,11 @@ function acctDefaultTokenFill(a, slot) {
     t.textContent = words;
     return t;
   };
-  const host = text(acctDefaultHostText(a));
+  const host = text("");
   host.dataset.part = "host"; // acctLoginDraw
-  slot.append(host, text(acctDefaultBoxesText(a)),
+  slot.append(host);
+  acctHostPartDraw(slot, host, a);
+  slot.append(text(acctDefaultBoxesText(a)),
     acctBtnGroup(acctBtn("Replace", "btn", () => {
       const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
       // A replaced token changes nothing about which account New session picks.
@@ -1263,6 +1302,6 @@ if (typeof module !== "undefined" && module.exports) {
     ACCT_DEFAULT, ACCT_STALE_SEC, ACCT_LOGIN_LABEL, ACCT_LOGIN_TITLE, ACCT_LOGIN_CONFIRM, ACCT_LOGIN_TOAST, ACCT_PASTE_LABEL, ACCT_DEFAULT_LINE, ACCT_DEFAULT_ACTION, ACCT_INHERIT_LABEL, ACCT_INHERIT_HELP, acctBoxSavedNote, acctLimitsMap, acctFor, acctLimitsAge, acctBadge, acctOptionLabel,
     acctAgeNote, acctBestLimits, acctWinAge,
     acctChoices, acctPutBody, acctSpawnPick, acctLoginProfile, acctLoginText,
-    acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken, acctCanonical, acctPickerValue,
+    acctTokenId, acctTokenOwned, acctTokenMode, acctTokenStateText, acctCanToken, acctCanonical, acctPickerValue, acctHostLoginGone,
   };
 }

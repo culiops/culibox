@@ -161,7 +161,7 @@ function svWatchAsk(sid, name, toast) {
   const look = () => {
     const row = svRow(sid, "prompt");
     if (!row || row.exited) return;
-    if (row.need ? !["turn", "sso", "store_locked"].includes(row.need) : row.activity === "waiting") {
+    if (row.need ? !["turn", "sso", "store_locked", "login"].includes(row.need) : row.activity === "waiting") {
       resolveToast(toast, name + " is asking something. Read it before you press Enter.", { warn: true });
       return;
     }

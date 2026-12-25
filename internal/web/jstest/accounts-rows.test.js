@@ -174,6 +174,18 @@ test("default's Host part says the login has ended only for the answer \"ended\"
   for (const login_state of ["token_missing", "token_unavailable"]) assert.equal(host({ host_login: "ended", login_state }), "Host: your Claude login", login_state);
 });
 
+test("default's Host part: a login that was refused and set aside says so, and one button takes it back", () => {
+  const box = page({ asPage: true, store: { initialized: true } });
+  const row = (patch) => box.acctRow({ ...TOKEN_DEFAULT, ...patch }, null, 0);
+  assert.equal(stateTexts(row({ host_login: "aside" }))[0], "Host: box token (your login was refused)");
+  assert.equal(stateTexts(row({ host_login: "aside", login_state: "token_locked" }))[0], "Host: box token, once the store is unlocked (your login was refused)");
+  assert.equal(stateTexts(row({ host_login: "aside", login_state: "token_missing" }))[0], "Host: your Claude login");
+  const line = (patch) => labels(row(patch).children[2]);
+  assert.deepEqual(line({ host_login: "aside" }), ["Use my login again", "Replace", "Remove"]);
+  for (const host_login of ["usable", "ended", "unknown", undefined]) assert.deepEqual(line({ host_login }), ["Replace", "Remove"], String(host_login));
+  assert.deepEqual(line({ host_login: "aside", login_state: "token_missing" }), ["Replace", "Remove"], "the login is what Host uses already");
+});
+
 test("default's Boxes part: the day saved, and what is wrong with the token", () => {
   const box = page({ asPage: true, store: { initialized: true } });
   const boxes = (patch) => stateTexts(box.acctRow({ ...TOKEN_DEFAULT, ...patch }, null, 0))[1];

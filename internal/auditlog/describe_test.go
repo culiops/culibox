@@ -862,6 +862,11 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Logged in on this machine for account work (session claude-2)"},
 		{"host login, malformed", "host_login", "session", "claude", "web", "claude-2", "session claude host login"},
 
+		{"login set aside", "login_set_aside", "session", "claude", "web", "claude-2 · account default",
+			"Set this machine's own login aside for the saved token (session claude-2)"},
+		{"login set aside, malformed", "login_set_aside", "session", "claude", "web", "claude-2", "session claude login set aside"},
+		{"login taken back", "login_taken_back", "account", "default", "web", "", "Went back to this machine's own login for Host sessions"},
+
 		{"end, both", "session_end_not_home", "session", "w", "web", "w-9 · 2 branches not home, 3 files not committed",
 			"Ended w-9 with 2 branches not home, 3 files not committed"},
 		{"end, singular", "session_end_not_home", "session", "w", "web", "w-9 · 1 branch not home, 1 file not committed",

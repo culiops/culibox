@@ -173,7 +173,8 @@ func (s *Store) resolvedLocked(a Account) Resolved {
 func (s *Store) defaultLocked() Resolved {
 	r := DefaultResolved(s.defaultDir)
 	r.InheritPersonal = s.defaultInherit
-	r.TokenSecret = s.personalNow().TokenSecret
+	p := s.personalNow()
+	r.TokenSecret, r.LoginAside = p.TokenSecret, p.LoginAside
 	return r
 }
 

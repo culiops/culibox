@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -56,6 +57,10 @@ type Peek struct {
 	// full command must not reach a client that cannot act on it (List ships
 	// it as Info.AskFull under those gates instead).
 	AskFull string `json:"-"`
+	// LoginRefused: the last thing in the conversation is the agent's own record
+	// that its service refused the sign-in (HTTP 401), written in this run. A
+	// message or a slash command after it (the person signed in again) ends it.
+	LoginRefused bool `json:"-"`
 
 	// askID and the askSrc* fields identify the exact pending-prompt READ
 	// AskFull came from. Never serialised, never exposed outside this
@@ -85,7 +90,10 @@ type peekRec struct {
 	// pending tool_use written by a PRIOR run, before Restart's --resume
 	// reused this same transcript file.
 	Timestamp string `json:"timestamp"`
-	Message   struct {
+	Type      string `json:"type"`
+	Subtype   string `json:"subtype"`
+	refusedLogin
+	Message struct {
 		Role string `json:"role"`
 		// ID is the API message id shared by every record one assistant
 		// message was split across on write (parallel tool_use calls each
@@ -95,6 +103,30 @@ type peekRec struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+}
+
+// refusedLogin is how Claude Code (2.1.354, measured in the terminal and with -p)
+// marks the assistant record it writes when the API answers 401 to its sign-in:
+// "Please run /login · API Error: 401 ...". The words are for the person and
+// change; these fields are the record's own.
+type refusedLogin struct {
+	IsAPIError bool   `json:"isApiErrorMessage"`
+	Error      string `json:"error"`
+	Status     int    `json:"apiErrorStatus"`
+}
+
+func (r refusedLogin) refused() bool {
+	return r.IsAPIError && r.Error == "authentication_failed" && r.Status == http.StatusUnauthorized
+}
+
+// before reports whether the record says it was written before t. One without a
+// readable time, and a zero t (no session behind the tail), are not.
+func (r peekRec) before(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, r.Timestamp)
+	return err == nil && at.Before(t)
 }
 
 type contentBlock struct {
@@ -215,7 +247,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 	//       is computed, and the final check requires the one unresolved id to
 	//       equal it.
 	var runID, tailToolID string
-	var runOK, boundaryFound, failed, tailStale bool
+	var runOK, boundaryFound, failed, tailStale, acted bool
 	runToolIDs := map[string]bool{}
 	resolvedIDs := map[string]bool{}
 	var askFull string
@@ -235,6 +267,9 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		// Bookkeeping records (cost-state, last-prompt, ai-title, …) carry no
 		// message. They are not "the last record" for pending purposes.
 		if rec.Message.Role == "" {
+			// A slash command and what it said. Older versions write it as a user
+			// message.
+			acted = acted || rec.Type == "system" && rec.Subtype == "local_command"
 			continue
 		}
 		bs := contentBlocks(rec.Message.Content)
@@ -257,6 +292,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		// forward scan needed.
 		if !sawLast {
 			sawLast = true
+			p.LoginRefused = rec.Message.Role == "assistant" && rec.refused() && !acted && !rec.before(created)
 			if rec.Message.Role == "assistant" && len(bs) > 0 && bs[len(bs)-1].Type == "tool_use" {
 				last := bs[len(bs)-1]
 				p.Pending = true
@@ -270,11 +306,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 				// for every parsePeekTail caller (no real Session behind it),
 				// so this is a no-op there; a record with no parsable
 				// timestamp is left unfiltered, matching pre-fix behaviour.
-				if !created.IsZero() {
-					if ts, err := time.Parse(time.RFC3339, rec.Timestamp); err == nil && ts.Before(created) {
-						tailStale = true
-					}
-				}
+				tailStale = rec.before(created)
 				if rec.Message.ID != "" {
 					runID = rec.Message.ID
 					runOK = true

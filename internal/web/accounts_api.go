@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -30,7 +31,7 @@ type accountView struct {
 	// secret_sources env or file source, or the account has none (#388).
 	TokenSavedAt *time.Time `json:"token_saved_at,omitempty"`
 	ConfigDir    string     `json:"config_dir"` // ~-relative for display
-	// HostLogin is usable | ended | unknown: whether this machine's own sign-in
+	// HostLogin is usable | ended | aside | unknown: whether this machine's own sign-in
 	// works. Only on GET, and only for the default account with a token, which
 	// stands in on Host when that sign-in has ended.
 	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
@@ -137,6 +138,9 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case name == account.Default+"/token":
 		s.handleDefaultToken(w, r)
+		return
+	case name == account.Default+"/use-own-login":
+		s.handleUseOwnLogin(w, r)
 		return
 	case name == account.BoxAccount+"/combine":
 		s.handleCombineAnswer(w, r, true)
@@ -266,6 +270,36 @@ func (s *Server) putDefaultAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, s.accountView(res))
 }
+
+// handleUseOwnLogin is POST /api/accounts/default/use-own-login: Host sessions of
+// the default account sign in with this machine's own login again, after the person
+// set it aside for the token (session.Manager.UseSavedToken). A new login does that
+// by itself (launcher.loginMark), except one the agent describes in the very words
+// of the old one. Audited before the change, or refused.
+func (s *Server) handleUseOwnLogin(w http.ResponseWriter, r *http.Request) {
+	if !checkMutationGuard(w, r) {
+		return
+	}
+	if s.Accounts.Personal().LoginAside != "" {
+		if s.CredAudit == nil {
+			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
+			return
+		}
+		if err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: spawnActor(r)}); err != nil {
+			log.Printf("accounts: login_taken_back audit: %v", err)
+			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
+			return
+		}
+		if err := s.Accounts.SetLoginAside(""); err != nil {
+			log.Printf("accounts: own login: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not save the default account")
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+const useOwnLoginNoAudit = "CuliBox could not record this change, so nothing was changed; retry shortly"
 
 // handleDefaultToken is PUT and DELETE /api/accounts/default/token: the token
 // the default account signs boxes in with. A named account's token is a stored

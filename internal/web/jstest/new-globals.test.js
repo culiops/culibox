@@ -16,6 +16,8 @@ const STATIC = path.join(__dirname, "..", "static");
 const NEW_GLOBALS = {
   // The menus that offer saved items call these; the rest of savedtype.js is its own.
   "savedtype.js": { svTypePrompt: "function", svTypeCommand: "function", svPasteNow: "function", svHoldEnter: "function", SV_SHELL_WAIT_MS: "number" },
+  // app.js's renderNeedsBody and attention.js's cardContent call these bare.
+  "claudelogin.js": { claudeLoginCard: "function", renderClaudeLoginBody: "function" },
   // tabs.js's ⋯, app.js's menu and palette.js call these bare.
   "savedmenu.js": { svMenuRow: "function", svPanelDrop: "function", svPaletteRows: "function" },
   // savedlist.js's rows and the palette start a prompt with these; spawnopts.js paints New session's links.

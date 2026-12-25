@@ -729,6 +729,7 @@ test("Agent block: Host runs on the box token once this machine's login has ende
   assert.strictEqual(line({}, { account: "default", state: "locked" }, { login_state: "token_locked", host_login: "ended" }), LOCKED + " In a box: its setup-token, once the store is unlocked.");
   assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "ended" }), ENDED);
   assert.strictEqual(line({}, { account: "work", state: "token" }, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the work account's setup-token, your last pick in New session.");
+  assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "aside" }), "Signs in on Host with the box token: your Claude login (~/.claude) was refused.");
   // Not the box token: the login still works, there is no token, or the project's own secret wins.
   for (const host_login of ["usable", "unknown", undefined]) assert.ok(line({}, token, { login_state: "token", host_login }).startsWith(OWN), String(host_login));
   assert.ok(line({}, { account: "default", state: "none" }, { login_state: "none", host_login: "ended" }).startsWith(OWN));
