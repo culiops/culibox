@@ -48,6 +48,9 @@ type ChannelsService interface {
 	SetSwitch(name, project, app string, on bool, actor string) error
 	SetAddress(name, address, actor string) error
 	SetAway(minutes int) error
+	// Forget drops the levels and switches of a project that was deleted. It is
+	// called under the ProfileManager's lock.
+	Forget(project string)
 }
 
 // channelsGate says whether r may use a channels route, and answers it when not.

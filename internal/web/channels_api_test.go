@@ -63,6 +63,7 @@ func (f *fakeChannels) SetAddress(name, address, actor string) error {
 	return f.note("address", name, address, actor)
 }
 func (f *fakeChannels) SetAway(minutes int) error { return f.note("away", fmt.Sprint(minutes)) }
+func (f *fakeChannels) Forget(project string)     { _ = f.note("forget", project) }
 
 // channelRoutes is every route of this file: a new one goes in here.
 var channelRoutes = []struct{ method, path, body, call string }{
