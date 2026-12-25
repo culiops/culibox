@@ -127,6 +127,12 @@ Links an agent shows open after a confirm dialog (see [Security](SECURITY.md#wha
 
 How each conversation was started is kept in `past-sessions.json` in the data root, for [Past sessions](FEATURES.md#run-and-steer). There is nothing to edit in it. It holds up to 2,000 conversations, and 300 for one project, folder and account (on Host, for one account); a conversation past that is still listed while Claude Code keeps it, and opens the form.
 
+## Telegram
+
+[Telegram](TELEGRAM.md) has no key in `config.json`. You set it up in Settings › Telegram, and CuliBox keeps the settings in `channels.db` in the data root: who is connected, the level of each project, the apps that may tell you something, and how long you must be away. It is not made to be edited by hand. The bot's token is not in that file: it is in the [store](STORE.md), under the id `channel-telegram`.
+
+`replies_enabled` is only for the needs-you card on the page. It has no effect on answers from Telegram.
+
 ## Older forms that still load
 
 Configs and profiles written by earlier builds may carry these. They are not the way to set things up now, and none belongs in a new config.

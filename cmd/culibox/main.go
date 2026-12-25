@@ -1209,6 +1209,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Every add and remove is audited first, like the workspace roots.
 	linkTrust := linktrust.NewService(dataDir, web.LinkTrustAudit(storeAudit), time.Now)
 
+	// What waits for the person goes to a chat, and the answer comes back. Opened
+	// here, started below, when the session manager and the store are wired.
+	channels := newChannels(channelDeps{dataDir: dataDir, sessions: mgr, apps: appsEng, projects: pm.All,
+		secrets: vstore, store: vstore.Status, audit: storeAudit, logf: log.Printf})
+
 	srv := &web.Server{
 		ConfigCwd:        cfg.DefaultCwd,
 		Imports:          bundleImports,
@@ -1272,7 +1277,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Store:      vstore,
 		StoreAudit: storeAudit,
 		StoreInUse: func() bool {
-			if live.InUse() {
+			if live.InUse() || channels.connected() {
 				return true
 			}
 			list := accts.List()
@@ -1306,6 +1311,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// did not open answers every apps endpoint with "apps unavailable".
 	srv.Apps = appsWeb(appsEng, storeAudit.StepRows)
 	srv.Unattended = unattendedSvc.Setup
+	channels.serveOn(srv)
 	// The Library routes exist only with a store; nil leaves them unregistered.
 	if libStore != nil {
 		srv.Library = libraryService{st: libStore, svc: libSvc}
@@ -1514,6 +1520,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// Set before srv.Handler() below: the route exists only when this is non-nil.
 	upgradeDoc := newPostUpgradeDoctor(dataDir, version)
 	srv.Upgrade = upgradeHook(dataDir, upgradeChecker, restarter.Request, upgradeDoc)
+	channels.start()
 
 	// No WriteTimeout, deliberately: on macOS the first boxed spawn holds its
 	// POST while the box VM starts (20-30 s, see boxLayer.prepare), and the
@@ -1527,6 +1534,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Stopping:      restarter.Stopping,
 		BeginShutdown: mgr.BeginShutdown,
 		StopApps:      appsEng.Begin,
+		StopChannels:  channels.stop,
 		WaitApps:      func() { appsEng.Wait(appsStopWait) },
 		DrainEgress:   drainEgress,
 		DetachAll:     mgr.DetachAll,

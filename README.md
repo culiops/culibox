@@ -190,6 +190,7 @@ Changes to CuliBox are made by agents inside CuliBox boxes and reviewed before l
 | [Store](docs/STORE.md) | The encrypted value store and its commands. |
 | [Security model](docs/SECURITY.md) | What is protected, how, and the known limits. |
 | [Remote access](docs/REMOTE-ACCESS.md) | Reaching CuliBox from another machine, and why notifications need HTTPS or localhost. |
+| [Telegram](docs/TELEGRAM.md) | Reading and answering your agents from your phone, what leaves your machine, and the risks. |
 | [macOS](docs/MACOS.md) | Install, the colima-based boxed tier, rotating credentials. |
 | [Docker](docs/DOCKER.md) | Running CuliBox itself in a container, and keeping sessions across restarts. |
 | [Upgrading](docs/UPGRADING.md) | What an upgrade keeps, the automatic backup, rolling back, and installs from the agent-box days. |
