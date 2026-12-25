@@ -76,14 +76,25 @@ type loginAnswer struct {
 	mark  string
 }
 
-// given is the answer once the sign-in marked aside is set aside. A check cannot
-// tell a refused sign-in from a working one: measured on Claude Code 2.1.354,
-// `auth status` says loggedIn for an access token that expired and that nothing
-// can renew. Without an answer the person's choice stands: it is dropped when
+// given is the answer of a check in scope once the sign-ins in aside are set
+// aside (account.Personal.LoginAside). A check cannot tell a refused sign-in from
+// a working one: measured on Claude Code 2.1.354, `auth status` says loggedIn for
+// an access token that expired and that nothing can renew. The mark says which
+// sign-in it is, however it was reached. Without an answer there is only the
+// scope to go by, and the person's choice in it stands: it is dropped when
 // another sign-in is seen (noteSignIn).
-func (a loginAnswer) given(aside string) HostLogin {
-	if aside != "" && (a.login == HostLoginUnknown || a.login == HostLoginUsable && a.mark == aside) {
-		return HostLoginAside
+func (a loginAnswer) given(scope string, aside map[string]string) HostLogin {
+	switch a.login {
+	case HostLoginUnknown:
+		if aside[scope] != "" {
+			return HostLoginAside
+		}
+	case HostLoginUsable:
+		for _, mark := range aside {
+			if mark != "" && mark == a.mark {
+				return HostLoginAside
+			}
+		}
 	}
 	return a.login
 }
@@ -91,17 +102,18 @@ func (a loginAnswer) given(aside string) HostLogin {
 // SignIn is which sign-in of this machine a Host session of a project has.
 type SignIn struct {
 	Login HostLogin // usable, ended or unknown
-	// Scope is how the project asks its agent, Mark the sign-in of a usable
-	// answer (account.Personal.LoginAside). Both are digests.
+	// Scope is where the project's agent looks for it, Mark the sign-in of a
+	// usable answer (account.Personal.LoginAside). Both are digests.
 	Scope, Mark string
 }
 
-// loginScope is a digest of what decides whose sign-in a check is about: the
-// command (which program, through the login shell or not) and the variables that
-// lead to its folder.
-func loginScope(argv []string, env map[string]string) string {
+// loginScope is a digest of what leads a Host session of cfg to its sign-in: the
+// program as the project names it, the login shell (its files can set the next
+// two) and the variables for the folder. Never PATH: it is another one whenever
+// CuliBox was started from another terminal.
+func loginScope(cfg config.AgentConfig, env map[string]string) string {
 	h := sha256.New()
-	for _, v := range append(slices.Clone(argv), env["PATH"], env["HOME"], env[claudeConfigDir]) {
+	for _, v := range []string{cfg.Bin, cfg.BasePolicy(), env["HOME"], env[claudeConfigDir]} {
 		h.Write([]byte(v + "\x00")) // none can hold a NUL
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -215,12 +227,12 @@ func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string
 		return HostLoginUnknown
 	}
 	envs := envSlice(env)
-	scope := loginScope(argv, env)
+	scope := loginScope(cfg, env)
 	return l.recent.ask(loginKey(argv, envs), func() loginAnswer {
 		a := l.hostLogin(argv, envs)
 		l.noteSignIn(scope, aside[scope], a)
 		return a
-	}).given(aside[scope])
+	}).given(scope, aside)
 }
 
 // noteSignIn drops the mark was (as read before the check that said a) once a
@@ -322,12 +334,13 @@ type loginCache struct {
 // changes nothing. HostLoginUnknown is said only when there never was one.
 func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin, checking bool) {
 	scope, ask := l.defaultCheck()
-	was := l.loginAside()[scope]
+	aside := l.loginAside()
+	was := aside[scope]
 	c := &l.login
 	c.mu.Lock()
 	if c.answer.login != "" && younger(c.at, loginStatusTTL) {
 		defer c.mu.Unlock()
-		return c.answer.given(was), false
+		return c.answer.given(scope, aside), false
 	}
 	done := c.running
 	if done == nil {
@@ -351,12 +364,12 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 	case <-ctx.Done():
 		checking = true
 	}
-	aside := l.loginAside()[scope] // the check can have dropped it
+	aside = l.loginAside() // the check can have dropped one
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	last := c.answer
 	last.login = cmp.Or(last.login, HostLoginUnknown)
-	return last.given(aside), checking
+	return last.given(scope, aside), checking
 }
 
 // loginAside is the default account's LoginAside now.
@@ -421,9 +434,9 @@ func (l *AgentLauncher) SignIn(agent string) SignIn {
 }
 
 // SetLoginAside sets the usable sign-in in aside for the saved token: the Host
-// sessions of the default account that ask as its project does and start from here
-// on get the token, until another sign-in is there or the person takes this one
-// back (account.Store.ClearLoginAside).
+// sessions of the default account that have it and start from here on get the
+// token, until another sign-in is there or the person takes this one back
+// (account.Store.ClearLoginAside).
 func (l *AgentLauncher) SetLoginAside(in SignIn) error {
 	if in.Login != HostLoginUsable || in.Scope == "" || in.Mark == "" {
 		return ErrLoginUnknown
@@ -456,7 +469,7 @@ func (l *AgentLauncher) loginCheck(cfg config.AgentConfig, own map[string]string
 	if err != nil {
 		return "", func() loginAnswer { return loginAnswer{login: HostLoginUnknown} }
 	}
-	return loginScope(argv, env), func() loginAnswer { return l.hostLogin(argv, envSlice(env)) }
+	return loginScope(cfg, env), func() loginAnswer { return l.hostLogin(argv, envSlice(env)) }
 }
 
 // defaultCheck is loginCheck for the first agent that can answer, with nothing of

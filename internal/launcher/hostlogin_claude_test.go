@@ -1109,6 +1109,37 @@ func TestLoginSetAsideIsTheProjectsOwn(t *testing.T) {
 	}
 }
 
+// The login is what was refused: a start that reaches the same one in another way,
+// from a terminal with another PATH or through the login shell, does not get it.
+func TestLoginSetAsideWhateverTheWayToIt(t *testing.T) {
+	l, _, say := asideLauncher(t, nil)
+	setAside(t, l, "c")
+	t.Setenv("PATH", t.TempDir()+":"+os.Getenv("PATH")) // CuliBox was started again elsewhere
+	for _, answer := range []string{expiredLogin, "no"} {
+		forget(l)
+		say(answer)
+		if _, names := buildEnv(t, l, config.RuntimeHost); !names.AccountToken {
+			t.Fatalf("another PATH, answer %q: names %+v", answer, names)
+		}
+		if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginAside {
+			t.Fatalf("another PATH, answer %q: %q", answer, got)
+		}
+	}
+
+	hostEnv(t)
+	clean := claudeCfg(newFake(t, "claude", `echo '`+expiredLogin+`'`).bin)
+	other := clean
+	other.Name, other.Base = "other", config.BaseClean
+	if clean.BasePolicy() == other.BasePolicy() {
+		other.Base = config.BaseLogin
+	}
+	l, accts := asideOf(clean, other)
+	setAside(t, l, "c")
+	if _, _, names, err := l.BuildNamed(SpawnSpec{Agent: "other", Runtime: config.RuntimeHost}); err != nil || !names.AccountToken || len(accts.now()) != 1 {
+		t.Fatalf("another base: names %+v, %v, marks %v", names, err, accts.now())
+	}
+}
+
 func TestLoginMark(t *testing.T) {
 	base := parseHostLogin([]byte(expiredLogin))
 	if base.login != HostLoginUsable || base.mark == "" {

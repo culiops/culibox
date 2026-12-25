@@ -59,9 +59,8 @@ type Personal struct {
 	// LoginAside marks the machine's own sign-in the person set aside for the
 	// token, after the agent's service refused it: a digest of what the agent
 	// says about that sign-in, never a credential. Another sign-in has another
-	// mark, so it is used again. The key is how a project asks the agent
-	// (launcher.SignIn.Scope): two that ask in another way, another program or
-	// folder, can have two sign-ins.
+	// mark, so it is used again. The key is where a project's agent looks for it
+	// (launcher.SignIn.Scope): another program or folder can have another one.
 	LoginAside   map[string]string `json:"login_aside,omitempty"`
 	Combined     bool              `json:"combined,omitempty"`
 	CombinedAt   time.Time         `json:"combined_at,omitzero"`
