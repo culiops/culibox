@@ -339,17 +339,14 @@ function chanPair(m) {
 
 // chanQRNode: the code as an image: black on white whatever the page looks like, each module a whole number of pixels.
 function chanQRNode(qr) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  const px = String(qr.size * Math.max(3, Math.floor(232 / qr.size)));
-  for (const [k, v] of [["viewBox", "0 0 " + qr.size + " " + qr.size], ["width", px], ["height", px], ["shape-rendering", "crispEdges"],
-    ["role", "img"], ["aria-label", "QR code that opens the bot in Telegram"]]) svg.setAttribute(k, v);
-  const white = document.createElementNS(ns, "rect");
-  for (const [k, v] of [["width", String(qr.size)], ["height", String(qr.size)], ["fill", "#fff"]]) white.setAttribute(k, v);
-  const black = document.createElementNS(ns, "path");
-  black.setAttribute("d", qr.d);
-  black.setAttribute("fill", "#000");
-  svg.append(white, black);
+  const n = String(qr.size);
+  const svg = svgIcon([["rect", { width: n, height: n, fill: "#fff" }], ["path", { d: qr.d, fill: "#000" }]],
+    { viewBox: "0 0 " + n + " " + n, strokeWidth: "0", round: false, size: String(qr.size * Math.max(3, Math.floor(232 / qr.size))) });
+  svg.setAttribute("stroke", "none");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.removeAttribute("aria-hidden"); // it is no decoration
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "QR code that opens the bot in Telegram");
   return svg;
 }
 
