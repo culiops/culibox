@@ -318,6 +318,29 @@ func TestStartAndStop(t *testing.T) {
 	r.s.runs.Wait()
 }
 
+// CuliBox stops while an answer is delivered: the chat does not say "Sending…"
+// for ever.
+func TestStopDuringADelivery(t *testing.T) {
+	r := newRig(t, full)
+	m := r.sent(r.question("1", "q1"), Content{Questions: twoQuestions.Questions[:1]})
+	at := make(chan struct{})
+	ctx := r.s.ctx
+	r.src.mu.Lock()
+	r.src.answer = func(given) (string, error) {
+		for r.last().m.Line != saySending {
+			time.Sleep(time.Millisecond)
+		}
+		close(at)
+		<-ctx.Done()
+		return "", &Refusal{Reason: "CuliBox stopped.", Touched: true}
+	}
+	r.src.mu.Unlock()
+	r.ch.in.Take(t.Context(), r.tapEvent(m.id, "1"))
+	<-at
+	r.s.Stop()
+	equal(t, "the last word", r.last().text, "CuliBox stopped.")
+}
+
 func TestTheFile(t *testing.T) {
 	r := newRig(t, full)
 	for _, f := range []string{r.d.Path, r.d.Path + "-wal"} {

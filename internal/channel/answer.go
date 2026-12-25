@@ -257,17 +257,23 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	if !strings.HasPrefix(say, "✓") {
 		m.Buttons = c.open(a.r.address, a.e.Path)
 	}
-	live := s.conns[c.drv.Name] == c
 	s.mu.Unlock()
-	if !live {
-		return
-	}
+	ctx, cancel := outlive(ctx, 3*time.Second)
+	defer cancel()
 	if progress != "" {
 		if _, err := c.edit(ctx, a.r, progress, m, may{paused: true}); err == nil {
 			return
 		}
 	}
 	_, _ = c.send(ctx, a.r, m, may{paused: true})
+}
+
+// outlive is ctx, but it goes on for d after ctx ends: when CuliBox stops, the
+// last word about an answer still leaves.
+func outlive(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(d, cancel) })
+	return out, func() { stop(); cancel() }
 }
 
 // hand is step 7, then a look whether the agent got it. It returns the sentence
