@@ -300,6 +300,8 @@ type AgentLauncher struct {
 	login loginCache
 	// recent is the spawns' last login checks.
 	recent recentLogins
+	// asideOver is told that a sign-in set aside is used again (SetLoginAsideOver).
+	asideOver func()
 }
 
 // SecretResolver resolves a declared secret name to its value. secrets.New's
@@ -1232,7 +1234,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	// finished env, once nothing else can refuse the spawn. A Host session in a
 	// config folder of its own never gets it; a box has no such folder.
 	if acct.IsDefault && HasLoginStatus(cfg.Bin) && (boxed || !ownConfigDir(cfg, base, env)) {
-		if err := l.addDefaultToken(cfg, acct, boxed, env, names); err != nil {
+		if err := l.addDefaultToken(cfg, acct, boxed, spec.Cwd, cmd[1:], env, names); err != nil {
 			return nil, nil, err
 		}
 		names.OwnLogin = !boxed && !hasCredential(env)

@@ -306,7 +306,8 @@ function acctTokenStateText(state, id, savedAt) {
 }
 
 // acctHostLoginGone: what became of this machine's own login, "" while Host sessions of default sign in with it. "ended": it has no
-// time left. "aside": Claude refused it and the person chose the token instead (claudelogin.js), until a new login.
+// time left. "aside": Claude refused it and the person chose the token instead (claudelogin.js), until a new login. "elsewhere": either
+// of them, and the person's Claude settings keep the token from Host (another key, another address).
 function acctHostLoginGone(a) {
   if (!a) return "";
   return a.host_login === "ended" ? "has ended" : a.host_login === "aside" ? "was refused" : "";
@@ -319,7 +320,7 @@ function acctDefaultHostText(a) {
   const token = a.login_state === "token_locked" ? ACCT_HOST_TOKEN_LOCKED : a.login_state === "token" ? ACCT_HOST_TOKEN : "";
   if (!token) return ACCT_HOST_OWN;
   if (gone) return token + " (your login " + gone + ")";
-  return ACCT_HOST_OWN + (a.host_login_set_aside ? ACCT_HOST_SOME_TOKEN : "");
+  return ACCT_HOST_OWN + (a.host_login_set_aside && a.host_login !== "elsewhere" ? ACCT_HOST_SOME_TOKEN : "");
 }
 
 // acctHostPartDraw: the words that say which login Host uses, and after them the way back while a refused login is set aside.

@@ -58,9 +58,10 @@ type Peek struct {
 	// it as Info.AskFull under those gates instead).
 	AskFull string `json:"-"`
 	// LoginRefused: the last thing in the conversation is the agent's own record
-	// that its service refused the sign-in (HTTP 401), written in this run. A
-	// message or a slash command after it (the person signed in again) ends it.
-	LoginRefused bool `json:"-"`
+	// that it could not sign in, written in this run, and this is how
+	// (loginExpired, loginRefused, loginNone). "" when it is not, also once a
+	// message or a slash command came after it (the person signed in again).
+	LoginRefused string `json:"-"`
 
 	// askID and the askSrc* fields identify the exact pending-prompt READ
 	// AskFull came from. Never serialised, never exposed outside this
@@ -105,18 +106,41 @@ type peekRec struct {
 	} `json:"message"`
 }
 
-// refusedLogin is how Claude Code (2.1.354, measured in the terminal and with -p)
-// marks the assistant record it writes when the API answers 401 to its sign-in:
-// "Please run /login · API Error: 401 ...". The words are for the person and
-// change; these fields are the record's own.
+// How a sign-in did not work: Peek.LoginRefused and Info.LoginRefused.
+const (
+	loginExpired = "expired"
+	loginRefused = "refused" // the account's, not its age: revoked, or without access
+	loginNone    = "none"    // there is none
+)
+
+// refusedLogin is how Claude Code marks the assistant record it writes when it could
+// not sign in. The fields are the record's own; its words are for the person and
+// change. Measured on 2.1.354, in the terminal and with -p:
+//
+//	the API answered 401              authentication_failed, 401
+//	it answered 403, a revoked login  authentication_failed, 403
+//	the login could not be renewed    authentication_failed, null
+//	there is no login                 authentication_failed, null, "Not logged in ..."
+//	the service was not reached       server_error, null
 type refusedLogin struct {
 	IsAPIError bool   `json:"isApiErrorMessage"`
 	Error      string `json:"error"`
-	Status     int    `json:"apiErrorStatus"`
+	Status     int    `json:"apiErrorStatus"` // 0 for null
 }
 
-func (r refusedLogin) refused() bool {
-	return r.IsAPIError && r.Error == "authentication_failed" && r.Status == http.StatusUnauthorized
+// how is the record as one of the words above, "" for any other record. words is
+// its text: it only tells no login from one that ended, and without it that is
+// called ended.
+func (r refusedLogin) how(words string) string {
+	switch {
+	case !r.IsAPIError || r.Error != "authentication_failed":
+		return ""
+	case r.Status == http.StatusForbidden:
+		return loginRefused
+	case r.Status == 0 && strings.HasPrefix(words, "Not logged in"):
+		return loginNone
+	}
+	return loginExpired
 }
 
 // before reports whether the record says it was written before t. One without a
@@ -292,7 +316,13 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		// forward scan needed.
 		if !sawLast {
 			sawLast = true
-			p.LoginRefused = rec.Message.Role == "assistant" && rec.refused() && !acted && !rec.before(created)
+			if rec.Message.Role == "assistant" && !acted && !rec.before(created) {
+				words := ""
+				if len(bs) > 0 {
+					words = bs[0].Text
+				}
+				p.LoginRefused = rec.how(words)
+			}
 			if rec.Message.Role == "assistant" && len(bs) > 0 && bs[len(bs)-1].Type == "tool_use" {
 				last := bs[len(bs)-1]
 				p.Pending = true

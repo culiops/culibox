@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"net/url"
 	"slices"
 	"strconv"
@@ -59,6 +60,16 @@ func (a spawnAudit) RecordLoginAside(r session.LoginAsideRecord) error {
 		Action: broker.CredLoginSetAside, Kind: "session", Name: r.Profile, Actor: r.Actor,
 		Detail: spawnEnvID(r.SessionID) + " · account " + account.Default,
 	})
+}
+
+// LoginAsideOver writes login_taken_back when a check of the launcher finds that the
+// person signed in again. The login is in use by then, so an error is only logged.
+func (a spawnAudit) LoginAsideOver() {
+	if err := a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: "culibox", Detail: broker.LoginBackNewLogin,
+	}); err != nil {
+		log.Printf("login_taken_back audit: %v", err)
+	}
 }
 
 // RecordResume writes session_resume: "<session id> · <conversation id> · <place>".

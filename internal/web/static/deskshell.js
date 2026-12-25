@@ -605,7 +605,7 @@ function stripKey(s, activeKind, repliesEnabled) {
   void activeKind; // part of the signature on purpose: it must NOT matter
   if (!s) return "";
   return JSON.stringify([
-    s.id, s.need || "", s.saved_token || "", s.activity || "", deskDep("attentionClass")(s), s.ask || "", deskHash(s.ask_full), s.summary || "",
+    s.id, s.need || "", s.saved_token || "", s.login_refused || "", JSON.stringify(s.login_other || null), s.activity || "", deskDep("attentionClass")(s), s.ask || "", deskHash(s.ask_full), s.summary || "",
     !!s.replyable, !!s.claude, repliesEnabled === true,
     s.aws ? JSON.stringify(s.aws) : "", JSON.stringify(s.aws_connections || null),
     // The composer's gate (sendState): it turns true a few seconds after a

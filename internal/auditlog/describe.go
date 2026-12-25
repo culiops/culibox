@@ -825,7 +825,7 @@ func answerParts(r rawRow) []Part {
 			return sessionResumeParts(r)
 		}
 	case r.b == accountKind && r.a == loginTakenBackAction:
-		return []Part{txt("Went back to this machine's own login for Host sessions")}
+		return loginTakenBackParts(r)
 	case r.b == linkKind:
 		switch r.a {
 		case linkAnswerAction:
@@ -833,6 +833,21 @@ func answerParts(r rawRow) []Part {
 		case linkAnswerCutAction:
 			return linkAnswerCutParts(r)
 		}
+	}
+	return nil
+}
+
+// loginTakenBackParts: "Went back to this machine's own login for Host sessions",
+// and why when nobody pressed the button (broker.LoginBack*).
+func loginTakenBackParts(r rawRow) []Part {
+	const back = "Went back to this machine's own login for Host sessions"
+	switch r.e {
+	case "":
+		return []Part{txt(back)}
+	case "new login":
+		return []Part{txt(back + ": a new login was found")}
+	case "token removed":
+		return []Part{txt(back + ": the saved token was removed")}
 	}
 	return nil
 }

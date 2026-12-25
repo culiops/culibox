@@ -908,9 +908,25 @@ type asideAccounts struct {
 	marks   map[string]string
 	noToken bool
 	err     error
+	// onResolve runs when the store is asked in the way that takes its lock.
+	onResolve func()
+}
+
+// Personal is the store's answer that takes no lock.
+func (a *asideAccounts) Personal() account.Personal {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := account.Personal{TokenSecret: account.TokenID(account.Default), LoginAside: maps.Clone(a.marks)}
+	if a.noToken {
+		p.TokenSecret = ""
+	}
+	return p
 }
 
 func (a *asideAccounts) Resolve(n string) (account.Resolved, error) {
+	if a.onResolve != nil {
+		a.onResolve()
+	}
 	r, err := a.personalAccounts.Resolve(n)
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -940,12 +956,14 @@ func (a *asideAccounts) SetLoginAside(scope, mark string) error {
 	return a.change(func(m map[string]string) { m[scope] = mark })
 }
 
-func (a *asideAccounts) DropLoginAside(scope, mark string) error {
-	return a.change(func(m map[string]string) {
+func (a *asideAccounts) DropLoginAside(scope, mark string) (dropped bool, err error) {
+	err = a.change(func(m map[string]string) {
 		if m[scope] == mark {
 			delete(m, scope)
+			dropped = true
 		}
 	})
+	return dropped, err
 }
 
 func (a *asideAccounts) now() map[string]string {
@@ -1047,7 +1065,7 @@ func TestLoginSetAsideGivesTheToken(t *testing.T) {
 // setAside is what "Use the saved token" does in a session of agent.
 func setAside(t *testing.T, l *AgentLauncher, agent string) {
 	t.Helper()
-	if err := l.SetLoginAside(l.SignIn(agent)); err != nil {
+	if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: agent})); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1166,16 +1184,16 @@ func TestSetLoginAsideNeedsAnAnswer(t *testing.T) {
 	l, accts, say := asideLauncher(t, nil)
 	for _, answer := range []string{"no", `{"loggedIn": false}`} { // an ended one needs nothing: the token stands in as it is
 		say(answer)
-		if err := l.SetLoginAside(l.SignIn("c")); !errors.Is(err, ErrLoginUnknown) || len(accts.now()) != 0 {
+		if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: "c"})); !errors.Is(err, ErrLoginUnknown) || len(accts.now()) != 0 {
 			t.Fatalf("%s: %v, marks %v", answer, err, accts.now())
 		}
 	}
-	if in := l.SignIn("nobody"); in.Login != HostLoginUnknown {
+	if in := l.SignIn(SpawnSpec{Agent: "nobody"}); in.Login != HostLoginUnknown {
 		t.Fatalf("no such agent: %+v", in)
 	}
 	say(expiredLogin)
 	accts.err = errors.New("disk full")
-	if err := l.SetLoginAside(l.SignIn("c")); !errors.Is(err, accts.err) {
+	if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: "c"})); !errors.Is(err, accts.err) {
 		t.Fatal(err)
 	}
 }

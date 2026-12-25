@@ -180,6 +180,8 @@ test("default's Host part: a login that was refused and set aside says so, and o
   assert.equal(stateTexts(row({ host_login: "aside" }))[0], "Host: box token (your login was refused)");
   assert.equal(stateTexts(row({ host_login: "aside", login_state: "token_locked" }))[0], "Host: box token, once the store is unlocked (your login was refused)");
   assert.equal(stateTexts(row({ host_login: "aside", login_state: "token_missing" }))[0], "Host: your Claude login");
+  // The person's settings keep the token from every Host session: it is not said to be used there.
+  assert.equal(stateTexts(row({ host_login: "elsewhere", host_login_set_aside: true }))[0], "Host: your Claude login");
   const line = (patch) => labels(row(patch).children[2]);
   assert.deepEqual(line({ host_login: "aside" }), ["Use my login again", "Replace", "Remove"]);
   const host = row({ host_login: "aside" }).children[2].children[0];

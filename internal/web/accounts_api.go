@@ -31,9 +31,10 @@ type accountView struct {
 	// secret_sources env or file source, or the account has none (#388).
 	TokenSavedAt *time.Time `json:"token_saved_at,omitempty"`
 	ConfigDir    string     `json:"config_dir"` // ~-relative for display
-	// HostLogin is usable | ended | aside | unknown: whether this machine's own sign-in
-	// works. Only on GET, and only for the default account with a token, which
-	// stands in on Host when that sign-in has ended.
+	// HostLogin is usable | ended | aside | elsewhere | unknown: whether this machine's
+	// own sign-in works. Only on GET, and only for the default account with a token,
+	// which stands in on Host when that sign-in has ended or was set aside; not when
+	// the person's Claude settings sign in, or send it, elsewhere.
 	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
 	// HostLoginChecking: a check is still running, so HostLogin is the last answer
 	// there was. Asking again soon gives the new one.
@@ -324,7 +325,7 @@ func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		s.removeDefaultToken(w)
+		s.removeDefaultToken(w, spawnActor(r))
 		return
 	}
 	value, done, ok := readStoreValue(w, r)
@@ -357,11 +358,13 @@ func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
 
 // removeDefaultToken clears default's pointer, then removes the value: the
 // removal is refused while anything reads the value, default included. When it
-// fails the pointer comes back.
-func (s *Server) removeDefaultToken(w http.ResponseWriter) {
+// fails the pointer comes back, and the login that was set aside for the token
+// with it. Else that login is used again, which is recorded once it is so.
+func (s *Server) removeDefaultToken(w http.ResponseWriter, actor string) {
 	s.defaultTokenMu.Lock()
 	defer s.defaultTokenMu.Unlock()
-	id := s.Accounts.Personal().TokenSecret
+	was := s.Accounts.Personal()
+	id := was.TokenSecret
 	if id == "" {
 		writeCredErr(w, secretstore.ErrNoSuchValue)
 		return
@@ -379,9 +382,19 @@ func (s *Server) removeDefaultToken(w http.ResponseWriter) {
 			writeErr(w, http.StatusInternalServerError, "the token is still in the store, but the default account no longer uses it; save it again")
 			return
 		}
+		for scope, mark := range was.LoginAside {
+			if back := s.Accounts.SetLoginAside(scope, mark); back != nil {
+				log.Printf("accounts: the login that was set aside is used again: %v", back)
+			}
+		}
 		writeCredErr(w, err)
 		return
 	}
 	s.defaultTokenChanged()
+	if len(was.LoginAside) > 0 && s.CredAudit != nil {
+		if err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: actor, Detail: broker.LoginBackNoToken}); err != nil {
+			log.Printf("accounts: login_taken_back audit: %v", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

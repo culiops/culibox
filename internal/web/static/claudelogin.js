@@ -1,36 +1,71 @@
 "use strict";
 
 // The card of a Host session whose Claude login was refused: need "login" (internal/session/refusedlogin.go). Claude Code keeps a
-// login that has ended and still calls it usable, so the session starts and its first message fails. The session's `saved_token` says
-// what can stand in for that login:
+// login that has ended and still calls it usable, so the session starts and its first message fails. The session's `login_refused` says
+// how (expired, refused, none), its `saved_token` what can stand in for that login:
+//   checking  not known yet, nor is what was refused
 //   saved     the token saved on the default account, now
 //   locked    the same, once the store is unlocked
 //   refused   this session already ran on that token, and it is what was refused
+//   unknown   Claude did not say which login there is
+//   other     the token is not for this session: `login_other` {kind, name, where} is what signs it in instead, or can send it elsewhere
 //   none      (and any word this page does not know) nothing is saved, or it cannot be read
 // Everything here is read at run time: openTerminal and terminalTabFor are tabs.js's, svConnected savedmodel.js's, svHoldEnter
 // savedtype.js's, insertVisible and insertViewState insertvisible.js's and insertdecision.js's (not insertDecision: it refuses every need), restartSessionRun app.js's, storeFocusField store.js's.
 
-const CLAUDE_LOGIN_EXPIRED = "The Claude login on this machine has expired. ";
+const CLAUDE_LOGIN_HOW = {
+  refused: "Claude refused the login on this machine. ",
+  none: "Claude is not logged in on this machine. ",
+};
+// What signs a session in instead of the login: a login made in it changes nothing, so there is no button. [what happened, what to do]
+const CLAUDE_LOGIN_OTHER = {
+  api_key: ["Claude refused an API key", "Replace"],
+  key_helper: ["Claude refused the key of a key helper", "Fix"],
+  token: ["Claude refused a token from your settings", "Replace"],
+  provider: ["Another provider refused this session", "Fix"],
+};
 // The last words are for a new login that looks the same to Claude Code: CuliBox cannot see that one.
 const CLAUDE_TOKEN_UNTIL = "until you log in again or press Use my login again in Agent accounts.";
 const CLAUDE_LOGIN_AGAIN_MS = 3000; // a second press of Log in this soon types nothing more
 
+// claudeLoginOtherCard: the card of saved_token "other".
+function claudeLoginOtherCard(expired, login, other) {
+  const o = other || {};
+  const at = o.name && o.where ? o.name + " in " + o.where : "";
+  const k = Object.hasOwn(CLAUDE_LOGIN_OTHER, o.kind || "") ? CLAUDE_LOGIN_OTHER[o.kind] : null;
+  if (k) return { text: k[0] + ", not your Claude login. " + (at ? "This session uses " + at + ". " : "") + k[1] + " or remove it, then start a new session.", acts: [] };
+  const why = o.kind === "route" && at ? at + " can send it to another address."
+    : o.where ? "CuliBox cannot tell what " + o.where + " does with it."
+    : "CuliBox does not know this way to sign in.";
+  return { text: expired + "Log in again. The saved token is not offered: " + why, acts: [login] };
+}
+
 // claudeLoginCard(s, {phone}) -> {text, acts: [{act, label, title}]}, the first act the one that gets the session going soonest.
 function claudeLoginCard(s, opts) {
   const login = { act: "login", label: "Log in", title: "Types /login at this session's prompt. You press Enter." };
+  const how = (s && s.login_refused) || "";
+  const expired = CLAUDE_LOGIN_HOW[how] || "The Claude login on this machine has expired. ";
+  const again = how === "none" ? "" : " again";
   switch (s && s.saved_token) {
+    case "checking":
+      return { text: "Claude could not sign in. Checking which login this session uses\u2026", acts: [] };
+    case "unknown":
+      return { text: "Claude could not sign in, and did not say which login this session uses. Log in again.", acts: [login] };
+    case "other":
+      return claudeLoginOtherCard(expired, login, s.login_other);
     case "saved":
-      return { text: CLAUDE_LOGIN_EXPIRED + "Use the token you saved, or log in again.", acts: [
+      // Said in the sentence too: a phone shows no title.
+      return { text: expired + "Use the token you saved (new Host sessions will use it too), or log in" + again + ".", acts: [
         { act: "token", label: "Use the saved token", title: "Restarts this session in the same conversation. New Host sessions use the token too, " + CLAUDE_TOKEN_UNTIL }, login] };
     case "locked":
       // The phone's one passphrase form is the banner (renderStoreBody says the same).
-      if (opts && opts.phone) return { text: CLAUDE_LOGIN_EXPIRED + "Unlock the store in the banner at the top of the page to use the token you saved, or log in again.", acts: [login] };
-      return { text: CLAUDE_LOGIN_EXPIRED + "Unlock the store to use the token you saved, or log in again.", acts: [{ act: "unlock", label: "Unlock\u2026", title: "Focus the passphrase field in the sidebar" }, login] };
+      if (opts && opts.phone) return { text: expired + "Unlock the store in the banner at the top of the page to use the token you saved, or log in" + again + ".", acts: [login] };
+      return { text: expired + "Unlock the store to use the token you saved, or log in" + again + ".", acts: [{ act: "unlock", label: "Unlock\u2026", title: "Focus the passphrase field in the sidebar" }, login] };
     case "refused":
       // No Log in here: this session has the token, which wins over a login made in it.
       return { text: "Claude refused the token you saved. Replace it in Agent accounts, then start a new session.", acts: [{ act: "accounts", label: "Agent accounts", title: "Open Settings, Agent accounts" }] };
   }
-  return { text: CLAUDE_LOGIN_EXPIRED + "Log in again.", acts: [login] };
+  return { text: expired + "Log in" + again + ".", acts: [login] };
 }
 
 const claudeTokenRuns = new Set();    // sessions whose Use the saved token is on its way
@@ -96,7 +131,8 @@ function renderClaudeLoginBody(s, opts) {
     };
     row.appendChild(b);
   });
-  body.append(el("div", "storetxt", c.text), row);
+  body.append(el("div", "storetxt", c.text));
+  if (c.acts.length) body.append(row);
   return body;
 }
 

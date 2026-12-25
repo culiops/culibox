@@ -1022,7 +1022,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, session.ErrNoSession):
 			writeErr(w, http.StatusNotFound, "no such session")
 		case errors.Is(err, session.ErrNotExited), errors.Is(err, session.ErrRestarting),
-			errors.Is(err, session.ErrNotLive), errors.Is(err, session.ErrLoginNotRefused), errors.Is(err, session.ErrNotEnded):
+			errors.Is(err, session.ErrNotLive), errors.Is(err, session.ErrLoginNotRefused), errors.Is(err, session.ErrNotEnded),
+			errors.Is(err, launcher.ErrOtherSignIn):
 			writeErr(w, http.StatusConflict, err.Error())
 		case errors.Is(err, launcher.ErrLoginUnknown):
 			writeErr(w, http.StatusServiceUnavailable, err.Error())

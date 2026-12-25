@@ -27,10 +27,12 @@ const tick = () => new Promise((r) => setImmediate(r));
 const refused = (over) => ({ id: "c1", name: "api", activity: "waiting", need: "login", saved_token: "saved", claude: true, runtime: "host", agent_prompt: true, ...over });
 const acts = (c) => c.acts.map((a) => a.act + ":" + a.label);
 
+const TOKEN = "Use the token you saved (new Host sessions will use it too)";
+
 test("the card says what happened and offers what can work", () => {
-  const card = (saved_token, opts) => claudeLoginCard(refused({ saved_token }), opts);
+  const card = (saved_token, over) => claudeLoginCard(refused({ saved_token, ...over }));
   const EXPIRED = "The Claude login on this machine has expired. ";
-  assert.strictEqual(card("saved").text, EXPIRED + "Use the token you saved, or log in again.");
+  assert.strictEqual(card("saved").text, EXPIRED + TOKEN + ", or log in again.");
   assert.deepStrictEqual(acts(card("saved")), ["token:Use the saved token", "login:Log in"]);
   assert.strictEqual(card("locked").text, EXPIRED + "Unlock the store to use the token you saved, or log in again.");
   assert.deepStrictEqual(acts(card("locked")), ["unlock:Unlock…", "login:Log in"]);
@@ -39,6 +41,45 @@ test("the card says what happened and offers what can work", () => {
   for (const none of ["none", undefined, "", "something new"]) {
     assert.strictEqual(card(none).text, EXPIRED + "Log in again.", String(none));
     assert.deepStrictEqual(acts(card(none)), ["login:Log in"], String(none));
+  }
+  // The other ways a login does not work have their own first sentence.
+  assert.strictEqual(card("saved", { login_refused: "refused" }).text, "Claude refused the login on this machine. " + TOKEN + ", or log in again.");
+  assert.strictEqual(card("saved", { login_refused: "none" }).text, "Claude is not logged in on this machine. " + TOKEN + ", or log in.");
+  assert.strictEqual(card("none", { login_refused: "none" }).text, "Claude is not logged in on this machine. Log in.");
+});
+
+test("until CuliBox knows what was refused the card blames nothing and offers nothing", () => {
+  const c = claudeLoginCard(refused({ saved_token: "checking" }));
+  assert.strictEqual(c.text, "Claude could not sign in. Checking which login this session uses\u2026");
+  assert.deepStrictEqual(acts(c), []);
+  const u = claudeLoginCard(refused({ saved_token: "unknown" }));
+  assert.strictEqual(u.text, "Claude could not sign in, and did not say which login this session uses. Log in again.");
+  assert.deepStrictEqual(acts(u), ["login:Log in"]);
+});
+
+test("what was refused is not the login: the card names it, and the saved token is not offered", () => {
+  const other = (kind, name, where, over) => claudeLoginCard(refused({ saved_token: "other", login_other: { kind, name, where }, ...over }));
+  const at = "~/.claude/settings.json";
+  for (const [c, text] of [
+    [other("api_key", "ANTHROPIC_API_KEY", at), "Claude refused an API key, not your Claude login. This session uses ANTHROPIC_API_KEY in ~/.claude/settings.json. Replace or remove it, then start a new session."],
+    [other("api_key"), "Claude refused an API key, not your Claude login. Replace or remove it, then start a new session."],
+    [other("key_helper", "apiKeyHelper", at), "Claude refused the key of a key helper, not your Claude login. This session uses apiKeyHelper in ~/.claude/settings.json. Fix or remove it, then start a new session."],
+    [other("token", "ANTHROPIC_AUTH_TOKEN", at), "Claude refused a token from your settings, not your Claude login. This session uses ANTHROPIC_AUTH_TOKEN in ~/.claude/settings.json. Replace or remove it, then start a new session."],
+    [other("provider", "CLAUDE_CODE_USE_BEDROCK", at), "Another provider refused this session, not your Claude login. This session uses CLAUDE_CODE_USE_BEDROCK in ~/.claude/settings.json. Fix or remove it, then start a new session."],
+  ]) {
+    assert.strictEqual(c.text, text);
+    assert.deepStrictEqual(acts(c), [], "neither the token nor a login wins over it");
+  }
+  const EXPIRED = "The Claude login on this machine has expired. ";
+  for (const [c, text] of [
+    [other("route", "ANTHROPIC_BASE_URL", "this folder's .claude/settings.json"), EXPIRED + "Log in again. The saved token is not offered: ANTHROPIC_BASE_URL in this folder's .claude/settings.json can send it to another address."],
+    [other("unknown", "", at), EXPIRED + "Log in again. The saved token is not offered: CuliBox cannot tell what ~/.claude/settings.json does with it."],
+    [other("unknown"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
+    [other("something new"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
+    [claudeLoginCard(refused({ saved_token: "other" })), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
+  ]) {
+    assert.strictEqual(c.text, text);
+    assert.deepStrictEqual(acts(c), ["login:Log in"]);
   }
 });
 
@@ -92,6 +133,14 @@ test("the strip draws the sentence and the buttons, on the desktop and the phone
     assert.deepStrictEqual(b.querySelectorAll("button").map((x) => x.textContent), ["Use the saved token", "Log in"]);
     assert.deepStrictEqual(b.querySelectorAll("button").map((x) => x.className), ["btn btn-sm pri", "btn btn-sm"], "the first one is the way on");
   }
+});
+
+test("a card with nothing to press draws its sentence only", () => {
+  const p = page();
+  const b = p.card(refused({ saved_token: "checking" }));
+  assert.strictEqual(b.querySelectorAll("button").length, 0);
+  assert.strictEqual(b.querySelector(".storetxt").textContent, "Claude could not sign in. Checking which login this session uses\u2026");
+  assert.strictEqual(b.querySelector(".nacts"), null, "no empty row");
 });
 
 test("Use the saved token: one request, the new session takes the tab's place, and the page says what changed", async () => {
@@ -186,6 +235,12 @@ test("the need is told apart from a question of the agent, wherever a session is
   const { needStripModel, stripLabel, stripKey } = require("../static/deskshell.js");
   assert.strictEqual(stripLabel(needStripModel(s).label), "Claude login");
   assert.notStrictEqual(stripKey(s, "terminal", true), stripKey(refused({ saved_token: "locked" }), "terminal", true), "unlocking the store draws the strip again");
+  const { rowSig } = require("../static/reconcile.js");
+  const drawn = refused({ saved_token: "other", login_other: { kind: "api_key", name: "ANTHROPIC_API_KEY", where: "a" } });
+  for (const [what, next] of [["how it was refused", { login_refused: "none" }], ["what was", { login_other: { kind: "api_key", name: "ANTHROPIC_API_KEY", where: "b" } }]]) {
+    assert.notStrictEqual(stripKey(drawn, "terminal", true), stripKey({ ...drawn, ...next }, "terminal", true), "the strip: " + what);
+    assert.notStrictEqual(rowSig(drawn, {}), rowSig({ ...drawn, ...next }, {}), "the row: " + what);
+  }
 });
 
 test("claudelogin.js is on the page, after what it reads at load", () => {

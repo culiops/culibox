@@ -958,11 +958,17 @@ type Info struct {
 	// blocked AND replyable — the one case the card can answer (Manager.Answer
 	// refuses every other). Filled by List only.
 	AskFull string `json:"ask_full,omitempty"`
-	// SavedToken goes with Need=="login" (this machine's own sign-in was refused):
-	// what can stand in for it. "saved", "locked" (once the store is unlocked),
-	// "none", or "refused" when the session runs on that very token. Filled by List
-	// only.
-	SavedToken string `json:"saved_token,omitempty"`
+	// LoginRefused goes with Need=="login" (the agent could not sign in): how, as
+	// "expired", "refused" or "none" (Peek.LoginRefused).
+	LoginRefused string `json:"login_refused,omitempty"`
+	// SavedToken goes with it too: what can stand in for this machine's own sign-in.
+	// "saved", "locked" (once the store is unlocked), "none", or "refused" when the
+	// session runs on that very token; "checking" until that is known, "unknown"
+	// when the agent did not say which sign-in there is, and "other" when it is not
+	// the login that was refused, or the session can go to another address with it:
+	// LoginOther then says what. All three are filled by List only.
+	SavedToken string                `json:"saved_token,omitempty"`
+	LoginOther *launcher.OtherSignIn `json:"login_other,omitempty"`
 	// SignedIn is only in the answer to UseSavedToken: "token", or why the new
 	// session is not on it: "new_login", "own_login" (see refusedlogin.go).
 	SignedIn string `json:"signed_in,omitempty"`
@@ -1205,8 +1211,9 @@ type Session struct {
 	// publication and never mutated.
 	hostSignIn string
 	// refused is that sign-in while the session shows that it was refused, else
-	// nil (noteRefusedSignIn). Guarded by mu.
-	refused *refusedSignIn
+	// nil (noteRefusedSignIn). switching: a UseSavedToken of it runs. Guarded by mu.
+	refused   *refusedSignIn
+	switching bool
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -2180,6 +2187,12 @@ type Manager struct {
 	backend  Backend  // nil = ephemeral (daemon-owned PTY); set = abduco persistence
 	sidecar  *sidecar // nil = no metadata persistence
 	counters map[string]int
+
+	// What the list knows for the card of a refused sign-in (refusedlogin.go).
+	// signInMu is held for one question to an agent, so that many refused sessions
+	// ask one after the other.
+	signInMu   sync.Mutex
+	savedToken savedTokenLook
 
 	survived      map[string]bool // what Reconcile found running (SurvivingSessions)
 	survivedKnown bool
@@ -5089,12 +5102,9 @@ func (m *Manager) List() []Info {
 				applyStoreNeed(&out[i])
 			}
 		}
-		if s := sessOf[out[i].ID]; ok && s.hostSignIn != "" {
-			if p.LoginRefused {
-				applyLoginNeed(&out[i], m.savedTokenState(s.hostSignIn))
-			}
-			if s.hostSignIn == hostSignInOwn && !out[i].Exited {
-				m.noteRefusedSignIn(s, p.LoginRefused)
+		if s := sessOf[out[i].ID]; ok && s.hostSignIn != "" && !out[i].Exited {
+			if was := m.noteRefusedSignIn(s, p.LoginRefused != ""); p.LoginRefused != "" {
+				applyLoginNeed(&out[i], p.LoginRefused, m.loginCardOf(s.hostSignIn, was))
 			}
 		}
 		// After the sign-in and store raises above: Need is final here, so Background

@@ -597,6 +597,33 @@ func TestUseOwnLoginAgain(t *testing.T) {
 	}
 }
 
+// Removing the token ends "set aside" too, and that is recorded; a removal that
+// was refused leaves both as they were.
+func TestDefaultTokenRemoveEndsLoginAside(t *testing.T) {
+	f := newDefTokenFixture(t, config.Config{})
+	rec := &credRows{}
+	f.s.CredAudit = rec
+	f.put(defTokenValue)
+	if err := f.s.Accounts.SetLoginAside("how", "m"); err != nil {
+		t.Fatal(err)
+	}
+	f.claim(staticTokenOn(account.TokenID(account.Default)))
+	if code := f.req(http.MethodDelete, "").Code; code == 204 || f.s.Accounts.Personal().LoginAside["how"] != "m" || len(rec.got) != 0 {
+		t.Fatalf("refused: %d, marks %v, rows %+v", code, f.s.Accounts.Personal().LoginAside, rec.got)
+	}
+	f.claim(config.Config{})
+	if code := f.req(http.MethodDelete, "").Code; code != 204 || len(f.s.Accounts.Personal().LoginAside) != 0 {
+		t.Fatalf("%d, marks %v", code, f.s.Accounts.Personal().LoginAside)
+	}
+	if want := (broker.CredEvent{Action: "login_taken_back", Kind: "account", Name: "default", Actor: "web", Detail: "token removed"}); len(rec.got) != 1 || rec.got[0] != want {
+		t.Fatalf("rows %+v, want %+v", rec.got, want)
+	}
+	f.put(defTokenValue)
+	if f.req(http.MethodDelete, ""); len(rec.got) != 1 {
+		t.Fatalf("nothing was set aside, rows %+v", rec.got)
+	}
+}
+
 // credRows keeps the audit rows, or refuses them.
 type credRows struct {
 	got []broker.CredEvent

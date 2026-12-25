@@ -31,26 +31,34 @@ func TestPeekLoginRefused(t *testing.T) {
 	user := `{"type":"user","message":{"role":"user","content":"hello"}}` + "\n"
 	book := `{"type":"last-prompt"}` + "\n" + `{"type":"cost-state"}` + "\n"
 	command := `{"type":"system","subtype":"local_command","content":"<local-command-stdout>Login successful</local-command-stdout>"}` + "\n"
+	// The records of the other ways a sign-in is refused, measured on 2.1.354.
+	noStatus := func(words string) string {
+		return strings.NewReplacer(`"apiErrorStatus":401`, `"apiErrorStatus":null`, `Please run /login · API Error: 401 OAuth access token has expired. Re-authenticate to continue.`, words).Replace(after)
+	}
 	for name, tc := range map[string]struct {
 		tail string
-		want bool
+		want string
 	}{
-		"the last thing":              {user + after, true},
-		"then only bookkeeping":       {user + after + book, true},
-		"then another system record":  {after + `{"type":"system","subtype":"turn_duration"}` + "\n", true},
-		"no timestamp":                {refusedRecord(time.Time{}), true},
-		"from the run before":         {user + before, false},
-		"the person wrote again":      {after + user, false},
-		"a slash command since":       {after + command, false},
-		"an older one, as a message":  {after + `{"type":"user","message":{"role":"user","content":"<command-name>/login</command-name>"}}` + "\n", false},
-		"answered since":              {after + `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n", false},
-		"another API error":           {strings.NewReplacer("authentication_failed", "rate_limit", "401", "429").Replace(after), false},
-		"a 403":                       {strings.Replace(after, `"apiErrorStatus":401`, `"apiErrorStatus":403`, 1), false},
-		"the words alone, by a model": {`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login · API Error: 401"}]}}` + "\n", false},
-		"the fields, by a user":       {strings.Replace(after, `"role":"assistant"`, `"role":"user"`, 1), false},
+		"the last thing":                            {user + after, loginExpired},
+		"then only bookkeeping":                     {user + after + book, loginExpired},
+		"then another system record":                {after + `{"type":"system","subtype":"turn_duration"}` + "\n", loginExpired},
+		"no timestamp":                              {refusedRecord(time.Time{}), loginExpired},
+		"from the run before":                       {user + before, ""},
+		"the person wrote again":                    {after + user, ""},
+		"a slash command since":                     {after + command, ""},
+		"an older one, as a message":                {after + `{"type":"user","message":{"role":"user","content":"<command-name>/login</command-name>"}}` + "\n", ""},
+		"answered since":                            {after + `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n", ""},
+		"another API error":                         {strings.NewReplacer("authentication_failed", "rate_limit", "401", "429").Replace(after), ""},
+		"a login that was revoked":                  {strings.Replace(after, `"apiErrorStatus":401`, `"apiErrorStatus":403`, 1), loginRefused},
+		"it could not be renewed, in the terminal":  {noStatus("Login expired · Please run /login"), loginExpired},
+		"it could not be renewed, with -p":          {noStatus("Failed to authenticate: OAuth session expired and could not be refreshed"), loginExpired},
+		"nobody signed in":                          {noStatus("Not logged in · Please run /login"), loginNone},
+		"the service was not reached for a renewal": {strings.Replace(noStatus("API Error: Connection refused"), "authentication_failed", "server_error", 1), ""},
+		"the words alone, by a model":               {`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Please run /login · API Error: 401"}]}}` + "\n", ""},
+		"the fields, by a user":                     {strings.Replace(after, `"role":"assistant"`, `"role":"user"`, 1), ""},
 	} {
 		if p, _ := parsePeekTailCut([]byte(tc.tail), false, created); p.LoginRefused != tc.want {
-			t.Errorf("%s: LoginRefused %v, want %v", name, p.LoginRefused, tc.want)
+			t.Errorf("%s: LoginRefused %q, want %q", name, p.LoginRefused, tc.want)
 		}
 	}
 }
@@ -65,8 +73,8 @@ func TestApplyLoginNeed(t *testing.T) {
 		{"ask", false, "ask"}, {"turn", true, "turn"},
 	} {
 		in := Info{Need: c.need, Exited: c.exited}
-		applyLoginNeed(&in, savedTokenReady)
-		if in.Need != c.want || (in.SavedToken != "") != (c.want == "login") {
+		applyLoginNeed(&in, loginExpired, loginCard{saved: savedTokenReady})
+		if in.Need != c.want || (in.SavedToken != "") != (c.want == "login") || (in.LoginRefused != "") != (c.want == "login") {
 			t.Errorf("%q exited %v: %q %q", c.need, c.exited, in.Need, in.SavedToken)
 		}
 	}
@@ -75,9 +83,11 @@ func TestApplyLoginNeed(t *testing.T) {
 // signInLauncher is a launcher of a default account, as far as this file asks it.
 type signInLauncher struct {
 	*ctlLauncher
+	buildErr error
 	names    launcher.SpawnEnvNames // of the next start
 	saved    error
-	unread   error // the saved token cannot be read when a session starts
+	hang     chan struct{} // the saved token's source answers once it is closed
+	unread   error         // the saved token cannot be read when a session starts
 	asideErr error
 	asides   []launcher.SignIn
 
@@ -85,6 +95,8 @@ type signInLauncher struct {
 	in    launcher.SignIn // which one the machine has now
 	asked int
 	hook  func() // runs while the agent is asked
+	reads int    // of the saved token
+	specs []launcher.SpawnSpec
 }
 
 // signIn puts another sign-in on the machine.
@@ -94,15 +106,16 @@ func (l *signInLauncher) signIn(in launcher.SignIn) {
 	l.in = in
 }
 
-func (l *signInLauncher) SignIn(agent string) launcher.SignIn {
+func (l *signInLauncher) SignIn(spec launcher.SpawnSpec) launcher.SignIn {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.asked++
+	l.specs = append(l.specs, spec)
 	if l.hook != nil {
 		l.hook()
 	}
 	in := l.in
-	in.Scope = "how " + agent + " asks"
+	in.Scope = "how " + spec.Agent + " asks"
 	return in
 }
 
@@ -111,11 +124,29 @@ func (l *signInLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error
 }
 
 func (l *signInLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	if l.buildErr != nil {
+		return nil, nil, l.names, l.buildErr
+	}
 	argv, env, err := l.ctlLauncher.Build(spec)
 	return argv, env, l.names, err
 }
 
-func (l *signInLauncher) SavedToken() error { return l.saved }
+func (l *signInLauncher) SavedToken() error {
+	l.mu.Lock()
+	l.reads++
+	err, hang := l.saved, l.hang
+	l.mu.Unlock()
+	if hang != nil {
+		<-hang
+	}
+	return err
+}
+
+func (l *signInLauncher) counts() (asked, reads int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.asked, l.reads
+}
 
 func (l *signInLauncher) SetLoginAside(in launcher.SignIn) error {
 	if l.asideErr != nil {
@@ -193,21 +224,50 @@ func (r *signInRig) info(t *testing.T, id string) Info {
 	return Info{}
 }
 
+// cardTimes lowers how long the list keeps its answers, for one test.
+func cardTimes(t *testing.T, fresh, slow, retry time.Duration) {
+	t.Helper()
+	f, s, r := savedTokenFresh, savedTokenSlow, signInRetry
+	savedTokenFresh, savedTokenSlow, signInRetry = fresh, slow, retry
+	t.Cleanup(func() { savedTokenFresh, savedTokenSlow, signInRetry = f, s, r })
+}
+
+// card lists until id's card says saved.
+func (r *signInRig) card(t *testing.T, id, saved string) Info {
+	t.Helper()
+	for i := 0; ; i++ {
+		in := r.info(t, id)
+		if in.Need == "login" && in.SavedToken == saved {
+			return in
+		}
+		if in.Need != "login" || i > 300 {
+			t.Fatalf("need %q, saved token %q; want %q", in.Need, in.SavedToken, saved)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestListLoginNeed(t *testing.T) {
+	cardTimes(t, time.Millisecond, time.Minute, time.Minute)
 	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	if in := r.info(t, r.s.ID); in.Need != "login" || in.SavedToken != "checking" || in.LoginRefused != "expired" {
+		t.Errorf("before anything is known: need %q, saved token %q, %q", in.Need, in.SavedToken, in.LoginRefused)
+	}
 	for _, c := range []struct {
 		saved error
 		want  string
 	}{{nil, "saved"}, {launcher.ErrStoreLocked, "locked"}, {launcher.ErrAccountNoToken, "none"}, {errors.New("x"), "none"}} {
+		r.l.mu.Lock()
 		r.l.saved = c.saved
-		if in := r.info(t, r.s.ID); in.Need != "login" || in.SavedToken != c.want || in.Attention != "block" {
-			t.Errorf("%v: need %q, saved token %q, attention %q; want %q", c.saved, in.Need, in.SavedToken, in.Attention, c.want)
+		r.l.mu.Unlock()
+		if in := r.card(t, r.s.ID, c.want); in.Attention != "block" || in.LoginOther != nil {
+			t.Errorf("%v: %+v", c.saved, in)
 		}
 	}
 	// It goes away by itself.
 	r.write(t, refusedRecord(time.Now().Add(time.Second))+`{"type":"user","message":{"role":"user","content":"hello again"}}`+"\n")
-	if in := r.info(t, r.s.ID); in.Need == "login" || in.SavedToken != "" {
-		t.Errorf("after a message: need %q, saved token %q", in.Need, in.SavedToken)
+	if in := r.info(t, r.s.ID); in.Need == "login" || in.SavedToken != "" || in.LoginRefused != "" {
+		t.Errorf("after a message: need %q, saved token %q, %q", in.Need, in.SavedToken, in.LoginRefused)
 	}
 	if md := sidecarEntry(t, r.path, r.s.ID); md.HostSignIn != "own" {
 		t.Errorf("recorded as %q", md.HostSignIn)
@@ -216,8 +276,9 @@ func TestListLoginNeed(t *testing.T) {
 
 func TestListLoginNeedOnTheSavedToken(t *testing.T) {
 	r := newSignInRig(t, launcher.SpawnEnvNames{AccountToken: true})
-	if in := r.info(t, r.s.ID); in.Need != "login" || in.SavedToken != "refused" {
-		t.Fatalf("need %q, saved token %q", in.Need, in.SavedToken)
+	r.card(t, r.s.ID, "refused")
+	if _, reads := r.l.counts(); reads != 0 {
+		t.Fatalf("the saved token was read %d times: it is what was refused", reads)
 	}
 	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
 		t.Fatalf("the token was refused, and is offered again: %v", err)
@@ -233,6 +294,112 @@ func TestListNoLoginNeedForAnotherCredential(t *testing.T) {
 	}
 	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
 		t.Fatal(err)
+	}
+}
+
+// What was refused is not the login: the card names it, and the saved token is not
+// blamed, offered or used.
+func TestListLoginNeedOfAnotherSignIn(t *testing.T) {
+	key := launcher.OtherSignIn{Kind: launcher.OtherKey, Name: "ANTHROPIC_API_KEY", Where: "~/.claude/settings.json"}
+	route := launcher.OtherSignIn{Kind: launcher.OtherRoute, Name: "ANTHROPIC_BASE_URL", Where: "~/.claude/settings.json"}
+	for name, c := range map[string]struct {
+		names launcher.SpawnEnvNames
+		in    launcher.SignIn
+		want  string
+	}{
+		"a key":                      {launcher.SpawnEnvNames{OwnLogin: true}, launcher.SignIn{Login: launcher.HostLoginUsable, Mark: "k", Other: key}, "other"},
+		"a key, over the token":      {launcher.SpawnEnvNames{AccountToken: true}, launcher.SignIn{Login: launcher.HostLoginUsable, Mark: "k", Other: key}, "other"},
+		"another address":            {launcher.SpawnEnvNames{OwnLogin: true}, launcher.SignIn{Login: launcher.HostLoginUsable, Mark: "k", Other: route}, "other"},
+		"another address, no login":  {launcher.SpawnEnvNames{OwnLogin: true}, launcher.SignIn{Login: launcher.HostLoginEnded, Other: route}, "other"},
+		"a key, the agent is silent": {launcher.SpawnEnvNames{OwnLogin: true}, launcher.SignIn{Login: launcher.HostLoginUnknown, Other: key}, "other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, c.names)
+			r.l.signIn(c.in)
+			if in := r.card(t, r.s.ID, c.want); in.LoginOther == nil || *in.LoginOther != c.in.Other {
+				t.Fatalf("names %+v, want %+v", in.LoginOther, c.in.Other)
+			}
+			_, _, err := r.m.UseSavedToken(r.s.ID, "")
+			if want := map[bool]error{true: launcher.ErrOtherSignIn, false: ErrLoginNotRefused}[c.names.OwnLogin]; !errors.Is(err, want) {
+				t.Fatalf("err %v, want %v", err, want)
+			}
+			if in := r.info(t, r.s.ID); in.Exited || len(r.l.asides)+len(r.audit.asides) != 0 {
+				t.Fatalf("exited %v, set aside %+v, audited %+v", in.Exited, r.l.asides, r.audit.asides)
+			}
+			if got := r.l.specs[0]; got.Agent != "claude" || got.Cwd != r.s.Cwd {
+				t.Fatalf("asked for %+v", got)
+			}
+		})
+	}
+}
+
+// The agent did not say which sign-in there is: nothing is offered in its place, and
+// it is asked again later.
+func TestListLoginNeedWithoutAnAnswer(t *testing.T) {
+	cardTimes(t, time.Millisecond, time.Minute, 300*time.Millisecond)
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.signIn(launcher.SignIn{Login: launcher.HostLoginUnknown})
+	r.card(t, r.s.ID, "unknown")
+	if asked, _ := r.l.counts(); asked != 1 {
+		t.Fatalf("asked %d times at once", asked)
+	}
+	r.l.signIn(oldLogin)
+	r.card(t, r.s.ID, "saved")
+}
+
+// The list runs every second. However many sessions were refused it reads the saved
+// token once in a while, never waits for it, and not at all for ended ones.
+func TestListNeverWaitsForTheSavedToken(t *testing.T) {
+	cardTimes(t, time.Minute, 200*time.Millisecond, time.Minute)
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.hang = make(chan struct{})
+	ids := []string{r.s.ID}
+	for _, conv := range []string{"abcd-2", "abcd-3"} {
+		s, err := r.m.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: r.s.Cwd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.m.noteClaudeSessionID(s, s.ID, conv)
+		if err := os.WriteFile(filepath.Join(filepath.Dir(r.tx), conv+".jsonl"), []byte(refusedRecord(time.Now().Add(time.Second))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.ID)
+	}
+	began := time.Now()
+	for range 5 {
+		for _, id := range ids {
+			r.info(t, id)
+		}
+	}
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("15 lists took %s", d)
+	}
+	for _, id := range ids { // a source that does not answer is one that cannot be used
+		r.card(t, id, "none")
+	}
+	if _, reads := r.l.counts(); reads != 1 {
+		t.Fatalf("read %d times for %d sessions", reads, len(ids))
+	}
+	close(r.l.hang)
+	for _, id := range ids {
+		r.card(t, id, "saved")
+	}
+	if _, reads := r.l.counts(); reads != 1 {
+		t.Fatalf("read %d times", reads)
+	}
+}
+
+func TestListAsksNothingForAnEndedRow(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	_ = r.s.signal(9)
+	waitStatus(t, r.s, statusExited, 5*time.Second)
+	for range 3 {
+		if in := r.info(t, r.s.ID); in.Need == "login" || in.SavedToken != "" || in.LoginRefused != "" {
+			t.Fatalf("%+v", in)
+		}
+	}
+	if asked, reads := r.l.counts(); asked+reads != 0 {
+		t.Fatalf("asked %d, read %d", asked, reads)
 	}
 }
 
@@ -290,7 +457,12 @@ func TestUseSavedTokenRefusals(t *testing.T) {
 		"no auditor":    {func(r *signInRig, _ *testing.T) { r.m.SetSpawnAudit(nil) }, ErrLoginAsideAudit, 0},
 		"login unknown": {func(r *signInRig, _ *testing.T) { r.l.signIn(launcher.SignIn{Login: launcher.HostLoginUnknown}) }, launcher.ErrLoginUnknown, 0},
 		"not saved":     {func(r *signInRig, _ *testing.T) { r.l.asideErr = boom }, boom, 1},
-		"it goes on":    {wrote, ErrLoginNotRefused, 0},
+		"an API key": {func(r *signInRig, _ *testing.T) {
+			in := oldLogin
+			in.Other = launcher.OtherSignIn{Kind: launcher.OtherKey}
+			r.l.signIn(in)
+		}, launcher.ErrOtherSignIn, 0},
+		"it goes on": {wrote, ErrLoginNotRefused, 0},
 		"it goes on while the agent is asked": {func(r *signInRig, t *testing.T) {
 			r.l.hook = func() { wrote(r, t) }
 		}, ErrLoginNotRefused, 0},
@@ -323,7 +495,7 @@ func (r *signInRig) asksOnce(t *testing.T, n int) {
 	for i := 0; ; i++ {
 		_ = r.m.List()
 		r.s.mu.Lock()
-		known := r.s.refused != nil && r.s.refused.in.Login != ""
+		known := r.s.refused != nil && !r.s.refused.at.IsZero()
 		r.s.mu.Unlock()
 		r.l.mu.Lock()
 		asked := r.l.asked
@@ -335,6 +507,63 @@ func (r *signInRig) asksOnce(t *testing.T, n int) {
 			t.Fatalf("asked %d times, want %d; known %v", asked, n, known)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Two presses at once, from two pages: one change, one row that records it.
+func TestUseSavedTokenTwiceAtOnce(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	errs := make(chan error, 2)
+	var both sync.WaitGroup
+	both.Add(2)
+	for range 2 {
+		go func() {
+			both.Done()
+			both.Wait()
+			_, _, err := r.m.UseSavedToken(r.s.ID, "")
+			errs <- err
+		}()
+	}
+	a, b := <-errs, <-errs
+	if a != nil {
+		a, b = b, a
+	}
+	if a != nil || !errors.Is(b, ErrRestarting) && !errors.Is(b, ErrNoSession) && !errors.Is(b, ErrNotLive) {
+		t.Fatalf("%v and %v; want one that worked and one refused", a, b)
+	}
+	if len(r.l.asides) != 1 || len(r.audit.asides) != 1 {
+		t.Fatalf("set aside %d times, audited %d", len(r.l.asides), len(r.audit.asides))
+	}
+}
+
+// A press that was refused is not in the way of the next one.
+func TestUseSavedTokenAgainAfterARefusal(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.saved = launcher.ErrStoreLocked
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, launcher.ErrStoreLocked) {
+		t.Fatal(err)
+	}
+	r.l.saved = nil
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The start itself can still be refused, once the agent has ended: the row stays,
+// and Restart goes on from it on the token.
+func TestUseSavedTokenWhenTheStartIsRefused(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	boom := errors.New("boom")
+	r.l.buildErr = boom
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	if in := r.info(t, r.s.ID); !in.Exited || !in.Resumable {
+		t.Fatalf("exited %v, resumable %v", in.Exited, in.Resumable)
+	}
+	r.l.buildErr = nil
+	if ns, err := r.m.Restart(r.s.ID, ""); err != nil || ns.hostSignIn != hostSignInToken {
+		t.Fatal(err)
 	}
 }
 

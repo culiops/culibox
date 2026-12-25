@@ -866,6 +866,8 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Set this machine's own login aside for the saved token (session claude-2)"},
 		{"login set aside, malformed", "login_set_aside", "session", "claude", "web", "claude-2", "session claude login set aside"},
 		{"login taken back", "login_taken_back", "account", "default", "web", "", "Went back to this machine's own login for Host sessions"},
+		{"login taken back, a new one", "login_taken_back", "account", "default", "culibox", "new login", "Went back to this machine's own login for Host sessions: a new login was found"},
+		{"login taken back, no token", "login_taken_back", "account", "default", "web", "token removed", "Went back to this machine's own login for Host sessions: the saved token was removed"},
 
 		{"end, both", "session_end_not_home", "session", "w", "web", "w-9 · 2 branches not home, 3 files not committed",
 			"Ended w-9 with 2 branches not home, 3 files not committed"},

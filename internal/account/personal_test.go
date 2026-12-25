@@ -853,10 +853,10 @@ func TestLoginAside(t *testing.T) {
 		t.Fatalf("reopened: %+v, %v", r, err)
 	}
 	// Another sign-in was seen, but the person set that one aside meanwhile.
-	if err := s2.DropLoginAside("a", "m0"); err != nil || s2.Personal().LoginAside["a"] != "m1" {
+	if dropped, err := s2.DropLoginAside("a", "m0"); err != nil || dropped || s2.Personal().LoginAside["a"] != "m1" {
 		t.Fatalf("dropped another mark: %+v, %v", s2.Personal(), err)
 	}
-	if err := s2.DropLoginAside("a", "m1"); err != nil || !maps.Equal(s2.Personal().LoginAside, map[string]string{"b": "m2"}) {
+	if dropped, err := s2.DropLoginAside("a", "m1"); err != nil || !dropped || !maps.Equal(s2.Personal().LoginAside, map[string]string{"b": "m2"}) {
 		t.Fatalf("dropped: %+v, %v", s2.Personal(), err)
 	}
 	if err := s2.ClearLoginAside(); err != nil || len(s2.Personal().LoginAside) != 0 || s2.Personal().TokenSecret != ownID {

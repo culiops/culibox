@@ -1991,6 +1991,7 @@ func TestUseSavedToken(t *testing.T) {
 		{session.ErrLoginNotRefused, http.StatusConflict, "not refused"},
 		{session.ErrNotEnded, http.StatusConflict, "did not end"},
 		{launcher.ErrLoginUnknown, http.StatusServiceUnavailable, "try again"},
+		{launcher.ErrOtherSignIn, http.StatusConflict, "another sign-in"},
 		{session.ErrLoginAsideAudit, http.StatusServiceUnavailable, "audit_unavailable"},
 		{fmt.Errorf("%w (ACCT_X)", launcher.ErrStoreLocked), http.StatusLocked, "store_locked"},
 		{launcher.ErrAccountNoToken, http.StatusBadRequest, "account_no_token"},

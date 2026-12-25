@@ -91,9 +91,17 @@ function nmPlural(n, one, many) {
   return n + " " + (n === 1 ? one : many);
 }
 
-// nmLoginText: what a refused login is called, for the sessions it stops: the saved token only when every one of them ran on it.
+// nmIsLogin: the login of this machine is known to be what was refused (claudelogin.js lists the words of saved_token).
+function nmIsLogin(s) {
+  return s.saved_token === "saved" || s.saved_token === "locked" || s.saved_token === "none";
+}
+
+// nmLoginText: what a refused login is called, for the sessions it stops: the saved token only when every one of them ran on it, the login
+// when it is known of all the others. The note is often sent before that is known.
 function nmLoginText(ss) {
-  return ss.length && ss.every((s) => s.saved_token === "refused") ? "The saved Claude token was refused" : "Claude login expired";
+  if (ss.length && ss.every((s) => s.saved_token === "refused")) return "The saved Claude token was refused";
+  const expired = (s) => s.saved_token === "refused" || nmIsLogin(s) && (s.login_refused || "expired") === "expired";
+  return ss.every(expired) ? "Claude login expired" : "Claude could not sign in";
 }
 
 // notifyBodyFor: the fixed OS body for a cause.
@@ -477,7 +485,7 @@ function nmChipText(c) {
     case "login":
       return c.sessions.length > 1
         ? { name: "", rest: nmLoginText(c.sessions) + " \u00b7 " + c.sessions.length + " sessions" }
-        : { name, rest: " needs a Claude login" };
+        : { name, rest: nmIsLogin(s) ? " needs a Claude login" : " could not sign in to Claude" };
     default: return null; // no designed copy (a generic wait, R13): no chip
   }
 }

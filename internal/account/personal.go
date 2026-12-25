@@ -225,13 +225,15 @@ func (s *Store) SetLoginAside(scope, mark string) error {
 }
 
 // DropLoginAside takes mark out again when scope still has it: another sign-in is
-// there now.
-func (s *Store) DropLoginAside(scope, mark string) error {
-	return s.changeLoginAside(func(m map[string]string) {
+// there now. dropped is whether it did.
+func (s *Store) DropLoginAside(scope, mark string) (dropped bool, err error) {
+	err = s.changeLoginAside(func(m map[string]string) {
 		if m[scope] == mark {
 			delete(m, scope)
+			dropped = true
 		}
 	})
+	return dropped && err == nil, err
 }
 
 // ClearLoginAside uses the machine's own sign-in again, everywhere.
