@@ -197,6 +197,8 @@ let dockTreeAsk = null;
 // (paintDrawerLayout): it is back with that session. Null for none; closing the dock and any press on Full / Exit full forget it.
 let dockFullAt = null;
 let dockFullLeft = null;
+// The session Full mode was on for before the one it is on for now: both hold a file, so a jump left it standing (dockUncover).
+let dockFullFrom = null;
 let dockLingerTimer = 0; // the fold due after a file opened from the tree (dockOpenFromTree)
 // What the last positionDrawer drew: the fold the strip is at without an ask (the
 // key dockTreeAsk is compared with), the pane area's width and the dock's and
@@ -324,6 +326,7 @@ function applyDrawer(next, opts) {
   if (!next.open) {
     paintDrawerMax(false, false); // Full mode lasts one opening: it hides the panes
     dockFullLeft = null;
+    dockFullFrom = null;
     dockTreeAsk = null; // and so does the explorer opened from the strip
   }
   paintDrawerHead();
@@ -371,8 +374,14 @@ function drawerBack(files) {
   if (sid !== here) syncFocusedTree();
 }
 
-// drawerBackLate: the page closed or the window changed size: a held dock comes back, unless something is maximized again
-// (which then holds it: drawerAside).
+// drawerHold: Files stays out of the way until drawerBackLate, or until something is maximized over it, which takes it over
+// (drawerAside). `files`: what a maximize that has just ended had hidden; null: Files as it is now.
+function drawerHold(files) {
+  drawerHeld = files || drawerAside() || drawerHeld; // drawerAside: null on a phone, which holds what the desktop left
+}
+
+// drawerBackLate: the page closed, the window changed size or another session was opened: a held dock comes back if there is room now,
+// unless something is maximized again (which then holds it: drawerAside).
 function drawerBackLate() {
   if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld);
 }
@@ -537,6 +546,10 @@ function drawerFollowFocus() {
     paintDrawerHead();
     for (const c of cells) paintDrawerTabs(c);
     if (typeof drawerFilesApply === "function") drawerFilesApply(prev, next);
+    if (term && f.sid === term.id && tabWaits(term)) { // Full mode that came along, or came back, or that this window forces
+      positionDrawer();
+      dockUncover(f.sid);
+    }
   } else {
     if (f.pinned !== !!drawerState.pinned) { // the pinned session ended while it was the focused one
       drawerState = { open: drawerState.open, sessionId: drawerState.sessionId, pinned: f.pinned };
@@ -545,6 +558,7 @@ function drawerFollowFocus() {
     if (typeof drawerFocusSame === "function") drawerFocusSame();
   }
   positionDrawer();
+  dockTakeKeys();
 }
 
 // drawerTabClosed: a tab was closed. If it was the drawer's session's last tab,
@@ -628,6 +642,7 @@ function paintDrawerLayout(avail, over) {
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
+  if (full && dockFullAt && dockFullAt !== sid) dockFullFrom = dockFullAt;
   dockFullAt = full && dr.dataset.forced !== "1" ? sid : null;
   const parts = full ? dockFullLayout({ width: avail, treeShare, explorerPx, explorer, treeOpen: open }) : lay;
   dr.style.setProperty("--grid-w", avail + "px");
@@ -1003,12 +1018,42 @@ function paintDrawerMax(on, forced) {
   if (was && !on && typeof seenLooked === "function") seenLooked(); // the panes are on screen again (rowseen.js)
 }
 
-// dockFullForget: session `sid` is opened to act on its agent, or its pane is pressed (tabs.js): Full does not come back over it.
+// dockFullForget: a pane of session `sid` is pressed (tabs.js): Full does not come back over it.
 function dockFullForget(sid) { if (dockFullLeft === sid) dockFullLeft = null; }
+
+// dockUncover: session `sid` waits for an answer, or its agent, its shell or a view of it was asked for by name (tabs.js filesOff), and
+// Files stands over the panes. Full mode ends, and is kept for the session it was on before this one. A forced Full has no pushed
+// dock: Files goes aside with its edits, as for a maximize, and is back when there is room. True when something was covered.
+function dockUncover(sid) {
+  dockFullForget(sid);
+  const dr = $("drawer");
+  if (!dr || dr.hidden || dr.dataset.max !== "1") return false;
+  if (dr.dataset.forced === "1") {
+    drawerHold();
+    dockKeepOpen();
+    return true;
+  }
+  const from = dockFullAt === sid ? dockFullFrom : dockFullAt;
+  setDrawerMax(false);
+  if (from !== sid && from !== drawerState.sessionId) dockFullLeft = from;
+  return true;
+}
+
+// dockTakeKeys: Files has followed the focus and stands over the panes: a keyboard given to one of them would type at a terminal
+// nobody sees, so the file takes it. A macrotask later: whoever moved the focus is still giving it.
+function dockTakeKeys() {
+  const covers = () => { const dr = $("drawer"); return !!dr && !dr.hidden && dr.dataset.max === "1"; };
+  if (!covers()) return;
+  setTimeout(() => {
+    const v = covers() ? dockAttached() : null;
+    if (v && $("grid").contains(document.activeElement)) v.focusReader();
+  }, 0);
+}
 
 // setDrawerMax: Full / Exit full and Esc. The dock changes geometry (over the panes, or beside them), so it is laid out again at once.
 function setDrawerMax(on) {
   dockFullLeft = null;
+  dockFullFrom = null;
   paintDrawerMax(on, false);
   positionDrawer();
   dockRefit();

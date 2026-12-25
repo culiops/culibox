@@ -1,13 +1,14 @@
 "use strict";
 // A maximized half of a pane (UI slice A): the agent, or the shell docked with it, takes all the room and a strip stands in for
 // the other. Runs on insertpage.js's page: the REAL tabs.js, layout.js, shelldock.js, halfmax.js, deskshell.js, attention.js,
-// insertdecision.js. Stood in: the terminals, the header and dock-bar markup, and the Files dock, which here is a flag with the
-// two calls tabs.js makes of it (drawerAside / drawerBack; dock-layout.test.js and dock-tabs-dom.test.js run the real ones).
+// insertdecision.js, and the real Files dock beside them (filespage.js). Stood in: the terminals, the editor, and the header and
+// dock-bar markup.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { page } = require("./insertpage.js");
+const { addFiles } = require("./filespage.js");
 const src = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
 function storage() {
@@ -26,19 +27,14 @@ const BS1 = { id: "bs1", name: "bs1", parent_id: "b", activity: "idle", need: ""
 // boot: a page on `ls`, restored as restoreBoot does. Session a has one shell, as1, which docks with it.
 function boot(ls, opts) {
   const o = opts || {};
-  const files = { open: !!o.files, sid: "a", back: [] };
-  const p = page({
-    localStorage: ls || storage(), setTimeout: () => 1, clearTimeout() {},
-    drawerAside: () => { if (!files.open) return null; files.open = false; return { sid: files.sid, pinned: false }; },
-    drawerBack: (f) => { files.back.push(f); if (f) files.open = true; },
-    positionDrawer() {},
-    drawerState: { get open() { return files.open ? "files" : null; } },
-  }, { before: BEFORE });
+  const p = page({ localStorage: ls || storage(), setTimeout: () => 1, clearTimeout() {} }, { before: BEFORE });
+  const files = addFiles(p, { width: o.width });
   // As the real TerminalTab: shown means fitted and given the keyboard. Counted, so a hidden half that is refitted is seen.
   p.run("TerminalTab.prototype.fit = function () { this.fits = (this.fits || 0) + 1; };"
     + "TerminalTab.prototype.onShow = function () { this.fit(); this.grabFocus(); };");
   p.ctx.lastSessions = ROWS().concat(o.rows || []);
-  p.run("cap = " + (o.cap || 4) + "; shellDocksRestore(lastSessions); restoreLayout(lastSessions);");
+  p.run("cap = " + (o.cap || 4) + "; shellDocksRestore(lastSessions); dockRestore(lastSessions); restoreLayout(lastSessions);");
+  if (o.files) files.open = true;
   const q = JSON.stringify;
   const w = {
     p, files, run: p.run,
@@ -337,29 +333,18 @@ test("a session left with one half in full comes back so by way of another pane 
   }
 });
 
-test("a call for the agent itself tells the Files dock, before it moves, not to cover it again in Full mode", () => {
-  const w = opened();
-  const said = [];
-  w.p.ctx.dockFullForget = (sid) => said.push([sid, w.run("focusedTerminal()").id]);
+test("a press in a pane on screen is not covered by its session's Files coming back in Full mode", () => {
+  const w = opened({ files: true });
+  const a = w.cell();
+  w.files.show("/work/a.go");
+  w.files.full(true);
+  w.open("b"); // a pane beside it, and no file: both panes are on screen
+  assert.strictEqual(w.files.mode(), "");
+  a._press();
+  assert.deepStrictEqual([w.files.sid(), w.files.mode(), w.run("focusedTerminal()").id], ["a", "", "a"]);
   w.open("b");
   w.open("a");
-  assert.deepStrictEqual(said, [], "a plain jump brings Full back");
-  w.open("b");
-  w.open("a", { agent: true });
-  assert.deepStrictEqual(said, [["a", "b"]]);
-});
-
-test("a press in a pane on screen tells it too: the terminal pressed is the one to type in", () => {
-  const w = opened();
-  const a = w.cell();
-  const said = [];
-  w.p.ctx.dockFullForget = (sid) => said.push([sid, w.run("focusedTerminal()").id]);
-  w.open("b");
-  w.cell()._press();
-  assert.deepStrictEqual(said, [["b", "b"]]);
-  a._press();
-  assert.deepStrictEqual(said[1], ["a", "b"], "before the focus moves, which is what brings Full back");
-  assert.strictEqual(w.run("focusedTerminal()").id, "a");
+  assert.strictEqual(w.files.mode(), "", "and that settled it");
 });
 
 test("one pane picked while a half waits in a pane that goes away: the session has it still", () => {
@@ -762,8 +747,9 @@ test("held at page load: Files is remembered for Restore of a plain maximized pa
   const w = opened();
   w.toggleMax();
   w.run("maxHoldFiles()"); // filesdrawer.js dockReopen
+  assert.strictEqual(w.files.open, false);
   w.toggleMax();
-  assert.deepStrictEqual(w.files.back, [true]);
+  assert.strictEqual(w.files.open, true);
 });
 
 test("on a phone nothing is half: the pane is drawn as ever, and the desktop has its half back", () => {
@@ -813,6 +799,264 @@ test("the dock's bar has the shell's own Maximize, drawn as the way back while t
   assert.strictEqual(model().full, false);
   w.toggle("shell");
   assert.strictEqual(model().full, true, "the model says so, or the bar would not be drawn again");
+});
+
+// ---- what comes back never hides what was asked for (#489) ----------------------------------------------------------
+// Every need of the class "block", one this page does not know by name included, and a prompt known only by the activity.
+const WAITS = [
+  { activity: "waiting", need: "ask", attention: "block", ask: "Bash(terraform plan)" },
+  { activity: "idle", need: "sso", attention: "block" },
+  { activity: "idle", need: "store_locked", attention: "block" },
+  { activity: "idle", need: "login", attention: "block" },
+  { activity: "waiting", need: "" },
+];
+// What the person has in front of them: the agent's terminal with its ask strip, nothing over it.
+const answerable = (w) => {
+  const c = w.cell();
+  return { front: c.activeTab.id, agent: w.tab("a").el.isConnected, half: w.half() === "shell" ? "shell" : "", view: c.view, files: w.files.mode() };
+};
+const ANSWER = { front: "a", agent: true, half: "", view: "terminal", files: "" };
+// How session a is left, and how it is come back to.
+const LEFT = {
+  shell: (w) => w.toggle("shell"),
+  "pane, then shell": (w) => { w.toggleMax(); w.toggle("shell"); },
+  activity: (w) => w.cell().setView("activity"),
+  access: (w) => w.cell().setView("access"),
+  full: (w) => { w.files.open = true; w.files.show("/work/a.go"); w.files.full(true); },
+};
+const BACK = {
+  "its row": (w) => w.open("a"),
+  "its tab": (w) => { const c = w.run("cells").find((x) => x.tabs.includes(w.tab("a"))); w.p.ctx.__c = c; w.run("setFocusedCell(__c)"); c.activate(w.tab("a")); },
+  "the other one ends": (w) => w.run('closeTerminal("b")'),
+};
+// left: a is left as LEFT says, with b in front (a tab of the same pane, or in a pane of its own).
+function left(how, o) {
+  const w = boot(null, Object.assign({ rows: [BS1] }, o));
+  w.open("b");
+  if (o.bFile) { w.files.open = true; w.files.show("/work/b.go"); }
+  w.open("a");
+  LEFT[how](w);
+  w.open("b");
+  w.files.flush(); // the keyboard has settled
+  return w;
+}
+
+test("a session that waits for an answer comes back with its answer on screen, whatever it was left with", () => {
+  for (const cap of [1, 4]) for (const how of Object.keys(LEFT)) for (const [by, back] of Object.entries(BACK)) {
+    if (by === "the other one ends" && cap === 4 && ["activity", "access"].includes(how)) continue; // it was on screen all along, on the view the person chose
+    for (const need of cap === 1 && by === "its row" ? WAITS : WAITS.slice(0, 1)) {
+      const w = left(how, { cap });
+      w.row("a", need);
+      back(w);
+      assert.deepStrictEqual(answerable(w), ANSWER, [cap, how, by, need.need].join(" · "));
+    }
+    const w = left(how, { cap });
+    back(w);
+    if (by !== "its tab" || cap === 1) assert.notDeepStrictEqual(answerable(w), ANSWER, "one that waits for nothing is as it was left: " + [cap, how, by].join(" · "));
+  }
+});
+
+test("Files in Full mode over another session's file, or in a window with no room for both, does not stand over a prompt either", () => {
+  for (const cap of [1, 4]) {
+    const w = left("full", { cap, bFile: true });
+    assert.strictEqual(w.files.mode(), "full", "b has a file too: Full stays over it");
+    w.row("a", WAITS[0]);
+    w.open("a");
+    assert.deepStrictEqual(answerable(w), ANSWER, "cap " + cap);
+    w.open("b");
+    assert.strictEqual(w.files.mode(), "full", "b was left in Full, and is again");
+    w.open("a");
+    w.files.full(true); // pressed by the person, while it waits
+    w.open("a");
+    assert.deepStrictEqual(answerable(w), ANSWER, "its row pressed while it is in front");
+  }
+  for (const edit of [false, true]) {
+    const w = boot(null, { rows: [BS1], width: 900 });
+    w.open("b");
+    w.open("a");
+    w.files.open = true;
+    w.files.show("/work/a.go");
+    assert.strictEqual(w.files.mode(), "forced", "two panes and a file do not fit");
+    if (edit) w.files.type("/work/a.go");
+    const dirty = edit ? ["/work/a.go"] : [];
+    w.row("a", WAITS[0]);
+    w.open("a");
+    assert.deepStrictEqual([answerable(w), w.files.open, w.files.dirty(), w.files.asks.length], [ANSWER, false, dirty, 0], "Files goes aside, with the edit");
+    w.open("b"); // it has no file: there is room for its tree, unless Files holds the edit
+    assert.deepStrictEqual([w.files.sid(), w.files.mode(), w.files.dirty(), w.files.asks.length], [edit ? null : "b", "", dirty, 0]);
+    w.open("a");
+    w.files.width = 1400;
+    w.run("drawerBackLate()"); // the window grew
+    assert.deepStrictEqual([w.files.sid(), w.files.mode(), w.files.dirty()], ["a", "", dirty]);
+  }
+  const w = boot(null, { rows: [BS1], width: 900 });
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  const a = w.cell();
+  w.open("b");
+  assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", ""], "both panes on screen, a asks in one of them");
+  w.row("a", WAITS[0]);
+  a._press(); // the mouse goes down on its Yes
+  assert.deepStrictEqual(answerable(w), ANSWER);
+});
+
+test("a shell, a view or a new shell asked for by name is on screen, not under Files in Full mode, and has the keyboard", () => {
+  const AS2 = { id: "as2", name: "as2", parent_id: "a", activity: "idle", need: "" };
+  const asked = {
+    "the shell's row": [(w) => w.open("as1"), "as1"],
+    "a new shell": [(w) => { w.p.ctx.lastSessions = w.p.ctx.lastSessions.concat([AS2]); w.run('dockShellBesideParent({ id: "as2", name: "as2", parent_id: "a" })'); }, "as2"],
+    "the agent": [(w) => w.open("a", { agent: true }), "a"],
+    activity: [(w) => w.run('openPaneView("a", "activity")'), "view"],
+    access: [(w) => w.run('openPaneView("a", "access")'), "view"],
+  };
+  for (const cap of [1, 4]) for (const bFile of [false, true]) for (const [what, [ask, keys]] of Object.entries(asked)) {
+    const w = left("full", { cap, bFile });
+    ask(w);
+    w.files.flush();
+    const at = w.run("document.activeElement");
+    const has = keys === "view" ? at === w.cell()._viewHost : at === w.tab(keys).el;
+    assert.deepStrictEqual([w.files.mode(), at.isConnected, has], ["", true, true], [cap, bFile, what].join(" · "));
+    if (bFile) continue; // Full is still b's, and stays on over a jump from one file to another
+    w.open("b");
+    w.open("a");
+    assert.strictEqual(w.files.mode(), "", what + ": it was left without Full");
+  }
+  const w = left("full", { cap: 1 });
+  w.open("a");
+  assert.strictEqual(w.files.mode(), "full");
+  w.cell().toggleView("activity"); // the palette's command, from Full mode
+  assert.deepStrictEqual([w.files.mode(), w.cell().view], ["", "activity"]);
+  w.files.full(true);
+  w.cell().toggleView("activity");
+  assert.deepStrictEqual([w.files.mode(), w.cell().view], ["", "activity"], "nobody saw it there: the press opens it");
+});
+
+test("a pane of its own asked for by name is not under Files in Full mode either, though its session has a file too", () => {
+  // a is in Full mode, and `sid` has a file of its own, so a jump there leaves Full standing.
+  const both = (sid, cap, own) => {
+    const w = boot(null, { rows: [BS1], cap });
+    if (sid === "b") w.open("b");
+    w.open("a");
+    if (own) w.run('openTerminal("as1", "as1", { newPane: true })');
+    w.open(sid);
+    w.files.open = true;
+    w.files.show("/work/" + sid + ".go");
+    w.open("a");
+    w.files.show("/work/a.go");
+    w.files.full(true);
+    return w;
+  };
+  let w = both("as1", 4, true);
+  w.open("as1");
+  assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["as1", ""], "the row of a shell that has its own pane");
+  w = both("b", 1);
+  w.run("cap = 4");
+  w.run('openTerminal("b", "beta", { newPane: true })');
+  assert.deepStrictEqual([w.run("cells").length, w.files.sid(), w.files.mode()], [2, "b", ""], "Open in new pane, of a tab that shared one");
+  for (const opts of ["{ newPane: true }", "{ agent: true }"]) {
+    w = both("b", 4);
+    w.run('closeTerminal("b")');
+    w.run('openTerminal("b", "beta", ' + opts + ")");
+    assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", ""], "a session that was not open, " + opts);
+  }
+});
+
+test("Files comes back in Full mode with its session: the keyboard is in the file, never in the terminal under it", () => {
+  for (const cap of [1, 4]) for (const bFile of [false, true]) {
+    const w = left("full", { cap, bFile });
+    w.files.flush();
+    w.open("a");
+    w.files.flush();
+    assert.deepStrictEqual([w.files.mode(), w.p.st.focused.at(-1)], ["full", "file:/work/a.go"], cap + " " + bFile);
+    w.open("a");
+    w.files.flush();
+    assert.strictEqual(w.p.st.focused.at(-1), "file:/work/a.go", "its row again");
+  }
+  const w = left("shell", { cap: 1 });
+  w.open("a");
+  w.files.flush();
+  assert.strictEqual(w.p.st.focused.at(-1), "as1", "beside the panes Files takes no keyboard");
+});
+
+test("an unsaved edit: coming back to its session asks nothing and shows it, however the other one was left", () => {
+  for (const cap of [1, 4]) for (const files of [false, true]) for (const how of ["agent", "shell", "pane", "pane, then agent"]) {
+    const w = boot(null, { rows: [BS1], cap, files });
+    w.open("b");
+    w.open("a");
+    if (how.startsWith("pane")) w.toggleMax();
+    if (how !== "pane") w.toggle(how.replace("pane, then ", ""));
+    const label = [cap, files, how].join(" · ");
+    w.open("b");
+    if (cap === 1 && how.startsWith("pane")) w.toggleMax(); // the pane is maximized for both its sessions: Files is opened after that
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.type("/work/b.go");
+    for (let i = 0; i < 2; i++) {
+      if (!(cap === 1 && how === "pane")) w.open("a");
+      assert.deepStrictEqual([w.files.asks.length, w.files.dirty()], [0, ["/work/b.go"]], label + ": there");
+      w.open("b");
+      assert.deepStrictEqual([w.files.asks.length, w.files.dirty(), w.files.sid()], [0, ["/work/b.go"], "b"], label + ": and back");
+    }
+    if (!(cap === 1 && how === "pane")) w.open("a");
+    w.run('closeTerminal("a")');
+    assert.deepStrictEqual([w.files.asks.length, w.files.dirty(), w.files.sid()], [0, ["/work/b.go"], "b"], label + ": the other one closed");
+  }
+});
+
+test("an unsaved edit: both panes filled the screen in turn, or the one with the edit goes away: still nothing is asked", () => {
+  const w = boot(null, { rows: [BS1] });
+  w.open("a");
+  w.toggle("agent");
+  w.open("b");
+  w.files.open = true;
+  w.files.show("/work/b.go");
+  w.files.type("/work/b.go");
+  w.toggle("shell"); // Files goes aside with the edit
+  for (let i = 0; i < 2; i++) {
+    w.open("a");
+    assert.deepStrictEqual([w.half(), w.files.open, w.files.asks.length], ["agent", false, 0]);
+    w.open("b");
+    assert.deepStrictEqual([w.half(), w.files.open, w.files.asks.length], ["shell", false, 0]);
+  }
+  w.toggle("shell");
+  assert.deepStrictEqual([w.files.sid(), w.files.dirty(), w.files.asks.length], ["b", ["/work/b.go"], 0], "Show both: Files is back with it");
+  w.toggle("shell");
+  w.run('closeTerminal("b")'); // a is alone, as it was left
+  assert.deepStrictEqual([w.half(), w.files.open, w.files.asks.length, w.files.dirty()], ["agent", false, 0, ["/work/b.go"]]);
+});
+
+test("the pane that filled the screen goes away, and the one left waits for an answer: its prompt is on screen, and Files is back", () => {
+  const w = boot(null, { rows: [BS1] });
+  w.open("a");
+  w.toggle("shell");
+  w.open("b");
+  w.files.open = true;
+  w.files.show("/work/b.go");
+  w.files.type("/work/b.go");
+  w.toggle("shell"); // Files goes aside with the edit
+  w.row("a", WAITS[0]);
+  w.run('closeTerminal("b")');
+  assert.deepStrictEqual([answerable(w), w.files.open, w.files.dirty()], [ANSWER, true, ["/work/b.go"]]);
+  assert.strictEqual(w.files.asks.length, 1, "it cannot follow to a without letting b's edit go, and says so");
+});
+
+test("an unsaved edit: going to a third session still asks, once, and Cancel keeps it", async () => {
+  const w = boot(null, { rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", claude: true }], cap: 1 });
+  w.open("c");
+  w.open("a");
+  w.toggle("agent");
+  w.open("b");
+  w.files.open = true;
+  w.files.show("/work/b.go");
+  w.files.type("/work/b.go");
+  w.open("a");
+  w.files.answer = false;
+  w.open("c");
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual([w.files.asks.length, w.files.sid(), w.files.dirty()], [1, "b", ["/work/b.go"]], "Files cannot show c without letting the edit go");
+  w.open("b");
+  assert.deepStrictEqual([w.files.asks.length, w.files.dirty()], [1, ["/work/b.go"]]);
 });
 
 // ---- looked at (UI slice B) -------------------------------------------------------------------------------------

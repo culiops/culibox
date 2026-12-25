@@ -66,14 +66,14 @@ function page(over) {
   load(src("dockfit.js"), "dockfit.js");
   load(src("docktabs.js"), "docktabs.js");
   load('const TREE_DEFAULT = 0.4; let drawerSize = { width: null, tree: 0.4 };' +
-    'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null; let dockFullAt = null; let dockFullLeft = null;' +
+    'let drawerState = { open: "files", sessionId: "a", pinned: false }; let dockTreeAsk = null; let dockFullAt = null; let dockFullLeft = null; let dockFullFrom = null;' +
     'let dockLingerTimer = 0; const DOCK_LINGER_MS = 500; let drawerHeld = null; let dockDrawn = { fold: "", avail: 0, dockW: 0, treeW: 0 }; let drawerOrigins = new Map();', "state");
   for (const [file, name] of [
     ["app.js", "dockCols"], ["app.js", "dockTreeShare"], ["app.js", "drawerLiveSids"], ["app.js", "paintDrawerMax"], ["app.js", "paintDrawerLayout"],
     ["app.js", "dockTreeReveal"], ["app.js", "dockTreeFold"], ["app.js", "drawerFollowFocus"], ["app.js", "toggleDrawerPin"],
     ["app.js", "paintDrawerHead"], ["app.js", "drawerSessionName"], ["app.js", "paintDrawerTabs"], ["app.js", "positionDrawer"],
     ["app.js", "dockMeasure"], ["app.js", "dockForcesFull"], ["app.js", "applyDrawer"], ["app.js", "drawerPinCheck"], ["filesdrawer.js", "drawerKeepsTree"],
-    ["app.js", "setDrawerMax"], ["app.js", "dockFullForget"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
+    ["app.js", "setDrawerMax"], ["app.js", "dockFullForget"], ["app.js", "dockTakeKeys"], ["tabs.js", "tabWaits"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
     ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
     ["app.js", "dockOpenFromTree"], ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
     ["tabs.js", "syncFocusedTree"],
@@ -644,11 +644,11 @@ test("left and back: a jump to a session with no file open ends Full only while 
   show("b", true);
   p.run('dockFullForget("b")');
   show("a", false);
-  assert.equal(max(), "1", "another session's agent was called for");
+  assert.equal(max(), "1", "another session's pane was pressed");
   show("b", true);
-  p.run('dockFullForget("a")'); // openTerminal, for its agent
+  p.run('dockFullForget("a")'); // Cell._press
   show("a", false);
-  assert.equal(max(), undefined, "called to act on the agent: Full would cover it");
+  assert.equal(max(), undefined, "its pane was pressed: Full would cover it");
 });
 
 test("closing the dock ends Full mode and the explorer opened from the strip, and hides the dock", () => {

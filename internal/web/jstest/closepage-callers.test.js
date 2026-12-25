@@ -120,7 +120,7 @@ test("tabs.js openPaneView acts on the answer of closePage; a held view answers 
   const cell = { tabs: [{ kind: "terminal", id: "s1" }], dockTabs: new Map(), activate() {}, setView: (k) => views.push(k) };
   const t = world([["tabs.js", "openPaneView"]], {
     mobileActive: () => false, cells: [cell], focusedCell: cell, lastSessions: [], dockHolding: () => null,
-    paneViewTarget: () => ({ cellIndex: 0, sid: "s1" }), cellTerminal: (c) => c.tabs[0], setFocusedCell() {}, openTerminal() { throw new Error("must not open"); },
+    paneViewTarget: () => ({ cellIndex: 0, sid: "s1" }), cellTerminal: (c) => c.tabs[0], setFocusedCell() {}, openTerminal() { throw new Error("must not open"); }, filesOff() {},
   });
   await scenarios(t, () => t.box.openPaneView("s1", "access"), () => views.length);
   t.w.verdict = false;

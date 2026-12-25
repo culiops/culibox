@@ -19,6 +19,14 @@ const { Node } = require("./fakedom.js");
 const STATIC = path.join(__dirname, "..", "static");
 const src = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 
+// script: the text compiled once, however many pages of a test file run it.
+const compiled = new Map();
+function script(code, name) {
+  const key = name + "\n" + code;
+  if (!compiled.has(key)) compiled.set(key, new vm.Script(code, { filename: name }));
+  return compiled.get(key);
+}
+
 // A fake element that knows where it hangs: connected when its chain of parents ends at the document body, and given a
 // box (`rect`) only then. A test collapses a pane by setting rect on an element.
 function makeNodeClass(doc) {
@@ -88,9 +96,11 @@ function page(over, opts) {
     // A maximize puts the Files dock aside (app.js); these tests open it by hand where they need it (p.drawer).
     drawerAside: () => null,
     drawerBack() {},
+    drawerHold() {},
+    drawerBackLate() {},
     lastSessions: [],
   }, over));
-  const load = (code, name) => new vm.Script(code, { filename: name }).runInContext(ctx);
+  const load = (code, name) => script(code, name).runInContext(ctx);
   ctx.run_ = (code) => load(code, "css");
 
   // The stand-in tabs: the surface Cell and the insert glue read.
