@@ -31,6 +31,7 @@ import (
 //     answer be refused, and is never enough to have one typed. The terminal must
 //     be silent too, before the paste and again before the Enter: an Enter at a
 //     permission prompt says yes (measured), and such a prompt is never silent.
+//   - A command is allowed only while the terminal shows exactly it.
 //   - A prompt is acted on once. After the first key it is over, whatever came
 //     of it.
 
@@ -126,6 +127,8 @@ const (
 	sayOtherCommand = "It is not the command you were shown, so it was not allowed."
 	sayNoLogin      = "Its agent is not signed in, so nothing was sent. Open CuliBox."
 	sayNeverStill   = "Its terminal keeps changing by itself, so CuliBox cannot type safely. Open CuliBox to answer."
+	sayNotSeen      = "CuliBox does not see this command in the terminal. Open CuliBox to answer it."
+	sayWarned       = "The terminal shows a warning about this command. Open CuliBox to read it and answer."
 	sayWait         = "Another key was just sent to it. Try again in a moment."
 	sayClosed       = "The question was closed, your answer was not sent."
 	sayMoved        = "The session went on by itself, so your answer was not sent."
@@ -154,6 +157,7 @@ var (
 	// longest pause in the drawing of a permission prompt (measured: under a second).
 	remoteStill     = 2 * time.Second
 	remoteStillWait = 10 * time.Second // for it to come
+	remoteSeeWait   = 5 * time.Second  // for a prompt to be drawn again
 	remoteWriteMax  = 5 * time.Second  // a write the agent does not read is given up
 )
 
@@ -574,7 +578,7 @@ func (m *Manager) RemoteAnswer(ctx context.Context, id, prompt string, a RemoteA
 	case given > 1:
 		return "", refuse(sayBadPick)
 	case lk.kind == RemoteKindPermission:
-		return "", m.remoteVerdict(s, bin, lk, a)
+		return "", m.remoteVerdict(ctx, s, bin, lk, a)
 	case a.Verdict != "":
 		return "", refuse(sayBadPick)
 	case lk.kind == RemoteKindFinished && lk.tail.login:
@@ -740,7 +744,7 @@ func (s *Session) remoteWrite(b []byte) error {
 
 // remoteVerdict answers a permission prompt with one key: Esc, or on Host the
 // one for "yes, this once". s.answerMu is held.
-func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteAnswer) error {
+func (m *Manager) remoteVerdict(ctx context.Context, s *Session, bin string, lk remoteLook, a RemoteAnswer) error {
 	var choice string
 	switch {
 	case a.Verdict == RemoteDeny && lk.call != nil && closesPrompt(bin):
@@ -753,14 +757,19 @@ func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteA
 	default:
 		return refuse(sayTerminalOnly)
 	}
-	other := false                                       // another agent's prompt may be the one on screen
-	err := m.answerPrompt(s, choice, func(p Peek) bool { // right before the key
-		other = choice == "yes" && m.helperAsks(s, lk.path)
-		return p.askID == lk.call.toolID && !other
-	})
-	switch {
-	case other:
+	same := func(p Peek) bool { return p.askID == lk.call.toolID }
+	var err error
+	if choice == "no" {
+		err = m.answerPrompt(s, choice, same)
+	} else if m.helperAsks(s, lk.path) { // first: it can take seconds
 		return refuse(sayTerminalOnly)
+	} else {
+		err = m.remoteAllow(ctx, s, a.Command, same)
+	}
+	var refused *RemoteRefusal
+	switch {
+	case errors.As(err, &refused):
+		return err
 	case err == nil:
 		s.remoteActed = lk.prompt
 		return nil
@@ -770,6 +779,53 @@ func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteA
 		return refuse(sayWait)
 	}
 	return tooLate(sayWriteFailed)
+}
+
+// remoteAllow types the key for yes while the terminal shows the prompt for
+// exactly this command. It has the agent draw its screen again (a resize, no key)
+// and reads it last, after the live status and the conversation, right before the
+// key. s.answerMu is held.
+func (m *Manager) remoteAllow(ctx context.Context, s *Session, command string, same func(Peek) bool) error {
+	_, inputs, from := s.terminalNow()
+	s.ForceRedraw()
+	for end := time.Now().Add(remoteSeeWait); ; {
+		why := ""
+		err := m.answerPrompt(s, "yes", func(p Peek) bool {
+			if !same(p) {
+				return false
+			}
+			why = s.showsCommand(command, from, inputs+1)
+			return why == ""
+		})
+		if why == "" {
+			return err
+		}
+		if why == sayWarned || ctx.Err() != nil || !time.Now().Before(end) {
+			return refuse(why)
+		}
+		time.Sleep(remotePoll)
+	}
+}
+
+// showsCommand is "" when the screen, as it was drawn since from, shows the prompt
+// for exactly this command, and nobody typed or resized since (inputs); else why
+// it is not allowed.
+func (s *Session) showsCommand(command string, from, inputs int64) string {
+	s.mu.Lock()
+	rows, cols := int(s.rows), int(s.cols)
+	s.mu.Unlock()
+	screen, ok := screenAfter(s.printedSince(from), rows, cols)
+	seen, warned := false, false
+	if ok {
+		seen, warned = claudeAsksFor(screen, cols, command)
+	}
+	switch _, now, _ := s.terminalNow(); {
+	case !seen || now != inputs:
+		return sayNotSeen
+	case warned:
+		return sayWarned
+	}
+	return ""
 }
 
 // RemoteArrived reports whether the agent has what the receipt is for: the

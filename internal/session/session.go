@@ -1446,7 +1446,7 @@ type Session struct {
 	stirredAt time.Time
 	// stillAt is when a silence of idleThreshold last ended (restless).
 	stillAt time.Time
-	inputs    int64
+	inputs  int64
 
 	// escMu guards lastEscAt, shared by Interrupt (agent Esc) and
 	// Answer("no") so the two paths debounce each other's Esc — see

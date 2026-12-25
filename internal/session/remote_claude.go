@@ -433,6 +433,83 @@ func claudeCommand(c remoteCall) (shown string, plain, whole bool) {
 	return shown, plain && shown == cmd, true
 }
 
+// claudeAsksFor reports whether the screen shows Claude Code's prompt for exactly
+// this command, with 1 for yes. The conversation cannot say it: a hook of the
+// person's own may have changed the command after it was written there (measured).
+// warned: the prompt says more about the command, which only the screen shows.
+//
+// The prompt, measured on 2.1.358 (a line of the frame between dashes):
+//
+//	 Bash command
+//	 <description>
+//	╌╌╌╌╌╌
+//	 │ <command, wrapped; the bar only when it takes more than one row>
+//	╌╌╌╌╌╌
+//	 <warning, if any>
+//	 Do you want to proceed?
+//	 ❯ 1. Yes
+//
+// A command that does not fit on the screen has lost its top, and is not seen.
+func claudeAsksFor(rows []string, cols int, command string) (seen, warned bool) {
+	is := func(i int, text string) bool { return i >= 0 && i < len(rows) && strings.TrimSpace(rows[i]) == text }
+	above := func(i int, want func(string) bool) int {
+		for i--; i >= 0 && !want(strings.TrimSpace(rows[i])); i-- {
+		}
+		return i
+	}
+	dashes := func(row string) bool { return len(row) > 0 && strings.Trim(row, "╌") == "" }
+	q := above(len(rows), func(row string) bool { return row == "Do you want to proceed?" })
+	if q < 0 || !is(q+1, "❯ 1. Yes") && !is(q+1, "1. Yes") ||
+		!slices.ContainsFunc(rows[q:], func(row string) bool { return strings.Contains(strings.ToLower(row), "esc to cancel") }) {
+		return false, false
+	}
+	bottom := above(q, dashes)
+	top := above(bottom, dashes)
+	if top < 0 || above(top, func(row string) bool { return row == "Bash command" }) < 0 {
+		return false, false
+	}
+	for _, row := range rows[bottom+1 : q] {
+		warned = warned || strings.TrimSpace(row) != ""
+	}
+	block := slices.Clone(rows[top+1 : bottom])
+	if len(block) > 1 {
+		for i, row := range block {
+			in, bar := strings.CutPrefix(row, " │")
+			if !bar {
+				return false, false
+			}
+			block[i] = "  " + in
+		}
+	}
+	return wrapsTo(command, block, cols), warned
+}
+
+// wrapsTo reports whether rows are text as a terminal of cols columns wraps it.
+// The white space where a row ends is not on the screen: there the text has a line
+// break, or its next word did not fit.
+func wrapsTo(text string, rows []string, cols int) bool {
+	rest, end := norm.NFC.String(text), 0
+	for i, row := range rows {
+		if strings.TrimSpace(row) == "" {
+			continue // an empty line, or the space the next row begins with
+		}
+		next := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if word, _, _ := strings.Cut(strings.Join(strings.Fields(next), " "), " "); i > 0 && next != "" &&
+			!strings.Contains(rest[:len(rest)-len(next)], "\n") && end+columns(word) < cols-wrapMargin {
+			return false
+		}
+		var ok bool
+		if rest, ok = strings.CutPrefix(next, strings.TrimSpace(row)); !ok {
+			return false
+		}
+		end = columns(row)
+	}
+	return strings.TrimSpace(rest) == ""
+}
+
+// wrapMargin is the most columns a frame leaves free at the right.
+const wrapMargin = 8
+
 // claudeHelpersMax bounds the entries claudeHelperAsks looks at.
 const claudeHelpersMax = 2000
 
