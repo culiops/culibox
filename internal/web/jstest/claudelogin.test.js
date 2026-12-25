@@ -74,7 +74,7 @@ test("what was refused is not the login: the card names it, and the saved token 
   for (const [c, text] of [
     [other("route", "ANTHROPIC_BASE_URL", "this folder's .claude/settings.json"), EXPIRED + "Log in again. The saved token is not offered: ANTHROPIC_BASE_URL in this folder's .claude/settings.json can send it to another address."],
     [other("unknown", "", at), EXPIRED + "Log in again. The saved token is not offered: CuliBox could not check ~/.claude/settings.json for another address."],
-    [other("unknown", "CLAUDE_CONFIG_DIR", "your login shell's startup files"), EXPIRED + "Log in again. The saved token is not offered: CLAUDE_CONFIG_DIR in your login shell's startup files sends Claude to another folder."],
+    [other("unknown", "CLAUDE_CONFIG_DIR", "your login shell's startup files"), EXPIRED + "Log in again. The saved token is not offered: CLAUDE_CONFIG_DIR in your login shell's startup files picks the folder Claude uses, so CuliBox could not check where the token would go."],
     [other("unknown"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
     [other("something new"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
     [claudeLoginCard(refused({ saved_token: "other" })), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
