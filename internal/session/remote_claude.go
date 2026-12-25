@@ -49,6 +49,23 @@ const (
 	claudeWordsMax = 300
 )
 
+// claudeWaitsFor reads the live status' word for what a waiting agent waits for.
+// Measured on 2.1.358: "permission prompt", "input needed" for a question, and
+// "dialog open" for a menu its person opened (/model, /config), which nobody has
+// to answer. "" is an older version's. fits is false when the word says that the
+// pending call is not what stands on screen.
+func claudeWaitsFor(word, tool string) (asks, fits bool) {
+	switch word {
+	case "":
+		return true, true
+	case "permission prompt":
+		return true, tool != claudeQuestionTool
+	case "input needed":
+		return tool != "", tool == claudeQuestionTool
+	}
+	return false, false
+}
+
 // claudePaste is text as one paste. The text holds no control character but line
 // breaks (remoteMessage), so it cannot end the paste itself.
 func claudePaste(text string) []byte {

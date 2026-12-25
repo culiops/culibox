@@ -35,6 +35,8 @@ type claudeRegEntry struct {
 	Cwd       string          `json:"cwd"`
 	ProcStart json.RawMessage `json:"procStart"` // a JSON string today; tolerate a number
 	Status    string          `json:"status"`    // busy | idle | shell | waiting (observed)
+	// WaitingFor says more about waiting (claudeWaitsFor); older versions have none.
+	WaitingFor string `json:"waitingFor"`
 }
 
 // Registry statuses. waiting: Claude Code sits on a permission / choice prompt

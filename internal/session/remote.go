@@ -197,28 +197,28 @@ type remoteCached struct {
 
 // remoteTailOf reads the end of the session's own conversation, or gives the last
 // reading while the file is the same.
-func (m *Manager) remoteTailOf(id string) (t remoteTail, path string, ok bool) {
+func (m *Manager) remoteTailOf(id string) (t remoteTail, l located, ok bool) {
 	l, bound := m.boundTranscript(id)
 	if !bound {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	f, fi, ok := l.openTranscript()
 	if !ok {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	defer f.Close()
 	m.remoteMu.Lock()
 	c, hit := m.remoteCache[id]
 	m.remoteMu.Unlock()
 	if hit && c.path == l.path && c.size == fi.Size() && c.mtime.Equal(fi.ModTime()) {
-		return c.tail, l.path, true
+		return c.tail, l, true
 	}
 	b, cut, err := readUsageTail(f, fi)
 	if err != nil {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	if t, ok = parseClaudeTail(b, cut, l.created); !ok {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
@@ -226,7 +226,7 @@ func (m *Manager) remoteTailOf(id string) (t remoteTail, path string, ok bool) {
 		m.remoteCache = map[string]remoteCached{}
 	}
 	m.remoteCache[id] = remoteCached{l.path, fi.ModTime(), fi.Size(), t}
-	return t, l.path, true
+	return t, l, true
 }
 
 // boxed reports whether the session's agent runs in a box: its conversation and
@@ -243,14 +243,25 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 		return remoteLook{}
 	}
 	p, havePeek, reg := m.peekAndReg(s.ID)
-	t, path, ok := m.remoteTailOf(s.ID)
+	t, l, ok := m.remoteTailOf(s.ID)
 	quiet, silent := s.quietActivity()
 	still, _, _ := s.terminalNow()
 	act, _ := regActivity(info.Activity, quiet, reg, silent)
 	act, need, _ := needOf(act, true, p, havePeek, reg == regStatusWaiting)
-	lk := remoteLook{reg: reg, path: path, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	lk := remoteLook{reg: reg, path: l.path, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(l.path), ".jsonl")}
 	if len(t.calls) == 1 && t.whole && t.calls[0].toolID != "" {
 		lk.call = &t.calls[0]
+	}
+	asks := true
+	if reg == regStatusWaiting && l.reg != nil {
+		var tool string
+		var fits bool
+		if len(t.calls) > 0 {
+			tool = t.calls[0].name
+		}
+		if asks, fits = claudeWaitsFor(l.reg.WaitingFor, tool); !fits {
+			lk.call = nil // told, but only the terminal can answer it
+		}
 	}
 	lk.ready, _ = replyGate(true, info.Activity, reg, silent, p, havePeek)
 	lk.ready = lk.ready && still >= remoteQuiet
@@ -260,6 +271,7 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 			lk.kind = RemoteKindWorking
 		}
 		return lk
+	case !asks: // a menu is open
 	case reg == regStatusWaiting && len(t.calls) == 0: // a prompt the conversation does not show
 		lk.kind, lk.prompt = RemoteKindPermission, lk.conv+":p"+t.turn
 	case reg == regStatusWaiting:

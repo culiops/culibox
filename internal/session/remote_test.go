@@ -137,10 +137,16 @@ func (a *remoteAgent) write(lines ...string) {
 }
 func (a *remoteAgent) add(lines ...string) { a.write(append(slices.Clone(a.lines), lines...)...) }
 
-func (a *remoteAgent) status(st string) {
+func (a *remoteAgent) status(st string) { a.statusFor(st, "") }
+
+// statusFor is status with Claude Code's word for what it waits for.
+func (a *remoteAgent) statusFor(st, word string) {
 	p, body := filepath.Join(a.home, ".claude", "sessions", "101.json"), regJSON(101, "aaaa-1", "5000", st)
 	if a.boxed {
 		p, body = boxRegPath(a.home, 39), regBoxJSON(39, "aaaa-1", locCwd, st)
+	}
+	if word != "" {
+		body = strings.Replace(body, "{", fmt.Sprintf(`{"waitingFor":%q,`, word), 1)
 	}
 	// Whole or not at all, as a reader may be at it.
 	if err := os.WriteFile(p+".new", []byte(body), 0o600); err != nil {
@@ -290,6 +296,37 @@ func TestRemoteWaitsSaysWhatWaitsAndWhatCanBeAnswered(t *testing.T) {
 			}
 			if w.Since.IsZero() || w.Since.After(time.Now()) {
 				t.Fatalf("since %v", w.Since)
+			}
+		})
+	}
+}
+
+// The live status' own word for what it waits for decides over the conversation.
+func TestRemoteWaitsReadsWhatItWaitsFor(t *testing.T) {
+	bash := []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "ls"})}
+	question := []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion)}
+	none := []string{rtSay("u1", "p1", "go"), rtText("a1", "Done.")}
+	for _, c := range []struct {
+		name, word string
+		lines      []string
+		kind       RemoteKind
+		acts       bool
+	}{
+		{"a command", "permission prompt", bash, RemoteKindPermission, true},
+		{"a question", "input needed", question, RemoteKindQuestion, true},
+		{"a prompt of another agent's", "permission prompt", none, RemoteKindPermission, false},
+		{"a menu", "dialog open", none, "", false},
+		{"a menu while a command runs", "dialog open", bash, "", false},
+		{"a word it does not know", "something new", bash, "", false},
+		{"a question that the conversation does not show", "input needed", bash, RemoteKindPermission, false},
+		{"a prompt over a question", "permission prompt", question, RemoteKindQuestion, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newRemoteAgent(t, false, "waiting", c.lines...)
+			a.statusFor("waiting", c.word)
+			w := a.wait()
+			if acts := w.Text || w.Choose || w.Deny || w.Allow; w.Kind != c.kind || acts != c.acts {
+				t.Fatalf("kind %q, can be answered %v, want %q %v", w.Kind, acts, c.kind, c.acts)
 			}
 		})
 	}
