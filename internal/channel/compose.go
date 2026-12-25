@@ -25,7 +25,7 @@ const (
 	sayHostOff     = "Answers to Host sessions are off."
 	sayNotRead     = "That message does not show what it says. Send /status to read it first."
 	sayNoText      = "This one takes no text. Use its buttons, or open CuliBox."
-	sayTextOnly    = "I can only take text."
+	sayTextOnly    = "I can only take text you write yourself."
 	sayNoRecord    = "CuliBox could not write its record, so nothing was sent."
 	sayNotWhole    = "This message does not show the whole command. Open CuliBox to answer."
 	sayOtherStep   = "That question is answered already. Answer the one shown now."

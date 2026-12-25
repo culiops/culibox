@@ -583,6 +583,30 @@ func TestNameOnlyIsNotRead(t *testing.T) {
 	equal(t, "answers", len(r.src.given()), 1)
 }
 
+// A reply to one of CuliBox's own sentences is text like any other.
+func TestReplyToASentence(t *testing.T) {
+	r := newRig(t, full)
+	r.reply(r.last().id, "hello") // "Connected to CuliBox."
+	equal(t, "to a greeting", r.last().text, sayNoneWait)
+	for _, kind := range []string{"text", "tap"} {
+		if kind == "text" {
+			r.reply(r.sent(r.finished("1", "p1", ""), Content{Text: "Done."}).id, "go on")
+		} else {
+			// Its result is an edited "Sending…".
+			r.tap(r.sent(r.question("1", "q1"), Content{Questions: twoQuestions.Questions[:1]}).id, "1")
+		}
+		result := r.last()
+		if !strings.HasPrefix(result.text, "✓") {
+			t.Fatalf("no result: %q", result.text)
+		}
+		r.finished("2", "after "+kind, "Also done.")
+		r.clock.add(time.Minute)
+		r.tick()
+		r.reply(result.id, "and this")
+		equal(t, kind, r.last().m.Title, sayWhich)
+	}
+}
+
 func TestOnlyText(t *testing.T) {
 	r := newRig(t, full)
 	r.say("")

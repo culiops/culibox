@@ -232,7 +232,7 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	sending := make(chan string, 1)
 	if a.item.kind == KindQuestion && c.ch.Caps().Edit {
 		go func() {
-			sent, _ := c.send(ctx, a.r, Message{Line: saySending, ReplyTo: reply}, may{paused: true})
+			sent, _ := c.sentence(ctx, a.r, Message{Line: saySending, ReplyTo: reply})
 			sending <- sent.ID
 		}()
 	} else {
@@ -265,7 +265,7 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 			return
 		}
 	}
-	_, _ = c.send(ctx, a.r, m, may{paused: true})
+	_, _ = c.sentence(ctx, a.r, m)
 }
 
 // outlive is ctx, but it goes on for d after ctx ends: when CuliBox stops, the
@@ -877,7 +877,7 @@ func (s *Service) sendWorking(ctx context.Context, c *conn, sn snapshot, e seen,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, ref: e.key(), kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
+	s.recordStatus(r, e.key(), sent)
 }
 
 // showAll sends the whole text of a message that was cut. Its parts can be
@@ -907,7 +907,7 @@ func (s *Service) showAll(c *conn, r channelRow, e Event, it item) string {
 			s.mu.Unlock()
 		}
 		if err != nil {
-			_, _ = c.send(ctx, r, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)}, may{paused: true})
+			_, _ = c.sentence(ctx, r, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)})
 			return
 		}
 		all := parts(d.body(), d.budget(), moreParts)
@@ -971,7 +971,7 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
+		s.recordStatus(r, "", sent)
 		c.lists = append(c.lists, statusList{sent.ID, refs})
 		if len(c.lists) > listsMax {
 			c.lists = c.lists[1:]

@@ -371,7 +371,19 @@ func (c *conn) note(err error) error {
 // say sends a sentence of CuliBox's beside the caller. s.mu is held.
 func (c *conn) say(r channelRow, replyTo string, m Message) {
 	m.ReplyTo = replyTo
-	c.s.bg(func(ctx context.Context) { _, _ = c.send(ctx, r, m, may{paused: true}) })
+	c.s.bg(func(ctx context.Context) { _, _ = c.sentence(ctx, r, m) })
+}
+
+// sentence sends a sentence of CuliBox's and records it, so a reply to it is not
+// taken for one to a message somebody changed: it gets "For which one?".
+func (c *conn) sentence(ctx context.Context, r channelRow, m Message) (Sent, error) {
+	sent, err := c.send(ctx, r, m, may{paused: true})
+	if err == nil {
+		c.s.mu.Lock()
+		defer c.s.mu.Unlock()
+		c.s.recordStatus(r, "", sent)
+	}
+	return sent, err
 }
 
 // open is the button that opens CuliBox, when this channel has buttons.

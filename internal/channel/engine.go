@@ -472,6 +472,11 @@ func (s *Service) record(r channelRow, d draft, key string, sent Sent, mode stri
 	}
 }
 
+// recordStatus keeps a message that shows nothing to answer. s.mu is held.
+func (s *Service) recordStatus(r channelRow, key string, sent Sent) {
+	s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, ref: key, kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
+}
+
 func (s *Service) tally(channel, what string) {
 	s.report("count", s.db.count(channel, what, s.d.Now()))
 }
