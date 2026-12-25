@@ -17,8 +17,10 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	chat "github.com/culiops/culibox/internal/channel"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -242,6 +244,58 @@ func TestChannelWire(t *testing.T) {
 		if b, err := os.ReadFile(f); err != nil || strings.Contains(string(b), token) {
 			t.Errorf("%s holds the token, or: %v", f, err)
 		}
+	}
+}
+
+// A project that is deleted loses what its sessions may send: a new one of the
+// same name starts at Off, and its saved items are still taken too.
+func TestChannelForgetsADeletedProject(t *testing.T) {
+	dir, l := t.TempDir(), &channelLog{}
+	vault := secretstore.Open(dir, secretstore.NewFakeKeeper(true), nil)
+	if err := errors.Join(vault.Init([]byte("a long passphrase"), "test"), vault.Unlock([]byte("a long passphrase"), time.Hour, "test")); err != nil {
+		t.Fatal(err)
+	}
+	ps, err := store.Open(filepath.Join(dir, "profiles.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := web.NewProfileManager(nil, nil, config.RuntimeHost, nil, ps, func([]config.AgentConfig) {})
+	pm.SetAudit(l)
+	c := newChannels(channelDeps{dataDir: dir, sessions: &fakeRemote{}, secrets: vault, store: vault.Status, audit: l, logf: l.logf, projects: pm.All,
+		drivers: []chat.Driver{{Name: "fake", Title: "Fake", Open: func(context.Context, string, chat.Cursor) (chat.Channel, error) { return fakeChat{}, nil }}}})
+	if c == nil {
+		t.Fatal(l.said)
+	}
+	defer c.stop()
+	saved := savedprompts.New(filepath.Join(dir, savedprompts.FileName))
+	srv := &web.Server{Profiles: pm, CredAudit: l}
+	srv.UseSaved(saved)
+	c.serveOn(srv)
+	for _, n := range []string{"web", "ops"} {
+		if _, err := pm.Create(config.AgentConfig{Name: n, Bin: "claude"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := saved.Add(savedprompts.Item{Kind: savedprompts.Prompt, Name: "a", Project: "web", Text: "x"}, func(savedprompts.Item) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.start()
+	err = errors.Join(c.Connect(context.Background(), "fake", "12345:"+strings.Repeat("A", 35), "web"),
+		c.SetLevels("fake", map[string]chat.Level{"web": chat.LevelAnswer, "ops": chat.LevelRead}, "web"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pm.Delete("web"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pm.Create(config.AgentConfig{Name: "web", Bin: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.View().Channels[0].Levels; got["web"].AtLeast(chat.LevelName) || got["ops"] != chat.LevelRead {
+		t.Errorf("levels after web was deleted and made again: %v", got)
+	}
+	if items, err := saved.List(); err != nil || len(items) != 0 {
+		t.Errorf("its saved items: %v, %v", items, err)
 	}
 }
 
