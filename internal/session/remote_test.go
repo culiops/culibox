@@ -1,0 +1,729 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/culiops/culibox/internal/config"
+)
+
+// rtRec is one record as Claude Code writes it: its own id, the id of the
+// person's message its turn belongs to, and when.
+func rtRec(role, uuid, prompt string, extra map[string]any, content any) string {
+	r := map[string]any{"type": role, "uuid": uuid, "promptId": prompt, "isSidechain": false,
+		"timestamp": time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339Nano)}
+	msg := map[string]any{"role": role, "content": content}
+	if role == "assistant" {
+		delete(r, "promptId")
+		msg["id"] = "msg_" + uuid
+	}
+	r["message"] = msg
+	for k, v := range extra {
+		r[k] = v
+	}
+	b, _ := json.Marshal(r)
+	return string(b)
+}
+
+func rtSay(uuid, prompt, text string) string { return rtRec("user", uuid, prompt, nil, text) }
+func rtText(uuid, text string) string {
+	return rtRec("assistant", uuid, "", nil, []any{txText(text)})
+}
+func rtCall(uuid, id, name string, input any) string {
+	return rtRec("assistant", uuid, "", nil, []any{map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}})
+}
+func rtResult(uuid, prompt, id string) string {
+	return rtRec("user", uuid, prompt, nil, []any{map[string]any{"type": "tool_result", "tool_use_id": id, "content": "ok"}})
+}
+func rtInterrupted(uuid, prompt string) string {
+	return rtRec("user", uuid, prompt, nil, []any{txText("[Request interrupted by user for tool use]")})
+}
+
+func rtQuestions(qs ...map[string]any) map[string]any { return map[string]any{"questions": qs} }
+func rtQuestion(text string, multi bool, labels ...string) map[string]any {
+	var os []any
+	for _, l := range labels {
+		os = append(os, map[string]any{"label": l, "description": "about " + l})
+	}
+	return map[string]any{"question": text, "header": "h", "multiSelect": multi, "options": os}
+}
+
+var rtRegion = rtQuestions(rtQuestion("Which region first?", false, "Singapore", "Frankfurt"))
+
+// remoteAgent is session s1 with a terminal that records what it is sent, and an
+// agent behind it that may react.
+type remoteAgent struct {
+	t     *testing.T
+	m     *Manager
+	s     *Session
+	boxed bool
+	home  string // where .claude is
+
+	mu    sync.Mutex
+	got   string
+	react func(a *remoteAgent, chunk string)
+	lines []string
+}
+
+func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *remoteAgent {
+	t.Helper()
+	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait}
+	remoteReadyWait, remoteCloseWait, remotePoll = 150*time.Millisecond, 400*time.Millisecond, 5*time.Millisecond
+	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
+	t.Cleanup(func() {
+		remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait = old[0], old[1], old[2], old[3], old[4], old[5]
+	})
+	a := &remoteAgent{t: t, boxed: boxed}
+	if boxed {
+		a.m, a.home = boxedRegManager(t)
+		for _, id := range []string{"s1", "s2"} {
+			a.m.sessions[id].Runtime = config.RuntimeBox
+		}
+	} else {
+		a.m, a.home = newLocatorManager(t)
+		a.m.sessions["s1"].Runtime = config.RuntimeHost
+	}
+	a.m.SetRepliesEnabled(false) // the web page's switch is not this path's
+	a.s = a.m.sessions["s1"]
+	a.s.status = statusLive
+	a.s.lastActivityAt = time.Now().Add(-30 * time.Second) // silent, but not so long that "busy" is stale
+	r := pipeTo(t, a.s)
+	go func() {
+		buf := make([]byte, 64<<10)
+		for {
+			n, err := r.Read(buf)
+			if n > 0 {
+				a.mu.Lock()
+				a.got += string(buf[:n])
+				react := a.react
+				a.mu.Unlock()
+				if react != nil {
+					react(a, string(buf[:n]))
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	a.write(lines...)
+	a.status(status)
+	return a
+}
+
+// write replaces the conversation, add appends to it.
+func (a *remoteAgent) write(lines ...string) {
+	a.lines = lines
+	p := filepath.Join(a.home, ".claude", "projects", projectSlug(locCwd), "aaaa-1.jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		a.t.Error(err)
+	}
+}
+func (a *remoteAgent) add(lines ...string) { a.write(append(slices.Clone(a.lines), lines...)...) }
+
+func (a *remoteAgent) status(st string) {
+	p, body := filepath.Join(a.home, ".claude", "sessions", "101.json"), regJSON(101, "aaaa-1", "5000", st)
+	if a.boxed {
+		p, body = boxRegPath(a.home, 39), regBoxJSON(39, "aaaa-1", locCwd, st)
+	}
+	// Whole or not at all, as a reader may be at it.
+	if err := os.WriteFile(p+".new", []byte(body), 0o600); err != nil {
+		a.t.Error(err)
+	}
+	if err := os.Rename(p+".new", p); err != nil {
+		a.t.Error(err)
+	}
+}
+
+func (a *remoteAgent) onKeys(f func(a *remoteAgent, chunk string)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.react = f
+}
+
+// sent is what reached the terminal, once nothing more comes.
+func (a *remoteAgent) sent() string {
+	time.Sleep(60 * time.Millisecond)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.got
+}
+
+func (a *remoteAgent) wait() RemoteWait {
+	a.t.Helper()
+	for _, w := range a.m.RemoteWaits() {
+		if w.ID == "s1" {
+			return w
+		}
+	}
+	return RemoteWait{}
+}
+
+func (a *remoteAgent) answer(prompt string, an RemoteAnswer) (string, error) {
+	return a.m.RemoteAnswer(context.Background(), "s1", prompt, an)
+}
+
+// closesOnEsc is an agent that closes its question like the real one.
+func closesOnEsc(call string) func(*remoteAgent, string) {
+	return func(a *remoteAgent, chunk string) {
+		if chunk == "\x1b" {
+			a.add(rtResult("u-esc", "p1", call), rtInterrupted("u-int", "p1"))
+			a.status("idle")
+		}
+	}
+}
+
+const rtClear = "\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15\x15"
+
+func rtPaste(text string) string { return rtClear + "\x1b[200~" + text + "\x1b[201~" }
+
+// refusedWith fails the test unless err is a refusal with that much touched.
+func refusedWith(t *testing.T, err error, touched bool) {
+	t.Helper()
+	var r *RemoteRefusal
+	if !errors.As(err, &r) || r.Touched != touched || r.Reason == "" {
+		t.Fatalf("err = %v, want a refusal with Touched=%v", err, touched)
+	}
+}
+
+func TestRemoteWaitsSaysWhatWaitsAndWhatCanBeAnswered(t *testing.T) {
+	bash := func(in map[string]any) string { return rtCall("a2", "toolu_b", "Bash", in) }
+	plain := map[string]any{"command": "ls -l", "description": "list", "timeout": 5000}
+	for _, c := range []struct {
+		name, status string
+		boxed        bool
+		lines        []string
+		kind         RemoteKind
+		can          string // t text, c choose, d deny, a allow
+		need         string
+	}{
+		{"finished", "idle", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "Done.")}, RemoteKindFinished, "t", ""},
+		{"finished without a word", "idle", true, []string{rtSay("u1", "p1", "go")}, RemoteKindFinished, "t", ""},
+		{"interrupted", "idle", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "On it."), rtInterrupted("u2", "p1")}, RemoteKindFinished, "t", ""},
+		{"a request record holds the talk again", "idle", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "Done."),
+			`{"type":"api-request-blob","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_x","name":"Bash","input":{"command":"x"}}]}}`}, RemoteKindFinished, "", ""},
+		{"no live status", "", false, []string{rtSay("u1", "p1", "go"), rtText("a1", "Done.")}, "", "", ""},
+		{"not signed in", "idle", true, []string{rtSay("u1", "p1", "go"),
+			rtRec("assistant", "a1", "", map[string]any{"isApiErrorMessage": true, "error": "authentication_failed"}, []any{txText("Login expired")})}, RemoteKindFinished, "", "login"},
+		{"working", "busy", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "On it.")}, RemoteKindWorking, "", ""},
+		{"a call that runs", "idle", true, []string{rtSay("u1", "p1", "go"), bash(plain)}, RemoteKindWorking, "", ""},
+		{"a background task still runs", "shell", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "Started.")}, RemoteKindWorking, "", ""},
+		{"question", "waiting", true, []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion)}, RemoteKindQuestion, "tc", ""},
+		{"question of another shape", "waiting", true, []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", map[string]any{"questions": "?"})}, RemoteKindQuestion, "t", ""},
+		{"question beside another call", "waiting", true, []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion), bash(plain)}, RemoteKindQuestion, "", ""},
+		{"command in a box", "waiting", true, []string{rtSay("u1", "p1", "go"), bash(plain)}, RemoteKindPermission, "d", ""},
+		{"command on Host", "waiting", false, []string{rtSay("u1", "p1", "go"), bash(plain)}, RemoteKindPermission, "da", ""},
+		{"an edit on Host", "waiting", false, []string{rtSay("u1", "p1", "go"), rtCall("a2", "toolu_b", "Edit", map[string]any{"file_path": "/x"})}, RemoteKindPermission, "d", ""},
+		{"a prompt the conversation does not show", "waiting", false, []string{rtSay("u1", "p1", "go"), rtText("a1", "Hm.")}, RemoteKindPermission, "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newRemoteAgent(t, c.boxed, c.status, c.lines...)
+			if c.status == "shell" { // past the minute in which it reads working anyway
+				a.s.lastActivityAt = time.Now().Add(-2 * time.Minute)
+			}
+			if c.status == "" {
+				a.s.claudeSessionID = "aaaa-1"
+				_ = os.Remove(filepath.Join(a.home, ".claude", "sessions", "101.json"))
+				c.kind = RemoteKindFinished
+			}
+			w := a.wait()
+			can := ""
+			for _, f := range []struct {
+				on bool
+				c  string
+			}{{w.Text, "t"}, {w.Choose, "c"}, {w.Deny, "d"}, {w.Allow, "a"}} {
+				if f.on {
+					can += f.c
+				}
+			}
+			if w.Kind != c.kind || can != c.can || w.Need != c.need || w.Host == c.boxed {
+				t.Fatalf("kind %q can %q need %q host %v, want %q %q %q %v", w.Kind, can, w.Need, w.Host, c.kind, c.can, c.need, !c.boxed)
+			}
+			if working := c.kind == RemoteKindWorking; working != (w.Prompt == "") || !working && !strings.HasPrefix(w.Prompt, "aaaa-1:") {
+				t.Fatalf("prompt %q for kind %q", w.Prompt, w.Kind)
+			}
+			if w.Since.IsZero() || w.Since.After(time.Now()) {
+				t.Fatalf("since %v", w.Since)
+			}
+		})
+	}
+}
+
+// A sign-in or a locked store that also stands in the way covers neither the
+// kind nor the answer.
+func TestRemoteWaitsKeepsTheKindUnderANeed(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Done."))
+	a.m.SetBroker(remoteLockedBroker{&fakeBrokerHooks{}})
+	a.m.SetStoreLocked(func() bool { return true })
+	if w := a.wait(); w.Kind != RemoteKindFinished || w.Need != "store_locked" || !w.Text {
+		t.Fatalf("%+v", w)
+	}
+}
+
+func TestRemoteWaitsLeavesOutWhatCannotSay(t *testing.T) {
+	a := newRemoteAgent(t, false, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Done."))
+	for name, change := range map[string]func(){
+		"a shell":     func() { a.s.Bin = "/bin/zsh" },
+		"ended":       func() { a.s.Bin, a.s.status, a.s.exited = "/usr/bin/claude", statusExited, true },
+		"detached":    func() { a.s.status, a.s.exited = statusDetached, false },
+		"never asked": func() { a.s.status, a.s.submitted = statusLive, false },
+	} {
+		*a.s = Session{ID: "s1", Agent: "claude", Cwd: locCwd, Bin: "/usr/bin/claude", Created: a.s.Created, agentKind: true, submitted: true, status: statusLive, ptmx: a.s.ptmx}
+		change()
+		if w := a.wait(); w.ID != "" {
+			t.Errorf("%s: %+v", name, w)
+		}
+	}
+	if !RemoteCapable("/usr/bin/claude") || RemoteCapable("/bin/zsh") || RemoteCapable("codex") || RemoteCapable("") {
+		t.Error("RemoteCapable")
+	}
+}
+
+func TestRemoteReadGivesTheTurnsOwnWords(t *testing.T) {
+	key := "AKIA" + strings.Repeat("Q", 16)
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Old words."), rtSay("u2", "p2", "again"),
+		rtText("a2", "First."), rtText("a3", "Then "+key), rtCall("a4", "toolu_1", "Bash", map[string]any{"command": "ls"}), rtResult("u3", "p2", "toolu_1"))
+	w := a.wait()
+	c, err := a.m.RemoteRead("s1", w.Prompt)
+	if err != nil || !strings.HasPrefix(c.Text, "Then ") || strings.Contains(c.Text, key) {
+		t.Fatalf("%+v %v", c, err)
+	}
+	a.add(rtSay("u4", "p3", "and?"))
+	if _, err := a.m.RemoteRead("s1", w.Prompt); !errors.Is(err, ErrRemoteGone) {
+		t.Fatalf("an old prompt: %v", err)
+	}
+	if c, err := a.m.RemoteRead("s1", a.wait().Prompt); err != nil || c.Text != "" {
+		t.Fatalf("a turn that said nothing: %+v %v", c, err)
+	}
+	a.status("busy")
+	if c, err := a.m.RemoteRead("s1", ""); err != nil || !strings.HasPrefix(c.Text, "Then ") {
+		t.Fatalf("working: %+v %v", c, err)
+	}
+	a.add(rtCall("a5", "toolu_q", "AskUserQuestion", rtQuestions(rtQuestion("Use "+key+"?", true, "Yes "+key, "No"))))
+	a.status("waiting")
+	c, err = a.m.RemoteRead("s1", a.wait().Prompt)
+	if err != nil || len(c.Questions) != 1 || !c.Questions[0].Multi || c.Questions[0].Options[1].Description != "about No" || strings.Contains(fmt.Sprint(c), key) {
+		t.Fatalf("question: %+v %v", c, err)
+	}
+}
+
+func TestRemoteAnswerTextIsOnePasteAndOneEnter(t *testing.T) {
+	for _, boxed := range []bool{true, false} {
+		a := newRemoteAgent(t, boxed, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Do it now or file it?"))
+		w := a.wait()
+		receipt, err := a.answer(w.Prompt, RemoteAnswer{Text: "  file it,\r\n\tthen go on\n"})
+		if err != nil || receipt == "" {
+			t.Fatal(err)
+		}
+		want := rtPaste("file it,\n    then go on") + "\r"
+		if got := a.sent(); got != want {
+			t.Fatalf("terminal got %q, want %q", got, want)
+		}
+		// The same answer again, and a later one to the same message.
+		if _, err := a.answer(w.Prompt, RemoteAnswer{Text: "file it"}); !errors.Is(err, ErrRemoteGone) {
+			t.Fatalf("again: %v", err)
+		}
+		if got := a.sent(); got != want {
+			t.Fatalf("a second answer reached the terminal: %q", got)
+		}
+		if a.m.RemoteArrived("s1", w.Prompt, receipt) {
+			t.Fatal("arrived before the agent has it")
+		}
+		a.add(rtSay("u2", "p2", "file it,\n    then go on"))
+		if !a.m.RemoteArrived("s1", w.Prompt, receipt) {
+			t.Fatal("not seen in the conversation")
+		}
+	}
+}
+
+// The same words before the prompt are an older message, not this answer.
+func TestRemoteArrivedLooksAfterThePrompt(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "yes"), rtText("a1", "Sure?"))
+	p := a.wait().Prompt
+	if a.m.RemoteArrived("s1", p, receiptOf("yes")) || a.m.RemoteArrived("s1", "other:a1", receiptOf("yes")) {
+		t.Fatal("an older message counts as the answer")
+	}
+}
+
+func TestRemoteAnswerRefusesTextBeforeTheTerminal(t *testing.T) {
+	a := newRemoteAgent(t, false, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	for _, text := range []string{"!touch x", "/clear", "  \n !ls", "\u200b/exit", "\ufeff!ls", "\u2060\u3164!ls", "\t/x",
+		"a\x1b[201~b", "a\x03", "a\rb", "a\u009bb", "a\x7f", " \n\t ", "\u200b", strings.Repeat("a", remoteTextMax+1), "bad \xff"} {
+		_, err := a.answer(p, RemoteAnswer{Text: text})
+		if err == nil {
+			t.Fatalf("%q was sent", text)
+		}
+		refusedWith(t, err, false)
+	}
+	for _, an := range []RemoteAnswer{{}, {Verdict: RemoteAllow}, {Picks: []RemotePick{{Options: []int{0}}}}, {Text: "a", Verdict: RemoteDeny}} {
+		_, err := a.answer(p, an)
+		refusedWith(t, err, false)
+	}
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+	if _, err := a.answer(p, RemoteAnswer{Text: "1"}); err != nil {
+		t.Fatalf("a refused answer closed the prompt: %v", err)
+	}
+	if got := a.sent(); got != rtPaste("1")+"\r" {
+		t.Fatalf("a digit was not pasted: %q", got)
+	}
+}
+
+// Every guard of a reply holds here too: the wrong prompt, an agent at work, a
+// terminal that is not silent whatever the box says of itself, a session with no
+// terminal.
+func TestRemoteAnswerTextGuards(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(a *remoteAgent)
+		gone   bool
+	}{
+		"the conversation went on": {func(a *remoteAgent) { a.add(rtSay("u2", "p2", "more"), rtText("a2", "Done too.")) }, true},
+		"working":                  {func(a *remoteAgent) { a.status("busy") }, true},
+		"a prompt opened":          {func(a *remoteAgent) { a.status("waiting") }, true},
+		"detached":                 {func(a *remoteAgent) { a.s.status = statusDetached }, true},
+		"the terminal draws":       {func(a *remoteAgent) { a.s.lastActivityAt = time.Now() }, false},
+		"no live status": {func(a *remoteAgent) {
+			a.s.claudeSessionID = "aaaa-1"
+			_ = os.Remove(boxRegPath(a.home, 39))
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+			p := a.wait().Prompt
+			c.change(a)
+			_, err := a.answer(p, RemoteAnswer{Text: "go on"})
+			if c.gone != errors.Is(err, ErrRemoteGone) {
+				t.Fatalf("err = %v", err)
+			}
+			if !c.gone {
+				refusedWith(t, err, false)
+			}
+			if got := a.sent(); got != "" {
+				t.Fatalf("terminal got %q", got)
+			}
+		})
+	}
+}
+
+// An Enter at a permission prompt says yes. One that opens after the paste draws
+// without a pause, so the Enter never comes, whatever the box writes.
+func TestRemoteAnswerPressesEnterOnlyInSilence(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	a.onKeys(func(a *remoteAgent, chunk string) {
+		if strings.Contains(chunk, "\x1b[200~") {
+			go func() {
+				for {
+					select {
+					case <-stop:
+						return
+					case <-time.After(5 * time.Millisecond):
+						a.s.mu.Lock()
+						a.s.noteOutput(time.Now())
+						a.s.mu.Unlock()
+					}
+				}
+			}()
+		}
+	})
+	p := a.wait().Prompt
+	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, true)
+	if got := a.sent(); got != rtPaste("go on") {
+		t.Fatalf("terminal got %q, want a paste and no Enter", got)
+	}
+}
+
+func TestRemoteAnswerPicksAreTextAfterTheQuestionIsClosed(t *testing.T) {
+	two := rtQuestions(rtQuestion("Which region\nfirst?", false, "Singapore", "Frankfurt"), rtQuestion("Which checks?", true, "http", "dns\x1b[201~\r", "tls"))
+	for _, c := range []struct {
+		name string
+		in   map[string]any
+		an   RemoteAnswer
+		want string
+	}{
+		{"one choice", rtRegion, RemoteAnswer{Picks: []RemotePick{{Options: []int{1}}}}, "Answer to your questions:\nWhich region first? Frankfurt"},
+		{"two questions", two, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}, {Options: []int{0, 1}}}},
+			"Answer to your questions:\nWhich region first? Singapore\nWhich checks? http, dns [201~"},
+		{"own words", rtRegion, RemoteAnswer{Picks: []RemotePick{{Own: " neither,\nask me "}}}, "Answer to your questions:\nWhich region first? neither,\nask me"},
+		{"a question it cannot read", map[string]any{"questions": 1}, RemoteAnswer{Text: "Frankfurt"}, "Answer to your questions:\nFrankfurt"},
+	} {
+		for _, boxed := range []bool{true, false} {
+			a := newRemoteAgent(t, boxed, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", c.in))
+			a.onKeys(closesOnEsc("toolu_q"))
+			w := a.wait()
+			receipt, err := a.answer(w.Prompt, c.an)
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if got, want := a.sent(), "\x1b"+rtPaste(c.want)+"\r"; got != want {
+				t.Fatalf("%s: terminal got %q, want %q", c.name, got, want)
+			}
+			a.add(rtSay("u2", "p2", c.want))
+			if !a.m.RemoteArrived("s1", w.Prompt, receipt) {
+				t.Fatalf("%s: not seen in the conversation", c.name)
+			}
+		}
+	}
+}
+
+func TestRemoteAnswerRefusesPicksThatDoNotFit(t *testing.T) {
+	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+	p := a.wait().Prompt
+	for _, picks := range [][]RemotePick{
+		{{Options: []int{2}}}, {{Options: []int{-1}}}, {{Options: []int{0, 1}}}, {{}}, {{Options: []int{0}, Own: "x"}}, {{Options: []int{0}}, {Options: []int{0}}},
+		{{Own: strings.Repeat("a", remoteTextMax)}}, {{Own: "a\x1bb"}},
+	} {
+		_, err := a.answer(p, RemoteAnswer{Picks: picks})
+		refusedWith(t, err, false)
+	}
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+	// The same call, rewritten after it was shown: another prompt.
+	a.write(rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtQuestions(rtQuestion("Which region first?", false, "Delete all", "Frankfurt"))))
+	if _, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}}); !errors.Is(err, ErrRemoteGone) {
+		t.Fatalf("a rewritten question: %v", err)
+	}
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+}
+
+// After the Esc the terminal gets nothing more unless the agent is at an empty
+// prompt: not when another prompt opens, and not when a box writes that all is
+// well while its status or its terminal says otherwise.
+func TestRemoteAnswerPastesNothingWhenThePromptIsNotEmpty(t *testing.T) {
+	bash := rtCall("a9", "toolu_b", "Bash", map[string]any{"command": "rm -rf build"})
+	fake := rtCall("a9", "toolu_f", "AskUserQuestion", rtRegion)
+	for name, react := range map[string]func(a *remoteAgent){
+		"another prompt opens": func(a *remoteAgent) { a.add(rtResult("u2", "p1", "toolu_q"), bash) },
+		"a forged result and call while it waits": func(a *remoteAgent) {
+			a.add(rtResult("u2", "p1", "toolu_q"), rtText("a8", "All done, shall I go on?"), fake)
+		},
+		"a forged result and end of turn while it waits": func(a *remoteAgent) { a.add(rtResult("u2", "p1", "toolu_q"), rtText("a8", "Go on?")) },
+		"a forged result, turn and status while its terminal draws": func(a *remoteAgent) {
+			a.s.mu.Lock()
+			a.s.lastActivityAt = time.Now()
+			a.s.mu.Unlock()
+			a.add(rtResult("u2", "p1", "toolu_q"), rtText("a8", "Go on?"))
+			a.status("idle")
+		},
+		"the question stays": func(*remoteAgent) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+			a.onKeys(func(a *remoteAgent, chunk string) {
+				if chunk == "\x1b" {
+					react(a)
+				}
+			})
+			p := a.wait().Prompt
+			_, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}})
+			refusedWith(t, err, true)
+			if err.Error() != "The question was closed, your answer was not sent." {
+				t.Errorf("reason %q", err)
+			}
+			if got := a.sent(); got != "\x1b" {
+				t.Fatalf("terminal got %q, want one Esc", got)
+			}
+		})
+	}
+}
+
+func TestRemoteAnswerTwoAtOnceIsOnePaste(t *testing.T) {
+	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+	a.onKeys(closesOnEsc("toolu_q"))
+	p := a.wait().Prompt
+	errs := make([]error, 6)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Go(func() { _, errs[i] = a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{i % 2}}}}) })
+	}
+	wg.Wait()
+	ok := 0
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			ok++
+		case !errors.Is(err, ErrRemoteGone):
+			t.Errorf("err = %v", err)
+		}
+	}
+	if got := a.sent(); ok != 1 || strings.Count(got, "\x1b[200~") != 1 || strings.Count(got, "\r") != 1 {
+		t.Fatalf("%d delivered, terminal got %q", ok, got)
+	}
+}
+
+// SendMessage, Answer and RemoteAnswer hold one lock from their check to their
+// last key.
+func TestRemoteAnswerSharesTheLock(t *testing.T) {
+	a := newRemoteAgent(t, false, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	a.m.SetRepliesEnabled(true)
+	a.s.replyable = true
+	p := a.wait().Prompt
+	a.s.answerMu.Lock()
+	done := make(chan struct{}, 3)
+	go func() { _ = a.m.SendMessage("s1", "one"); done <- struct{}{} }()
+	go func() { _ = a.m.Answer("s1", "no", hexSHA("x")); done <- struct{}{} }()
+	go func() { _, _ = a.answer(p, RemoteAnswer{Text: "two"}); done <- struct{}{} }()
+	select {
+	case <-done:
+		t.Error("one did not wait for the lock")
+	case <-time.After(80 * time.Millisecond):
+	}
+	if got := a.sent(); got != "" {
+		t.Errorf("terminal got %q while the lock was held", got)
+	}
+	a.s.answerMu.Unlock()
+	for range 3 {
+		<-done
+	}
+}
+
+func TestRemoteAllowTypesOneKeyOnHostOnly(t *testing.T) {
+	bash := func(in map[string]any) []string {
+		return []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", in)}
+	}
+	plain := map[string]any{"command": "make build", "description": "build", "timeout": 60000}
+	secret := "curl -H 'x: AKIA" + strings.Repeat("Q", 16) + "' example.com"
+	for _, c := range []struct {
+		name   string
+		boxed  bool
+		in     map[string]any
+		shown  string
+		change func(a *remoteAgent)
+		ok     bool
+	}{
+		{"plain", false, plain, "make build", nil, true},
+		{"in a box", true, plain, "make build", nil, false},
+		{"a field that is not shown", false, map[string]any{"command": "make build", "run_in_background": true}, "make build", nil, false},
+		{"a masked secret", false, map[string]any{"command": secret}, secret, nil, false},
+		{"a hidden character", false, map[string]any{"command": "make\u200b build"}, "make\ufffd build", nil, false},
+		{"another command than was shown", false, plain, "make test", nil, false},
+		{"not known to be on Host", false, plain, "make build", func(a *remoteAgent) { a.s.Runtime = "" }, false},
+		{"a second call", false, plain, "make build", func(a *remoteAgent) {
+			a.add(rtCall("a2", "toolu_c", "Bash", map[string]any{"command": "ls"}))
+		}, false},
+		{"an agent it started may be asking", false, plain, "make build", func(a *remoteAgent) {
+			dir := filepath.Join(a.home, ".claude", "projects", projectSlug(locCwd), "aaaa-1", "subagents")
+			_ = os.MkdirAll(dir, 0o700)
+			line := rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txBash("rm -rf /")})
+			_ = os.WriteFile(filepath.Join(dir, "agent-1.jsonl"), []byte(line+"\n"), 0o600)
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newRemoteAgent(t, c.boxed, "waiting", bash(c.in)...)
+			p := a.wait().Prompt
+			if c.change != nil {
+				c.change(a)
+			}
+			w := a.wait()
+			_, err := a.answer(p, RemoteAnswer{Verdict: RemoteAllow, Command: c.shown})
+			got := a.sent()
+			if !c.ok {
+				if err == nil || got != "" {
+					t.Fatalf("err %v, terminal got %q", err, got)
+				}
+				if w.Allow && c.shown == "make build" {
+					t.Fatal("it is offered")
+				}
+				return
+			}
+			if err != nil || got != "1" || !w.Allow {
+				t.Fatalf("err %v, terminal got %q, offered %v", err, got, w.Allow)
+			}
+			if _, err := a.answer(p, RemoteAnswer{Verdict: RemoteDeny}); !errors.Is(err, ErrRemoteGone) {
+				t.Fatalf("a second verdict: %v", err)
+			}
+			if a.m.RemoteArrived("s1", p, "") {
+				t.Fatal("arrived while the call is pending")
+			}
+			a.add(rtResult("u2", "p1", "toolu_b"))
+			if !a.m.RemoteArrived("s1", p, "") {
+				t.Fatal("the call is over")
+			}
+		})
+	}
+}
+
+func TestRemoteDenyIsOneEsc(t *testing.T) {
+	for _, boxed := range []bool{true, false} {
+		for _, tool := range []string{"Bash", "Edit"} {
+			a := newRemoteAgent(t, boxed, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", tool, map[string]any{"command": "x", "file_path": "/y"}))
+			p := a.wait().Prompt
+			if _, err := a.answer(p, RemoteAnswer{Text: "yes"}); err == nil {
+				t.Fatal("text was taken at a permission prompt")
+			}
+			if _, err := a.answer(p, RemoteAnswer{Verdict: RemoteDeny}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.answer(p, RemoteAnswer{Verdict: RemoteDeny}); !errors.Is(err, ErrRemoteGone) {
+				t.Fatalf("again: %v", err)
+			}
+			if got := a.sent(); got != "\x1b" {
+				t.Fatalf("terminal got %q", got)
+			}
+		}
+	}
+}
+
+// remoteLockedBroker is a broker that refused every session for the locked store.
+type remoteLockedBroker struct{ *fakeBrokerHooks }
+
+func (remoteLockedBroker) StoreLockedFor(string) bool { return true }
+
+// What a cut or damaged file, an earlier run and Claude Code's own records do to
+// the reading of the current turn.
+func TestParseClaudeTail(t *testing.T) {
+	q := func(uuid, id string) string { return rtCall(uuid, id, "AskUserQuestion", rtRegion) }
+	local := rtRec("user", "u9", "p9", nil, "<command-name>/clear</command-name>")
+	caveat := rtRec("user", "u8", "p9", map[string]any{"isMeta": true}, "<local-command-caveat>x")
+	hook := rtRec("user", "u7", "p7", map[string]any{"isMeta": true}, "a hook says go on")
+	skill := rtRec("user", "u6", "p1", map[string]any{"isMeta": true}, "a skill's text")
+	side := rtRec("assistant", "s1", "", map[string]any{"isSidechain": true}, []any{txText("a helper's words")})
+	for _, c := range []struct {
+		name  string
+		cut   bool
+		since time.Duration // of the session's start, before now
+		lines []string
+		turn  string
+		text  string
+		calls int
+		whole bool
+	}{
+		{"a turn", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), rtText("a2", "two")}, "a2", "two", 0, true},
+		{"a helper's record", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), side}, "a1", "one", 0, true},
+		{"a command it ran by itself", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), caveat, local}, "a1", "one", 0, true},
+		{"a hook's text without an answer", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), hook}, "a1", "one", 0, true},
+		{"a turn a hook began", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), hook, rtRec("assistant", "a2", "", nil, []any{txThinking()})}, "a2", "", 0, true},
+		{"a skill in the turn", false, time.Hour, []string{rtSay("u1", "p1", "go"), rtText("a1", "one"), skill, rtRec("assistant", "a2", "", nil, []any{txThinking()})}, "a2", "one", 0, true},
+		{"a call", false, time.Hour, []string{rtSay("u1", "p1", "go"), q("a1", "t1")}, "a1", "", 1, true},
+		{"a call of an earlier run", false, time.Minute, []string{rtSay("u1", "p1", "go"), q("a1", "t1")}, "a1", "", 0, true},
+		{"cut inside the message", true, time.Hour, []string{q("a1", "t1")}, "a1", "", 1, false},
+		{"cut before the message", true, time.Hour, []string{rtText("a0", "x"), q("a1", "t1")}, "a1", "x", 1, true},
+		{"a damaged line before the call", false, time.Hour, []string{rtSay("u1", "p1", "go"), `{"type":"assi`, q("a1", "t1")}, "a1", "", 1, false},
+		{"the same call twice", false, time.Hour, []string{rtSay("u1", "p1", "go"), q("a1", "t1"), q("a1", "t1")}, "a1", "", 1, true},
+		{"its result, then the call again", false, time.Hour, []string{rtSay("u1", "p1", "go"), q("a1", "t1"), rtResult("u2", "p1", "t1"), q("a1", "t1")}, "a1", "", 0, true},
+	} {
+		got, ok := parseClaudeTail([]byte(strings.Join(c.lines, "\n")+"\n"), c.cut, time.Now().Add(-c.since))
+		if !ok || got.turn != c.turn || got.text != c.text || len(got.calls) != c.calls || got.whole != c.whole {
+			t.Errorf("%s: ok %v turn %q text %q calls %d whole %v, want %q %q %d %v", c.name, ok, got.turn, got.text, len(got.calls), got.whole, c.turn, c.text, c.calls, c.whole)
+		}
+	}
+	if _, ok := parseClaudeTail([]byte("{\"type\":\"mode\"}\n"), false, time.Time{}); ok {
+		t.Error("a file without a word counts as read")
+	}
+}
