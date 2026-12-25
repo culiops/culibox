@@ -221,6 +221,9 @@ func settingsParts(r rawRow) []Part {
 	if p := unattendedParts(r); p != nil {
 		return p
 	}
+	if p := channelParts(r); p != nil {
+		return p
+	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
 		return compact(txt("Marked reviewed: " + r.e))
 	}
