@@ -75,7 +75,7 @@ type rights struct {
 }
 
 func (s *Service) rights(r channelRow) (rights, error) {
-	l, err := s.db.levels(r.name)
+	l, err := s.levels(r.name)
 	return rights{levels: l, hostOK: r.hostOK}, err
 }
 
@@ -152,6 +152,7 @@ func (s *Service) tick() {
 	}
 	now := s.d.Now()
 	s.lookAtStore()
+	s.forgetNow()
 	s.countStrangers(now)
 	if now.Sub(s.purged) >= 24*time.Hour {
 		s.purged = now
@@ -186,7 +187,7 @@ func (s *Service) look(now time.Time) error {
 		if !ok || r.person.ID == "" || r.paused {
 			continue
 		}
-		lv, err := s.db.levels(name)
+		lv, err := s.levels(name)
 		if err != nil {
 			return err
 		}
@@ -268,7 +269,7 @@ func (s *Service) plan(c *conn, sn snapshot, now time.Time, away bool) error {
 	if err != nil {
 		return err
 	}
-	sw, err := s.db.switches(r.name)
+	sw, err := s.switches(r.name)
 	if err != nil {
 		return err
 	}
@@ -308,7 +309,7 @@ func (s *Service) plan(c *conn, sn snapshot, now time.Time, away bool) error {
 }
 
 // due reports whether a channel has to be told about an entry now.
-func (s *Service) due(c *conn, r channelRow, rt rights, sw map[string]map[string]time.Time, sn snapshot, e seen, now time.Time, away bool) (bool, error) {
+func (s *Service) due(c *conn, r channelRow, rt rights, sw switches, sn snapshot, e seen, now time.Time, away bool) (bool, error) {
 	age := now.Sub(e.Since)
 	switch {
 	case e.Kind == KindWorking, age >= freshFor, !rt.of(sn, e).AtLeast(LevelName):

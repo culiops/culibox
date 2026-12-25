@@ -311,6 +311,35 @@ func (st *store) forget(name string, now time.Time) error {
 	})
 }
 
+// forgetProject removes the levels and switches of a project on every channel
+// and closes its open items. It gives the ids of all its items.
+func (st *store) forgetProject(project string, now time.Time) (ids []string, err error) {
+	err = st.tx(func(tx *sql.Tx) error {
+		for _, q := range []string{`DELETE FROM levels WHERE project = ?`, `DELETE FROM switches WHERE project = ?`} {
+			if _, err := tx.Exec(q, project); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(`UPDATE items SET state = 'gone', closed_at = ? WHERE state = 'open' AND project = ?`, unix(now), project); err != nil {
+			return err
+		}
+		rows, err := tx.Query(`SELECT id FROM items WHERE project = ?`, project)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	return ids, err
+}
+
 // cursor is a channel's Cursor.
 type cursor struct {
 	st   *store
@@ -362,7 +391,9 @@ func (st *store) setLevels(channel string, levels map[string]Level, now time.Tim
 }
 
 // switches are the apps that may tell and since when, by project and app.
-func (st *store) switches(channel string) (map[string]map[string]time.Time, error) {
+type switches map[string]map[string]time.Time
+
+func (st *store) switches(channel string) (switches, error) {
 	rows, err := st.db.Query(`SELECT project, app, on_at FROM switches WHERE channel = ?`, channel)
 	if err != nil {
 		return nil, err

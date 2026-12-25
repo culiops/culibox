@@ -284,6 +284,53 @@ func TestLowered(t *testing.T) {
 	}
 }
 
+// A deleted project: its rights end at once, and a new one of the same name has
+// none. Forget is called under the lock that Projects takes, so it waits for
+// nothing.
+func TestForgetAProject(t *testing.T) {
+	r := newRig(t, full)
+	r.ok(r.s.SetSwitch(chat, "shop", "bills", true, "web"))
+	m := r.sent(r.finished("1", "p1", ""), Content{Text: "Done."})
+
+	r.s.mu.Lock() // the service is busy, and may be waiting for Projects
+	r.mu.Lock()
+	r.s.Forget("shop") // hangs here if it waits for either
+	r.mu.Unlock()
+	rt, err := r.s.rights(channelRow{name: chat})
+	r.ok(err)
+	equal(t, "at once", rt.project(r.s.snap(), "shop"), LevelOff)
+	r.s.mu.Unlock()
+
+	r.reply(m.id, "go on")
+	equal(t, "answers", len(r.src.given()), 0)
+	v := r.s.View().Channels[0]
+	equal(t, "levels and switches", len(v.Levels)+len(v.Switches), 0)
+
+	// Its name is used again right away, and Off is not its fate for ever.
+	r.s.Forget("shop")
+	r.ok(r.s.SetLevels(chat, map[string]Level{"shop": LevelRead}, "web"))
+	r.tick()
+	r.tick()
+	v = r.s.View().Channels[0]
+	equal(t, "the new one", v.Levels["shop"], LevelRead)
+	equal(t, "its switches", len(v.Switches), 0)
+
+	// Forgotten right before a stop: also after the next start.
+	r.s.mu.Lock()
+	r.s.Forget("shop")
+	r.s.closed = true // as Stop does first
+	r.s.mu.Unlock()
+	r.s.Stop()
+	r.open()
+	equal(t, "after a restart", len(r.s.View().Channels[0].Levels), 0)
+	r.set(func() { r.projects = nil }) // an empty list cleans up nothing
+	r.ok(r.s.db.setLevels(chat, map[string]Level{"blog": LevelRead}, r.clock.now()))
+	r.tick()
+	have, err := r.s.db.levels(chat)
+	r.ok(err)
+	equal(t, "kept", have["blog"], LevelRead)
+}
+
 // A service may start its numbers again, so the place can go down.
 func TestCursor(t *testing.T) {
 	r := newRig(t, full)
