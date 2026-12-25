@@ -125,6 +125,7 @@ const (
 	sayBadPick      = "The answer does not fit the question, so nothing was sent."
 	sayOtherCommand = "It is not the command you were shown, so it was not allowed."
 	sayNoLogin      = "Its agent is not signed in, so nothing was sent. Open CuliBox."
+	sayNeverStill   = "Its terminal keeps changing by itself, so CuliBox cannot type safely. Open CuliBox to answer."
 	sayWait         = "Another key was just sent to it. Try again in a moment."
 	sayClosed       = "The question was closed, your answer was not sent."
 	sayMoved        = "The session went on by itself, so your answer was not sent."
@@ -144,8 +145,11 @@ var (
 	remoteQuiet     = idleThreshold
 	remoteReadyWait = 20 * time.Second
 	remoteCloseWait = 30 * time.Second
-	remotePoll      = 250 * time.Millisecond
-	remoteClearGap  = 300 * time.Millisecond // between clearing the prompt and the paste (measured)
+	// remoteRestless: a terminal that was not silent once for so long is not
+	// offered an answer to type (a status line that draws itself every second).
+	remoteRestless = time.Minute
+	remotePoll     = 250 * time.Millisecond
+	remoteClearGap = 300 * time.Millisecond // between clearing the prompt and the paste (measured)
 	// remoteStill is the silence between the paste and the Enter: longer than the
 	// longest pause in the drawing of a permission prompt (measured: under a second).
 	remoteStill     = 2 * time.Second
@@ -188,7 +192,8 @@ type remoteLook struct {
 	peek   Peek
 	tail   remoteTail
 	call   *remoteCall // the one pending call; nil when there is none, or it is not certain which
-	ready  bool        // SendMessage's guard would type now
+	still  bool        // the terminal is silent (remoteQuiet)
+	ready  bool        // and SendMessage's guard would type now
 }
 
 type remoteCached struct {
@@ -248,7 +253,7 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 	p, havePeek, reg := m.peekAndReg(s.ID)
 	t, l, ok := m.remoteTailOf(s.ID)
 	quiet, silent := s.quietActivity()
-	still, _, _ := s.terminalNow()
+	unmoved, _, _ := s.terminalNow()
 	act, _ := regActivity(info.Activity, quiet, reg, silent)
 	act, need, _ := needOf(act, true, p, havePeek, reg == regStatusWaiting)
 	lk := remoteLook{reg: reg, path: l.path, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(l.path), ".jsonl")}
@@ -266,8 +271,9 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 			lk.call = nil // told, but only the terminal can answer it
 		}
 	}
+	lk.still = unmoved >= remoteQuiet
 	lk.ready, _ = replyGate(true, info.Activity, reg, silent, p, havePeek)
-	lk.ready = lk.ready && still >= remoteQuiet
+	lk.ready = lk.ready && lk.still
 	switch {
 	case !havePeek || !ok:
 		if act == "working" {
@@ -306,6 +312,18 @@ func (s *Session) terminalNow() (silent time.Duration, inputs, end int64) {
 		last = s.lastActivityAt
 	}
 	return time.Since(last), s.inputs, end
+}
+
+// restless reports whether the terminal was never silent for remoteQuiet in the
+// last minute of the wait that began at since.
+func (s *Session) restless(since time.Time) bool {
+	silent, _, _ := s.terminalNow()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stillAt.After(since) {
+		since = s.stillAt
+	}
+	return silent < remoteQuiet && time.Since(since) > remoteRestless
 }
 
 // printedSince is a copy of the terminal's output from offset on.
@@ -392,7 +410,7 @@ func (m *Manager) RemoteWaits() []RemoteWait {
 			w.Need = "login"
 		}
 		if w.Need != "login" {
-			w.Text = takesPastedText(bin) && (lk.takesText() || lk.kind == RemoteKindQuestion && lk.call != nil && closesPrompt(bin))
+			w.Text = takesPastedText(bin) && (lk.takesText() || lk.kind == RemoteKindQuestion && lk.call != nil && closesPrompt(bin)) && !s.restless(w.Since)
 			if w.Text && lk.kind == RemoteKindQuestion {
 				_, w.Choose = claudeQuestions(*lk.call)
 			}
@@ -587,7 +605,7 @@ func (m *Manager) remoteText(ctx context.Context, s *Session, lk remoteLook, a R
 		if now.prompt != lk.prompt {
 			return false, ErrRemoteGone
 		}
-		return now.takesText(), nil
+		return now.takesText() && now.ready, nil
 	})
 	if err != nil {
 		return "", err
@@ -603,8 +621,15 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	if err != nil {
 		return "", err
 	}
-	if ctx.Err() != nil {
-		return "", refuse(sayBusy)
+	// The paste will need a silent terminal. A question is silent, so what draws
+	// now goes on after it, and the answer would be lost with the question.
+	if _, err := m.remoteReady(ctx, s, remoteReadyWait, func(now remoteLook) (bool, error) {
+		if now.prompt != lk.prompt || now.call == nil {
+			return false, ErrRemoteGone
+		}
+		return now.still, nil
+	}); err != nil {
+		return "", err
 	}
 	if s.escGate() != nil {
 		return "", refuse(sayWait)
@@ -616,7 +641,7 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	asked := lk.call.toolID
 	at, err := m.remoteReady(ctx, s, remoteCloseWait, func(now remoteLook) (bool, error) {
 		open := slices.ContainsFunc(now.tail.calls, func(c remoteCall) bool { return c.toolID == asked })
-		return now.takesText() && now.conv == lk.conv && !open, nil
+		return now.takesText() && now.ready && now.conv == lk.conv && !open, nil
 	})
 	if err != nil {
 		return "", tooLate(sayClosed)
@@ -624,9 +649,7 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	return m.remoteType(s, at, text, sayClosed)
 }
 
-// remoteReady waits up to max until want holds and the full guard of a reply
-// passes (replyGate: an agent at its prompt, silent for idleThreshold). want ends
-// the wait with its error.
+// remoteReady waits up to max until want holds. want ends the wait with its error.
 func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration, want func(remoteLook) (bool, error)) (remoteLook, error) {
 	for end := time.Now().Add(max); ; {
 		lk := m.remoteLookAt(s)
@@ -634,10 +657,13 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 		if err != nil {
 			return lk, err
 		}
-		if ok && lk.ready {
+		if ok && ctx.Err() == nil {
 			return lk, nil
 		}
 		if !time.Now().Before(end) {
+			if !lk.still {
+				return lk, refuse(sayNeverStill)
+			}
 			return lk, refuse(sayBusy)
 		}
 		select {

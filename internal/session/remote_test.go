@@ -657,6 +657,46 @@ func TestRemoteAnswerPicksAreTextAfterTheQuestionIsClosed(t *testing.T) {
 	}
 }
 
+// A status line that draws itself every second never lets a paste in. The question
+// stays open then: closed, its answer would be lost.
+func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
+	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+	p := a.wait().Prompt
+	a.animate(true)
+	time.Sleep(20 * time.Millisecond)
+	_, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}})
+	refusedWith(t, err, false)
+	if err.Error() != sayNeverStill {
+		t.Fatalf("it says %q", err)
+	}
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+	if w := a.wait(); !w.Text || !w.Choose {
+		t.Fatal("withheld before it is known")
+	}
+	defer func(d time.Duration) { remoteRestless = d }(remoteRestless)
+	remoteRestless = time.Millisecond
+	a.s.mu.Lock()
+	a.s.stillAt = time.Now().Add(-time.Second)
+	a.s.mu.Unlock()
+	if w := a.wait(); w.Text || w.Choose || w.Kind != RemoteKindQuestion {
+		t.Fatalf("offered on a terminal that never is still: %+v", w)
+	}
+}
+
+func TestRemoteAnswerTextNamesARestlessTerminal(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	a.animate(true)
+	time.Sleep(20 * time.Millisecond)
+	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, false)
+	if err.Error() != sayNeverStill || a.sent() != "" {
+		t.Fatalf("it says %q, terminal got %q", err, a.sent())
+	}
+}
+
 func TestRemoteAnswerRefusesPicksThatDoNotFit(t *testing.T) {
 	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
 	p := a.wait().Prompt
