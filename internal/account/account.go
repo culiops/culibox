@@ -38,6 +38,7 @@ var AuthEnv = []string{
 	"CLAUDE_CODE_USER_EMAIL", "CLAUDE_CODE_ACCOUNT_TAGGED_ID", "CLAUDE_CODE_SUBSCRIPTION_TYPE",
 	"CLAUDE_CODE_RATE_LIMIT_TIER", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_BRIDGE_BASE_URL",
 	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_BG_SOCKET_TOKENS_PATH",
+	"CLAUDE_CODE_RUNNER_MODEL_SOCKET", // by its name, a socket for model requests (2.1.354; not measured)
 }
 
 // claudeCredSegments mark a CLAUDE_* variable as a credential, a pointer to

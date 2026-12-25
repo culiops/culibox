@@ -2706,8 +2706,9 @@ async function restartSessionRun(s, action = "restart") {
   const ns = await res.json();
   const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
   shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
+  const typed = replyDrafts.get(s.id) || draft; // with use-saved-token the session was still there to type in
   replyDrafts.delete(s.id);
-  if (draft) { replyDrafts.set(ns.id, draft); keptNew.add(ns.id); } // and the reply that was being typed
+  if (typed) { replyDrafts.set(ns.id, typed); keptNew.add(ns.id); } // and the reply that was being typed
   const old = terminalTabFor(s.id);
   let at = typingAt(old && old.el);
   const pane = cells.find((c) => old && c.activeTab === old);
@@ -10397,7 +10398,7 @@ function initSettings() {
 // The open dock is sized from the window (dockLayout), so it is laid out BEFORE the terminals fit: registered first, it
 // runs first. Without it fitAll measures at the old dock width and the grid's ResizeObserver refits a frame later at
 // the new one, which sends the PTY two sizes for one drag step. The phone has no dock and does not run it.
-window.addEventListener("resize", () => { if (drawerState.open && drawerDesktop()) positionDrawer(); });
+window.addEventListener("resize", () => { if (drawerState.open && drawerDesktop()) { positionDrawer(); dockTakeKeys(); } });
 window.addEventListener("resize", () => drawerBackLate());
 window.addEventListener("resize", fitAll);
 // The desktop's empty grid says "Start"; index.html keeps the phone's "Spawn" (founder call 1, Plan 7).

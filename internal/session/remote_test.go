@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -283,6 +284,27 @@ func refusedWith(t *testing.T, err error, touched bool) {
 	}
 }
 
+// rtRefused is what Claude Code writes when it could not sign in.
+func rtRefused(extra map[string]any) string {
+	r := map[string]any{"isApiErrorMessage": true, "error": "authentication_failed"}
+	maps.Copy(r, extra)
+	return rtRec("assistant", "a1", "", r, []any{txText("Login expired · Please run /login")})
+}
+
+// A refusal that is over is not told, and a phone's message goes in.
+func TestRemoteForgetsARefusedLoginThatIsOver(t *testing.T) {
+	over := `{"type":"system","subtype":"local_command","content":"<command-name>/login</command-name>"}`
+	a := newRemoteAgent(t, false, "idle", rtSay("u1", "p1", "go"), rtRefused(nil), over)
+	w := a.wait()
+	c, err := a.m.RemoteRead("s1", w.Prompt)
+	if err != nil || c.Text != "" {
+		t.Fatalf("read %q, %v; want no words of the old refusal", c.Text, err)
+	}
+	if _, err := a.answer(w.Prompt, RemoteAnswer{Text: "go on"}); err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+}
+
 func TestRemoteWaitsSaysWhatWaitsAndWhatCanBeAnswered(t *testing.T) {
 	bash := func(in map[string]any) string { return rtCall("a2", "toolu_b", "Bash", in) }
 	plain := map[string]any{"command": "ls -l", "description": "list", "timeout": 5000}
@@ -301,7 +323,15 @@ func TestRemoteWaitsSaysWhatWaitsAndWhatCanBeAnswered(t *testing.T) {
 			`{"type":"api-request-blob","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_x","name":"Bash","input":{"command":"x"}}]}}`}, RemoteKindFinished, "", ""},
 		{"no live status", "", false, []string{rtSay("u1", "p1", "go"), rtText("a1", "Done.")}, "", "", ""},
 		{"not signed in", "idle", true, []string{rtSay("u1", "p1", "go"),
-			rtRec("assistant", "a1", "", map[string]any{"isApiErrorMessage": true, "error": "authentication_failed"}, []any{txText("Login expired")})}, RemoteKindFinished, "", "login"},
+			rtRefused(nil)}, RemoteKindFinished, "", "login"},
+		{"not signed in, in an earlier run of the conversation", "idle", true, []string{rtSay("u1", "p1", "go"),
+			rtRefused(map[string]any{"timestamp": time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339Nano)})}, RemoteKindFinished, "t", ""},
+		{"signed in again since", "idle", true, []string{rtSay("u1", "p1", "go"), rtRefused(nil),
+			`{"type":"system","subtype":"local_command","content":"<command-name>/login</command-name>"}`}, RemoteKindFinished, "t", ""},
+		{"signed in again since, as older versions write it", "idle", true, []string{rtSay("u1", "p1", "go"), rtRefused(nil),
+			rtSay("u2", "p2", "<command-name>/login</command-name>")}, RemoteKindFinished, "t", ""},
+		{"a model the account does not have", "idle", true, []string{rtSay("u1", "p1", "go"),
+			rtRec("assistant", "a1", "", map[string]any{"isApiErrorMessage": true, "error": "authentication_failed", "apiErrorStatus": 403}, []any{txText("API Error: 403 no access to this model")})}, RemoteKindFinished, "t", ""},
 		{"working", "busy", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "On it.")}, RemoteKindWorking, "", ""},
 		{"a call that runs", "idle", true, []string{rtSay("u1", "p1", "go"), bash(plain)}, RemoteKindWorking, "", ""},
 		{"a background task still runs", "shell", true, []string{rtSay("u1", "p1", "go"), rtText("a1", "Started.")}, RemoteKindWorking, "", ""},
