@@ -353,7 +353,7 @@ func TestAnswerConcurrentCallsWriteExactlyOnce(t *testing.T) {
 		switch {
 		case err == nil:
 			oks++
-		case !errors.Is(err, ErrPromptChanged):
+		case !errors.Is(err, ErrPromptChanged) && !errors.Is(err, ErrAnswerBusy):
 			t.Errorf("unexpected error: %v", err)
 		}
 	}

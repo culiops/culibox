@@ -32,6 +32,9 @@ var (
 	// of one project share the folder it is in: one could show a harmless command
 	// over another's real one. "no" stays: it approves nothing.
 	ErrBoxedYes = errors.New("open the terminal to allow this: the prompt of a boxed session can be changed by another session of the project")
+	// ErrAnswerBusy is the refusal of Answer and SendMessage while another answer
+	// is on its way: one from outside the page can take a minute (RemoteAnswer).
+	ErrAnswerBusy = errors.New("Another answer is being sent to this session. Try again in a moment.") //nolint:staticcheck // shown as it is
 	// ErrTooSoon is escGate's refusal: a second Esc to the same session
 	// within escDebounceWindow of the previous one. Shared by Interrupt and
 	// Answer("no") — see escGate.
@@ -659,7 +662,9 @@ func (m *Manager) Answer(id, choice, askSHA256 string) error {
 		return ErrBoxedYes
 	}
 
-	s.answerMu.Lock()
+	if !s.answerMu.TryLock() {
+		return ErrAnswerBusy
+	}
 	defer s.answerMu.Unlock()
 	return m.answerPrompt(s, choice, func(p Peek) bool {
 		return p.AskFull != "" && askHashMatches(p.AskFull, askSHA256)

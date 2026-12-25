@@ -471,9 +471,16 @@ function askStripReason(s, reason) {
   return askCut(s && s.ask) ? ASK_STRIP_CUT_REPLIES_OFF_REASON : ASK_STRIP_REPLIES_OFF_REASON;
 }
 
+// refusalText: the server's own words when it wrote them for the person at the
+// page (another answer is on its way, a boxed session's yes), else "".
+function refusalText(errMsg) {
+  return /^(Another answer is being sent|Open the terminal to)/.test(errMsg || "") ? errMsg : "";
+}
+
 // answerErrorText: the toast for a refused answer. The two 409s differ: the
 // server names a changed prompt ("the prompt changed") vs. one that is gone.
 function answerErrorText(status, errMsg) {
+  if (status === 409 && refusalText(errMsg)) return errMsg;
   if (status === 409) return /changed/.test(errMsg || "") ? "The prompt changed — review it again" : "The session is no longer waiting on a prompt.";
   if (status === 429) return "Too soon — try again in a second.";
   if (status === 403) return "Replies are not enabled for this session.";
@@ -515,6 +522,6 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
     notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_SAFARI, isSafariUA, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
-    sha256Hex, answerState, answerErrorText, staleExpanded, maskHint, ssoDoneKeep,
+    sha256Hex, answerState, answerErrorText, refusalText, staleExpanded, maskHint, ssoDoneKeep,
     ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }
