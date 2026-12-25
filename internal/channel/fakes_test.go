@@ -37,6 +37,7 @@ type fakeSource struct {
 	content map[string]Content // by prompt
 	answers []given
 	answer  func(given) (string, error) // nil: taken
+	wait    func(context.Context) error // before that, as a session waits for its prompt
 	arrived bool
 	asked   int
 }
@@ -60,11 +61,16 @@ func (f *fakeSource) Read(ref, prompt string) (Content, error) {
 	return c, nil
 }
 
-func (f *fakeSource) Answer(_ context.Context, ref, prompt string, a Answer) (string, error) {
+func (f *fakeSource) Answer(ctx context.Context, ref, prompt string, a Answer) (string, error) {
 	g := given{ref, prompt, a}
 	f.mu.Lock()
-	hook := f.answer
+	hook, wait := f.answer, f.wait
 	f.mu.Unlock()
+	if wait != nil {
+		if err := wait(ctx); err != nil {
+			return "", err
+		}
+	}
 	if hook != nil {
 		if receipt, err := hook(g); err != nil {
 			return receipt, err
