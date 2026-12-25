@@ -663,8 +663,10 @@ func TestRemoteAnswerSharesTheLock(t *testing.T) {
 	go func() { _ = a.m.SendMessage("s1", "one"); done <- struct{}{} }()
 	go func() { _ = a.m.Answer("s1", "no", hexSHA("x")); done <- struct{}{} }()
 	go func() { _, _ = a.answer(p, RemoteAnswer{Text: "two"}); done <- struct{}{} }()
+	left := 3
 	select {
 	case <-done:
+		left--
 		t.Error("one did not wait for the lock")
 	case <-time.After(80 * time.Millisecond):
 	}
@@ -672,7 +674,7 @@ func TestRemoteAnswerSharesTheLock(t *testing.T) {
 		t.Errorf("terminal got %q while the lock was held", got)
 	}
 	a.s.answerMu.Unlock()
-	for range 3 {
+	for range left {
 		<-done
 	}
 }
