@@ -884,7 +884,13 @@ test("Files in Full mode over another session's file, or in a window with no roo
     w.open("a");
     assert.deepStrictEqual(answerable(w), ANSWER, "cap " + cap);
     w.open("b");
-    assert.strictEqual(w.files.mode(), "full", "b was left in Full, and is again");
+    assert.strictEqual(w.files.mode(), cap === 1 ? "full" : "", "b was left in Full, and is again, but not over the prompt beside it");
+    if (cap === 4) {
+      w.row("a", { activity: "working", need: "", attention: "", ask: "" });
+      w.run("positionDrawer()");
+      assert.strictEqual(w.files.mode(), "", "nor by itself, once a has its answer");
+      w.row("a", WAITS[0]);
+    }
     w.open("a");
     w.files.full(true); // pressed by the person, while it waits
     w.open("a");
@@ -1079,6 +1085,25 @@ test("an unsaved edit: going to a third session still asks, once, and Cancel kee
   assert.deepStrictEqual([w.files.asks.length, w.files.dirty()], [1, ["/work/b.go"]]);
 });
 
+test("an unsaved edit in Full mode, and Cancel: going on to a third session leaves the keyboard in the file, not in what it covers", async () => {
+  for (const cap of [1, 4]) for (const forced of [false, true]) for (const to of ["c", "a"]) {
+    const w = boot(null, { rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", shell_prompt: true }], cap, width: !forced ? undefined : cap === 1 ? 380 : 603 });
+    const label = [cap, forced, to].join(" · ");
+    for (const id of ["a", "c", "b"]) w.open(id);
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    if (!forced) w.files.full(true);
+    w.files.type("/work/b.go");
+    w.files.answer = false;
+    w.open(to === "c" ? "a" : "c");
+    await new Promise((r) => setImmediate(r));
+    w.files.flush();
+    w.open(to); // no second question
+    w.files.flush();
+    assert.deepStrictEqual([w.files.asks.length, w.files.mode() !== "", w.files.dirty(), keysAt(w)], [1, true, ["/work/b.go"], "file:/work/b.go"], label);
+  }
+});
+
 // ---- what comes back takes no keyboard, covers no other prompt, and gives Files back (#489, second round) -----------------
 // Where the keyboard is: a terminal's id, "file:<path>", or "" (nowhere: what held it has left the page).
 const keysAt = (w) => {
@@ -1111,39 +1136,25 @@ test("a session ends while the person types in a file: the keyboard stays there,
   }
 });
 
-test("a session ends with the keyboard in it: the next agent has it, a shell never does", () => {
-  const ends = (how, at) => {
-    const w = boot(null, { rows: [BS1], cap: 1 });
+test("a session ends with the keyboard in it: nobody has it until the next click, so what was typed at it does not go to the next one", () => {
+  const ends = (how, at, next) => {
+    const w = boot(null, { rows: [BS1].concat(next || []), cap: 1 });
     w.open("b");
-    w.open("a");
+    if (next) w.run('focusedCell.addTab(new TerminalTab("c", "c"))');
+    else w.open("a");
     BY[how](w);
     w.open("b");
     if (at) w.open(at);
     const n = w.p.st.focused.length;
     w.run('closeTerminal("b")');
-    return [w.half(), w.p.st.focused.slice(n)];
+    return [w.cell().activeTab.id, w.half(), w.p.st.focused.slice(n)];
   };
-  assert.deepStrictEqual(ends("", ""), [null, ["a"]]);
-  assert.deepStrictEqual(ends("", "bs1"), [null, ["a"]], "in its docked shell: the next one's agent all the same");
-  assert.deepStrictEqual(ends("agent", ""), ["agent", ["a"]]);
-  assert.deepStrictEqual(ends("agent", "bs1"), ["agent", ["a"]], "in its docked shell");
-  assert.deepStrictEqual(ends("shell", ""), ["shell", []], "what was typed at b does not run in a's shell");
-  assert.deepStrictEqual(ends("shell", "bs1"), ["shell", []]);
-  for (const shell of [{ shell_prompt: true }, { parent_id: "a" }]) { // a shell with a tab of its own is next
-    const w = boot(null, { rows: [BS1, Object.assign({ id: "c", name: "c", activity: "idle", need: "" }, shell)], cap: 1 });
-    w.run('ensureFirstCell(); focusedCell.addTab(new TerminalTab("c", "c"))');
-    w.open("b");
-    const n = w.p.st.focused.length;
-    w.run('closeTerminal("b")');
-    assert.deepStrictEqual([w.cell().activeTab.id, w.p.st.focused.slice(n)], ["c", []]);
-  }
-  const w = boot(null, { rows: [BS1], cap: 1 });
-  w.open("a");
-  w.open("b");
-  w.p.doc.activeElement = w.p.doc.body; // a row's menu was used, and is closed
-  const n = w.p.st.focused.length;
-  w.run('closeTerminal("b")');
-  assert.deepStrictEqual(w.p.st.focused.slice(n), []);
+  assert.deepStrictEqual(ends("", ""), ["a", null, []]);
+  assert.deepStrictEqual(ends("", "bs1"), ["a", null, []], "in its docked shell");
+  assert.deepStrictEqual(ends("agent", ""), ["a", "agent", []]);
+  assert.deepStrictEqual(ends("shell", ""), ["a", "shell", []]);
+  assert.deepStrictEqual(ends("shell", "bs1"), ["a", "shell", []]);
+  assert.deepStrictEqual(ends("", "", { id: "c", name: "c", activity: "idle", need: "", shell_prompt: true }), ["c", null, []], "a shell with a tab of its own is next");
 });
 
 // The server answers seconds after a restart or a new shell was asked for. ask(): it is asked for, with the keyboard where it is;
@@ -1355,7 +1366,7 @@ test("Files in forced Full mode is put aside for a prompt or something asked for
     Activity: (w) => w.run('openPaneView("a", "activity")'),
   };
   for (const aFile of [false, true]) for (const [what, ask] of Object.entries(asked)) {
-    const w = boot(null, { rows: [BS1], width: 603 }); // a 900 px window
+    const w = boot(null, { rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", claude: true }], width: 603 }); // a 900 px window
     w.open("a");
     if (aFile) { w.files.open = true; w.files.show("/work/a.go"); w.files.open = false; }
     w.open("b");
@@ -1367,10 +1378,30 @@ test("Files in forced Full mode is put aside for a prompt or something asked for
     const label = what + " · " + aFile;
     assert.deepStrictEqual([w.files.asks, w.files.dirty(), w.files.mode()], [[], ["/work/b.go"], ""], label);
     assert.strictEqual(w.cell().activeTab.id, "a", label);
-    w.files.width = 1400;
+    w.files.width = 1400; // there is room now, and nobody asked to leave b's edit
+    for (const again of ["drawerBackLate()", 'openTerminal("a")', 'openTerminal("c")']) {
+      w.run(again);
+      assert.deepStrictEqual([w.files.asks, w.files.dirty(), w.files.open], [[], ["/work/b.go"], false], label + ": still aside after " + again);
+    }
     w.open("b");
     assert.deepStrictEqual([w.files.asks, w.files.dirty(), w.files.sid()], [[], ["/work/b.go"], "b"], label + ": back with its session when there is room");
   }
+  const aside = (pin, then) => {
+    const w = boot(null, { rows: [BS1], width: 603 });
+    w.open("a");
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.type("/work/b.go");
+    if (pin) w.run("drawerState.pinned = true");
+    w.open("a", { agent: true });
+    w.files.width = 1400;
+    w.run(then + "drawerBackLate()");
+    return [w.files.sid(), w.files.dirty(), w.files.asks.length];
+  };
+  assert.deepStrictEqual(aside(false, ""), [null, ["/work/b.go"], 0]);
+  assert.deepStrictEqual(aside(true, ""), ["b", ["/work/b.go"], 0], "pinned to b: it stands beside a's pane without a question");
+  assert.deepStrictEqual(aside(false, 'closeTerminal("b");'), ["b", ["/work/b.go"], 1], "b is closed: nothing else would bring the edit back, so now it is asked about");
   // A session that is only opened, and shows its files there, still asks: they cannot be shown without letting the edit go.
   const w = boot(null, { rows: [BS1], width: 603 });
   w.open("a");

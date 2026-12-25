@@ -811,9 +811,15 @@ test("a socket that opens gives its terminal the keyboard, but never from a plac
       tab.keysAway = true;
       assert.strictEqual(opens(tab, at), 0);
     }
+    const given = []; // Files in Full mode may cover it (app.js dockTakeKeys): asked each time it takes the keyboard, after it did
+    global.dockTakeKeys = () => given.push(focused);
+    tab = make();
+    opens(tab, row);
+    opens(tab, file);
+    assert.deepStrictEqual(given, [1], "and only then");
     global.focusedTerminal = () => null;
     assert.strictEqual(opens(make(), row), 0, "another pane's");
-  } finally { for (const k of ["WebSocket", "location", "document", "escOwnedBy", "focusedTerminal"]) delete global[k]; }
+  } finally { for (const k of ["WebSocket", "location", "document", "escOwnedBy", "focusedTerminal", "dockTakeKeys"]) delete global[k]; }
 });
 
 // #416: the ask strip mounting under the header takes rows from the grid while the

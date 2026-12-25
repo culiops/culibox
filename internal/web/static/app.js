@@ -388,9 +388,13 @@ function drawerHold(files, off) {
 }
 
 // drawerBackLate: the page closed, the window changed size or another session was opened: a held dock comes back if there is room now,
-// unless something is maximized again (which then holds it: drawerAside). `went`: drawerBack's.
+// unless something is maximized again (which then holds it: drawerAside), or it has unsaved edits of a session that is open but not in
+// front: nobody asked to leave those, so it waits for that session instead of asking. `went`: drawerBack's.
 function drawerBackLate(went) {
-  if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld, went);
+  if (!drawerHeld || currentMaximized()) return;
+  const { sid, pinned } = drawerHeld, here = cellTerminal(focusedCell);
+  if (sid && !pinned && here && here.id !== sid && drawerHasUnsaved() && terminalTabFor(sid)) return;
+  drawerBack(drawerHeld, went);
 }
 
 // drawerRootTree roots the tree at the drawer's session. A header tab press
@@ -547,6 +551,7 @@ function drawerFollowFocus() {
     // and its tree (drawerKeepsTree), on its session; Discard follows focus.
     if (typeof drawerHoldOnFollow === "function" && drawerHoldOnFollow(next)) {
       positionDrawer();
+      dockTakeKeys(); // over the panes it keeps the keyboard too
       return;
     }
     const prev = drawerState;
@@ -624,8 +629,8 @@ function paintDrawerLayout(avail, over) {
   const only = dockTreeOnly(drawerState.sessionId);
   const sid = drawerState.sessionId;
   if (!only && sid && dockFullLeft === sid) {
-    dockFullLeft = null;
-    if (dr.dataset.max !== "1") paintDrawerMax(true, false);
+    dockFullLeft = null; // used up either way
+    if (dr.dataset.max !== "1" && !hidesPrompt(focusedCell)) paintDrawerMax(true, false);
   }
   if (only) dr.dataset.only = "1";
   else delete dr.dataset.only;

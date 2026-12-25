@@ -76,7 +76,7 @@ function page(over) {
     ["app.js", "setDrawerMax"], ["app.js", "dockFullForget"], ["app.js", "dockTakeKeys"], ["tabs.js", "tabWaits"], ["app.js", "closeDrawerFor"], ["app.js", "dockShowTerminal"], ["app.js", "openDrawer"],
     ["app.js", "drawerAside"], ["app.js", "drawerBack"], ["app.js", "drawerBackLate"], ["app.js", "paintDrawerSize"], ["app.js", "setSplitAria"], ["app.js", "dockOnlyTree"], ["app.js", "drawnShare"],
     ["app.js", "dockOpenFromTree"], ["app.js", "dockPartsAs"], ["app.js", "dockExplorerChoose"], ["app.js", "dockTreeFoldPress"], ["app.js", "dockSizeWith"],
-    ["tabs.js", "syncFocusedTree"],
+    ["tabs.js", "syncFocusedTree"], ["tabs.js", "hidesPrompt"],
   ]) load(fnSource(file, name), file + ":" + name);
   // Stand-ins for what these call into and the tests do not look at. The real positionDrawer is replaced by a spy: the
   // tests that care about it load it again (see the phone test).

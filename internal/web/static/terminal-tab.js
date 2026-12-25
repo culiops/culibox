@@ -990,7 +990,9 @@ class TerminalTab {
     // would otherwise end up holding the cursor while another pane is outlined.
     ws.onopen = () => {
       this.openedAt = Date.now(); this.setStatus("connected"); this.sendResize();
-      if (this.takesKeys()) this.grabFocus();
+      if (!this.takesKeys()) return;
+      this.grabFocus();
+      if (typeof dockTakeKeys === "function") dockTakeKeys(); // Files in Full mode covers it: back to the file
     };
     ws.onmessage = (ev) => {
       // Like onclose: only the current socket is this tab's output.

@@ -355,7 +355,6 @@ class Cell {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
     const half = this.activeTab === tab && !!halfOf(this);
-    const keys = this.el.contains(document.activeElement); // before what holds it leaves the page
     halfForget(tab);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
@@ -367,7 +366,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
-      this._nextFront(half, keys);
+      this._nextFront(half);
     }
     this.renderBar();
     this.renderBody();
@@ -385,14 +384,12 @@ class Cell {
   }
 
   // _nextFront: the tab in front is gone and its neighbour has taken its place (activeTab), as its own session was left. `half`: one
-  // half of the one that is gone filled the pane, which ends with it. `keys`: the keyboard was in this pane. A session can end seconds
-  // after it was told to, so only then does the next one get it, and a shell never: what was typed at the old one would run there.
-  _nextFront(half, keys) {
+  // half of the one that is gone filled the pane, which ends with it. It is not given the keyboard: a session can end seconds after it
+  // was told to, and what was typed at it would go to this one, and run if it is a shell.
+  _nextFront(half) {
     this.view = viewLeft(this.activeTab);
     if (half && maxInfo && maxInfo.half) maxEnd();
     if (halfBack(this, false, filesHasKeys())) maxPaint(this);
-    else this.renderBody();
-    if (keys && !this.focusedShell() && !tabIsShell(this.activeTab)) this._focusShown();
   }
 
   // detachTab takes a tab OUT of this cell without ending it: same bookkeeping
@@ -405,7 +402,6 @@ class Cell {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
     const half = this.activeTab === tab && !!halfOf(this);
-    const keys = this.el.contains(document.activeElement); // before what holds it leaves the page
     halfForget(tab);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
@@ -415,7 +411,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
-      this._nextFront(half, keys);
+      this._nextFront(half);
     }
     this.renderBar();
     this.renderBody();
