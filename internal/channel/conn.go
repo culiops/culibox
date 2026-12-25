@@ -27,7 +27,7 @@ type conn struct {
 	after <-chan struct{} // the connection before this one: two readers would end each other
 
 	io   sync.Mutex // one message at a time
-	draw sync.Mutex // one redraw at a time; taken before Service.mu
+	draw sync.Mutex // one change of a sent message at a time; taken before Service.mu
 
 	// The rest is guarded by Service.mu.
 	ch       Channel // nil until the service has taken the token
