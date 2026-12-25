@@ -282,11 +282,12 @@ func TestRefusalOfTheSource(t *testing.T) {
 		err  error
 		say  string
 		open bool
+		why  string
 	}{
-		"before a key": {&Refusal{Reason: "Somebody types there."}, "Somebody types there.", true},
-		"after a key":  {&Refusal{Reason: "The question was closed.", Touched: true}, "The question was closed.", false},
-		"gone":         {ErrGone, sayGone, true},
-		"unknown":      {errors.New("a secret word"), sayNotSeen, false},
+		"before a key": {&Refusal{Reason: "Somebody types there."}, "Somebody types there.", true, "source"},
+		"after a key":  {&Refusal{Reason: "The question was closed.", Touched: true}, "The question was closed.", false, "source_touched"},
+		"gone":         {ErrGone, sayGone, true, "gone"},
+		"unknown":      {errors.New("a secret word"), sayNotSeen, false, "source_failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, full)
@@ -296,6 +297,8 @@ func TestRefusalOfTheSource(t *testing.T) {
 			equal(t, "said", r.last().m.Line, tc.say)
 			it, _, _ := r.s.db.itemOf("things", "1", "p1")
 			equal(t, "open", it.state == itemOpen, tc.open)
+			equal(t, "rows", strings.Join(append(r.audited(AuditAnswered), r.audited(AuditRefused)...), ";"),
+				AuditAnswered+" madeup:77 finished 1 text;"+AuditRefused+" madeup:77 "+tc.why+" 1")
 			if strings.Contains(strings.Join(r.logs, "\n"), "secret word") {
 				t.Error("the log holds the error's words")
 			}

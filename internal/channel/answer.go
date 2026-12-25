@@ -238,14 +238,17 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	} else {
 		sending <- ""
 	}
-	say, opened := s.hand(ctx, c, a, ans, turn)
+	say, n, opened := s.hand(ctx, c, a, ans, turn)
 	progress := <-sending
 	s.mu.Lock()
-	what := "answered"
-	if opened {
-		what = "refused"
+	if n != nil {
+		// The answer has its row already; without this one the log would say
+		// that it was delivered.
+		_ = s.audit(AuditRefused, a.r.name, a.r.actor(), n.why+" "+a.item.ref)
+		s.tally(a.r.name, "refused")
+	} else {
+		s.tally(a.r.name, "answered")
 	}
-	s.tally(a.r.name, what)
 	if !opened {
 		delete(s.own, a.item.id)
 	}
@@ -268,36 +271,38 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 }
 
 // hand is step 7, then a look whether the agent got it. It returns the sentence
-// for the person, and whether the item is open again because nothing was touched.
-func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
-	receipt, say, opened := s.give(ctx, c, a, ans, turn)
-	if say != "" {
-		return say, opened
+// for the person, why it was not delivered if so, and whether the item is open
+// again because nothing was touched.
+func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, n *no, opened bool) {
+	receipt, n, opened := s.give(ctx, c, a, ans, turn)
+	if n != nil {
+		return n.say, n, opened
 	}
 	for i := 0; !a.e.src.Arrived(a.item.ref, a.item.prompt, receipt); i++ {
 		if i == seenWithin || !s.sleep(ctx, time.Second) {
-			return sayNotSeen, false
+			return sayNotSeen, nil, false
 		}
 	}
-	return "✓ Sent to " + a.e.name(), false
+	return "✓ Sent to " + a.e.name(), nil, false
 }
 
-// give delivers one answer, one at a time for each ref. say is "" when the
-// source took it.
-func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt, say string, opened bool) {
+// give delivers one answer, one at a time for each ref. n is nil when the source
+// took it.
+func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt string, n *no, opened bool) {
 	turn.Lock()
 	defer turn.Unlock()
-	undo := func(say string) (string, string, bool) {
+	undo := func(n *no) (string, *no, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.reopen(a)
-		return "", say, true
+		return "", n, true
 	}
 	s.mu.Lock()
-	n, heard := s.still(c, a), c.heard()
+	n = s.still(c, a)
+	heard := c.heard()
 	s.mu.Unlock()
 	if n != nil {
-		return undo(n.say)
+		return undo(n)
 	}
 	// A pause also ends a delivery that waits for the session.
 	ctx, cancel := context.WithCancel(ctx)
@@ -308,26 +313,26 @@ func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *
 		// What waits must say exactly what the answered message said.
 		now, err := src.Read(ref, prompt)
 		if err != nil || contentHash(now) != a.msg.content {
-			return undo(sayGone)
+			return undo(&no{"changed", sayGone})
 		}
 		if ans.Verdict == VerdictAllow {
 			ans.Command = now.Command
 		}
 	}
 	receipt, err := src.Answer(ctx, ref, prompt, ans)
-	var no *Refusal
+	var refusal *Refusal
 	switch {
 	case errors.Is(err, ErrGone):
-		return undo(sayGone)
-	case errors.As(err, &no) && !no.Touched:
-		return undo(no.Reason)
-	case no != nil:
-		return "", no.Reason, false
+		return undo(&no{"gone", sayGone})
+	case errors.As(err, &refusal) && !refusal.Touched:
+		return undo(&no{"source", refusal.Reason})
+	case refusal != nil:
+		return "", &no{"source_touched", refusal.Reason}, false
 	case err != nil:
 		s.d.Logf("channels: an answer for %s was not delivered (%T)", a.e.key(), err)
-		return "", sayNotSeen, false
+		return "", &no{"source_failed", sayNotSeen}, false
 	}
-	return receipt, "", false
+	return receipt, nil, false
 }
 
 // refuse says no: beside the tap, or as a reply to the person's message.
