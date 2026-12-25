@@ -182,6 +182,8 @@ test("default's Host part: a login that was refused and set aside says so, and o
   assert.equal(stateTexts(row({ host_login: "aside", login_state: "token_missing" }))[0], "Host: your Claude login");
   const line = (patch) => labels(row(patch).children[2]);
   assert.deepEqual(line({ host_login: "aside" }), ["Use my login again", "Replace", "Remove"]);
+  const host = row({ host_login: "aside" }).children[2].children[0];
+  assert.deepEqual([host.className, stateTexts(host), labels(host)], ["acct-host", ["Host: box token (your login was refused)"], ["Use my login again"]], "beside the words it is about, not those about boxes");
   for (const host_login of ["usable", "ended", "unknown", undefined]) assert.deepEqual(line({ host_login }), ["Replace", "Remove"], String(host_login));
   assert.deepEqual(line({ host_login: "aside", login_state: "token_missing" }), ["Replace", "Remove"], "the login is what Host uses already");
 });

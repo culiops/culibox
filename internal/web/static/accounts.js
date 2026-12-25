@@ -962,9 +962,11 @@ function acctDefaultTokenFill(a, slot) {
   };
   const host = text("");
   host.dataset.part = "host"; // acctLoginDraw
-  slot.append(host);
-  acctHostPartDraw(slot, host, a);
-  slot.append(text(acctDefaultBoxesText(a)),
+  const part = document.createElement("span");
+  part.className = "acct-host";
+  part.append(host);
+  acctHostPartDraw(part, host, a);
+  slot.append(part, text(acctDefaultBoxesText(a)),
     acctBtnGroup(acctBtn("Replace", "btn", () => {
       const o = acctBoxLoginOpts(ACCT_DEFAULT, slot, fill);
       // A replaced token changes nothing about which account New session picks.
