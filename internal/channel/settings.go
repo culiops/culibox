@@ -100,6 +100,8 @@ var (
 	ErrBadAddress   = errors.New("the address must be http:// or https:// with a host name")
 	ErrBadAway      = errors.New("away must be 1 to 240 minutes")
 	ErrBadToken     = errors.New("this is not a bot token")
+	// ErrUnreachable: the bot is connected, but its service has not answered yet.
+	ErrUnreachable = errors.New("the service cannot be reached")
 )
 
 // StoreState is the encrypted store, as far as a channel needs to know it.
