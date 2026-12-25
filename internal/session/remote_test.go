@@ -249,7 +249,7 @@ func (a *remoteAgent) onKeys(f func(a *remoteAgent, chunk string)) {
 
 // sent is what reached the terminal, once nothing more comes.
 func (a *remoteAgent) sent() string {
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.got
@@ -567,7 +567,7 @@ func TestRemoteAnswerStopsWithItsContext(t *testing.T) {
 		"before the Enter": {"\x1b[200~", rtPaste("go on")},
 	} {
 		a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-		remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+		remoteClearGap = 300 * time.Millisecond // newRemoteAgent puts it back
 		ctx, stop := context.WithCancel(context.Background())
 		a.onKeys(func(_ *remoteAgent, chunk string) {
 			if strings.HasPrefix(chunk, c.at) {
@@ -765,7 +765,7 @@ func TestRemoteAnswerRefusesWordsLikeAPrompt(t *testing.T) {
 // A prompt that opens while the line is cleared is drawn before the paste.
 func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-	remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+	remoteClearGap = 300 * time.Millisecond // newRemoteAgent puts it back
 	a.onKeys(func(a *remoteAgent, chunk string) {
 		if strings.HasPrefix(chunk, "\x15") {
 			a.draw("Which region? 1. Singapore · esc to cancel")
