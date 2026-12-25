@@ -94,6 +94,22 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 			},
 		})
 	}
+	// Chat channels: every start opens the database, whether a bot is connected or not.
+	for _, x := range []string{"", "-wal", "-shm"} {
+		name := "channels.db" + x
+		rules = append(rules, Rule{
+			Pattern:     p(name),
+			Why:         "chat channels: who is connected and what was sent, created at start",
+			AllowNew:    true,
+			AllowVanish: x != "",
+			CheckNew: func(a *Entry) error {
+				if a.Type != "file" || a.Mode.Perm() != 0o600 {
+					return fmt.Errorf("%s is %q mode %v, want a regular file with mode 0600", name, a.Type, a.Mode.Perm())
+				}
+				return nil
+			},
+		})
+	}
 	// Library slice 2 (B5): the first start of a build with the trimmed
 	// bundle records once which of the host's skills, MCP servers and plugins
 	// no longer come along (names only, host-only); the default account's
