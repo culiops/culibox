@@ -40,6 +40,7 @@ function claudeLoginOtherCard(how, expired, login, other) {
   const k = Object.hasOwn(CLAUDE_LOGIN_OTHER, o.kind || "") ? CLAUDE_LOGIN_OTHER[o.kind] : null;
   if (k) return { text: k[0] + ", not your Claude login. " + (at ? "This session uses " + at + ". " : "") + k[1] + " or remove it, then start a new session.", acts: [] };
   const why = o.kind === "route" && at ? at + " can send it to another address."
+    : o.kind === "unknown" && at ? at + " sends Claude to another folder." // the one thing of this kind that has a name
     : o.where ? "CuliBox could not check " + o.where + " for another address."
     : "CuliBox does not know this way to sign in.";
   return { text: expired + "Log in again. The saved token is not offered: " + why, acts: [login] };

@@ -342,45 +342,43 @@ func settingsWords(b []byte, where string) OtherSignIn {
 }
 
 // A project on the login shell gets what that shell's files export, and only a run
-// of the shell can say what that is. The check prints the names, then goes to the home
-// folder ($4) and becomes `auth status`. The files can have printed too, without
-// ending the line, so an empty one goes first. The last line says that all names are
-// there. A switch that is off (switchedOff) is not named. Whatever leads the agent to
-// other settings and another login than this machine's own ones is named when it is not
-// what the shell was given: the home folder ($1), Claude's folder ($2), the folder it
-// started in ($3).
+// of the shell can say what that is. The check prints the names, then a mark that all
+// are there, then goes to the home folder ($4) and becomes `auth status`. All of that
+// goes to descriptor 3, which shellCheck makes the check's output: what the files print
+// themselves is no answer, for it can be text of the folder they start in. A switch
+// that is off (switchedOff) is not named. Whatever leads the agent to other settings
+// and another login than this machine's own ones is named when it is not what the shell
+// was given: the home folder ($1), Claude's folder ($2), the folder it started in ($3).
 //
 // A session that got the token goes through the guard first, for its shell can do more
 // than the check's: it has a terminal, where startup files may ask something. The
 // guard drops the token when there is a name now that the check did not have ($4), or
 // one of those folders is another one, and says so. It drops it too when it cannot
-// look.
+// look. It waits before it says so: what a program prints before CuliBox looks at its
+// terminal is lost.
 const (
 	shellNameTest = `(ENVIRON[k] != "" && k != "CLAUDE_CONFIG_DIR" && (k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ || k ~ /^(USE_LOCAL_OAUTH|USE_STAGING_OAUTH|AGENT_PROXY_AUTH_TOKEN)$/) && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/))`
-	shellMoved    = `(ENVIRON["HOME"] "" != ARGV[1] "") ? "HOME" : (ENVIRON["CLAUDE_CONFIG_DIR"] "" != ARGV[2] "") ? "CLAUDE_CONFIG_DIR" : (ARGV[4] "" != ARGV[3] "") ? "PWD" : ""`
+	shellMoved    = `(ENVIRON["HOME"] "" != ARGV[1] "") ? "HOME" : (ENVIRON["CLAUDE_CONFIG_DIR"] "" != ARGV[2] "") ? "CLAUDE_CONFIG_DIR" : (ARGV[3] != "") ? "PWD" : ""`
+	shellFolders  = `"$1" "$2" "$([ "$3" -ef . ] || echo moved)"` // -ef: a Mac takes a name in another letter case for the same folder
 
-	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if ` + shellNameTest + ` print "` + shellNameMark + `" k; moved = ` + shellMoved + `; if (moved != "") print "` + shellNameMark + `" moved; print "` + shellNameMark + `" }' "$1" "$2" "$3" "$(pwd -P)"; cd -- "$4" || exit; shift 4; exec "$@"`
-	shellGuardScript = `awk 'BEGIN { n = split(ARGV[5], known, " "); for (i = 1; i <= n; i++) seen[known[i]] = 1; new = ` + shellMoved + `; for (k in ENVIRON) if (!(k in seen) && ` + shellNameTest + `) new = k; if (new == "") exit 0; if (new !~ /^[A-Za-z0-9_]+$/) new = "a variable"; printf "CuliBox: your login shell set %s here, so this session does not get the token you saved.\n", new > "/dev/stderr"; exit 1 }' "$1" "$2" "$3" "$(pwd -P)" "$4" || unset ` + account.TokenEnv + `; shift 4; exec "$@"`
+	shellNamesScript = `awk 'BEGIN { for (k in ENVIRON) if ` + shellNameTest + ` print "` + shellNameMark + `" k; moved = ` + shellMoved + `; if (moved != "") print "` + shellNameMark + `" moved; print "` + shellNameMark + `" }' ` + shellFolders + ` >&3; cd -- "$4" || exit; shift 4; exec "$@" >&3 3>&-`
+	shellGuardScript = `culibox_new=$(awk 'BEGIN { n = split(ARGV[4], known, " "); for (i = 1; i <= n; i++) seen[known[i]] = 1; new = ` + shellMoved + `; for (k in ENVIRON) if (!(k in seen) && ` + shellNameTest + `) new = k; if (new == "") exit 0; if (new !~ /^[A-Za-z0-9_]+$/) new = "a variable"; print new; exit 1 }' ` + shellFolders + ` "$4") || { unset ` + account.TokenEnv + `; sleep 1; echo "CuliBox: your login shell set ${culibox_new:-something} here, so this session does not get the token you saved." >&2; }; shift 4; exec "$@"`
 
 	shellNameMark = "culibox-env "
 	shellFiles    = "your login shell's startup files"
 )
 
-// shellFolders are the folders a login shell with env that starts in cwd was given, as
-// the scripts take them.
-func shellFolders(env map[string]string, cwd string) []string {
-	if real, err := filepath.EvalSymlinks(cwd); err == nil {
-		cwd = real
-	}
-	return []string{env["HOME"], env[claudeConfigDir], cwd}
+// shellCheck runs a check that goes through the login shell, for what it sends to
+// descriptor 3 alone.
+func shellCheck(argv []string) []string {
+	return append([]string{"/bin/sh", "-c", `exec 3>&1 >/dev/null; exec "$@"`, "sh"}, argv...)
 }
 
 // statusCommand is `auth status` for cfg as loginArgv takes it, to start in from.
 func statusCommand(cfg config.AgentConfig, env map[string]string, from, home string) []string {
 	cmd := []string{cfg.Bin, "auth", "status", "--json"}
 	if cfg.BasePolicy() == config.BaseLogin {
-		sh := append([]string{"/bin/sh", "-c", shellNamesScript, "sh"}, shellFolders(env, from)...)
-		cmd = append(append(sh, home), cmd...)
+		cmd = append([]string{"/bin/sh", "-c", shellNamesScript, "sh", env["HOME"], env[claudeConfigDir], from, home}, cmd...)
 	}
 	return cmd
 }
@@ -388,24 +386,27 @@ func statusCommand(cfg config.AgentConfig, env map[string]string, from, home str
 // shellGuard is what goes before the command of a session with env in cwd that got the
 // token: names are the ones the check had.
 func shellGuard(names []string, env map[string]string, cwd string) []string {
-	sh := append([]string{"/bin/sh", "-c", shellGuardScript, "sh"}, shellFolders(env, cwd)...)
-	return append(sh, strings.Join(append([]string{account.TokenEnv}, names...), " "))
+	known := strings.Join(append([]string{account.TokenEnv}, names...), " ")
+	return []string{"/bin/sh", "-c", shellGuardScript, "sh", env["HOME"], env[claudeConfigDir], cwd, known}
 }
 
-// shellNames reads what a login shell's check printed: the names, and what they say.
-// was is the env the shell was given: what is in it is no word of the shell's files. A
-// shell that goes to another folder leaves open which settings and login the agent has.
-func shellNames(out []byte, was map[string]string) (names []string, other OtherSignIn) {
+// shellNames reads what a login shell's check sent before the agent's answer, which is
+// the rest: the names, and what they say. was is the env the shell was given: what is
+// in it is no word of the shell's files. A shell that goes to another folder leaves
+// open which settings and login the agent has. Without the mark after the names there
+// is no answer.
+func shellNames(out []byte, was map[string]string) (names []string, other OtherSignIn, answer []byte) {
 	var found []OtherSignIn
-	whole := false
-	for line := range strings.Lines(string(out)) {
-		name, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), shellNameMark)
+	for {
+		line, rest, whole := bytes.Cut(out, []byte("\n"))
+		name, ok := strings.CutPrefix(string(line), shellNameMark)
+		if !ok || !whole {
+			return names, OtherSignIn{Kind: OtherUnknown, Where: shellFiles}, nil
+		}
+		out = rest
 		switch {
-		case !ok:
-			continue
 		case name == "":
-			whole = true
-			continue
+			return names, firstOther(found...), out
 		case name == "HOME", name == claudeConfigDir, name == "PWD":
 			found = append(found, OtherSignIn{OtherUnknown, name, shellFiles})
 		case was[name] == "":
@@ -415,8 +416,4 @@ func shellNames(out []byte, was map[string]string) (names []string, other OtherS
 			names = append(names, name)
 		}
 	}
-	if !whole {
-		found = append(found, OtherSignIn{Kind: OtherUnknown, Where: shellFiles})
-	}
-	return names, firstOther(found...)
 }

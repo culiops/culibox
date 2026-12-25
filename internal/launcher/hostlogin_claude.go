@@ -268,6 +268,9 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string,
 		dir = cwd
 	}
 	argv, err = l.argv(cfg, statusCommand(cfg, env, dir, home), env["PATH"], false)
+	if err == nil && cfg.BasePolicy() == config.BaseLogin {
+		argv = shellCheck(argv)
+	}
 	return argv, dir, err
 }
 
@@ -361,11 +364,12 @@ func (l *AgentLauncher) hostLogin(cfg config.AgentConfig, argv []string, env map
 	if ctx.Err() != nil {
 		return none
 	}
-	a := parseHostLogin(out.buf.Bytes())
-	if a.login != HostLoginUnknown && cfg.BasePolicy() == config.BaseLogin {
-		names, other := shellNames(out.buf.Bytes(), env)
-		a.names, a.other = names, firstOther(other, a.other)
+	if cfg.BasePolicy() != config.BaseLogin {
+		return parseHostLogin(out.buf.Bytes())
 	}
+	names, other, answer := shellNames(out.buf.Bytes(), env)
+	a := parseHostLogin(answer)
+	a.names, a.other = names, firstOther(other, a.other)
 	return a
 }
 
@@ -380,8 +384,8 @@ func (h *headBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// parseHostLogin reads the first JSON object in out with a boolean loggedIn: a
-// login shell's rc files may print around it.
+// parseHostLogin reads the first JSON object in out with a boolean loggedIn: the
+// program can be a wrapper that prints around it.
 func parseHostLogin(out []byte) loginAnswer {
 	for i := 0; i < len(out); i++ {
 		if out[i] != '{' {

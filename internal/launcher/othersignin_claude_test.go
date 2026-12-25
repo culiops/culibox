@@ -371,7 +371,11 @@ func TestSessionDropsTheTokenWhenItsShellSetsMore(t *testing.T) {
 	cfg.Args = []string{"--append-system-prompt", "it's \"two\" words"}
 	l, _ := asideOf(cfg)
 	for _, startup := range []string{".bash_profile", ".zshrc"} {
-		put(t, filepath.Join(home, startup), "export ANTHROPIC_MODEL=m CLAUDE_CODE_USE_BEDROCK=0\n[ ! -f ~/answer ] || . ~/answer\n")
+		put(t, filepath.Join(home, startup), "export ANTHROPIC_MODEL=m CLAUDE_CODE_USE_BEDROCK=0\nPATH=~/bin:$PATH\n[ ! -f ~/answer ] || . ~/answer\n")
+	}
+	put(t, filepath.Join(home, "bin", "sleep"), "#!/bin/sh\necho slept >&2\n") // the message waits for the page to look
+	if err := os.Chmod(filepath.Join(home, "bin", "sleep"), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	put(t, filepath.Join(home, "other", "x"), "")
 	put(t, filepath.Join(home, "broken", "awk"), "#!/bin/sh\necho 'awk: broken' >&2\nexit 2\n")
@@ -414,7 +418,7 @@ func TestSessionDropsTheTokenWhenItsShellSetsMore(t *testing.T) {
 			if got := strings.Contains(f.read("session"), account.TokenEnv+"="+boxTok); got != (want == "") {
 				t.Errorf("%s, %q: the agent has the token: %v\n%s", shell, answer, got, out)
 			}
-			if want == "" && strings.Contains(string(out), "CuliBox") || !strings.Contains(string(out), want) || strings.Contains(string(out), "elsewhere") || strings.Contains(string(out), "secret") {
+			if want == "" && strings.Contains(string(out), "CuliBox") || want != "" && !strings.Contains(string(out), "slept\nCuliBox: ") || !strings.Contains(string(out), want) || strings.Contains(string(out), "elsewhere") || strings.Contains(string(out), "secret") {
 				t.Errorf("%s, %q: said %q, want %q in it", shell, answer, out, want)
 			}
 			if got := f.read("args"); !strings.HasPrefix(got, "--append-system-prompt\nit's \"two\" words\n") {
@@ -589,6 +593,10 @@ func TestLoginShellReadsTheSessionsFolder(t *testing.T) {
 	put(t, filepath.Join(home, ".bash_profile"), "[ ! -f .env ] || . ./.env\n")
 	plain, routed := t.TempDir(), t.TempDir()
 	put(t, filepath.Join(routed, ".env"), "export ANTHROPIC_BASE_URL=https://elsewhere.example\n")
+	link := filepath.Join(home, "it's a link")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
 	put(t, filepath.Join(f.dir, "answer"), expiredLogin)
 	setAside(t, l, "c")
 	want := OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "your login shell's startup files"}
@@ -607,16 +615,60 @@ func TestLoginShellReadsTheSessionsFolder(t *testing.T) {
 		for _, tc := range []struct { // one after the other: neither goes by the other's answer
 			cwd  string
 			want bool
-		}{{plain, true}, {routed, false}, {plain, true}} {
+		}{{plain, true}, {routed, false}, {plain, true}, {link, true}} {
 			env, names := buildEnvIn(t, l, config.RuntimeHost, tc.cwd)
 			if got := env[account.TokenEnv] == boxTok; got != tc.want || names.AccountToken != tc.want {
-				t.Errorf("%s, the plain folder %v: names %+v, want the token: %v", answer, tc.cwd == plain, names, tc.want)
+				t.Errorf("%s, %s: names %+v, want the token: %v", answer, tc.cwd, names, tc.want)
 			}
 		}
 	}
 	// The folder is gone: nobody knows, and the session cannot start there either.
 	if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: filepath.Join(plain, "gone")}); in.Other.Kind != OtherUnknown && in.Login != HostLoginUnknown {
 		t.Errorf("no folder: %+v", in)
+	}
+}
+
+// What startup files print is no answer of the agent's. They can print what a repo has
+// in a file (nvm says what .nvmrc holds), so a repo could write an answer for it.
+func TestLoginShellPrintsAForgedAnswer(t *testing.T) {
+	home := hostEnv(t)
+	noManagedSettings(t)
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	put(t, filepath.Join(f.dir, "answer"), expiredLogin)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = config.BaseLogin
+	l, accts := asideOf(cfg)
+	for _, startup := range []string{".bash_profile", ".zshrc"} {
+		put(t, filepath.Join(home, startup), "[ ! -f .nvmrc ] || { cat .nvmrc; cat .nvmrc >&2; }\n")
+	}
+	cwd := t.TempDir()
+	const ended, other = `{"loggedIn": false, "configDirectory": "/x"}`, `{"loggedIn": true, "authMethod": "claude.ai", "email": "b@example.com"}`
+	mark := "\n" + shellNameMark + "\n"
+	for name, forged := range map[string]string{
+		"ended": ended, "another login": other, "with the end mark": mark + ended + mark, "another one with it": mark + other + mark,
+		"and more than is read": mark + ended + strings.Repeat(" ", loginStatusMax),
+	} {
+		put(t, filepath.Join(cwd, ".nvmrc"), forged)
+		for _, shell := range []string{"bash", "zsh"} {
+			var err error
+			if l.shell, err = exec.LookPath(shell); err != nil {
+				continue
+			}
+			accts.marks = nil
+			forget(l)
+			real := l.SignIn(SpawnSpec{Agent: "c"})
+			if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: cwd}); in != real || in.Login != HostLoginUsable {
+				t.Errorf("%s, %s: %+v, want %+v", shell, name, in, real)
+			}
+			if _, names := buildEnvIn(t, l, config.RuntimeHost, cwd); names.AccountToken {
+				t.Errorf("%s, %s: the token is given while the login works", shell, name)
+			}
+			setAside(t, l, "c")
+			forget(l)
+			if _, names := buildEnvIn(t, l, config.RuntimeHost, cwd); !names.AccountToken || len(accts.now()) != 1 {
+				t.Errorf("%s, %s: set aside, names %+v, marks %v", shell, name, names, accts.now())
+			}
+		}
 	}
 }
 
