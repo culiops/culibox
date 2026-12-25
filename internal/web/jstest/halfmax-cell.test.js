@@ -1414,12 +1414,28 @@ test("Files in forced Full mode is put aside for a prompt or something asked for
     w.run('closeTerminal("b")');
     w.open("a");
     assert.deepStrictEqual([answerable(w), w.files.open, w.files.dirty(), w.files.asks], [ANSWER, false, ["/work/b.go"], []], "not over a prompt");
-    if (last === "a") w.row("a", { activity: "working", need: "", attention: "", ask: "" });
+    w.open("c");
+    assert.deepStrictEqual([w.cell().activeTab.id, w.files.open], ["c", false], "nor over one beside the session the person goes to");
+    w.row("a", { activity: "working", need: "", attention: "", ask: "" });
     w.run("drawerBackLate()");
     assert.strictEqual(w.files.open, false, "nor for a press in a pane");
     w.open(last);
     assert.deepStrictEqual([w.files.mode(), w.files.dirty(), w.files.asks.length], ["forced", ["/work/b.go"], 1], last);
   }
+  // The same with b still open: going back to it while a waits beside it does not cover the prompt.
+  const still = boot(null, { rows: [BS1], width: 603 });
+  still.open("a");
+  still.open("b");
+  still.files.open = true;
+  still.files.show("/work/b.go");
+  still.files.type("/work/b.go");
+  still.row("a", WAITS[0]);
+  still.open("a");
+  still.open("b");
+  assert.deepStrictEqual([still.cell().activeTab.id, still.files.open, still.files.dirty(), still.files.asks], ["b", false, ["/work/b.go"], []]);
+  still.row("a", { activity: "working", need: "", attention: "", ask: "" });
+  still.open("b");
+  assert.deepStrictEqual([still.files.mode(), still.files.dirty(), still.files.asks], ["forced", ["/work/b.go"], []], "and once a has its answer, it is back");
   // A shell that is docked now is in no pane of its own, so it never comes to the front: its edit does not wait for that.
   const sh = boot(null, { rows: [BS1, AS2], width: 603 });
   sh.open("a");

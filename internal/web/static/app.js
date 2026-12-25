@@ -364,8 +364,8 @@ function drawerAside(off) {
 // when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
 // While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate. `went`: the person has
 // gone to the session in front, by its row or its tab. One that Files did not go away for has it as they left it, over the panes too,
-// unless it waits for an answer. Files comes back over any other session too when the one with the unsaved edits is in no pane any more
-// (`gone`): nothing else would show them again, and the question about them.
+// unless a session in a pane waits for an answer. Files comes back over any other session too when the one with the unsaved edits is in
+// no pane any more (`gone`): nothing else would show them again, and the question about them.
 let drawerHeld = null;
 function drawerBack(files, went) {
   if (!files || drawerState.open) return;
@@ -376,7 +376,7 @@ function drawerBack(files, went) {
   const edits = was.sid !== null && drawerHasUnsaved();
   const sid = pinned || edits || !here ? was.sid : here;
   const gone = edits && !pinned && sid !== here && !paneHasTab(sid);
-  const over = went && (gone || (was.off && was.off !== here && sid === here)) && !tabWaits(cellTerminal(focusedCell));
+  const over = went && (gone || (was.off && was.off !== here && sid === here)) && !tabWaits(cellTerminal(focusedCell)) && !hidesPrompt(focusedCell);
   if (!over && dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
   if (was.full) dockFullLeft = was.full;
   applyDrawer({ open: "files", sessionId: sid, pinned });
