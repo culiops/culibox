@@ -404,6 +404,88 @@ func TestBreakAndNoDouble(t *testing.T) {
 	}
 }
 
+// TestTooLargeUpdates: what a stranger sends must not block the queue.
+func TestTooLargeUpdates(t *testing.T) {
+	r := newRig(t)
+	big := strings.Repeat("x", 3<<20)
+	alone := strings.Repeat("y", maxBody)
+	for _, s := range []string{big, big, alone, big} { // too large together, and one alone
+		r.fake.Say(666, "Stranger", s)
+	}
+	r.fake.Say(ann, "Ann", "pause it")
+	r.run()
+	got := r.events(4)
+	if len(got) != 4 || len(got[2].Text) != len(big) || got[3].Text != "pause it" {
+		t.Fatalf("%d events, the last says %.20q", len(got), got[len(got)-1].Text)
+	}
+	r.wait("the poll", r.fake.Polling)
+	if tr := r.in.troubles(); len(tr) != 0 {
+		t.Errorf("trouble: %v", tr)
+	}
+	if n := r.fake.Waiting(); n != 0 {
+		t.Errorf("%d updates are left in the queue", n)
+	}
+
+	// The last one in the queue is too large when the queue is thrown away.
+	r = newRig(t)
+	r.fake.Say(666, "Stranger", alone)
+	if err := r.c.Drop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r.fake.Say(ann, "Ann", "new")
+	r.run()
+	if got := r.events(1); got[0].Text != "new" {
+		t.Errorf("after the queue was thrown away: %.20q", got[0].Text)
+	}
+	if id := firstUpdate([]byte(`{"ok":true,"result":[{"message":{"text":"\"update_id\":5,"},"update_id":7,`)); id != 0 {
+		t.Errorf("a number is read out of a message: %d", id)
+	}
+}
+
+// TestWhoseWords: another bot is no person, and what somebody else wrote is
+// never an answer or a command.
+func TestWhoseWords(t *testing.T) {
+	r := newRig(t)
+	const head = `"message_id":5,"date":1,"chat":{"id":7,"type":"private"},`
+	const person = `"from":{"id":7,"is_bot":false,"first_name":"Ann"},`
+	const reply = `,"reply_to_message":{"message_id":2,"date":1,"from":{"id":12345},"chat":{"id":7,"type":"private"},"text":"q"}`
+	for name, c := range map[string]struct {
+		in   string
+		want string // the kind and the text, "" for no event
+	}{
+		"own words":         {`{"message":{` + head + person + `"text":"/pause"}}`, "command pause"},
+		"own reply":         {`{"message":{` + head + person + `"text":"yes"` + reply + `}}`, "reply yes"},
+		"forwarded":         {`{"message":{` + head + person + `"forward_origin":{"type":"user"},"text":"/pause"}}`, "text "},
+		"forwarded pairing": {`{"message":{` + head + person + `"forward_origin":{"type":"hidden_user"},"text":"/start code"}}`, "text "},
+		"over another bot":  {`{"message":{` + head + person + `"via_bot":{"id":9,"is_bot":true},"text":"yes"` + reply + `}}`, "text "},
+		"a bot writes":      {`{"message":{` + head + `"from":{"id":7,"is_bot":true},"text":"/pause"}}`, ""},
+		"a bot taps":        {`{"callback_query":{"id":"1","from":{"id":7,"is_bot":true},"data":"d"}}`, ""},
+	} {
+		in := &inbox{}
+		r.c.hand(t.Context(), in, []byte(c.in))
+		got := ""
+		if len(in.events) > 0 {
+			got = string(in.events[0].Kind) + " " + in.events[0].Text
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// TestSameTextAfterNoChange: Telegram trims the end of a message, and the text
+// kept after "message is not modified" must be the one it holds.
+func TestSameTextAfterNoChange(t *testing.T) {
+	r := newRig(t)
+	r.hello()
+	m := channel.Message{Title: "t", Quote: "ends in code `a  `"}
+	sent := r.send(m)
+	again, err := r.c.Edit(t.Context(), "7", sent.ID, m)
+	if err != nil || again != sent || sent.Text != r.fake.Messages()[0].Text || strings.HasSuffix(again.Text, " ") {
+		t.Fatalf("%v: first %q, then %q", err, sent.Text, again.Text)
+	}
+}
+
 func TestCursor(t *testing.T) {
 	r := newRig(t)
 	r.cur.at = 700000 // from before a quiet week: the service counts from another number now

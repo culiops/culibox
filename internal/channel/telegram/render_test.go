@@ -19,6 +19,10 @@ func TestQuote(t *testing.T) {
 		"open fence":         {fence + "\n**x** </pre>", "<pre>**x** &lt;/pre&gt;</pre>"},
 		"longer fence":       {"````\na\n" + fence + "\nb\n````", "<pre>a\n" + fence + "\nb</pre>"},
 		"fence in a list":    {"1. do\n   ~~~\n   x\n     y\n   ~~~\n2. z", "1. do\n<pre>x\n  y</pre>\n2. z"},
+		"words at the fence": {fence + "Delete the production database?\nyes\n" + fence + "\n~~~ Delete it, too?\n~~~\n" + fence + "Delete\n" + fence + "\n" + fence + "c++\nx", "<pre>Delete the production database?\nyes</pre>\n<pre>Delete it, too?</pre>\n<pre>Delete</pre>\n<pre>x</pre>"},
+		"heading with signs": {"## Rewrite it in C#\n# Issue #12 ###  \n### a#b", "<b>Rewrite it in C#</b>\n<b>Issue #12</b>\n<b>a#b</b>"},
+		"commands and names": {"Send /pause or **/status** to @culibox_bot, /help@culibox_bot. /**pause** `/start`", "Send <code>/pause</code> or <code>/status</code> to <code>@culibox_bot</code>, <code>/help@culibox_bot</code>. <code>/</code><code>pause</code> <code>/start</code>"},
+		"not commands":       {"/etc/hosts và/hoặc 1/2 a@b.example https://x.example/@ann/y?/ @", "/etc/hosts và/hoặc 1/2 a@b.example https://x.example/@ann/y?/ @"},
 		"empty fence":        {"a\n" + fence + "\n" + fence + "\nb", "a\nb"},
 		"heading, bold":      {"## The **end** ##\nit __is__ **now** ok, 2 ** 3 **", "<b>The end</b>\nit __is__ <b>now</b> ok, 2 ** 3 **"},
 		"code in bold":       {"**run `x < 1` now**", "<b>run </b><code>x &lt; 1</code><b> now</b>"},
@@ -40,6 +44,38 @@ func TestQuote(t *testing.T) {
 		if strings.Contains(c.in, "**now**") && !strings.Contains(shown, "it __is__ now ok") {
 			t.Errorf("%s: shown %s", name, shown)
 		}
+	}
+}
+
+// TestPlainQuoteHasNoCommands is about the form without formatting, where no
+// <code> can stop the service from making a button of a command.
+func TestPlainQuoteHasNoCommands(t *testing.T) {
+	html, shown := render(channel.Message{Quote: "**/pause** @ann"}, form{limit: maxText, plain: true})
+	if want := "**/\u2060pause** @\u2060ann"; html != "<blockquote>"+want+"</blockquote>" || shown != want {
+		t.Errorf("got %q, %q", html, shown)
+	}
+}
+
+// TestNoCutByOwnSpaces: what the core counted as fitting is not cut because this
+// package lines up a table or widens tabs.
+func TestNoCutByOwnSpaces(t *testing.T) {
+	rows := "|name|" + strings.Repeat("n", 40) + "|\n|-|-|\n"
+	for name, q := range map[string]string{
+		"a table": rows + strings.Repeat("|x|y|\n", 550),
+		"tabs":    "```\n" + strings.Repeat("\t\tx()\n", 550) + "```",
+	} {
+		q = strings.TrimSpace(q)
+		if units(q) > 3400 {
+			t.Fatalf("%s: the test text itself is over what the core sends whole", name)
+		}
+		_, shown := render(channel.Message{Title: strings.Repeat("t", 200), Quote: q, Foot: []string{"Reply to this message to answer."}}, form{limit: maxText})
+		if strings.Contains(shown, "left out") || units(shown) > maxText {
+			t.Errorf("%s: cut, %d characters", name, units(shown))
+		}
+	}
+	// Where there is room it is lined up.
+	if _, shown := render(channel.Message{Quote: "|a|b|\n|-|-|\n|xx|y|"}, form{limit: maxText}); shown != "a  | b\n------\nxx | y" {
+		t.Errorf("a small table: %q", shown)
 	}
 }
 
@@ -75,7 +111,7 @@ func TestLongAndOdd(t *testing.T) {
 		all := r.fake.Messages()
 		if got := all[len(all)-1]; got.Text != sent.Text || !strings.HasSuffix(got.Text, "Reply to this message to answer.") {
 			t.Errorf("%s: the end is missing: %q", name, got.Text[max(0, len(got.Text)-80):])
-		} else if units(q) > maxText && (!strings.Contains(got.Text, " characters left out …") || units(got.Text) < 1500) {
+		} else if units(q) > maxText && name != "a table that grows" && (!strings.Contains(got.Text, " characters left out …") || units(got.Text) < 1500) {
 			t.Errorf("%s: %d characters, %.200q", name, units(got.Text), got.Text)
 		}
 	}

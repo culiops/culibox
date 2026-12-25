@@ -22,8 +22,9 @@ type form struct {
 // maxHTML keeps the text field under the 32 KiB the service reads.
 const maxHTML = 32000
 
-// render writes a message in the HTML of the Bot API, and the same words as a
-// person reads them. Every word of the agent's is inside the one <blockquote>.
+// render writes a message in the HTML of the Bot API, and the same words as the
+// service will give them back. Every word of the agent's is inside the one
+// <blockquote>.
 func render(m channel.Message, f form) (html, shown string) {
 	above, below := []string{}, []string{}
 	if t := words(m.Line, 300); t != "" {
@@ -44,52 +45,62 @@ func render(m channel.Message, f form) (html, shown string) {
 		}
 	}
 	title := words(m.Title, 300)
-	quote := tidy(m.Quote)
 
-	write := func(quote string, plain bool) (string, string) {
-		var w writer
-		w.block()
+	write := func(quote string, plain, tight bool) (string, string) {
+		var h, s strings.Builder
+		line := func(html, shown string) {
+			if s.Len() > 0 {
+				h.WriteByte('\n')
+				s.WriteByte('\n')
+			}
+			h.WriteString(html)
+			s.WriteString(shown)
+		}
 		if title != "" {
-			w.open("b")
-			w.text(title)
-			w.close("b")
+			line("<b>"+escape.Replace(title)+"</b>", title)
 		}
 		for _, t := range above {
-			w.block()
-			w.text(t)
+			line(escape.Replace(t), t)
 		}
 		if quote != "" {
-			w.block()
-			w.open("blockquote")
+			w := writer{tight: tight}
 			if plain {
 				w.text(quote)
 			} else {
 				markdown(&w, quote)
 			}
-			w.close("blockquote")
+			w.untap(plain)
+			line("<blockquote>"+w.html()+"</blockquote>", w.shown())
 		}
 		for _, t := range below {
-			w.block()
-			w.text(t)
+			line(escape.Replace(t), t)
 		}
-		return w.html.String(), w.shown.String()
+		return h.String(), strings.TrimRight(s.String(), " \n") // as the service trims it
 	}
 
-	fixed, _ := write("", true)
-	room := max(f.limit-units(fixed)-1, 200)
+	fixed, _ := write("", true, false)
+	size := max(f.limit-units(fixed)-1, 200)
+	quote, tight := tidy(m.Quote, 4), false
 	q := quote
-	if units(q) > 2*maxText {
-		q = cut(quote, room)
-	}
-	for size := room; ; size = size * 3 / 4 {
-		html, shown = write(q, f.plain)
-		if len(html) > maxHTML && !f.plain {
-			html, shown = write(q, true)
+	for first := true; ; first = false {
+		if huge := units(q) > 2*maxText; !huge {
+			html, shown = write(q, f.plain, tight)
+			if len(html) > maxHTML && !f.plain {
+				html, shown = write(q, true, tight)
+			}
+			if size < 50 || (units(shown) <= f.limit && len(html) <= maxHTML) {
+				return html, shown
+			}
 		}
-		if size < 50 || (units(shown) <= f.limit && len(html) <= maxHTML) {
-			return html, shown
+		if first {
+			// Lined-up tables and wide tabs may be all that is too much. Without
+			// them no text gets longer than it came, and the core has counted that.
+			quote, tight = tidy(m.Quote, 1), true
+			q = quote
+			continue
 		}
 		q = cut(quote, size)
+		size = size * 3 / 4
 	}
 }
 
@@ -97,7 +108,7 @@ func units(t string) int { return len(utf16.Encode([]rune(t))) }
 
 // words is one line of CuliBox's or a name: no line breaks, at most n characters.
 func words(t string, n int) string {
-	t = strings.Join(strings.Fields(tidy(t)), " ")
+	t = strings.Join(strings.Fields(tidy(t, 1)), " ")
 	if r := []rune(t); units(t) > n {
 		for len(r) > 0 && units(string(r)) > n-1 {
 			r = r[:len(r)-1]
@@ -109,10 +120,11 @@ func words(t string, n int) string {
 
 // tidy makes text safe to show and the same as the service gives it back:
 // control characters and those that turn the direction of the text are replaced,
-// since they could make words of an agent look as if they stood elsewhere.
-func tidy(t string) string {
+// since they could make words of an agent look as if they stood elsewhere. A tab
+// becomes so many spaces.
+func tidy(t string, tab int) string {
 	t = strings.ReplaceAll(strings.ToValidUTF8(t, "\ufffd"), "\r\n", "\n")
-	t = strings.ReplaceAll(t, "\t", "    ")
+	t = strings.ReplaceAll(t, "\t", strings.Repeat(" ", tab))
 	t = strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n':
@@ -176,62 +188,149 @@ func thousands(n int) string {
 	return s
 }
 
-// writer builds the HTML and the words of it side by side.
+// run is a piece of a quote in one form: "", "b", "code" or "pre". Bold and code
+// are never around each other (the manual, "Message entities can be nested").
+type run struct{ tag, text string }
+
+// writer collects the pieces of a quote.
 type writer struct {
-	html, shown strings.Builder
-	bold        bool
+	runs  []run
+	bold  bool
+	tight bool // tables are not lined up
 }
 
 var escape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func (w *writer) text(t string) {
-	_, _ = escape.WriteString(&w.html, t)
-	w.shown.WriteString(t)
-}
-
-func (w *writer) open(tag string)  { w.html.WriteString("<" + tag + ">") }
-func (w *writer) close(tag string) { w.html.WriteString("</" + tag + ">") }
-
-// block starts a new line, but not at the very start.
-func (w *writer) block() {
-	if w.shown.Len() > 0 {
-		w.html.WriteByte('\n')
-		w.shown.WriteByte('\n')
+	tag := ""
+	if w.bold {
+		tag = "b"
+	}
+	if n := len(w.runs); n > 0 && w.runs[n-1].tag == tag {
+		w.runs[n-1].text += t
+	} else if t != "" {
+		w.runs = append(w.runs, run{tag, t})
 	}
 }
 
-// code writes words with a fixed width. Bold may not go around them (the
-// manual, "Message entities can be nested").
+// code writes words with a fixed width.
 func (w *writer) code(tag, t string) {
-	if t == "" {
-		return
-	}
-	if w.bold {
-		w.close("b")
-	}
-	w.open(tag)
-	w.text(t)
-	w.close(tag)
-	if w.bold {
-		w.open("b")
+	if t != "" {
+		w.runs = append(w.runs, run{tag, t})
 	}
 }
+
+func (w *writer) shown() string {
+	var b strings.Builder
+	for _, r := range w.runs {
+		b.WriteString(r.text)
+	}
+	return b.String()
+}
+
+func (w *writer) html() string {
+	var b strings.Builder
+	for _, r := range w.runs {
+		if r.tag == "" {
+			b.WriteString(escape.Replace(r.text))
+		} else {
+			b.WriteString("<" + r.tag + ">" + escape.Replace(r.text) + "</" + r.tag + ">")
+		}
+	}
+	return b.String()
+}
+
+// untap keeps the service from making buttons of an agent's words: a tap on
+// "/pause" would send that command as the person's own. In code nothing is made
+// of them. Where the quote has no formatting, an invisible joiner parts the sign
+// from the word.
+func (w *writer) untap(plain bool) {
+	var out []run
+	marks := tappable(w.shown())
+	at := 0
+	for _, r := range w.runs {
+		end := at + len(r.text)
+		for at < end {
+			for len(marks) > 0 && marks[0][1] <= at {
+				marks = marks[1:]
+			}
+			stop, in := end, false
+			if len(marks) > 0 && marks[0][0] < end {
+				if in = marks[0][0] <= at; in {
+					stop = min(end, marks[0][1])
+				} else {
+					stop = marks[0][0]
+				}
+			}
+			p := run{r.tag, r.text[len(r.text)-(end-at) : len(r.text)-(end-stop)]}
+			if in && (r.tag == "" || r.tag == "b") {
+				if plain {
+					if at == marks[0][0] {
+						p.text = p.text[:1] + "\u2060" + p.text[1:]
+					}
+				} else {
+					p.tag = "code"
+				}
+			}
+			out = append(out, p)
+			at = stop
+		}
+	}
+	w.runs = out
+}
+
+// tappable finds "/word", "/word@bot" and "@name" where the service would: not
+// after a letter or a digit, and not as a part of a path or a tag.
+func tappable(t string) (marks [][2]int) {
+	ascii := func(i int) int {
+		for i < len(t) && (t[i] == '_' || t[i]|0x20 >= 'a' && t[i]|0x20 <= 'z' || t[i] >= '0' && t[i] <= '9') {
+			i++
+		}
+		return i
+	}
+	for i := 0; i < len(t); i++ {
+		if t[i] != '/' && t[i] != '@' {
+			continue
+		}
+		prev, _ := utf8.DecodeLastRuneInString(t[:i])
+		end := ascii(i + 1)
+		if t[i] == '/' && end < len(t) && t[end] == '@' {
+			end = ascii(end + 1)
+		}
+		next, _ := utf8.DecodeRuneInString(t[end:])
+		switch {
+		case end == i+1, i > 0 && wordRune(prev), end < len(t) && wordRune(next):
+			continue
+		case t[i] == '/' && (i > 0 && strings.ContainsRune("/<>", prev) || end < len(t) && strings.ContainsRune("/<>", next)):
+			continue
+		case t[i] == '@' && strings.Contains(t[strings.LastIndexAny(t[:i], " \n")+1:i], "://"):
+			continue // part of an address, which stays whole
+		}
+		marks = append(marks, [2]int{i, end})
+		i = end - 1
+	}
+	return marks
+}
+
+func wordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
 // ---- markdown, as far as the service has a form for it
 
 var (
 	fenceLine = regexp.MustCompile("^( *)(`{3,}|~{3,})(.*)$")
-	heading   = regexp.MustCompile(`^ {0,3}#{1,6} +(.*?)[ #]*$`)
+	heading   = regexp.MustCompile(`^ {0,3}#{1,6} +(.*?)(?: +#+)? *$`)
+	language  = regexp.MustCompile(`^[\w.+#-]{0,20}$`)
 	ruleLine  = regexp.MustCompile(`^ *\|? *:?-+:? *(\| *:?-+:? *)*\|? *$`)
 )
 
-// fence reads a line that opens a code block.
-func fence(line string) (indent int, mark string, ok bool) {
+// fence reads a line that opens a code block. info is what stands behind the
+// mark: the language, or words that must not get lost.
+func fence(line string) (indent int, mark, info string, ok bool) {
 	m := fenceLine.FindStringSubmatch(line)
 	if m == nil || (m[2][0] == '`' && strings.Contains(m[3], "`")) {
-		return 0, "", false
+		return 0, "", "", false
 	}
-	return len(m[1]), m[2], true
+	return len(m[1]), m[2], strings.TrimSpace(m[3]), true
 }
 
 // closes reports whether line ends a code block that mark opened.
@@ -248,7 +347,7 @@ func openFence(t string) string {
 			if closes(line, open) {
 				open = ""
 			}
-		} else if _, mark, ok := fence(line); ok {
+		} else if _, mark, _, ok := fence(line); ok {
 			open = mark
 		}
 	}
@@ -261,18 +360,23 @@ func markdown(w *writer, t string) {
 	first := true
 	next := func() {
 		if !first {
-			w.html.WriteByte('\n')
-			w.shown.WriteByte('\n')
+			w.text("\n")
 		}
 		first = false
 	}
 	for i := 0; i < len(lines); i++ {
-		if indent, mark, ok := fence(lines[i]); ok {
+		if indent, mark, info, ok := fence(lines[i]); ok {
 			var code []string
+			if !language.MatchString(info) {
+				code = append(code, info)
+			}
 			for i++; i < len(lines) && !closes(lines[i], mark); i++ {
 				code = append(code, unindent(lines[i], indent))
 			}
-			if t := strings.TrimRight(strings.Join(code, "\n"), "\n "); t != "" {
+			if t := strings.TrimRight(strings.Join(code, "\n"), "\n "); t != "" || info != "" {
+				if t == "" {
+					t = info // one word and nothing under it: not a language then
+				}
 				next()
 				w.code("pre", t)
 			}
@@ -285,7 +389,7 @@ func markdown(w *writer, t string) {
 			}
 			i--
 			next()
-			w.code("pre", table(rows))
+			w.code("pre", table(rows, w.tight))
 			continue
 		}
 		next()
@@ -309,11 +413,9 @@ func bold(w *writer, t string) {
 		inline(w, t)
 		return
 	}
-	w.open("b")
 	w.bold = true
 	inline(w, t)
 	w.bold = false
-	w.close("b")
 }
 
 // inline writes one line: code, bold and links. A link shows its address beside
@@ -449,7 +551,7 @@ func cells(line string) []string {
 	for c := range strings.SplitSeq(line, "|") {
 		var w writer
 		inline(&w, strings.TrimSpace(strings.ReplaceAll(c, "\x00", "|")))
-		out = append(out, w.shown.String())
+		out = append(out, w.shown())
 	}
 	return out
 }
@@ -458,7 +560,14 @@ func cells(line string) []string {
 // roughly. A wider table is not lined up: that would only make it longer.
 const tableWidth = 48
 
-func table(rows [][]string) string {
+func table(rows [][]string, tight bool) string {
+	if tight {
+		var lines []string
+		for _, r := range rows {
+			lines = append(lines, strings.Join(r, "|"))
+		}
+		return strings.Join(lines, "\n")
+	}
 	var width []int
 	for _, r := range rows {
 		for i, c := range r {

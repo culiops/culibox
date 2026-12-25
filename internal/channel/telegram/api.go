@@ -10,6 +10,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,6 +70,7 @@ const (
 	kindURL           // the address of a button was refused
 	kindLong          // the message is too long
 	kindWait          // too many requests
+	kindLarge         // the answer is over maxBody
 )
 
 // callError is a call that failed, in words of this package only: what the
@@ -77,6 +80,7 @@ type callError struct {
 	what   string
 	kind   kind
 	wait   time.Duration // kindWait: how long
+	update int64         // kindLarge: the first update in the answer, or 0
 	unsent bool
 	cause  error // one of the errors of channel or context, or nil
 }
@@ -111,7 +115,7 @@ func (a *api) call(ctx context.Context, method string, timeout time.Duration, in
 		return netError(ctx, method, err)
 	}
 	if len(data) > maxBody {
-		return &callError{method: method, what: "the answer is too large"}
+		return &callError{method: method, what: "the answer is too large", kind: kindLarge, update: firstUpdate(data)}
 	}
 	var ans struct {
 		OK          *bool           `json:"ok"`
@@ -134,6 +138,19 @@ func (a *api) call(ctx context.Context, method string, timeout time.Duration, in
 		return &callError{method: method, what: "the answer cannot be read"}
 	}
 	return nil
+}
+
+// updateHead is the start of an answer of getUpdates. The service writes the
+// number of an update before its content, so no words of a person come first.
+var updateHead = regexp.MustCompile(`^\s*\{\s*"ok"\s*:\s*true\s*,\s*"result"\s*:\s*\[\s*\{\s*"update_id"\s*:\s*([0-9]{1,18})\s*,`)
+
+func firstUpdate(data []byte) int64 {
+	m := updateHead.FindSubmatch(data[:min(len(data), 512)])
+	if m == nil {
+		return 0
+	}
+	id, _ := strconv.ParseInt(string(m[1]), 10, 64)
+	return id
 }
 
 // refusal sorts an answer with ok false. The description is looked at, never

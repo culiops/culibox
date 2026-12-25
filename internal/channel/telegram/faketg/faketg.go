@@ -772,8 +772,8 @@ func (s *Server) getUpdates(ctx context.Context, q request) (any, *apiError) {
 
 // batch is the first updates of the queue, without the kinds that were not
 // asked for.
-func (s *Server) batch(limit int, allowed []string) []map[string]any {
-	out := []map[string]any{}
+func (s *Server) batch(limit int, allowed []string) []json.RawMessage {
+	out := []json.RawMessage{}
 	kept := s.updates[:0:0]
 	for _, u := range s.updates {
 		if len(allowed) > 0 && !wants(u, allowed) {
@@ -781,11 +781,9 @@ func (s *Server) batch(limit int, allowed []string) []map[string]any {
 		}
 		kept = append(kept, u)
 		if len(out) < limit {
-			j := map[string]any{"update_id": u.id}
-			for k, v := range u.body {
-				j[k] = v
-			}
-			out = append(out, j)
+			// The number comes first, as the service writes it.
+			b, _ := json.Marshal(u.body)
+			out = append(out, append(fmt.Appendf(nil, `{"update_id":%d,`, u.id), b[1:]...))
 		}
 	}
 	s.updates = kept
