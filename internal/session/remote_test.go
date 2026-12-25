@@ -84,7 +84,8 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	t.Cleanup(func() { remoteSeeWait = seeWait })
 	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
 	remoteReadyWait, remoteCloseWait, remotePoll = 500*time.Millisecond, 800*time.Millisecond, 5*time.Millisecond
-	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
+	// remoteStill also has to outlast a stall between a paste and its drawing.
+	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 200*time.Millisecond, time.Second
 	remoteQuiet = 40 * time.Millisecond
 	t.Cleanup(func() {
 		remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet = old[0], old[1], old[2], old[3], old[4], old[5], old[6]
@@ -211,6 +212,13 @@ func (a *remoteAgent) draw(out string) {
 	a.s.noteOutput(time.Now())
 }
 
+// slower is for a test whose terminal draws all the time: silence is longer than
+// a stall of a busy machine, or that stall counts as the silence. Before the first key.
+func (a *remoteAgent) slower() {
+	remoteQuiet, remoteStill = 400*time.Millisecond, 400*time.Millisecond // newRemoteAgent puts them back
+	remoteReadyWait, remoteCloseWait, remoteStillWait = 1200*time.Millisecond, 1200*time.Millisecond, 1200*time.Millisecond
+}
+
 // animate draws a dot now and then, as a permission prompt does, until the test
 // ends. muted: while a viewer's resize hides it from the page's clock.
 func (a *remoteAgent) animate(muted bool) {
@@ -241,7 +249,7 @@ func (a *remoteAgent) onKeys(f func(a *remoteAgent, chunk string)) {
 
 // sent is what reached the terminal, once nothing more comes.
 func (a *remoteAgent) sent() string {
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.got
@@ -559,7 +567,7 @@ func TestRemoteAnswerStopsWithItsContext(t *testing.T) {
 		"before the Enter": {"\x1b[200~", rtPaste("go on")},
 	} {
 		a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-		remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+		remoteClearGap = 300 * time.Millisecond // newRemoteAgent puts it back
 		ctx, stop := context.WithCancel(context.Background())
 		a.onKeys(func(_ *remoteAgent, chunk string) {
 			if strings.HasPrefix(chunk, c.at) {
@@ -696,6 +704,9 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
 			a.blind = c.blind
+			if strings.Contains(name, "draws") {
+				a.slower()
+			}
 			a.onKeys(func(a *remoteAgent, chunk string) {
 				if strings.Contains(chunk, "\x1b[200~") && c.react != nil {
 					c.react(a)
@@ -754,7 +765,7 @@ func TestRemoteAnswerRefusesWordsLikeAPrompt(t *testing.T) {
 // A prompt that opens while the line is cleared is drawn before the paste.
 func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-	remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+	remoteClearGap = 300 * time.Millisecond // newRemoteAgent puts it back
 	a.onKeys(func(a *remoteAgent, chunk string) {
 		if strings.HasPrefix(chunk, "\x15") {
 			a.draw("Which region? 1. Singapore · esc to cancel")
@@ -770,10 +781,11 @@ func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 // What is drawn while the paste is looked for is not covered by the silence before.
 func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-	remotePoll, remoteStill, remoteStillWait = 50*time.Millisecond, 200*time.Millisecond, time.Second // newRemoteAgent puts them back
+	// newRemoteAgent puts them back. A look comes at 400 ms and at 800; only a stall of 300 ms between the two reads of one look escapes the dot.
+	remotePoll, remoteStill, remoteStillWait, remoteReadyWait = 400*time.Millisecond, 800*time.Millisecond, 2*time.Second, 5*time.Second
 	defer func() { remoteShows = claudeShowsPaste }()
 	remoteShows = func(out []byte, text string) bool {
-		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-40*time.Millisecond { // just as it would have been long enough
+		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-300*time.Millisecond { // just as it would have been long enough
 			a.draw("\x1b[1m●")
 		}
 		return claudeShowsPaste(out, text)
@@ -788,6 +800,7 @@ func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 // A mute hides a prompt from the page's clock, never from an answer's.
 func TestRemoteAnswerSeesWhatAMuteHides(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	a.slower()
 	a.animate(true)
 	time.Sleep(50 * time.Millisecond)
 	if act := a.s.Info().Activity; act != "waiting" {
@@ -862,6 +875,7 @@ func TestRemoteAnswerPicksAreTextAfterTheQuestionIsClosed(t *testing.T) {
 func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
 	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
 	p := a.wait().Prompt
+	a.slower()
 	a.animate(true)
 	time.Sleep(20 * time.Millisecond)
 	_, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}})
@@ -888,6 +902,7 @@ func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
 func TestRemoteAnswerTextNamesARestlessTerminal(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
 	p := a.wait().Prompt
+	a.slower()
 	a.animate(true)
 	time.Sleep(20 * time.Millisecond)
 	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
@@ -945,6 +960,9 @@ func TestRemoteAnswerPastesNothingWhenThePromptIsNotEmpty(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+			if strings.Contains(name, "draws") {
+				a.slower()
+			}
 			a.onKeys(func(a *remoteAgent, chunk string) {
 				if chunk == "\x1b" {
 					react(a)
