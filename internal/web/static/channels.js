@@ -431,6 +431,8 @@ function chanPaintProjects(m, live, note) {
     const r = t.rows.get(p.name);
     if (!r) continue;
     if (!chanSt.pending.has(r.level)) r.level.value = p.level;
+    r.low.textContent = p.lowered;
+    r.low.hidden = p.lowered === "";
     for (const a of p.apps) {
       const box = r.apps.get(a.name);
       if (!box || chanSt.pending.has(box)) continue;
@@ -525,6 +527,8 @@ function chanProject(p) {
     chanChange(li, level, () => chanSet("levels", { levels }));
   });
   row.append(level);
+  const low = chanEl("p", "chan-sub chan-low");
+  li.append(low);
   const apps = new Map();
   if (p.apps.length) {
     const d = chanEl("div", "chan-apps");
@@ -541,7 +545,7 @@ function chanProject(p) {
     }
     li.append(d);
   }
-  chanSt.table.rows.set(p.name, { level, apps });
+  chanSt.table.rows.set(p.name, { level, low, apps });
   return li;
 }
 

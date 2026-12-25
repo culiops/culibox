@@ -52,12 +52,14 @@ function chanModel(view, name = CHAN_NAME) {
   const c = chanObj((Array.isArray(v.channels) ? v.channels : []).find((x) => chanObj(x).name === name));
   const levels = chanObj(c.levels);
   const switches = chanObj(c.switches);
+  const lowered = chanObj(c.lowered);
   const state = chanStr(c.state);
   const level = (p) => (chanHas(levels, p) && CHAN_LEVELS.some((l) => l.value === levels[p]) ? levels[p] : "off");
   const projects = (Array.isArray(v.projects) ? v.projects : []).map(chanObj).filter((p) => chanStr(p.name) !== "").map((p) => {
     const on = chanObj(chanHas(switches, p.name) ? switches[p.name] : null);
     return {
       name: p.name, known: p.known === true, mayHost: p.may_host === true, level: p.known === true ? level(p.name) : "off",
+      lowered: chanHas(lowered, p.name) && chanStr(lowered[p.name]) !== "" ? chanLoweredText(lowered[p.name], level(lowered[p.name])) : "",
       apps: (Array.isArray(p.apps) ? p.apps : []).map(chanObj).filter((a) => chanStr(a.name) !== "")
         .map((a) => ({ name: a.name, title: chanStr(a.title) || a.name, on: chanHas(on, a.name) && on[a.name] === true })),
     };
@@ -108,6 +110,9 @@ function chanSetAll(projects, level) {
   for (const p of projects) if (p.known && p.level !== level) { out[p.name] = level; n++; }
   return n ? out : null;
 }
+
+// chanLoweredText: why a project sends less than its own list says: the sessions of both can read each other's box.
+const chanLoweredText = (other, level) => "Shares a box with " + other + ", so the lower level counts: " + CHAN_LEVELS.find((l) => l.value === level).label + ".";
 
 // chanShape: what the project table is made of, but for the levels and ticks in it: while it is the same the table stays on the page (a list
 // that is open must not be taken away).
