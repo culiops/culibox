@@ -350,7 +350,6 @@ func TestPermission(t *testing.T) {
 	for name, c := range map[string]Content{
 		"too long":        {Command: strings.Repeat("echo a; ", 600)},
 		"unseen letters":  {Command: "echo a\u202e; rm b"},
-		"a fence":         {Command: "echo '```'"},
 		"cannot be shown": {Text: "A command."},
 	} {
 		t.Run("no Allow: "+name, func(t *testing.T) {
@@ -361,6 +360,13 @@ func TestPermission(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a command with a fence in it", func(t *testing.T) {
+		r := newRig(t, full)
+		r.ok(r.s.SetHostOK(chat, true, "web"))
+		m := r.sent(r.permission(true), Content{Command: "cat <<X\n```\nX\nmake"})
+		equal(t, "quote", m.m.Quote, "````\ncat <<X\n```\nX\nmake\n````")
+		equal(t, "buttons", labels(m), "Deny Allow once | Open CuliBox")
+	})
 	t.Run("no Allow in a box", func(t *testing.T) {
 		r := newRig(t, full)
 		equal(t, "buttons", labels(r.sent(r.permission(false), cmd)), "Deny | Open CuliBox")

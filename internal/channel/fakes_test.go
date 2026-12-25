@@ -110,6 +110,8 @@ type fakeChan struct {
 	in     Inbox
 	sent   []*fakeMsg
 	fail   error // every call that sends
+	lost   bool  // a message arrives, but the answer to the call does not
+	noDrop error // the next Drop
 	tried  int
 	drops  int
 	opened int
@@ -140,6 +142,9 @@ func (f *fakeChan) Send(_ context.Context, _ string, m Message) (Sent, error) {
 	}
 	msg := &fakeMsg{id: fmt.Sprint(100 + len(f.sent)), text: textOf(m), m: m}
 	f.sent = append(f.sent, msg)
+	if f.lost {
+		return Sent{}, errors.New("the answer was lost")
+	}
 	return Sent{ID: msg.id, Text: msg.text}, nil
 }
 
@@ -176,6 +181,10 @@ func (f *fakeChan) SetButtons(_ context.Context, _, id string, rows [][]Button) 
 func (f *fakeChan) Drop(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := f.noDrop; err != nil {
+		f.noDrop = nil
+		return err
+	}
 	f.drops++
 	return nil
 }
@@ -192,6 +201,11 @@ func (f *fakeChan) Run(ctx context.Context, in Inbox) error {
 func (f *fakeChan) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.sent) }
 
 func (f *fakeChan) setFail(err error) { f.mu.Lock(); defer f.mu.Unlock(); f.fail = err }
+
+// unsent is an error that says the message did not go out.
+type unsent struct{ error }
+
+func (unsent) Unsent() bool { return true }
 
 type memSecrets struct {
 	mu sync.Mutex
