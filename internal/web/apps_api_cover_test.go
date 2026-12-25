@@ -317,19 +317,18 @@ func TestAppsRunDetailSaysWhetherDeclaredIsCurrent(t *testing.T) {
 	}
 }
 
-// Spec 10.7 (controller ruling): the card says which run has the latest report, so its page can offer "Latest report". It is the newest
-// ended run that kept a report.md as a plain file; none, no field.
 // Skipped slots are no runs: however many came since, the card keeps the last
-// report, and its last run is the newest slot.
+// report, its findings and the last trial, and its last run is the newest slot.
 func TestAppsCardKeepsTheReportPastSkippedSlots(t *testing.T) {
 	g := newAppsRig(t)
 	in := g.enable("proj")
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	g.keep(in, run.ID, "report", "report.md", "# Kept")
+	g.keep(in, run.ID, "report", "report.json", findingsDoc(3, 0))
 	for range appsRunsDefault + 1 {
 		g.now = g.now.Add(time.Hour)
 		if err := g.st.InsertRun(store.Run{ID: newAppsID(t), InstanceID: in.ID, Trigger: "schedule", Slot: g.now,
-			State: store.StateSkipped, Class: store.ClassSkippedEnded, AppVersion: in.Version, CreatedAt: g.now}); err != nil {
+			State: store.StateSkipped, Class: store.ClassSkippedPaused, AppVersion: in.Version, CreatedAt: g.now}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -337,11 +336,19 @@ func TestAppsCardKeepsTheReportPastSkippedSlots(t *testing.T) {
 	if c.ReportRun != run.ID {
 		t.Errorf("report_run %q, want %s", c.ReportRun, run.ID)
 	}
-	if c.LastRun == nil || c.LastRun.Class != store.ClassSkippedEnded {
+	if c.OpenFindings == nil || *c.OpenFindings != 3 || c.FindingsRun != run.ID {
+		t.Errorf("open findings %v of %q, want 3 of %s", c.OpenFindings, c.FindingsRun, run.ID)
+	}
+	if c.LastTrial == nil || c.LastTrial.ID != run.ID || c.ApproveRun != run.ID {
+		t.Errorf("last trial %+v, approve_run %q; want %s, which waits for its approval", c.LastTrial, c.ApproveRun, run.ID)
+	}
+	if c.LastRun == nil || c.LastRun.Class != store.ClassSkippedPaused {
 		t.Errorf("last_run %+v, want the newest skipped slot", c.LastRun)
 	}
 }
 
+// Spec 10.7 (controller ruling): the card says which run has the latest report, so its page can offer "Latest report". It is the newest
+// ended run that kept a report.md as a plain file; none, no field.
 func TestAppsCardNamesTheRunOfTheLatestReport(t *testing.T) {
 	g := newAppsRig(t)
 	in := g.enable("proj")

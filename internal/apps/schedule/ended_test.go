@@ -146,16 +146,13 @@ func TestSlotWhoseClaimFindsTheEndIsRecorded(t *testing.T) {
 	}
 }
 
-// 01:30 comes twice on the night the clocks go back: one row, wherever between
-// the two the approval ended.
+// 01:30 comes twice on the night the clocks go back: one row, whether the end or
+// the time from which a slot is still on time falls between the two.
 func TestEndedOnTheNightTheClocksGoBack(t *testing.T) {
 	ny := newYork(t)
 	first := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC) // 01:30 EDT; an hour later it is 01:30 EST
-	for _, end := range []time.Time{first.Add(30 * time.Minute), first.Add(12 * time.Hour)} {
+	for _, end := range []time.Time{first.Add(30 * time.Minute), first.Add(55 * time.Minute)} {
 		r := dailyRig(t, ny, "01:30", "catch_up_once", first.Add(61*time.Minute))
-		if end.After(r.clock.Now()) {
-			r.clock.set(end.Add(time.Minute))
-		}
 		in := r.addInstance("aaaaaaaaaaaaaaa1", "p", first.Add(-time.Hour))
 		r.endedLive(end)
 		r.sch.tick()
