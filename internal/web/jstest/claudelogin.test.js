@@ -124,6 +124,7 @@ function page(over) {
     storeFocusField: () => { out.unlock++; }, openSettings: (t) => out.settings.push(t), closeDrawerFor() {},
     renderSSOBody: () => assert.fail("not a sign-in card"), renderStoreBody: () => assert.fail("not a store card"),
     // restartSessionRun's surroundings
+    replyDrafts: new Map(), keptNew: new Set(), keysHeld: () => () => null, keysBack() {}, cells: [], // and what it moves with it, once a kept reply is there (#489)
     endedMark: (m, id) => m.add(id), endedByMe: new Set(), restartedByMe: new Set(), ACTION_SLOW_TIMEOUT_MS: 1,
     postSessionAction: async (id, action) => { out.posts.push(id + " " + action); return box.answer(); },
     answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api", signed_in: "token" }) }),
