@@ -42,7 +42,11 @@ function makeNodeClass(doc) {
       cl.add = (c) => cl.toggle(c, true);
       cl.remove = (c) => cl.toggle(c, false);
     }
-    addEventListener() {}
+    addEventListener(type, fn) { this.heard = this.heard || {}; (this.heard[type] = this.heard[type] || []).push(fn); }
+    // fire: the listeners of this very element run, as for an event on it.
+    fire(type) { for (const fn of (this.heard && this.heard[type]) || []) fn({ target: this }); }
+    blur() { if (doc.activeElement === this) doc.activeElement = doc.body; }
+    getClientRects() { return this.getBoundingClientRect().width ? [1] : []; }
     // A box only while connected, and none inside an ancestor that has collapsed to nothing (a pane squeezed to zero) or that
     // the stylesheet hides (doc.hides, the phone's rules).
     getBoundingClientRect() {

@@ -342,15 +342,18 @@ function applyDrawer(next, opts) {
 }
 
 // drawerAside: a pane, or half of one, is being maximized (tabs.js): Files goes out of the way, hidden and not closed. Every
-// viewer stays alive with its edits, and nothing is asked. Returns what was open, for drawerBack: {sid, pinned}, or null.
-function drawerAside() {
+// viewer stays alive with its edits, and nothing is asked. Returns what was open, for drawerBack: {sid, pinned}, or null. `off`: it goes
+// because this session comes to the front, not for the one in front now: {full} says which one was left in Full mode, for its return.
+function drawerAside(off) {
   if (!drawerDesktop()) return null;
   if (!drawerState.open) { // or still waiting to come back (drawerBack): this maximize takes it over
     const held = drawerHeld;
     drawerHeld = null;
+    if (held && held !== true && off) held.off = off;
     return held;
   }
   const was = { sid: drawerState.sessionId, pinned: !!drawerState.pinned };
+  if (off) Object.assign(was, { off, full: dockFullAt || dockFullLeft });
   applyDrawer({ open: null, sessionId: was.sid }, { aside: true });
   return was;
 }
@@ -359,9 +362,11 @@ function drawerAside() {
 // only "it was open" is known. It opens on the focused pane's session, as an unpinned dock follows focus anyway, except where
 // it was pinned to a live session or holds unsaved edits: then on its own, and the usual follow (syncFocusedTree) asks about the edits
 // when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
-// While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate.
+// While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate. `went`: the person has
+// gone to the session in front, by its row or its tab. One that Files did not go away for has it as they left it, over the panes too,
+// unless it waits for an answer.
 let drawerHeld = null;
-function drawerBack(files) {
+function drawerBack(files, went) {
   if (!files || drawerState.open) return;
   if (!drawerDesktop() || !dockMeasure()) { drawerHeld = files; dockKeepOpen(); return; }
   const was = files === true ? { sid: null, pinned: false } : files;
@@ -369,21 +374,23 @@ function drawerBack(files) {
   const pinned = !!(was.pinned && drawerLiveSids().includes(was.sid));
   const edits = was.sid !== null && drawerHasUnsaved();
   const sid = pinned || edits || !here ? was.sid : here;
-  if (dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
+  const over = went && was.off && was.off !== here && sid === here && !tabWaits(cellTerminal(focusedCell));
+  if (!over && dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
+  if (was.full) dockFullLeft = was.full;
   applyDrawer({ open: "files", sessionId: sid, pinned });
-  if (sid !== here) syncFocusedTree();
+  if (sid !== here) syncFocusedTree(); else dockTakeKeys();
 }
 
 // drawerHold: Files stays out of the way until drawerBackLate, or until something is maximized over it, which takes it over
-// (drawerAside). `files`: what a maximize that has just ended had hidden; null: Files as it is now.
-function drawerHold(files) {
-  drawerHeld = files || drawerAside() || drawerHeld; // drawerAside: null on a phone, which holds what the desktop left
+// (drawerAside). `files`: what a maximize that has just ended had hidden; null: Files as it is now. `off`: drawerAside's.
+function drawerHold(files, off) {
+  drawerHeld = files || drawerAside(off) || drawerHeld; // drawerAside: null on a phone, which holds what the desktop left
 }
 
 // drawerBackLate: the page closed, the window changed size or another session was opened: a held dock comes back if there is room now,
-// unless something is maximized again (which then holds it: drawerAside).
-function drawerBackLate() {
-  if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld);
+// unless something is maximized again (which then holds it: drawerAside). `went`: drawerBack's.
+function drawerBackLate(went) {
+  if (drawerHeld && !currentMaximized()) drawerBack(drawerHeld, went);
 }
 
 // drawerRootTree roots the tree at the drawer's session. A header tab press
@@ -534,6 +541,7 @@ function drawerFollowFocus() {
   const f = dockFollow({ sid: drawerState.sessionId, pinned: !!drawerState.pinned }, term ? term.id : null, drawerLiveSids());
   if (f.sid !== drawerState.sessionId) {
     const next = { open: drawerState.open, sessionId: f.sid, pinned: f.pinned };
+    if (term && f.sid === term.id && tabWaits(term) && dockGiveWay(f.sid)) return;
     // A dirty buffer in the Files viewer asks first (once: a Cancel is kept
     // until focus comes back or the buffer changes). Cancel keeps the drawer,
     // and its tree (drawerKeepsTree), on its session; Discard follows focus.
@@ -1019,7 +1027,20 @@ function paintDrawerMax(on, forced) {
 }
 
 // dockFullForget: a pane of session `sid` is pressed (tabs.js): Full does not come back over it.
-function dockFullForget(sid) { if (dockFullLeft === sid) dockFullLeft = null; }
+function dockFullForget(sid) {
+  if (dockFullLeft === sid) dockFullLeft = null;
+  if (drawerHeld && drawerHeld.full === sid) drawerHeld.full = null;
+}
+
+// dockGiveWay: session `sid` is about to be opened by name, or for its prompt, and dockUncover would put a forced Full aside for it. With
+// edits in it that is done now, before the focus moves: Files keeps them, so there is nothing to ask. True when it stepped aside.
+function dockGiveWay(sid) {
+  const dr = $("drawer");
+  if (!dr || dr.hidden || dr.dataset.forced !== "1" || drawerState.sessionId === sid || !drawerHasUnsaved()) return false;
+  drawerHold(null, sid);
+  dockKeepOpen();
+  return true;
+}
 
 // dockUncover: session `sid` waits for an answer, or its agent, its shell or a view of it was asked for by name (tabs.js filesOff), and
 // Files stands over the panes. Full mode ends, and is kept for the session it was on before this one. A forced Full has no pushed
@@ -1029,7 +1050,7 @@ function dockUncover(sid) {
   const dr = $("drawer");
   if (!dr || dr.hidden || dr.dataset.max !== "1") return false;
   if (dr.dataset.forced === "1") {
-    drawerHold();
+    drawerHold(null, sid);
     dockKeepOpen();
     return true;
   }
@@ -1526,8 +1547,7 @@ function focusMobileTab(tab) {
   // Same order tabs.js's own openTerminal uses: focus the cell, then make this
   // tab its active one (Cell has no separate "select" — activate() is both).
   setFocusedCell(cell);
-  cell.activate(tab);
-  renderMobileChips();
+  cell.activate(tab); // which paints the header, the chips and the answer strip (syncFocusedTree)
 }
 
 // Fix round 2: renderMobileChips runs on every ~3s session poll
@@ -2614,6 +2634,7 @@ async function restartNeedsCopy(s, refusal) {
 
 async function restartSessionRun(s) {
   endedMark(endedByMe, s.id, Date.now()); // the old session leaves on purpose
+  const typingAt = keysHeld();
   const draft = replyDrafts.get(s.id); // now: a poll may see the old session gone (pruneKept) before the answer is here
   let res;
   try { res = await postSessionAction(s.id, "restart", ACTION_SLOW_TIMEOUT_MS); }
@@ -2676,10 +2697,16 @@ async function restartSessionRun(s) {
   const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
   shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
   replyDrafts.delete(s.id);
-  if (draft) replyDrafts.set(ns.id, draft); // and the reply that was being typed
+  if (draft) { replyDrafts.set(ns.id, draft); keptNew.add(ns.id); } // and the reply that was being typed
+  const old = terminalTabFor(s.id);
+  let at = typingAt(old && old.el);
+  const pane = cells.find((c) => old && c.activeTab === old);
+  if (pane && pane.el.contains(document.activeElement)) document.activeElement.blur(); // or the next tab of the pane gets the keyboard meanwhile
   closeTerminal(s.id);
   await refreshSessions();
+  at = typingAt() || at;
   if (!(wasDocked && dockShellBesideParent(ns))) openTerminal(ns.id, ns.name);
+  keysBack(at);
   const note = restartNotice(ns);
   if (note) showToast(note);
   // A line the server wants said once at start (Desk's guides could not be refreshed), as a fresh spawn says it (spawnSession).
@@ -3764,12 +3791,44 @@ function pruneReplyFlash() {
   for (const id of Array.from(replyFlash.keys())) if (!ids.has(id)) replyFlash.delete(id);
 }
 
+// keysHeld: a session is asked for now, and opens when the server answers, seconds later. Call what this returns just before it opens: the
+// place the person has gone on typing in since, or null: then the new session gets the keyboard. `own`: what the new one takes the place of.
+let keysSeq = 0; // presses and keys, anywhere in the page
+for (const type of ["keydown", "pointerdown"]) document.addEventListener(type, () => { keysSeq++; }, true);
+function keysHeld() {
+  const seq = keysSeq;
+  return (own) => {
+    const at = document.activeElement;
+    return keysSeq !== seq && escOwnedBy(at) && !(own && own.contains(at)) ? at : null;
+  };
+}
+
+// keysBack: and call this with it when the session is open. The keyboard goes back there; when that place is covered or gone nobody has it.
+// What is being typed never lands in the session that has just appeared: in a shell it would run. A question that is open keeps it until
+// it is answered: its close gives the keyboard to that session (shell.js focusTerminal).
+function keysBack(at) {
+  if (!at) return;
+  const t = focusedTerminal();
+  if (t) t.keysAway = true; // nor does its socket take it when it opens (terminal-tab.js takesKeys)
+  if (document.activeElement === at) return;
+  const asks = [...document.querySelectorAll("dialog[open]")].pop();
+  if (asks) { asks.addEventListener("close", () => { if (at.isConnected && at.getClientRects().length) keysBack(at); }, { once: true }); return; }
+  if (!at.isConnected || !at.getClientRects().length) { document.activeElement.blur(); return; }
+  const cell = cells.find((c) => c.el.contains(at));
+  if (cell) { setFocusedCell(cell); cell._noteDockFocus(at); }
+  at.focus({ preventScroll: true });
+}
+
+// keptNew: ids a restart has just given. A list that was asked for before that does not name them yet, which is no end.
+const keptNew = new Set();
+
 // pruneKept: what a session was left with (its half-typed reply, what its files, its tree and its Changes list showed) goes when the
 // list no longer names it. A stopped session and an ended one are still named, and keep theirs. An empty list drops nothing: it is what
 // a page has before its first poll.
 function pruneKept() {
   if (!lastSessions.length) return;
   const live = new Set(lastSessions.map((s) => s.id));
+  for (const id of keptNew) if (live.has(id)) keptNew.delete(id); else live.add(id);
   for (const id of [...replyDrafts.keys()]) if (!live.has(id)) replyDrafts.delete(id);
   dockLeftPrune(live);
   ftLeftPrune(live);
@@ -9902,7 +9961,7 @@ function toggleSessionMenuAt(anchor, s, extra) {
 function kitTabRow(cell, t) {
   const row = document.createElement("div");
   row.className = "menu-row";
-  const b = kitMenuButton(t.title(), "", false, () => { closeSessionMenu(false); setFocusedCell(cell); cell.activate(t); });
+  const b = kitMenuButton(t.title(), "", false, () => { closeSessionMenu(false); cell.pick(t); });
   const facts = tabSwitchFacts(t, lastSessions, profiles);
   let glyph;
   if (facts.kind === "claude") glyph = uiIcon(ICON_LOCKED["agent-claude"]);
@@ -9958,7 +10017,7 @@ function openTabSwitcher(anchor, cell) {
     b.setAttribute("role", "menuitem");
     b.textContent = (t.kind === "terminal" ? "\u25B8 " : "") + t.title();
     b.title = t.kind === "viewer" ? (typeof vpDisplayPath === "function" ? vpDisplayPath(t.path) : t.path) || t.title() : t.title();
-    b.onclick = () => { closeSessionMenu(false); setFocusedCell(cell); cell.activate(t); };
+    b.onclick = () => { closeSessionMenu(false); cell.pick(t); };
     const x = document.createElement("button");
     x.type = "button";
     x.className = "mi-x";
@@ -10147,6 +10206,8 @@ async function spawnShellIn(cell, placement = "dock", trigger, label = "Starting
 
 async function spawnShellRun(cell, placement, toastWait) {
   shellSpawning.add(cell);
+  const typingAt = keysHeld();
+  let at = null;
   try {
     // Only a gate and the form fallback's preselection now: the shell endpoint
     // picks the profile itself, server-side.
@@ -10171,6 +10232,7 @@ async function spawnShellRun(cell, placement, toastWait) {
       done();
     }
     await refreshSessions(); // the strip's "shell N" label reads the new list
+    at = typingAt();
     // The cell can be destroyed while we await (applyCap collapses windows, a pane
     // can be removed). Attaching to a detached cell would leak a live xterm + socket
     // that is never rendered, so fall back to normal placement instead.
@@ -10203,6 +10265,7 @@ async function spawnShellRun(cell, placement, toastWait) {
     if (spawnRefusedLocked(e.status, e.code)) refreshStore();
     return null;
   } finally {
+    keysBack(at);
     shellSpawning.delete(cell);
   }
 }
@@ -10323,7 +10386,7 @@ function initSettings() {
 // runs first. Without it fitAll measures at the old dock width and the grid's ResizeObserver refits a frame later at
 // the new one, which sends the PTY two sizes for one drag step. The phone has no dock and does not run it.
 window.addEventListener("resize", () => { if (drawerState.open && drawerDesktop()) positionDrawer(); });
-window.addEventListener("resize", drawerBackLate);
+window.addEventListener("resize", () => drawerBackLate());
 window.addEventListener("resize", fitAll);
 // The desktop's empty grid says "Start"; index.html keeps the phone's "Spawn" (founder call 1, Plan 7).
 {

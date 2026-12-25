@@ -777,6 +777,45 @@ test("sendResize sends each size once per socket and again on a new one", () => 
   } finally { delete global.WebSocket; delete global.location; }
 });
 
+// Which terminal has the keyboard is the person's to say: a socket that opens is no press of theirs.
+test("a socket that opens gives its terminal the keyboard, but never from a place the person has gone on typing in", () => {
+  const { TerminalTab } = require("../static/terminal-tab.js");
+  const { escOwnedBy } = require("../static/drawersize.js");
+  const place = (sel) => ({ closest: (list) => (sel && list.split(/, */).includes(sel) ? {} : null) });
+  const own = place("textarea"), file = place(".monaco-editor"), row = place(null);
+  const socks = [];
+  global.location = { protocol: "http:", host: "127.0.0.1:8899" };
+  global.WebSocket = class { constructor() { this.readyState = 1; socks.push(this); } send() {} close() {} };
+  global.WebSocket.OPEN = 1;
+  global.document = { activeElement: null };
+  global.escOwnedBy = escOwnedBy;
+  let focused = 0;
+  const make = () => {
+    const tab = Object.create(TerminalTab.prototype);
+    tab.term = { rows: 24, cols: 80, reset() {}, focus() { focused++; } };
+    tab.el = { contains: (n) => n === own };
+    return tab;
+  };
+  const opens = (tab, at) => { global.document.activeElement = at; focused = 0; tab.connect(); socks.at(-1).onopen(); return focused; };
+  try {
+    let tab = make();
+    global.focusedTerminal = () => tab;
+    assert.strictEqual(opens(tab, row), 1, "its row was clicked");
+    assert.strictEqual(opens(tab, row), 1, "Reconnect was pressed");
+    assert.strictEqual(opens(tab, own), 1);
+    assert.strictEqual(opens(tab, file), 0, "the server was restarted while a file is typed in");
+    tab = make();
+    assert.strictEqual(opens(tab, file), 1, "a shortcut from the file has just opened it");
+    for (const at of [file, row]) { // a restart, or a new shell, that was answered while the person typed elsewhere
+      tab = make();
+      tab.keysAway = true;
+      assert.strictEqual(opens(tab, at), 0);
+    }
+    global.focusedTerminal = () => null;
+    assert.strictEqual(opens(make(), row), 0, "another pane's");
+  } finally { for (const k of ["WebSocket", "location", "document", "escOwnedBy", "focusedTerminal"]) delete global[k]; }
+});
+
 // #416: the ask strip mounting under the header takes rows from the grid while the
 // agent waits, and a TUI that does not repaint for the smaller size leaves its
 // bottom rows (Claude Code's prompt box, a question's last options) out of the

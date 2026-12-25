@@ -87,7 +87,7 @@ test("tabs.js openTerminal acts on the answer of closePage", async () => {
   const built = [];
   const t = world([["tabs.js", "openTerminal"]], {
     placeShell: () => ({ action: "own" }), paneShellModel: () => ({ cells: [] }), shellParentId: () => null, cells: [], cap: 4, focusedCell: null,
-    ensureFirstCell() {}, setFocusedCell() {}, renderGrid() {}, refreshSessions() {}, showToast() {},
+    ensureFirstCell() {}, setFocusedCell() {}, renderGrid() {}, refreshSessions() {}, showToast() {}, tabWaits: () => false, drawerBackLate() {},
     Cell: class { constructor() { this.tabs = []; } addTab() {} dockLinkedShells() {} },
     TerminalTab: class { constructor(id) { built.push(id); } },
   });
@@ -120,7 +120,7 @@ test("tabs.js openPaneView acts on the answer of closePage; a held view answers 
   const cell = { tabs: [{ kind: "terminal", id: "s1" }], dockTabs: new Map(), activate() {}, setView: (k) => views.push(k) };
   const t = world([["tabs.js", "openPaneView"]], {
     mobileActive: () => false, cells: [cell], focusedCell: cell, lastSessions: [], dockHolding: () => null,
-    paneViewTarget: () => ({ cellIndex: 0, sid: "s1" }), cellTerminal: (c) => c.tabs[0], setFocusedCell() {}, openTerminal() { throw new Error("must not open"); }, filesOff() {},
+    paneViewTarget: () => ({ cellIndex: 0, sid: "s1" }), cellTerminal: (c) => c.tabs[0], setFocusedCell() {}, openTerminal() { throw new Error("must not open"); }, filesOff() {}, filesGiveWay() {}, drawerBackLate() {},
   });
   await scenarios(t, () => t.box.openPaneView("s1", "access"), () => views.length);
   t.w.verdict = false;
@@ -138,7 +138,7 @@ test("tabs.js dockShellBesideParent acts on the answer of closePage; held answer
   const cell = { dockShell: (id) => docked.push(id), setDockPlacement() {}, _parentTab: () => ({ id: "p1" }) };
   const plan = { action: "dock" };
   const t = world([["tabs.js", "dockShellBesideParent"]], {
-    placeShell: () => plan, paneShellModel: () => ({ cells: [] }), cells: [cell], setFocusedCell() {}, openTerminal: (id) => opened.push(id),
+    placeShell: () => plan, paneShellModel: () => ({ cells: [] }), cells: [cell], setFocusedCell() {}, filesGiveWay() {}, openTerminal: (id) => opened.push(id),
   });
   plan.cellIndex = 0;
   await scenarios(t, () => t.box.dockShellBesideParent({ id: "sh1", name: "sh", parent_id: "p1" }), () => docked.length);

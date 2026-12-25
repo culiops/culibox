@@ -5,7 +5,7 @@
 //
 // The live state beside the maximized cell:
 //   half   "agent" or "shell": the half that fills the pane; null: the pane as a whole.
-//   files  what the maximize hid of the Files dock, for Restore: {sid, pinned}, true after a reload (only "it was open" is
+//   files  what the maximize hid of the Files dock, for Restore: {sid, pinned, full, off} (app.js drawerAside), true after a reload (only "it was open" is
 //          stored), or null when Files was not open.
 //   pane   {files} when the pane was already maximized before its half was, with what that maximize hid; else null.
 //

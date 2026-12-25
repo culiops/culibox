@@ -168,12 +168,16 @@ function drawerKeptStill() {
 // drawerHoldOnFollow: focus moved to `next.sessionId` (drawerFollowFocus). True
 // when the drawer must stay on its session instead: a dirty buffer, asked
 // about now (once), or already kept by a Cancel. Discard follows focus, tree
-// included (syncFocusedTree); Cancel records the keep.
+// included (syncFocusedTree); Cancel records the keep. When its own session has
+// ended under the person's typing, nobody asked to go elsewhere: Cancel gives the
+// keyboard back to the file, not to the terminal the closing dialog gives it to.
 function drawerHoldOnFollow(next) {
   if (!drawerWouldDiscard(drawerState, next)) { drawerKept = null; return false; }
   if (drawerAsking || drawerKeptStill()) return true;
+  const at = typeof filesHasKeys === "function" && filesHasKeys() && !terminalTabFor(drawerState.sessionId) ? document.activeElement : null;
   drawerConfirmLeave().then((ok) => {
     if (ok) { drawerDiscard(); syncFocusedTree(); return; }
+    if (at) keysBack(at);
     const gens = new Map();
     for (const [key, v] of dockViewers) if (dockDirtyKey(key)) gens.set(key, v.generation());
     drawerKept = { sid: dockViewersSid, gens };

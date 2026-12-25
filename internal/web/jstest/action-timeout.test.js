@@ -144,11 +144,11 @@ function page(over) {
     sysNoteSignedOut() {},
     ACTION_TIMEOUT_MS, ACTION_SLOW_TIMEOUT_MS,
     lastSessions: [{ id: "s1", name: "docs" }],
-    replyDrafts: new Map(), killing: new Set(), endedByMe: new Map(), restartedByMe: new Set(), endedMark: (m, id, t) => m.set(id, t),
+    replyDrafts: new Map(), keptNew: new Set(), killing: new Set(), endedByMe: new Map(), restartedByMe: new Set(), endedMark: (m, id, t) => m.set(id, t),
     refreshSessions: async () => { out.refreshes++; },
     pendingToast: (text) => { out.pending.push(["pending", text]); return (r) => out.pending.push(["done", JSON.parse(JSON.stringify(r || null))]); },
     toastFailText, showToast: (msg, opts) => out.toasts.push([msg, JSON.parse(JSON.stringify(opts || {}))]),
-    closeTerminal: (id) => out.closed.push(id),
+    closeTerminal: (id) => out.closed.push(id), keysHeld: () => () => null, keysBack() {}, terminalTabFor: () => null, cells: [],
     actionFailText: (a, s) => a + " failed (" + s + ").",
     spawnRefusedUnavailable: () => false, refreshStore() {},
     profiles: [], notHomeNotFF, notHomeOverwriteAsk,
@@ -291,6 +291,24 @@ test("Restart: the half-typed reply goes with the session to its new id, also wh
   hang.calls[0].answer({ ok: true, status: 200, json: async () => ({ id: "n1", name: "docs" }) });
   await done;
   assert.deepStrictEqual([...drafts], [["s2", "another"], ["n1", "half a rep"]]);
+});
+
+test("Restart: a poll that was asked for before the server's swap does not take the reply that has just moved; a later one without the session does", async () => {
+  const drafts = new Map([["s1", "half a rep"], ["gone", "old"]]);
+  const { ctx, hang } = page({
+    replyDrafts: drafts, mobileActive: () => false, dockHolding: () => null, shellDockRename() {}, openTerminal() {}, restartNotice: () => "",
+    window: { open() {}, innerWidth: 1280 }, dockLeftPrune() {}, ftLeftPrune() {}, dkcTopsPrune() {},
+  });
+  vm.runInContext(fnSrc("pruneKept"), ctx);
+  const poll = (...ids) => { ctx.lastSessions = ids.map((id) => ({ id })); ctx.pruneKept(); return JSON.parse(JSON.stringify([...drafts])); };
+  ctx.refreshSessions = async () => { poll("s1", "other"); poll("other"); }; // both were on their way when the restart was answered
+  const done = ctx.restartSessionRun({ id: "s1", name: "docs" });
+  await tick();
+  hang.calls[0].answer({ ok: true, status: 200, json: async () => ({ id: "n1", name: "docs" }) });
+  await done;
+  assert.deepStrictEqual([...drafts], [["n1", "half a rep"]]);
+  assert.deepStrictEqual(poll("other", "n1"), [["n1", "half a rep"]]);
+  assert.deepStrictEqual(poll("other"), [], "it was in the list, and is not any more");
 });
 
 test("Interrupt and Bring work home: the same bound and the same sentence", async () => {

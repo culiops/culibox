@@ -26,7 +26,7 @@ function fnSource(file, name) {
 
 const APP = ["drawerDesktop", "openDrawer", "closeDrawerFor", "applyDrawer", "drawerAside", "drawerHold", "drawerBack", "drawerBackLate", "drawerLiveSids",
   "drawerFollowFocus", "drawerTabClosed", "dockCols", "dockTreeShare", "dockMeasure", "paintDrawerLayout", "dockForcesFull", "positionDrawer", "paintDrawerMax",
-  "setDrawerMax", "dockFullForget", "dockUncover", "dockTakeKeys", "dockShowTerminal"];
+  "setDrawerMax", "dockFullForget", "dockGiveWay", "dockUncover", "dockTakeKeys", "dockShowTerminal", "keysBack"];
 
 // addFiles(p, opts) puts the dock on page `p`. opts.width: what the panes and the dock divide (983: a 1280 px window with the sidebar).
 //   show(path)    a file is opened in the dock, as a click in the tree does

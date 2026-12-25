@@ -8,7 +8,7 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { page } = require("./insertpage.js");
-const { addFiles } = require("./filespage.js");
+const { addFiles, fnSource } = require("./filespage.js");
 const src = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 
 function storage() {
@@ -32,6 +32,7 @@ function boot(ls, opts) {
   // As the real TerminalTab: shown means fitted and given the keyboard. Counted, so a hidden half that is refitted is seen.
   p.run("TerminalTab.prototype.fit = function () { this.fits = (this.fits || 0) + 1; };"
     + "TerminalTab.prototype.onShow = function () { this.fit(); this.grabFocus(); };");
+  if (o.dockStore) p.ctx.drawerStorage = () => ls;
   p.ctx.lastSessions = ROWS().concat(o.rows || []);
   p.run("cap = " + (o.cap || 4) + "; shellDocksRestore(lastSessions); dockRestore(lastSessions); restoreLayout(lastSessions);");
   if (o.files) files.open = true;
@@ -582,9 +583,10 @@ test("one pane: closing the tab in front brings the next session back as it was 
   const w = stacked();
   w.toggle("shell");
   w.open("b");
+  w.p.st.focused.length = 0;
   w.run('closeTerminal("b")');
   assert.deepStrictEqual([w.half(), ...w.seen()], ["shell", false, true]);
-  assert.strictEqual(w.p.st.focused.at(-1), "as1");
+  assert.deepStrictEqual(w.p.st.focused, [], "a shell never gets the keyboard from a session that ended");
   w.open("b");
   w.run('closeTerminal("a")'); // from behind b
   w.open("a");
@@ -764,6 +766,24 @@ test("on a phone nothing is half: the pane is drawn as ever, and the desktop has
   w.run("renderGrid()");
   assert.strictEqual(w.half(), "shell");
   assert.deepStrictEqual(w.seen(), [false, true]);
+});
+
+test("a tab closed on the phone, or moved to a pane of its own, comes back whole on the desktop", () => {
+  const ways = {
+    closed: [1, (w) => { w.p.phone("terminal"); w.run('closeTerminal("a")'); w.open("a"); w.open("b"); }],
+    moved: [2, (w) => { w.run("cap = 2"); w.run('moveToOwnPane(focusedCell, terminalTabFor("a"))'); w.p.phone("terminal"); w.open("c"); }],
+    neither: [1, (w) => { w.p.phone("terminal"); w.open("a"); w.open("b"); }],
+  };
+  for (const [how, [cells, go]] of Object.entries(ways)) {
+    const w = stacked({ rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", claude: true }] });
+    w.toggle("shell");
+    w.open("b");
+    go(w);
+    w.p.width(1280);
+    w.run("dockAllLinkedShells(lastSessions); renderGrid()"); // app.js, when the window is wide again
+    w.open("a");
+    assert.deepStrictEqual([w.run("cells").length, w.half()], [cells, how === "neither" ? "shell" : null], how);
+  }
 });
 
 test("Mod+Shift+Enter: the half with the keyboard, and again for both; the whole pane without a dock; nothing on a phone", () => {
@@ -1057,6 +1077,527 @@ test("an unsaved edit: going to a third session still asks, once, and Cancel kee
   assert.deepStrictEqual([w.files.asks.length, w.files.sid(), w.files.dirty()], [1, "b", ["/work/b.go"]], "Files cannot show c without letting the edit go");
   w.open("b");
   assert.deepStrictEqual([w.files.asks.length, w.files.dirty()], [1, ["/work/b.go"]]);
+});
+
+// ---- what comes back takes no keyboard, covers no other prompt, and gives Files back (#489, second round) -----------------
+// Where the keyboard is: a terminal's id, "file:<path>", or "" (nowhere: what held it has left the page).
+const keysAt = (w) => {
+  const at = w.p.doc.activeElement;
+  if (!at || !at.isConnected || at === w.p.doc.body) return "";
+  const v = w.files.viewers.find((x) => x.el === at);
+  const t = ["a", "b", "c", "as1", "bs1"].find((id) => w.tab(id) && w.tab(id).el === at);
+  return v ? "file:" + v.path : t || "?";
+};
+const BY = { "": () => {}, agent: (w) => w.toggle("agent"), shell: (w) => w.toggle("shell"), pane: (w) => w.toggleMax() };
+
+test("a session ends while the person types in a file: the keyboard stays there, and so does the file, whatever comes back beside it", () => {
+  for (const cap of [1, 4]) for (const [how, leave] of Object.entries(BY)) for (const end of ['closeTerminal("b")', "removeCell(focusedCell)"]) {
+    if (cap === 1 && (how === "pane" || end !== 'closeTerminal("b")')) continue;
+    const w = boot(null, { rows: [BS1], cap });
+    w.open("b");
+    w.open("a");
+    leave(w);
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.type("/work/b.go");
+    w.files.viewers.at(-1).focusReader();
+    const n = w.p.st.focused.length;
+    w.run(end);
+    const label = [cap, how, end].join(" · ");
+    assert.deepStrictEqual(w.p.st.focused.slice(n), [], label + ": nothing took it");
+    assert.deepStrictEqual([keysAt(w), w.files.open, w.files.dirty()], ["file:/work/b.go", true, ["/work/b.go"]], label);
+    if (how === "shell" || how === "agent") assert.strictEqual(w.half(), how, label + ": and the half is back beside it");
+  }
+});
+
+test("a session ends with the keyboard in it: the next agent has it, a shell never does", () => {
+  const ends = (how, at) => {
+    const w = boot(null, { rows: [BS1], cap: 1 });
+    w.open("b");
+    w.open("a");
+    BY[how](w);
+    w.open("b");
+    if (at) w.open(at);
+    const n = w.p.st.focused.length;
+    w.run('closeTerminal("b")');
+    return [w.half(), w.p.st.focused.slice(n)];
+  };
+  assert.deepStrictEqual(ends("", ""), [null, ["a"]]);
+  assert.deepStrictEqual(ends("", "bs1"), [null, ["a"]], "in its docked shell: the next one's agent all the same");
+  assert.deepStrictEqual(ends("agent", ""), ["agent", ["a"]]);
+  assert.deepStrictEqual(ends("agent", "bs1"), ["agent", ["a"]], "in its docked shell");
+  assert.deepStrictEqual(ends("shell", ""), ["shell", []], "what was typed at b does not run in a's shell");
+  assert.deepStrictEqual(ends("shell", "bs1"), ["shell", []]);
+  for (const shell of [{ shell_prompt: true }, { parent_id: "a" }]) { // a shell with a tab of its own is next
+    const w = boot(null, { rows: [BS1, Object.assign({ id: "c", name: "c", activity: "idle", need: "" }, shell)], cap: 1 });
+    w.run('ensureFirstCell(); focusedCell.addTab(new TerminalTab("c", "c"))');
+    w.open("b");
+    const n = w.p.st.focused.length;
+    w.run('closeTerminal("b")');
+    assert.deepStrictEqual([w.cell().activeTab.id, w.p.st.focused.slice(n)], ["c", []]);
+  }
+  const w = boot(null, { rows: [BS1], cap: 1 });
+  w.open("a");
+  w.open("b");
+  w.p.doc.activeElement = w.p.doc.body; // a row's menu was used, and is closed
+  const n = w.p.st.focused.length;
+  w.run('closeTerminal("b")');
+  assert.deepStrictEqual(w.p.st.focused.slice(n), []);
+});
+
+// The server answers seconds after a restart or a new shell was asked for. ask(): it is asked for, with the keyboard where it is;
+// the returned answer() is the server's. Every press and key counts (keysHeld), as the page's own listener sees them.
+function slowServer(w) {
+  w.run("var shellSpawning = new WeakSet(), ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), replyDrafts = new Map(), keptNew = new Set(), keysSeq = 0;"
+    + "endedMark = () => {}; restartNotice = () => ''; escOwnedBy = (el) => !!el && el !== document.body && !el.isButton; resolveCellNeighbour = async (c) => ({ id: cellTerminal(c).id });"
+    + "currentShellProfile = async () => 'bash'; shellSpawnPlan = () => ({ mode: 'spawn' }); pendingToast = () => () => {};");
+  for (const n of ["keysHeld", "restartSessionRun", "spawnShellRun"]) w.run(fnSource("app.js", n));
+  const answers = [];
+  const slow = (made) => new Promise((r) => answers.push(() => { const s = made(); w.p.ctx.lastSessions = w.p.ctx.lastSessions.filter((x) => x.id !== s.was).concat([s]); r(s); }));
+  w.p.ctx.postSessionAction = async (id) => { const s = await slow(() => Object.assign({}, w.p.ctx.lastSessions.find((x) => x.id === id), { id: id + "2", was: id })); return { ok: true, json: async () => s }; };
+  w.p.ctx.api = async (url) => slow(() => ({ id: "new", name: "new", parent_id: url.split("/")[3], activity: "idle", need: "" }));
+  return async (code, meanwhile) => {
+    const done = w.run(code);
+    await new Promise((r) => setImmediate(r));
+    if (meanwhile) { w.run("keysSeq++"); meanwhile(); }
+    const n = w.p.st.focused.length;
+    answers.shift()();
+    await done;
+    return w.p.st.focused.slice(n);
+  };
+}
+const RESTART_B = 'restartSessionRun({ id: "b", name: "beta" })';
+const file = (w) => { w.files.open = true; w.files.show("/work/b.go"); w.files.type("/work/b.go"); w.files.flush(); return () => w.files.viewers.at(-1).focusReader(); };
+
+test("a restart or a new shell that is there seconds later has the keyboard, unless the person is typing elsewhere by then", async () => {
+  // Nothing was typed since: the new one is where the person wants to be.
+  let w = boot(null, { cap: 1 });
+  w.open("a");
+  w.open("b");
+  assert.deepStrictEqual((await slowServer(w)(RESTART_B)).at(-1), "b2");
+  assert.strictEqual(w.p.doc.activeElement, w.tab("b2").el);
+  w = opened();
+  await slowServer(w)("spawnShellRun(focusedCell, 'dock', false)");
+  assert.strictEqual(w.p.doc.activeElement, w.tab("new").el);
+  assert.ok(!w.tab("new").keysAway, "its socket, when it opens, may give it the keyboard");
+  // In a file: it stays there.
+  for (const code of [RESTART_B, "spawnShellRun(focusedCell, 'dock', false)"]) {
+    w = boot(null, { cap: 1 });
+    w.open("a");
+    w.open("b");
+    const type = file(w);
+    await slowServer(w)(code, type);
+    assert.deepStrictEqual([keysAt(w), w.files.dirty()], ["file:/work/b.go", ["/work/b.go"]], code);
+    assert.strictEqual(w.tab(code === RESTART_B ? "b2" : "new").keysAway, true, "nor does its socket take it when it opens (terminal-tab.js takesKeys)");
+  }
+  // In the agent beside the new shell: it stays there, and the pane knows it.
+  w = opened();
+  const agent = w.tab("a").el;
+  await slowServer(w)("spawnShellRun(focusedCell, 'dock', false)", () => agent.focus());
+  assert.deepStrictEqual([keysAt(w), w.run("focusedTerminal()").id, w.tab("new").el.isConnected], ["a", "a", true]);
+  // In a terminal that the new one covers: nobody has it, so nothing typed there runs here.
+  w = boot(null, { cap: 1 });
+  w.open("b");
+  await slowServer(w)(RESTART_B, () => w.open("a"));
+  assert.deepStrictEqual([w.p.doc.activeElement === w.p.doc.body, w.tab("b2").el.isConnected, w.tab("a").el.isConnected], [true, true, false]);
+  assert.strictEqual(w.tab("b2").keysAway, true);
+  // In the ended terminal itself: the new one has taken its place.
+  w = boot(null, { cap: 1 });
+  w.open("a");
+  w.open("b");
+  await slowServer(w)(RESTART_B, () => w.tab("b").el.focus());
+  assert.strictEqual(w.p.doc.activeElement, w.tab("b2").el);
+});
+
+// The "Discard unsaved changes?" question as the page shows it: a modal dialog, so nothing under it can take the keyboard, whose close
+// gives it to the focused terminal (shell.js focusTerminal). answer(yes) closes it.
+function realAsk(w) {
+  const { doc, ctx } = w.p;
+  let shut = null;
+  const focus = ctx.__focus;
+  ctx.__focus = (id) => { if (!shut) focus(id); };
+  for (const n of ["shouldRefocusTerminal", "focusTerminal"]) w.run(fnSource("shell.js", n));
+  ctx.askConfirm = (q) => new Promise((done) => {
+    const d = doc.createElement("dialog");
+    const button = doc.createElement("button");
+    button.isButton = true;
+    d.setAttribute("open", "");
+    d.appendChild(button);
+    doc.body.appendChild(d);
+    w.files.asks.push(q);
+    doc.activeElement = button;
+    d.addEventListener("close", ctx.focusTerminal);
+    shut = (yes) => { shut = null; d.remove(); doc.activeElement = doc.body; d.addEventListener("close", () => done(yes)); d.fire("close"); };
+  });
+  return async (yes) => { shut(yes); await new Promise((r) => setImmediate(r)); w.files.flush(); };
+}
+
+test("a session ends or restarts while the person types in its file: Cancel to the question about the edit goes back to the file, not to a terminal", async () => {
+  for (const how of ["", "shell"]) for (const act of ["end", "restart"]) for (const yes of [false, true]) {
+    const w = boot(null, { rows: [BS1], width: 1600 });
+    w.open("a");
+    BY[how](w);
+    w.open("b");
+    const type = file(w);
+    const answer = realAsk(w);
+    if (act === "end") { type(); w.run('closeTerminal("b")'); } else await slowServer(w)(RESTART_B, type);
+    const label = [how, act, yes].join(" · ");
+    assert.strictEqual(w.files.asks.length, 1, label);
+    await answer(yes);
+    assert.deepStrictEqual(w.files.dirty(), yes ? [] : ["/work/b.go"], label);
+    if (!yes) assert.strictEqual(keysAt(w), "file:/work/b.go", label);
+    else assert.notStrictEqual(keysAt(w), "file:/work/b.go", label); // it has left the dock
+  }
+  // Another session's file, which a restart of the one beside it makes the dock leave.
+  let w = boot(null, { rows: [BS1], width: 1600 });
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.files.type("/work/a.go");
+  w.files.flush();
+  let answer = realAsk(w);
+  await slowServer(w)('restartSessionRun({ id: "b", name: "beta" })', () => w.files.viewers.at(-1).focusReader());
+  assert.strictEqual(w.files.asks.length, 1);
+  await answer(false);
+  assert.strictEqual(keysAt(w), "file:/work/a.go");
+  // Going to another session is the person's own: Cancel keeps the edit, and the keyboard is where they went.
+  w = boot(null, { rows: [BS1], width: 1600 });
+  w.open("a");
+  w.open("b");
+  file(w)();
+  answer = realAsk(w);
+  w.open("a");
+  assert.strictEqual(w.files.asks.length, 1);
+  await answer(false);
+  assert.strictEqual(keysAt(w), "a");
+});
+
+test("a restart never gives the keyboard to the session next to it, not even until the new one is there", async () => {
+  for (const cap of [1, 4]) {
+    const w = boot(null, { cap });
+    w.open("a");
+    w.open("b");
+    const got = await slowServer(w)(RESTART_B);
+    assert.deepStrictEqual(got.filter((id) => id !== "b2"), [], "cap " + cap);
+    assert.strictEqual(w.p.doc.activeElement, w.tab("b2").el);
+  }
+});
+
+test("coming back to a session that filled the screen does not hide another pane's prompt", () => {
+  const C = { id: "c", name: "gamma", activity: "idle", need: "", claude: true };
+  for (const how of ["agent", "shell", "pane"]) for (const who of ["b", "c", null]) {
+    const w = boot(null, { rows: [BS1, C] });
+    w.open("c");
+    w.open("b");
+    w.open("a");
+    BY[how](w);
+    w.open("b");
+    if (who) w.row(who, WAITS[0]);
+    w.open("a");
+    const shown = ["a", "b", "c"].map((id) => w.tab(id).el.isConnected);
+    assert.deepStrictEqual([!!w.maxed(), shown], who ? [false, [true, true, true]] : [true, [how !== "shell", false, false]], how + " · " + who);
+  }
+  // The same, back to a session by a tab of its pane, and when its neighbour there ends.
+  for (const back of [(w) => w.cell().activate(w.tab("a")), (w) => w.run('closeTerminal("c")')]) for (const waits of [true, false]) {
+    const w = boot(null, { rows: [BS1, C], cap: 1 });
+    w.open("c");
+    w.open("a");
+    w.toggle("agent");
+    w.open("c");
+    w.run("cap = 4");
+    w.open("b");
+    w.open("c");
+    if (waits) w.row("b", WAITS[0]);
+    back(w);
+    assert.deepStrictEqual([w.half(), w.tab("b").el.isConnected], waits ? [null, true] : ["agent", false], back + " " + waits);
+  }
+  // Filling the screen by hand may cover it: that is what was asked for.
+  const w = boot(null, { rows: [BS1] });
+  w.open("b");
+  w.open("a");
+  w.row("b", WAITS[0]);
+  w.toggle("agent");
+  assert.strictEqual(w.half(), "agent");
+});
+
+test("Open in new pane shows the agent, also when no pane is made, and when its view was left on Activity", () => {
+  const leave = Object.assign({}, LEFT);
+  for (const [how, set] of Object.entries(leave)) {
+    const w = boot(null, { rows: [BS1], cap: 1 });
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.open("a");
+    set(w);
+    w.open("b");
+    w.open("a", { newPane: true });
+    assert.deepStrictEqual([w.run("cells").length, answerable(w)], [1, ANSWER], how + ": pane limit");
+    assert.strictEqual(w.p.st.toasts.length, 1);
+    w.open("b");
+    w.run("cap = 4");
+    set((w.open("a"), w));
+    w.open("b");
+    w.open("a", { newPane: true });
+    assert.deepStrictEqual([w.run("cells").length, answerable(w)], [2, ANSWER], how + ": in its own pane");
+  }
+});
+
+test("Files in forced Full mode is put aside for a prompt or something asked for by name: it asks nothing about its edits", () => {
+  const AS2 = { id: "as2", name: "as2", parent_id: "a", activity: "idle", need: "" };
+  const asked = {
+    "a waits, its row": (w) => { w.row("a", WAITS[0]); w.open("a"); },
+    "a waits, its tab": (w) => { w.row("a", WAITS[0]); w.p.ctx.__c = w.run("cells").find((c) => c.tabs.includes(w.tab("a"))); w.run('setFocusedCell(__c); __c.activate(terminalTabFor("a"))'); },
+    "its shell's row": (w) => w.open("as1"),
+    "a new shell": (w) => { w.p.ctx.lastSessions = w.p.ctx.lastSessions.concat([AS2]); w.run('dockShellBesideParent({ id: "as2", name: "as2", parent_id: "a" })'); },
+    "its agent": (w) => w.open("a", { agent: true }),
+    "Open in new pane": (w) => w.open("a", { newPane: true }),
+    Activity: (w) => w.run('openPaneView("a", "activity")'),
+  };
+  for (const aFile of [false, true]) for (const [what, ask] of Object.entries(asked)) {
+    const w = boot(null, { rows: [BS1], width: 603 }); // a 900 px window
+    w.open("a");
+    if (aFile) { w.files.open = true; w.files.show("/work/a.go"); w.files.open = false; }
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.type("/work/b.go");
+    assert.strictEqual(w.files.mode(), "forced");
+    ask(w);
+    const label = what + " · " + aFile;
+    assert.deepStrictEqual([w.files.asks, w.files.dirty(), w.files.mode()], [[], ["/work/b.go"], ""], label);
+    assert.strictEqual(w.cell().activeTab.id, "a", label);
+    w.files.width = 1400;
+    w.open("b");
+    assert.deepStrictEqual([w.files.asks, w.files.dirty(), w.files.sid()], [[], ["/work/b.go"], "b"], label + ": back with its session when there is room");
+  }
+  // A session that is only opened, and shows its files there, still asks: they cannot be shown without letting the edit go.
+  const w = boot(null, { rows: [BS1], width: 603 });
+  w.open("a");
+  w.open("b");
+  w.files.open = true;
+  w.files.show("/work/b.go");
+  w.files.type("/work/b.go");
+  w.open("a");
+  assert.strictEqual(w.files.asks.length, 1);
+});
+
+test("Files put aside for a prompt counts as open: a reload in a window with room for it brings it back", () => {
+  for (const edit of [false, true]) {
+    const ls = storage();
+    const w = boot(ls, { rows: [BS1], width: 603, dockStore: true });
+    w.open("a");
+    w.files.open = true;
+    w.files.show("/work/a.go"); // so that Files needs the whole room on a too
+    w.files.open = false;
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    if (edit) w.files.type("/work/b.go"); // dockGiveWay's way out; without one: dockUncover's
+    w.row("a", WAITS[0]);
+    w.open("a");
+    assert.strictEqual(w.files.open, false);
+    w.flush();
+    w.run("dockSaveNow()");
+    const w2 = boot(ls, { rows: [BS1], dockStore: true, width: 1400 });
+    w2.run("dockReopen()");
+    assert.strictEqual(w2.files.open, true, "edit: " + edit);
+  }
+});
+
+test("Files put aside for a prompt is back with the next session that has room for it, by its row, its tab or a press in its pane", () => {
+  const go = {
+    row: (w, id) => w.open(id),
+    tab: (w, id) => w.run("cells").find((c) => c.tabs.includes(w.tab(id))).pick(w.tab(id)),
+    press: (w, id) => { const el = w.run("cells").find((c) => c.tabs.includes(w.tab(id))).el; el.fire("mousedown"); el.fire("click"); },
+  };
+  for (const cap of [1, 4]) for (const [by, to] of Object.entries(go)) {
+    if (cap === 1 && by === "press") continue;
+    const w = boot(null, { rows: [BS1], cap, width: cap === 1 ? 380 : 603 });
+    w.open("a");
+    w.files.open = true;
+    w.files.show("/work/a.go");
+    assert.strictEqual(w.files.mode(), "forced", "no room for both");
+    w.open("b");
+    assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", ""], "b has no file: its tree fits");
+    w.row("a", WAITS[0]);
+    to(w, "a");
+    assert.deepStrictEqual([w.files.open, w.files.mode()], [false, ""], by);
+    to(w, "b");
+    assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", ""], cap + " · " + by + ": as b was left");
+  }
+});
+
+test("a window with no room for both: a session that Files stood over is so again when the person goes back to it, not for a press in its pane", () => {
+  const ways = { // what puts Files aside on a
+    asks: (w) => w.row("a", WAITS[0]),
+    half: (w) => w.toggle("agent"),
+    pane: (w) => w.toggleMax(),
+  };
+  const go = {
+    row: (w, id) => w.open(id),
+    tab: (w, id) => w.run("cells").find((c) => c.tabs.includes(w.tab(id))).pick(w.tab(id)),
+  };
+  for (const cap of [1, 4]) for (const [why, leave] of Object.entries(ways)) for (const [by, to] of Object.entries(go)) for (const edit of [false, true]) {
+    if (by === "tab" && (cap === 4 || edit) && why !== "asks") continue; // a press in its pane fills no screen
+    if (cap === 1 && why === "pane") continue;
+    const w = boot(null, { rows: [BS1], cap, width: cap === 1 ? 380 : 603 });
+    const label = [cap, why, by, edit].join(" · ");
+    w.open("a");
+    w.files.open = true;
+    w.files.show("/work/a.go");
+    w.files.open = false;
+    if (why !== "asks") leave(w);
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    if (edit) w.files.type("/work/b.go");
+    assert.strictEqual(w.files.mode(), "forced", label);
+    w.files.flush();
+    if (why === "asks") leave(w);
+    if (by === "tab" && edit) w.open("a"); else to(w, "a"); // a tab in front of an edit is asked about, as ever, unless a waits
+    assert.deepStrictEqual([w.files.open, w.files.asks], [false, []], label);
+    if (why === "asks") { // a has its answer, and its row is clicked again: nothing comes up over it
+      w.row("a", { activity: "working", need: "", attention: "", ask: "" });
+      w.open("a");
+      assert.strictEqual(w.files.open, false, label);
+      if (cap === 4) { // a press in b's pane is one on its terminal
+        const el = w.run("cells").find((c) => c.tabs.includes(w.tab("b"))).el;
+        el.fire("mousedown");
+        el.fire("click");
+        w.run("drawerBackLate()"); // the window changed size, and there is still no room
+        assert.deepStrictEqual([w.cell().activeTab.id, w.files.open], ["b", false], label);
+        w.open("a");
+      }
+    }
+    w.files.flush();
+    to(w, "b");
+    assert.deepStrictEqual([w.files.sid(), w.files.mode(), w.files.dirty(), w.files.asks], ["b", "forced", edit ? ["/work/b.go"] : [], []], label);
+    w.files.flush();
+    assert.strictEqual(w.p.st.focused.at(-1), "file:/work/b.go", label + ": with the keyboard, not the terminal under it");
+  }
+  assert.match(src("app.js"), /addEventListener\("resize", \(\) => drawerBackLate\(\)\)/, "never with the event for `went`");
+  // Asked for by name, or waiting itself: its terminal stays on screen.
+  for (const last of [(w) => w.open("b", { agent: true }), (w) => { w.row("b", WAITS[0]); w.open("b"); }, (w) => w.open("bs1")]) {
+    const w = boot(null, { rows: [BS1], width: 603 });
+    w.open("a");
+    w.toggle("agent");
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.open("a");
+    last(w);
+    assert.strictEqual(w.files.mode(), "");
+  }
+  // Aside for a's prompt already when c, which had filled the screen, is gone back to: c does not cover the prompt, and neither does Files.
+  const w = boot(null, { rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", claude: true }], width: 603 });
+  for (const id of ["a", "c", "b"]) {
+    w.open(id);
+    w.files.open = true;
+    w.files.show(`/work/${id}.go`);
+    if (id === "b") break;
+    w.files.open = false;
+    if (id === "c") w.toggleMax();
+  }
+  assert.strictEqual(w.files.mode(), "forced");
+  w.row("a", WAITS[0]);
+  w.open("a");
+  assert.strictEqual(w.files.open, false, "aside for a");
+  w.open("c");
+  assert.deepStrictEqual([w.cell().activeTab.id, w.run("!!currentMaximized()"), w.files.open], ["c", false, false]);
+});
+
+test("Full mode is back with its session after one that fills the screen was visited, and never by Restore", () => {
+  for (const cap of [1, 4]) for (const how of ["agent", "shell", "pane"]) {
+    if (cap === 1 && how === "pane") continue;
+    const w = boot(null, { rows: [BS1], cap });
+    w.open("a");
+    BY[how](w);
+    w.open("b");
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.full(true);
+    for (let i = 0; i < 2; i++) {
+      w.open("a");
+      assert.deepStrictEqual([!!w.maxed(), w.files.open], [true, false], [cap, how, i].join(" · "));
+      w.open("b");
+      assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", "full"], [cap, how, i].join(" · "));
+    }
+    w.open("a");
+    if (how === "pane") w.toggleMax(); else w.toggle(how); // Restore, on a
+    assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["a", ""]);
+    w.open("b");
+    assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["b", "full"], "it is b that was in Full mode");
+  }
+  const w = boot(null, { rows: [BS1] });
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.files.full(true);
+  w.toggle("agent"); // the shortcut, from Full mode
+  w.toggle("agent");
+  assert.deepStrictEqual([w.files.sid(), w.files.mode()], ["a", ""], "filled the screen by hand: Restore shows the panes");
+  // A press in the pane while Files waits for room: Full does not come back over it.
+  for (const press of [false, true]) {
+    const n = boot(null, { rows: [BS1], width: 1400 });
+    n.open("a");
+    n.files.open = true;
+    n.files.show("/work/a.go"); // which needs the room too
+    n.files.open = false;
+    n.toggle("agent");
+    n.open("b");
+    n.files.open = true;
+    n.files.show("/work/b.go");
+    n.files.full(true);
+    n.open("a");
+    n.files.width = 603;
+    n.toggle("agent");
+    n.run('setFocusedCell(cells.find((c) => cellTerminal(c).id === "b"))');
+    assert.strictEqual(n.files.open, false, "no room for it");
+    if (press) n.cell()._press();
+    n.files.width = 1400;
+    n.run("drawerBackLate()");
+    assert.deepStrictEqual([n.files.sid(), n.files.mode()], ["b", press ? "" : "full"], "press " + press);
+  }
+});
+
+test("a dialog that closes gives the keyboard to the file that covers the panes, not to the terminal under it", () => {
+  const w = opened();
+  for (const f of ["shouldRefocusTerminal", "focusTerminal"]) w.run(fnSource("shell.js", f));
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.files.flush();
+  w.run("focusTerminal()");
+  w.files.flush();
+  assert.strictEqual(w.p.st.focused.at(-1), "a", "Files is beside it");
+  w.files.full(true);
+  w.run("focusTerminal()");
+  w.files.flush();
+  assert.strictEqual(w.p.st.focused.at(-1), "file:/work/a.go");
+});
+
+test("a phone paints its header, chips and answer strip again as soon as another session is in front, however that came about", () => {
+  const w = boot(null, { rows: [BS1] });
+  w.open("b");
+  w.open("a"); // two panes, from a wide window
+  w.p.phone("terminal");
+  const seen = [];
+  w.p.ctx.renderMobileChips = () => { const t = w.run("focusedTab()"); seen.push(t ? t.id : null); };
+  const painted = (what, id, does) => {
+    seen.length = 0;
+    does();
+    assert.strictEqual(seen.at(-1), id, what);
+    assert.strictEqual(w.run("focusedTab()").id, id, what);
+  };
+  painted("its row", "b", () => w.open("b"));
+  painted("its shell's row", "as1", () => w.open("as1"));
+  painted("a session that was not open", "bs1", () => w.open("bs1"));
+  painted("the one in front ends", "b", () => w.run('closeTerminal("bs1")'));
+  painted("one pane is picked", "b", () => w.run("applyCap(1)"));
+  w.p.width(1280);
+  seen.length = 0;
+  w.open("a");
+  assert.deepStrictEqual(seen, [], "the desktop has none of the three");
 });
 
 // ---- looked at (UI slice B) -------------------------------------------------------------------------------------
