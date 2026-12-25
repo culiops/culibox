@@ -126,6 +126,7 @@ func recordActivity(now, mutedUntil time.Time) bool {
 // noteOutput records PTY output as agent activity unless we are inside the
 // post-control-action grace window. Caller holds s.mu.
 func (s *Session) noteOutput(now time.Time) {
+	s.stirredAt = now
 	if recordActivity(now, s.activityMutedUntil) {
 		if now.Sub(s.lastActivityAt) >= idleThreshold {
 			s.workStart = now // output after a quiet spell: a stretch of work began
@@ -1430,6 +1431,12 @@ type Session struct {
 	// remoteActed is the last prompt RemoteAnswer sent a key for ("" = none yet).
 	// Guarded by answerMu, which SendMessage and RemoteAnswer hold too.
 	remoteActed string
+	// stirredAt is when a byte last came from the terminal or went to it, or it was
+	// resized, and inputs counts the latter two. RemoteAnswer goes by these: nothing
+	// is left out, where a mute of activity hides a prompt that opens in it. Guarded
+	// by mu.
+	stirredAt time.Time
+	inputs    int64
 
 	// escMu guards lastEscAt, shared by Interrupt (agent Esc) and
 	// Answer("no") so the two paths debounce each other's Esc — see
@@ -1744,6 +1751,7 @@ func (s *Session) write(p []byte, action bool) (int, error) {
 		s.mu.Unlock()
 		return 0, errNoPTY
 	}
+	s.inputs, s.stirredAt = s.inputs+1, time.Now()
 	if action {
 		s.endInputMute()
 		enter, _ = s.paste.lineBreaks(time.Now(), p)
@@ -1785,6 +1793,7 @@ func (s *Session) Resize(rows, cols uint16) error {
 	defer s.sizeMu.Unlock()
 	s.mu.Lock()
 	s.rows, s.cols = rows, cols
+	s.inputs, s.stirredAt = s.inputs+1, time.Now()
 	s.muteActivity(time.Now())
 	ptmx := s.ptmx
 	s.mu.Unlock()
