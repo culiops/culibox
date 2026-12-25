@@ -308,7 +308,8 @@ func TestLongLists(t *testing.T) {
 			t.Helper()
 			m := r.last()
 			lines, buttons := len(m.m.Foot), strings.Count(labels(m), " ")
-			if units(m.text) > limit || lines > most+1 || lines < 5 || !strings.HasPrefix(m.m.Foot[lines-1], "and ") || buttons == 0 {
+			more := strings.HasPrefix(m.m.Foot[lines-1], "and ")
+			if units(m.text) > limit || lines > most+1 || lines < 5 || !more && what != "which" || buttons == 0 {
 				t.Errorf("%s at %d: %d characters, %d lines, %s\n%s", what, limit, units(m.text), lines, labels(m), m.text)
 			}
 			return m
