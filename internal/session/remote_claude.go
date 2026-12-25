@@ -255,6 +255,7 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 	var ownLine, run, turn string
 	gap := cut // something between the last record read and this one is not known
 	done := map[string]bool{}
+	var stale bool
 	var spoke string // what the agent said in the turn before it could not sign in
 	over := func() { // a refusal that Peek.LoginRefused does not count either
 		if t.login {
@@ -333,7 +334,7 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 		for _, bl := range blocks {
 			switch {
 			case bl.Type == "text" && strings.TrimSpace(bl.Text) != "":
-				t.text = bl.Text
+				t.text, stale = bl.Text, t.login
 			case bl.Type == "tool_use" && !done[bl.ID]:
 				c := remoteCall{id: claudeCallID(bl), toolID: bl.ID, name: bl.Name, input: bl.Input, at: t.at}
 				if !slices.ContainsFunc(t.calls, func(o remoteCall) bool { return o.id == c.id }) {
@@ -345,7 +346,7 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 	if !t.at.IsZero() && !created.IsZero() && t.at.Before(created) {
 		over() // of an earlier run, before the session was started again on another sign-in
 	}
-	t.whole = whole
+	t.whole, t.stale = whole, stale
 	t.calls = slices.DeleteFunc(t.calls, func(c remoteCall) bool {
 		return !c.at.IsZero() && !created.IsZero() && c.at.Before(created)
 	})

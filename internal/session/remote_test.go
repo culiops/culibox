@@ -291,6 +291,37 @@ func rtRefused(extra map[string]any) string {
 	return rtRec("assistant", "a1", "", r, []any{txText("Login expired · Please run /login")})
 }
 
+// The words of a refusal that is over are left out, and nothing else: also of a
+// session that works again and has not spoken yet.
+func TestRemoteReadLeavesOutARefusalThatIsOver(t *testing.T) {
+	over := `{"type":"system","subtype":"local_command","content":"<command-name>/login</command-name>"}`
+	for _, c := range []struct {
+		name, status, want string
+		lines              []string
+	}{
+		{"what was said before it", "idle", "On it.", []string{rtSay("u1", "p1", "go"), rtText("a0", "On it."), rtRefused(nil), over}},
+		{"working again", "busy", "", []string{rtSay("u1", "p1", "go"), rtRefused(nil), over, rtSay("u2", "p2", "go on")}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newRemoteAgent(t, false, c.status, c.lines...)
+			got, err := a.m.RemoteRead("s1", a.wait().Prompt)
+			if err != nil || got.Text != c.want {
+				t.Fatalf("read %q, %v; want %q", got.Text, err, c.want)
+			}
+		})
+	}
+}
+
+// The sign-in menu is open after a refusal: nothing can be answered from a phone.
+func TestRemoteTakesNothingOverTheSignInMenu(t *testing.T) {
+	a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtRefused(nil),
+		`{"type":"system","subtype":"local_command","content":"<command-name>/login</command-name>"}`)
+	a.statusFor("waiting", "dialog open")
+	if w := a.wait(); w.Kind != "" || w.Text || w.Allow || w.Deny {
+		t.Fatalf("offered %+v over an open menu", w)
+	}
+}
+
 // A refusal that is over is not told, and a phone's message goes in.
 func TestRemoteForgetsARefusedLoginThatIsOver(t *testing.T) {
 	over := `{"type":"system","subtype":"local_command","content":"<command-name>/login</command-name>"}`

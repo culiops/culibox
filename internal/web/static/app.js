@@ -2706,7 +2706,7 @@ async function restartSessionRun(s, action = "restart") {
   const ns = await res.json();
   const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
   shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
-  const typed = replyDrafts.get(s.id) || draft; // with use-saved-token the session was still there to type in
+  const typed = replyDrafts.has(s.id) ? replyDrafts.get(s.id) : draft; // with use-saved-token the session was still there to type in
   replyDrafts.delete(s.id);
   if (typed) { replyDrafts.set(ns.id, typed); keptNew.add(ns.id); } // and the reply that was being typed
   const old = terminalTabFor(s.id);
