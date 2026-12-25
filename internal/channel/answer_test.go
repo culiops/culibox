@@ -126,6 +126,60 @@ func TestTwoAnswersAtOnce(t *testing.T) {
 	equal(t, "answers", len(r.src.given()), 1)
 }
 
+// Step 6 alone: of two answers that passed the first five, one is delivered.
+func TestOnlyOneMarksTheItem(t *testing.T) {
+	r := newRig(t, full)
+	m := r.sent(r.finished("1", "p1", ""), Content{Text: "Done."})
+	e := Event{Kind: EventReply, From: me, Private: true, ID: m.id, Shown: m.text, HasText: true, OwnID: "own", Text: "go on"}
+	r.s.mu.Lock()
+	c := r.s.conns[chat]
+	a, n := r.s.check(c, e, "", false, canText)
+	if n != nil {
+		t.Fatal(n)
+	}
+	r.s.finish(c, e, a, Answer{Text: "one"}, "text")
+	r.s.finish(c, e, a, Answer{Text: "two"}, "text")
+	r.s.mu.Unlock()
+	r.s.jobs.Wait()
+	if got := r.src.given(); len(got) != 1 || got[0].a.Text != "one" {
+		t.Errorf("answers: %+v", got)
+	}
+}
+
+// Step 3 alone: a choice on an item that is closed changes nothing.
+func TestAChoiceOnAClosedItem(t *testing.T) {
+	r := newRig(t, full)
+	m := r.sent(r.question("1", "q1"), twoQuestions)
+	r.ok(r.s.db.exec(`UPDATE items SET state = 'expired'`))
+	equal(t, "toast", r.tap(m.id, "1"), sayGone)
+	it, _, _ := r.s.db.itemOf("things", "1", "q1")
+	equal(t, "step", it.prog.Step, 0)
+}
+
+// An answer that waits for its turn is stopped by a pause.
+func TestAPauseStopsAnAnswerThatWaits(t *testing.T) {
+	r := newRig(t, full)
+	first := r.sent(r.finished("1", "p1", ""), Content{Text: "Done."})
+	at, release := make(chan struct{}, 2), make(chan struct{})
+	r.src.mu.Lock()
+	r.src.answer = func(given) (string, error) { at <- struct{}{}; <-release; return "", nil }
+	r.src.mu.Unlock()
+	reply := func(m *fakeMsg) {
+		r.ch.in.Take(context.Background(), Event{Kind: EventReply, From: me, Private: true, ID: m.id, Shown: m.text, HasText: true, Text: "go on"})
+	}
+	reply(first)
+	<-at // the first is being delivered
+	e := r.finished("1", "p2", "Next.")
+	r.ok(r.s.sendItem(t.Context(), r.s.conns[chat], snapshot{list: []seen{{e, r.src}}, projects: r.projects}, seen{e, r.src}, sending{asked: true}))
+	reply(r.last())
+	r.ok(r.s.Pause(chat, "web"))
+	close(release)
+	r.s.jobs.Wait()
+	if got := r.src.given(); len(got) != 1 || got[0].prompt != "p1" {
+		t.Errorf("answers: %+v", got)
+	}
+}
+
 // Step 6: the item is closed in the database before the source is asked.
 func TestAnswerIsMarkedFirst(t *testing.T) {
 	r := newRig(t, full)

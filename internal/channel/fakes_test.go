@@ -61,14 +61,17 @@ func (f *fakeSource) Read(ref, prompt string) (Content, error) {
 }
 
 func (f *fakeSource) Answer(_ context.Context, ref, prompt string, a Answer) (string, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	g := given{ref, prompt, a}
-	if f.answer != nil {
-		if receipt, err := f.answer(g); err != nil {
+	f.mu.Lock()
+	hook := f.answer
+	f.mu.Unlock()
+	if hook != nil {
+		if receipt, err := hook(g); err != nil {
 			return receipt, err
 		}
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.answers = append(f.answers, g)
 	return "receipt", nil
 }

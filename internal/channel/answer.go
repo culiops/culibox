@@ -197,13 +197,18 @@ func (r channelRow) actor() string { return r.name + ":" + r.person.ID }
 // deliver gives an answer to its source and says in the chat what became of it.
 func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans Answer, turn *sync.Mutex) {
 	reply := cmp.Or(e.OwnID, e.ID)
-	progress := "" // the message that says "Sending…"
+	// "Sending…" goes out beside the answer: a slow chat must not hold it up.
+	sending := make(chan string, 1)
 	if a.item.kind == KindQuestion && c.ch.Caps().Edit {
-		if sent, err := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply}); err == nil {
-			progress = sent.ID
-		}
+		go func() {
+			sent, _ := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply})
+			sending <- sent.ID
+		}()
+	} else {
+		sending <- ""
 	}
-	say, opened := s.hand(ctx, a, ans, turn)
+	say, opened := s.hand(ctx, c, a, ans, turn)
+	progress := <-sending
 	s.mu.Lock()
 	what := "answered"
 	if opened {
@@ -231,16 +236,45 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	_, _ = c.send(ctx, a.r.person.Chat, m)
 }
 
-// hand is step 7. It returns the sentence for the person, and whether the item
-// is open again because nothing was touched.
-func (s *Service) hand(ctx context.Context, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
+// hand is step 7, then a look whether the agent got it. It returns the sentence
+// for the person, and whether the item is open again because nothing was touched.
+func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
+	receipt, say, opened := s.give(ctx, c, a, ans, turn)
+	if say != "" {
+		return say, opened
+	}
+	for i := 0; !a.e.src.Arrived(a.item.ref, a.item.prompt, receipt); i++ {
+		if i == seenWithin || !s.sleep(ctx, time.Second) {
+			return sayNotSeen, false
+		}
+	}
+	return "✓ Sent to " + a.e.name(), false
+}
+
+// hears reports whether answers of this connection still count. s.mu is held.
+func (s *Service) hears(c *conn) bool {
+	r, ok, err := s.db.channel(c.drv.Name)
+	return err == nil && ok && !r.paused && !r.drop && s.conns[c.drv.Name] == c
+}
+
+// give delivers one answer, one at a time for each ref. say is "" when the
+// source took it.
+func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt, say string, opened bool) {
 	turn.Lock()
 	defer turn.Unlock()
-	undo := func(say string) (string, bool) {
+	undo := func(say string) (string, string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.reopen(a)
-		return say, true
+		return "", say, true
+	}
+	// It may have waited for another answer to this session. A pause, a lock or
+	// a disconnect since then counts.
+	s.mu.Lock()
+	heard := s.hears(c)
+	s.mu.Unlock()
+	if !heard {
+		return undo(sayPaused)
 	}
 	src, ref, prompt := a.e.src, a.item.ref, a.item.prompt
 	if a.item.kind != KindFinished {
@@ -261,17 +295,12 @@ func (s *Service) hand(ctx context.Context, a asked, ans Answer, turn *sync.Mute
 	case errors.As(err, &no) && !no.Touched:
 		return undo(no.Reason)
 	case no != nil:
-		return no.Reason, false
+		return "", no.Reason, false
 	case err != nil:
 		s.d.Logf("channels: an answer for %s was not delivered (%T)", a.e.key(), err)
-		return sayNotSeen, false
+		return "", sayNotSeen, false
 	}
-	for i := 0; !src.Arrived(ref, prompt, receipt); i++ {
-		if i == seenWithin || !s.sleep(ctx, time.Second) {
-			return sayNotSeen, false
-		}
-	}
-	return "✓ Sent to " + a.e.name(), false
+	return receipt, "", false
 }
 
 // refuse says no: beside the tap, or as a reply to the person's message.
