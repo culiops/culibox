@@ -1,19 +1,20 @@
 // Package schedule decides when each app instance runs: the cron slots of its
 // app in the host's time zone (D7), slots missed while CuliBox was down
 // (caught up once or skipped, per manifest), a slot that comes while the
-// previous run still runs (skipped_overlap), a paused instance (a skipped row
-// per slot, spec §5.2), at most two runs at once across all instances, and
-// the Run now limit (spec §8 row 6). The runs themselves are runner.Run.
+// previous run still runs (skipped_overlap), a paused instance or one whose
+// approval ended (a skipped row per slot, spec §5.2), at most two runs at once
+// across all instances, and the Run now limit (spec §8 row 6). The runs
+// themselves are runner.Run.
 //
 // Every slot ends in exactly one of: a run claimed by the runner, a skipped
-// row, or a quiet slot (the instance was turned off or its gate was closed;
-// store.NoteQuietSlot). After a restart the scheduler starts from the latest
+// row, or a quiet slot (the instance was turned off or its gate was closed for
+// something other than an approval that ended; store.NoteQuietSlot). After a restart the scheduler starts from the latest
 // of those (store.LastSlot), so only slots CuliBox really was not there for
 // count as missed.
 //
 // Before a slot runs or a Run now starts, the scheduler asks the gate (E5:
-// trial and approval). A closed gate runs nothing and records no row for the
-// slot; a Run now is refused with the gate's words. Run trial is the other
+// trial and approval). A closed gate runs nothing, and records a row for the
+// slot only when the approval ended; a Run now is refused with the gate's words. Run trial is the other
 // way round: allowed only while the gate is closed, and it shares Run now's
 // daily allowance (a trial is a manual run, and the limit bounds cost).
 package schedule
@@ -115,8 +116,8 @@ type Timer interface {
 
 // Gate says whether an instance may run (E5: trial and approval), from the
 // instance and what Config.Live read of its project (apps.ApprovalDecision).
-// ok false: its slots run nothing and record no row, Run now is refused with
-// reason, and Run trial is allowed (unless lv.Hold); ok true: Run trial is
+// ok false: its slots run nothing and record no row unless the approval ended
+// (lv.Ended), Run now is refused with reason, and Run trial is allowed (unless lv.Hold); ok true: Run trial is
 // refused. It is called with the scheduler's lock held: it must not read
 // files, block or call back into the Scheduler.
 type Gate func(in store.Instance, lv apps.Live) (ok bool, reason string)
@@ -460,16 +461,20 @@ func (s *Scheduler) look(in store.Instance, now time.Time, lv apps.Live) (next t
 		return next
 	}
 	in = s.resumed(in, now)
-	// A pause is recorded even before approval (spec §5.2 "never silent"); only
-	// an unpaused instance the gate keeps closed stays quiet. Run now checks in
-	// the same order.
+	// A pause is recorded even before approval (spec §5.2 "never silent"), and so
+	// is an approval that ended; any other instance the gate keeps closed stays
+	// quiet. Run now checks in the same order.
 	if in.Paused != "" {
 		class, reason := pausedRow(in)
 		s.skipped(in, d, class, reason)
 		return next
 	}
 	if ok, _ := s.cfg.Gate(in, lv); !ok {
-		s.quiet(in, newest)
+		if end, ended := lv.Ended(); ended {
+			s.ended(in, c, base, now, end)
+		} else {
+			s.quiet(in, newest)
+		}
 		return next
 	}
 	s.live(in, app.Manifest.Schedule.Missed, d, now)
@@ -494,6 +499,23 @@ func (s *Scheduler) quiet(in store.Instance, slot time.Time) {
 	if err := s.cfg.Store.NoteQuietSlot(in.ID, slot); err != nil {
 		log.Printf("apps: schedule of %s/%s: noting a quiet slot: %v", in.Project, in.App, err)
 	}
+}
+
+// ended records the slots in (base, now] of an instance whose approval ended at
+// end (zero: not known): one CuliBox was not there for before the end was
+// missed, every other one is the end's; s.mu held.
+func (s *Scheduler) ended(in store.Instance, c cron.Schedule, base, now, end time.Time) {
+	if !end.IsZero() {
+		missedTo := end.Add(-time.Nanosecond)
+		if late := now.Add(-LateAfter); late.Before(missedTo) {
+			missedTo = late
+		}
+		if missedTo.After(base) {
+			s.skipped(in, dueSlots(c, base, missedTo, s.loc), store.ClassSkippedMissed, reasonMissed)
+			base = missedTo
+		}
+	}
+	s.skipped(in, dueSlots(c, base, now, s.loc), store.ClassSkippedEnded, apps.EndedRow(end))
 }
 
 func pausedRow(in store.Instance) (class, reason string) {
@@ -699,8 +721,10 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.skipped(in, one(j.slot), class, reason)
 	case errors.Is(err, store.ErrNotRunnable):
 		s.quiet(in, j.slot) // turned off since
+	case errors.Is(err, permission.ErrEnded):
+		s.skipped(in, one(j.slot), store.ClassSkippedEnded, apps.EndedRow(time.Time{}))
 	case notApproved(err):
-		s.quiet(in, j.slot) // back in trial since, or it ended: the closed gate's quiet slot (E5)
+		s.quiet(in, j.slot) // back in trial since: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
 		s.noteNotStarted(j, in, err)

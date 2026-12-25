@@ -47,6 +47,9 @@ const (
 	// ClassSkippedVMOff: a scheduled slot (or its catch_up) while the person
 	// has the box VM stopped by hand; the run did not start it (F5).
 	ClassSkippedVMOff = "skipped_vm_off"
+	// ClassSkippedEnded: a scheduled slot of an app whose approval ended and
+	// was not renewed.
+	ClassSkippedEnded = "skipped_ended"
 
 	crashReason = "CuliBox stopped during the run"
 

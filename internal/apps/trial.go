@@ -106,6 +106,15 @@ type Live struct {
 	Now     time.Time
 }
 
+// Ended says whether the app's newest approval ended, and when; a zero end is
+// one whose date is not known.
+func (lv Live) Ended() (end time.Time, ok bool) {
+	if lv.Request == nil || !errors.Is(lv.Request.Usable(false, lv.Now), permission.ErrEnded) {
+		return time.Time{}, false
+	}
+	return endedAt(*lv.Request, lv.Now), true
+}
+
 // LiveApproval reads an instance's Live through project, the one project
 // adapter (R13), sg, latest (store.LatestRequest) and now. It never calls back
 // into the scheduler and takes no lock of the Service.

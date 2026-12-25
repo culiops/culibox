@@ -78,6 +78,7 @@ const APPS_CLASS_WORDS = {
   skipped_reconfirm: "skipped, waiting for you to confirm",
   skipped_paused: "skipped, the app was paused",
   skipped_vm_off: "skipped, the box VM was off",
+  skipped_ended: "skipped, the approval had ended",
 };
 const APPS_STATE_WORDS = { running: "running", succeeded: "finished", failed: "failed", skipped: "skipped", not_run: "did not run" };
 const APPS_TRIGGER_WORDS = { trial: "trial", now: "Run now", catch_up: "catch-up" };
