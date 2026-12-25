@@ -819,7 +819,16 @@ func (s *Store) GetRun(id string) (Run, error) {
 
 // ListRuns returns the runs of an instance, newest first. limit <= 0 means all.
 func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
-	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ? ORDER BY created_at DESC, rowid DESC`
+	return s.listRuns(instanceID, "", limit)
+}
+
+// ListStartedRuns is ListRuns without the skipped slots, which are no runs.
+func (s *Store) ListStartedRuns(instanceID string, limit int) ([]Run, error) {
+	return s.listRuns(instanceID, ` AND state <> 'skipped'`, limit)
+}
+
+func (s *Store) listRuns(instanceID, and string, limit int) ([]Run, error) {
+	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ?` + and + ` ORDER BY created_at DESC, rowid DESC`
 	args := []any{instanceID}
 	if limit > 0 {
 		q += ` LIMIT ?`

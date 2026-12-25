@@ -93,6 +93,7 @@ type Store interface {
 	GetInstance(id string) (store.Instance, error)
 	InsertRun(store.Run) error
 	LastSlot(instanceID string) (time.Time, error)
+	LatestRequest(instanceID string) (permission.Request, error)
 	NoteQuietSlot(instanceID string, slot time.Time) error
 	RunsToday(instanceID, trigger string, loc *time.Location) (int, error)
 }
@@ -510,9 +511,11 @@ func (s *Scheduler) ended(in store.Instance, c cron.Schedule, base, now, end tim
 		if late := now.Add(-LateAfter); late.Before(missedTo) {
 			missedTo = late
 		}
-		if missedTo.After(base) {
-			s.skipped(in, dueSlots(c, base, missedTo, s.loc), store.ClassSkippedMissed, reasonMissed)
-			base = missedTo
+		// On from the last of these slots, not from missedTo: nextAfter needs the slot
+		// before to know a wall-clock time that comes twice.
+		if d := dueSlots(c, base, missedTo, s.loc); d.n > 0 {
+			s.skipped(in, d, store.ClassSkippedMissed, reasonMissed)
+			base = d.seenTo
 		}
 	}
 	s.skipped(in, dueSlots(c, base, now, s.loc), store.ClassSkippedEnded, apps.EndedRow(end))
@@ -722,7 +725,12 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 	case errors.Is(err, store.ErrNotRunnable):
 		s.quiet(in, j.slot) // turned off since
 	case errors.Is(err, permission.ErrEnded):
-		s.skipped(in, one(j.slot), store.ClassSkippedEnded, apps.EndedRow(time.Time{}))
+		lv := apps.Live{Now: s.cfg.Clock.Now()}
+		if r, err := s.cfg.Store.LatestRequest(in.ID); err == nil {
+			lv.Request = &r
+		}
+		end, _ := lv.Ended()
+		s.skipped(in, one(j.slot), store.ClassSkippedEnded, apps.EndedRow(end))
 	case notApproved(err):
 		s.quiet(in, j.slot) // back in trial since: the closed gate's quiet slot (E5)
 	default:
