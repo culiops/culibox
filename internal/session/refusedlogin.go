@@ -227,11 +227,16 @@ type refusedSignIn struct {
 // known and does not wait.
 func (m *Manager) noteRefusedSignIn(s *Session, refused bool) refusedSignIn {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if !refused {
+		over := s.refused != nil
 		s.refused = nil
+		s.mu.Unlock()
+		if over {
+			m.saveRefusedSignIn(s)
+		}
 		return refusedSignIn{}
 	}
+	defer s.mu.Unlock()
 	if s.refused == nil {
 		s.refused = &refusedSignIn{}
 	}
@@ -248,10 +253,32 @@ func (m *Manager) noteRefusedSignIn(s *Session, refused bool) refusedSignIn {
 			m.signInMu.Unlock()
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		now.in, now.at, now.asking = in, time.Now(), false
+		s.mu.Unlock()
+		m.saveRefusedSignIn(s)
 	}()
 	return *now
+}
+
+// saveRefusedSignIn records what the agent said of the refusal s shows, or that there
+// is none: after a restart of CuliBox another login can be there, and asking then
+// would take that one for the refused one.
+func (m *Manager) saveRefusedSignIn(s *Session) {
+	s.convMu.Lock()
+	defer s.convMu.Unlock()
+	var in *launcher.SignIn
+	s.mu.Lock()
+	if r := s.refused; r != nil && r.in.Login != launcher.HostLoginUnknown && !r.at.IsZero() {
+		was := r.in
+		in = &was
+	}
+	s.mu.Unlock()
+	m.mu.Lock()
+	sc := m.sidecar
+	m.mu.Unlock()
+	if sc != nil {
+		sc.setRefusedSignIn(s.ID, in)
+	}
 }
 
 // signInSpec is the start of s as far as it decides how its agent signs in.

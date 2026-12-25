@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -161,6 +162,9 @@ func settingsSignIn(env map[string]string, dir, cwd string, args []string) Other
 
 	for i, a := range args { // also after a "--", which can be the value of an option
 		name, v, joined := strings.Cut(a, "=")
+		if name == "--worktree" || worktreeLetter.MatchString(a) {
+			found = append(found, OtherSignIn{Kind: OtherUnknown, Where: "this project's arguments (--worktree)"})
+		}
 		if name != "--settings" {
 			continue
 		}
@@ -213,26 +217,49 @@ func settingsSignIn(env map[string]string, dir, cwd string, args []string) Other
 	return firstOther(found...)
 }
 
-// settingsFile is settingsWords of a file. One too large to read, or a pipe, may say
-// anything.
+// worktreeLetter is --worktree by its letter, alone or among others. It starts the
+// agent in a new worktree, which has the committed settings and not the ones here.
+var worktreeLetter = regexp.MustCompile(`^-[A-Za-z]*w`)
+
+// settingsFile is settingsWords of a file. One that is there and cannot be read, or
+// is too large, may say anything. So may what is no file, and it is not opened: a pipe
+// would take from the agent what it says, a terminal never ends. A path that leads
+// nowhere, or that this user may not read, says nothing to the agent either.
 func settingsFile(path, where string) OtherSignIn {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
+	unknown := OtherSignIn{Kind: OtherUnknown, Where: where}
+	st, err := os.Stat(path)
+	switch null, nullErr := os.Stat(os.DevNull); {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
+		return OtherSignIn{}
+	case err != nil:
+		return unknown
+	case st.IsDir(), nullErr == nil && os.SameFile(st, null):
+		return OtherSignIn{}
+	case !st.Mode().IsRegular():
+		return unknown
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // it can be another one by now
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
 		return OtherSignIn{}
 	}
+	if err != nil {
+		return unknown
+	}
 	defer f.Close()
-	switch st, err := f.Stat(); {
-	case err != nil || st.IsDir():
-		return OtherSignIn{}
-	case st.Mode()&os.ModeNamedPipe != 0: // reading it would take from the agent what it says
-		return OtherSignIn{Kind: OtherUnknown, Where: where}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return unknown
 	}
 	b, err := io.ReadAll(io.LimitReader(f, claudeSettingsMax+1))
 	if err != nil || len(b) > claudeSettingsMax {
-		return OtherSignIn{Kind: OtherUnknown, Where: where}
+		return unknown
 	}
 	return settingsWords(b, where)
 }
+
+// routeSettings are the settings beside env that can change where a session's
+// requests go or what goes with them: headers from a program, and a gateway to sign
+// in at. Their names are the agent's (2.1.354); what each does was not measured.
+var routeSettings = []string{"customHeadersHelper", "forceLoginGatewayUrl", "inferenceIdpOidc"}
 
 // settingsWords is what one settings document says, by the names in it. One that is
 // not valid JSON here may say anything: the agent leaves most of those out, but takes
@@ -256,6 +283,12 @@ func settingsWords(b []byte, where string) OtherSignIn {
 	if set(helper) {
 		found = append(found, OtherSignIn{OtherHelper, "apiKeyHelper", where})
 	}
+	for _, k := range routeSettings {
+		var v any
+		if _ = json.Unmarshal(doc[k], &v); set(v) {
+			found = append(found, OtherSignIn{OtherRoute, k, where})
+		}
+	}
 	names := make([]string, 0, len(env))
 	for n, v := range env {
 		if set(v) && !switchedOff(n, fmt.Sprint(v)) {
@@ -270,21 +303,21 @@ func settingsWords(b []byte, where string) OtherSignIn {
 }
 
 // A project on the login shell gets what that shell's files export, and only a run
-// of the shell can say what that is: the check prints the names, then becomes the
-// agent. The files can have printed too, without ending the line, so an empty one
+// of the shell can say what that is: the check prints the names, then goes to the home
+// folder ($1) and becomes the agent. The files can have printed too, without ending the line, so an empty one
 // goes first. The last line says that all names are there. A switch that is off
 // (switchedOff) is not named.
 const (
-	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/)) print "` + shellNameMark + `" k; print "` + shellNameMark + `" }'; exec "$@"`
+	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/)) print "` + shellNameMark + `" k; print "` + shellNameMark + `" }'; cd -- "$1" || exit; shift; exec "$@"`
 	shellNameMark    = "culibox-env "
 	shellFiles       = "your login shell's startup files"
 )
 
 // statusCommand is `auth status` for cfg as loginArgv takes it.
-func statusCommand(cfg config.AgentConfig) []string {
+func statusCommand(cfg config.AgentConfig, home string) []string {
 	cmd := []string{cfg.Bin, "auth", "status", "--json"}
 	if cfg.BasePolicy() == config.BaseLogin {
-		cmd = append([]string{"/bin/sh", "-c", shellNamesScript, "sh"}, cmd...)
+		cmd = append([]string{"/bin/sh", "-c", shellNamesScript, "sh", home}, cmd...)
 	}
 	return cmd
 }

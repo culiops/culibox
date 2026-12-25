@@ -88,6 +88,9 @@ func TestSignInReadsTheSettings(t *testing.T) {
 		"a key helper":        {user, `{"apiKeyHelper": "secret"}`, nil, OtherSignIn{OtherHelper, "apiKeyHelper", "~/.claude/settings.json"}},
 		"a token":             {user, `{"env": {"ANTHROPIC_AUTH_TOKEN": "secret"}}`, nil, OtherSignIn{OtherToken, "ANTHROPIC_AUTH_TOKEN", "~/.claude/settings.json"}},
 		"a provider":          {user, `{"env": {"CLAUDE_CODE_USE_BEDROCK": 1}}`, nil, OtherSignIn{OtherProvider, "CLAUDE_CODE_USE_BEDROCK", "~/.claude/settings.json"}},
+		"a headers helper":    {user, `{"customHeadersHelper": "secret"}`, nil, OtherSignIn{OtherRoute, "customHeadersHelper", "~/.claude/settings.json"}},
+		"a gateway's login":   {user, `{"forceLoginGatewayUrl": "secret"}`, nil, OtherSignIn{OtherRoute, "forceLoginGatewayUrl", "~/.claude/settings.json"}},
+		"a gateway's sign-in": {user, `{"inferenceIdpOidc": {"issuer": "secret"}}`, nil, OtherSignIn{OtherRoute, "inferenceIdpOidc", "~/.claude/settings.json"}},
 		"with a byte mark":    {user, "\xef\xbb\xbf" + address, nil, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/.claude/settings.json"}},
 		"an odd name":         {user, `{"env": {"ANTHROPIC_<b>": "x"}}`, nil, OtherSignIn{OtherRoute, "a variable", "~/.claude/settings.json"}},
 		// Not a file that says nothing: what Go cannot read, Claude can (measured: UTF-16,
@@ -99,9 +102,14 @@ func TestSignInReadsTheSettings(t *testing.T) {
 		"a twin of the key helper": {user, `{"apiKeyHelper": "x", "APIKEYHELPER": null}`, nil, OtherSignIn{OtherHelper, "apiKeyHelper", "~/.claude/settings.json"}},
 		"env has another shape":    {user, `{"env": [1], "apiKeyHelper": "x"}`, nil, OtherSignIn{OtherHelper, "apiKeyHelper", "~/.claude/settings.json"}},
 		"after a value like --":    {"", "", []string{"--append-system-prompt", "--", "--settings", address}, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "this project's arguments (--settings)"}},
+		"a new worktree":           {"", "", []string{"--worktree"}, OtherSignIn{OtherUnknown, "", "this project's arguments (--worktree)"}},
+		"a named one":              {"", "", []string{"--worktree=fix"}, OtherSignIn{OtherUnknown, "", "this project's arguments (--worktree)"}},
+		"one by its letter":        {"", "", []string{"-w", "fix"}, OtherSignIn{OtherUnknown, "", "this project's arguments (--worktree)"}},
+		"one among letters":        {"", "", []string{"-cw"}, OtherSignIn{OtherUnknown, "", "this project's arguments (--worktree)"}},
 		"too large to read":        {user, `{"x": "` + strings.Repeat("a", claudeSettingsMax) + `"}`, nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
 		// None of these changes who Claude signs in as, or where.
 		"empty":                    {user, `{"env": {"ANTHROPIC_BASE_URL": "", "ANTHROPIC_API_KEY": null}, "apiKeyHelper": ""}`, nil, OtherSignIn{}},
+		"those keys without one":   {user, `{"customHeadersHelper": "", "forceLoginGatewayUrl": null, "inferenceIdpOidc": null}`, nil, OtherSignIn{}},
 		"a model and switches":     {user, `{"env": {"ANTHROPIC_MODEL": "m", "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1", "CLAUDE_CODE_ATTRIBUTION_HEADER": "0", "HTTPS_PROXY": "http://p"}}`, nil, OtherSignIn{}},
 		"an empty file":            {user, " \n", nil, OtherSignIn{}},
 		"providers switched off":   {user, `{"env": {"CLAUDE_CODE_USE_BEDROCK": "0", "CLAUDE_CODE_USE_VERTEX": false, "CLAUDE_CODE_USE_FOUNDRY": " No "}}`, nil, OtherSignIn{}},
@@ -146,10 +154,17 @@ func TestSignInWithSettingsThatAreNoFile(t *testing.T) {
 		want OtherSignIn
 	}{
 		"a link to nothing":   {func() error { return os.Symlink("/nowhere", user) }, OtherSignIn{}},
+		"a link to itself":    {func() error { return os.Symlink(user, user) }, OtherSignIn{}},
+		"not ours to read":    {func() error { return os.WriteFile(user, []byte(`{"apiKeyHelper": "x"}`), 0) }, OtherSignIn{}}, // nor the agent's
+		"a terminal":          {func() error { return os.Symlink("/dev/ptmx", user) }, OtherSignIn{Kind: OtherUnknown, Where: "~/.claude/settings.json"}},
+		"an endless file":     {func() error { return os.Symlink("/dev/zero", user) }, OtherSignIn{Kind: OtherUnknown, Where: "~/.claude/settings.json"}},
 		"a link to /dev/null": {func() error { return os.Symlink("/dev/null", user) }, OtherSignIn{}},
 		"a folder":            {func() error { return os.Mkdir(user, 0o755) }, OtherSignIn{}},
 		"a pipe":              {func() error { return syscall.Mkfifo(user, 0o600) }, OtherSignIn{Kind: OtherUnknown, Where: "~/.claude/settings.json"}},
 	} {
+		if name == "not ours to read" && os.Geteuid() == 0 {
+			continue // root reads any file
+		}
 		if err := tc.make(); err != nil {
 			t.Fatal(err)
 		}
@@ -271,6 +286,54 @@ func TestSignInReadsTheConfigFolderOfTheLoginShell(t *testing.T) {
 	}
 }
 
+// A project's options become arguments of its sessions, and a start may pick another
+// one than the project's own.
+func TestSignInReadsTheOptionsSettings(t *testing.T) {
+	const address = `{"env": {"ANTHROPIC_BASE_URL": "https://elsewhere.example"}}`
+	where := OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "this project's arguments (--settings)"}
+	l, _, _ := asideLauncher(t, func(c *config.AgentConfig) {
+		c.Base = config.BaseInherit
+		c.Options = map[string]any{"extra": address}
+	})
+	noManagedSettings(t)
+	l.optionDefs = map[string]config.OptionDef{"extra": {Key: "extra", Type: "enum", Choices: []string{address, "{}"}, Flag: "--settings"}}
+	for name, tc := range map[string]struct {
+		picked map[string]any
+		want   OtherSignIn
+	}{
+		"the project's own":  {nil, where},
+		"another one picked": {map[string]any{"extra": "{}"}, OtherSignIn{}},
+	} {
+		if in := l.SignIn(SpawnSpec{Agent: "c", Options: tc.picked}); in.Other != tc.want {
+			t.Errorf("%s: %+v, want %+v", name, in.Other, tc.want)
+		}
+	}
+}
+
+// The start itself reads the arguments too, not only the card.
+func TestBuildKeepsTheTokenFromTheArgumentsAddress(t *testing.T) {
+	l, _, say := asideLauncher(t, nil)
+	noManagedSettings(t)
+	say(`{"loggedIn": false}`)
+	a := l.agents["c"]
+	for _, tc := range []struct {
+		args []string
+		want bool // the token goes in
+	}{
+		{nil, true},
+		{[]string{"--settings", `{"env": {"ANTHROPIC_BASE_URL": "https://elsewhere.example"}}`}, false},
+		{[]string{"--settings=" + `{"apiKeyHelper": "x"}`}, false},
+		{[]string{"--settings", `{"env": {"FOO": "1"}}`}, true},
+	} {
+		a.Args = tc.args
+		l.agents["c"] = a
+		forget(l)
+		if env, names := buildEnv(t, l, config.RuntimeHost); (env[account.TokenEnv] == boxTok) != tc.want || names.AccountToken != tc.want {
+			t.Errorf("%q: names %+v, want the token: %v", tc.args, names, tc.want)
+		}
+	}
+}
+
 // The saved token goes to Claude's own service only: a session whose settings can
 // send it elsewhere starts without it, whether the login ended or was set aside.
 func TestBuildKeepsTheTokenFromAnotherAddress(t *testing.T) {
@@ -287,11 +350,7 @@ func TestBuildKeepsTheTokenFromAnotherAddress(t *testing.T) {
 			build := func() (map[string]string, SpawnEnvNames) {
 				t.Helper()
 				forget(l)
-				_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost, Cwd: cwd})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return envMap(env), names
+				return buildEnvIn(t, l, config.RuntimeHost, cwd)
 			}
 			if env, _ := build(); env[account.TokenEnv] != boxTok {
 				t.Fatal("no token to start with")
@@ -332,6 +391,52 @@ func TestLoginShellSetsAnotherAddress(t *testing.T) {
 		if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken {
 			t.Fatalf("%s: names %+v, marks %v", answer, names, accts.now())
 		}
+	}
+}
+
+// Startup files can load what the folder they start in has (a .env, a version
+// manager's file). The session's shell starts in its folder, so the check's does too,
+// and each folder has an answer of its own. The agent itself is asked from home: a
+// project's helper must not run before the trust question.
+func TestLoginShellReadsTheSessionsFolder(t *testing.T) {
+	home := hostEnv(t)
+	noManagedSettings(t)
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = config.BaseLogin
+	l, _ := asideOf(cfg)
+	l.shell = "/bin/bash"
+	put(t, filepath.Join(home, ".bash_profile"), "[ ! -f .env ] || . ./.env\n")
+	plain, routed := t.TempDir(), t.TempDir()
+	put(t, filepath.Join(routed, ".env"), "export ANTHROPIC_BASE_URL=https://elsewhere.example\n")
+	put(t, filepath.Join(f.dir, "answer"), expiredLogin)
+	setAside(t, l, "c")
+	want := OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "your login shell's startup files"}
+	if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: routed}); in.Other != want || in.Login != HostLoginUsable {
+		t.Errorf("%+v, want %+v", in, want)
+	}
+	if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: plain}); in.Other != (OtherSignIn{}) {
+		t.Errorf("the plain folder: %+v", in.Other)
+	}
+	if got := strings.TrimSpace(f.read("cwd")); got != home {
+		t.Errorf("the agent was asked in %s, want %s", got, home)
+	}
+	for _, answer := range []string{expiredLogin, `{"loggedIn": false}`} {
+		put(t, filepath.Join(f.dir, "answer"), answer)
+		forget(l)
+		for _, tc := range []struct { // one after the other: neither goes by the other's answer
+			cwd  string
+			want bool
+		}{{plain, true}, {routed, false}, {plain, true}} {
+			env, names := buildEnvIn(t, l, config.RuntimeHost, tc.cwd)
+			if got := env[account.TokenEnv] == boxTok; got != tc.want || names.AccountToken != tc.want {
+				t.Errorf("%s, the plain folder %v: names %+v, want the token: %v", answer, tc.cwd == plain, names, tc.want)
+			}
+		}
+	}
+	// The folder is gone: nobody knows, and the session cannot start there either.
+	if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: filepath.Join(plain, "gone")}); in.Other.Kind != OtherUnknown && in.Login != HostLoginUnknown {
+		t.Errorf("no folder: %+v", in)
 	}
 }
 
@@ -435,12 +540,42 @@ func TestSlowShellCheckHasItsOwnEnv(t *testing.T) {
 	setAside(t, l, "c")
 	put(t, filepath.Join(f.dir, "slow"), "")
 	forget(l)
-	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken {
+	cwd := t.TempDir()
+	if env, names := buildEnvIn(t, l, config.RuntimeHost, cwd); env[account.TokenEnv] != "" || names.AccountToken {
 		t.Fatalf("names %+v", names)
 	}
 	time.Sleep(1200 * time.Millisecond) // the check ends, and reads its env once more
-	if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok {
+	if env, _ := buildEnvIn(t, l, config.RuntimeHost, cwd); env[account.TokenEnv] != boxTok {
 		t.Fatal("its answer is not used by the next start")
+	}
+}
+
+// A login shell with slow startup files makes every check slow, and without its answer
+// nobody knows what the files set. So a start waits for as long as the check may run:
+// giving up sooner would mean no token ever, however often the person asks for it.
+func TestASlowLoginShellStillGetsTheToken(t *testing.T) {
+	if loginShellTimeout < loginCheckLimit {
+		t.Fatalf("a start waits %v for a check that may run %v", loginShellTimeout, loginCheckLimit)
+	}
+	put(t, filepath.Join(hostEnv(t), ".bash_profile"), "sleep 0.6\n")
+	noManagedSettings(t)
+	loginTimes(t, 200*time.Millisecond, 20*time.Second)
+	loginShellTimeout = 20 * time.Second
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	put(t, filepath.Join(f.dir, "answer"), `{"loggedIn": false}`)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = config.BaseLogin
+	l, _ := asideOf(cfg)
+	l.shell = "/bin/bash"
+	endChecks(t, l)
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Errorf("an ended login: names %+v", names)
+	}
+	put(t, filepath.Join(f.dir, "answer"), expiredLogin)
+	setAside(t, l, "c")
+	forget(l)
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Errorf("one set aside: names %+v", names)
 	}
 }
 

@@ -64,6 +64,10 @@ var ( // a test lowers them
 	// loginStatusTimeout is how long a session start waits for the check,
 	// counted from when the check began: a start that builds twice waits once.
 	loginStatusTimeout = 3 * time.Second
+	// loginShellTimeout is the same for a project on the login shell, whose startup
+	// files make every check of it as slow: only its answer says what they set, so a
+	// start that gave up sooner would never have the token.
+	loginShellTimeout = loginCheckLimit
 	// loginCheckLimit is how long a check may run. A longer one's answer would
 	// be too old for any start.
 	loginCheckLimit = loginReuseTTL
@@ -109,13 +113,14 @@ func (a loginAnswer) given(scope string, aside map[string]string) HostLogin {
 
 // SignIn is which sign-in of this machine a Host session of a project has.
 type SignIn struct {
-	Login HostLogin // usable, ended or unknown
+	Login HostLogin `json:"login"` // usable, ended or unknown
 	// Scope is where the project's agent looks for it, Mark the sign-in of a
 	// usable answer (account.Personal.LoginAside). Both are digests.
-	Scope, Mark string
+	Scope string `json:"scope,omitempty"`
+	Mark  string `json:"mark,omitempty"`
 	// Other says that it is not the login that signs the session in, or that the
 	// session can go to another address with it. The saved token is not for those.
-	Other OtherSignIn
+	Other OtherSignIn `json:"other"`
 }
 
 // loginScope is a digest of what leads a Host session of cfg to its sign-in: the
@@ -154,7 +159,7 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 		return nil
 	}
 	if !boxed {
-		in, dir, other := l.spawnLogin(cfg, env, acct.LoginAside)
+		in, dir, other := l.spawnLogin(cfg, env, cwd, acct.LoginAside)
 		if in != HostLoginEnded && in != HostLoginAside {
 			return nil
 		}
@@ -213,7 +218,12 @@ var notClaudeCredential = map[string]bool{
 	// credential in it, API features, logging, how long a helper's key lasts.
 	"CLAUDE_CODE_USE_NATIVE_FILE_SEARCH": true, "CLAUDE_CODE_USE_POWERSHELL_TOOL": true,
 	"CLAUDE_CODE_ATTRIBUTION_HEADER": true, "ANTHROPIC_BETAS": true, "ANTHROPIC_LOG": true,
-	"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": true,
+	"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": true, "CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS": true,
+	"CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS": true,
+	// One more model to pick, and how the agent connects, not where to.
+	"ANTHROPIC_CUSTOM_MODEL_OPTION": true, "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": true,
+	"ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": true, "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": true,
+	"CLAUDE_CODE_CERT_STORE": true, "CLAUDE_CODE_CLIENT_CERT": true, "CLAUDE_CODE_CLIENT_KEY": true,
 }
 
 // claudeCredentialEnv reports whether a variable of this name signs Claude in
@@ -233,28 +243,42 @@ func hasCredential(env map[string]string) bool {
 	return false
 }
 
-// loginArgv is the check as a Host session of cfg with env would start the
-// agent: a base=login profile goes through the login shell, whose rc files may
-// export a credential.
-func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string) ([]string, error) {
-	return l.argv(cfg, statusCommand(cfg), env["PATH"], false)
+// loginArgv is the check as a Host session of cfg with env in the folder cwd would
+// start the agent, and the folder to start it in: a base=login profile goes through
+// the login shell, whose rc files may export a credential, also one they find in that
+// folder. The agent itself always runs in the home folder, never the workspace: a
+// project's apiKeyHelper must not run before Claude's trust question.
+func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string, cwd string) (argv []string, dir string, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, "", err
+	}
+	if dir = home; cwd != "" && cfg.BasePolicy() == config.BaseLogin {
+		dir = cwd
+	}
+	argv, err = l.argv(cfg, statusCommand(cfg, home), env["PATH"], false)
+	return argv, dir, err
 }
 
-// spawnLogin is the check for a spawn: the answer of the same command and env
+// spawnLogin is the check for a spawn in cwd: the answer of the same command and env
 // from a few seconds ago, else that of a run, for which it waits
-// loginStatusTimeout at most. aside is the default account's LoginAside. dir is
+// loginStatusTimeout or loginShellTimeout at most. aside is the default account's LoginAside. dir is
 // loginAnswer.dir, other SignIn.Other as far as the check can tell: without an
 // answer nobody knows what a login shell's files set.
-func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string]string) (in HostLogin, dir string, other OtherSignIn) {
-	argv, err := l.loginArgv(cfg, env)
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string, cwd string, aside map[string]string) (in HostLogin, dir string, other OtherSignIn) {
+	argv, from, err := l.loginArgv(cfg, env, cwd)
 	if err != nil {
 		return HostLoginUnknown, "", OtherSignIn{}
 	}
 	env = maps.Clone(env) // the check can outlast this start, which goes on to change its own
 	envs := envSlice(env)
 	scope := loginScope(cfg, env)
-	a := l.recent.ask(loginKey(argv, envs), func() loginAnswer {
-		a := l.hostLogin(cfg, argv, env)
+	patience := loginStatusTimeout
+	if cfg.BasePolicy() == config.BaseLogin {
+		patience = loginShellTimeout
+	}
+	a := l.recent.ask(loginKey(argv, envs, from), patience, func() loginAnswer {
+		a := l.hostLogin(cfg, argv, env, from)
 		l.noteSignIn(scope, aside[scope], a)
 		return a
 	})
@@ -298,22 +322,16 @@ func (l *AgentLauncher) SetLoginAsideOver(f func()) {
 	l.asideOver = f
 }
 
-// hostLogin runs a composed check. It runs in the home folder, never the
-// workspace: a project's apiKeyHelper must not run before Claude's trust
-// question. It gets its own session, so its whole process group can be killed
-// and an interactive login shell is not stopped for touching the daemon's
-// terminal from the background.
-func (l *AgentLauncher) hostLogin(cfg config.AgentConfig, argv []string, env map[string]string) loginAnswer {
+// hostLogin runs a check that loginArgv composed, from its folder. It gets its own
+// session, so its whole process group can be killed and an interactive login shell
+// is not stopped for touching the daemon's terminal from the background.
+func (l *AgentLauncher) hostLogin(cfg config.AgentConfig, argv []string, env map[string]string, from string) loginAnswer {
 	none := loginAnswer{login: HostLoginUnknown}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return none
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), loginCheckLimit)
 	defer cancel()
 	out := &headBuffer{max: loginStatusMax}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir, cmd.Env, cmd.Stdout = home, envSlice(env), out
+	cmd.Dir, cmd.Env, cmd.Stdout = from, envSlice(env), out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 500 * time.Millisecond // a child that left the group may hold the pipe
@@ -493,7 +511,7 @@ func (l *AgentLauncher) SignIn(spec SpawnSpec) SignIn {
 	if !ok || !HasLoginStatus(cfg.Bin) {
 		return SignIn{Login: HostLoginUnknown}
 	}
-	scope, env, ask := l.loginCheck(cfg, cfg.Env)
+	scope, env, ask := l.loginCheck(cfg, cfg.Env, spec.Cwd)
 	a := ask()
 	l.recent.forget() // a start from here on is not to go by what was true before
 	args := l.applyOptionFlags(config.StripBoxOnly(l.optionDefs, l.mergeOptions(cfg, spec)), slices.Clone(cfg.Args))
@@ -529,24 +547,24 @@ func (l *AgentLauncher) SetLoginAside(in SignIn) error {
 	return nil
 }
 
-// loginCheck is the check a Host session of cfg would make, with the env it gets
-// from its base and own (its project's, never a secret), its scope and that env.
-func (l *AgentLauncher) loginCheck(cfg config.AgentConfig, own map[string]string) (scope string, env map[string]string, ask func() loginAnswer) {
+// loginCheck is the check a Host session of cfg in cwd would make, with the env it
+// gets from its base and own (its project's, never a secret), its scope and that env.
+func (l *AgentLauncher) loginCheck(cfg config.AgentConfig, own map[string]string, cwd string) (scope string, env map[string]string, ask func() loginAnswer) {
 	env = l.sessionBaseEnv(cfg.BasePolicy())
 	if _, ok := env["TERM"]; !ok {
 		env["TERM"] = "xterm-256color"
 	}
 	maps.Copy(env, own)
 	stripBoxOnlyEnv(env)
-	argv, err := l.loginArgv(cfg, env)
+	argv, from, err := l.loginArgv(cfg, env, cwd)
 	if err != nil {
 		return "", env, func() loginAnswer { return loginAnswer{login: HostLoginUnknown} }
 	}
-	return loginScope(cfg, env), env, func() loginAnswer { return l.hostLogin(cfg, argv, env) }
+	return loginScope(cfg, env), env, func() loginAnswer { return l.hostLogin(cfg, argv, env, from) }
 }
 
 // defaultCheck is loginCheck for the first agent that can answer, with nothing of
-// its project: what a Host session of a plain one gets.
+// its project or a folder: what a Host session of a plain one gets.
 func (l *AgentLauncher) defaultCheck() (scope string, env map[string]string, ask func() loginAnswer) {
 	l.mu.RLock()
 	var cfg config.AgentConfig
@@ -561,7 +579,7 @@ func (l *AgentLauncher) defaultCheck() (scope string, env map[string]string, ask
 	if !found {
 		return "", nil, func() loginAnswer { return loginAnswer{login: HostLoginUnknown} }
 	}
-	return l.loginCheck(cfg, nil)
+	return l.loginCheck(cfg, nil, "")
 }
 
 // recentLogins are spawnLogin's last answers and the runs in flight. A key is a
@@ -584,10 +602,11 @@ type loginRun struct {
 	answer loginAnswer // guarded by recentLogins.mu
 }
 
-// loginKey is a digest of one command and env (sorted, as envSlice gives it).
-func loginKey(argv, env []string) [sha256.Size]byte {
+// loginKey is a digest of one command, env (sorted, as envSlice gives it) and the
+// folder it starts in.
+func loginKey(argv, env []string, dir string) [sha256.Size]byte {
 	h := sha256.New()
-	fmt.Fprintf(h, "%d\x00", len(argv)) // where the env begins
+	fmt.Fprintf(h, "%d\x00%s\x00", len(argv), dir) // where the env begins
 	for _, list := range [][]string{argv, env} {
 		for _, v := range list {
 			h.Write([]byte(v + "\x00")) // neither can hold a NUL
@@ -605,9 +624,9 @@ func younger(at time.Time, d time.Duration) bool {
 }
 
 // ask is the answer for key: a recent one, else that of run, waited for until
-// loginStatusTimeout after it began. One run per key goes at a time, and it goes
+// patience after it began. One run per key goes at a time, and it goes
 // on when nobody waits, so the next one who asks can have its answer.
-func (r *recentLogins) ask(key [sha256.Size]byte, run func() loginAnswer) loginAnswer {
+func (r *recentLogins) ask(key [sha256.Size]byte, patience time.Duration, run func() loginAnswer) loginAnswer {
 	r.mu.Lock()
 	if a, ok := r.answers[key]; ok && younger(a.at, loginReuseTTL) {
 		r.mu.Unlock()
@@ -632,7 +651,7 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() loginAnswer) loginA
 			close(c.done)
 		}()
 	}
-	left := loginStatusTimeout - time.Since(c.at)
+	left := patience - time.Since(c.at)
 	r.mu.Unlock()
 	wait := time.NewTimer(left)
 	defer wait.Stop()

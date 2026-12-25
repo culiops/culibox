@@ -123,7 +123,12 @@ func claudeCfg(bin string) config.AgentConfig {
 
 func buildEnv(t *testing.T, l *AgentLauncher, tier string) (map[string]string, SpawnEnvNames) {
 	t.Helper()
-	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: tier, Cwd: t.TempDir()})
+	return buildEnvIn(t, l, tier, t.TempDir())
+}
+
+func buildEnvIn(t *testing.T, l *AgentLauncher, tier, cwd string) (map[string]string, SpawnEnvNames) {
+	t.Helper()
+	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: tier, Cwd: cwd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,9 +264,9 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 // check may run.
 func loginTimes(t *testing.T, wait, limit time.Duration) {
 	t.Helper()
-	w, l := loginStatusTimeout, loginCheckLimit
-	loginStatusTimeout, loginCheckLimit = wait, limit
-	t.Cleanup(func() { loginStatusTimeout, loginCheckLimit = w, l })
+	w, s, l := loginStatusTimeout, loginShellTimeout, loginCheckLimit
+	loginStatusTimeout, loginShellTimeout, loginCheckLimit = wait, wait, limit
+	t.Cleanup(func() { loginStatusTimeout, loginShellTimeout, loginCheckLimit = w, s, l })
 }
 
 // endChecks makes a test that leaves a check behind wait for it before loginTimes
@@ -345,10 +350,10 @@ func TestBuildHostDefaultUnknownIsNotKept(t *testing.T) {
 // the wall counts too: the other one can stand still while the machine sleeps.
 func TestSpawnLoginAnswerAge(t *testing.T) {
 	r := &recentLogins{}
-	key := loginKey([]string{"claude"}, nil)
+	key := loginKey([]string{"claude"}, nil, "")
 	ask := func(answer HostLogin) (HostLogin, bool) {
 		ran := false
-		got := r.ask(key, func() loginAnswer { ran = true; return loginAnswer{login: answer} })
+		got := r.ask(key, loginStatusTimeout, func() loginAnswer { ran = true; return loginAnswer{login: answer} })
 		return got.login, ran
 	}
 	age := func(by time.Duration) {
@@ -375,7 +380,7 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 
 	// A check that took longer than the window has no usable answer at all.
 	r = &recentLogins{}
-	got := r.ask(key, func() loginAnswer {
+	got := r.ask(key, loginStatusTimeout, func() loginAnswer {
 		r.mu.Lock()
 		r.running[key].at = time.Now().Add(-loginReuseTTL)
 		r.mu.Unlock()
@@ -519,6 +524,12 @@ func TestBuildHostDefaultWhichNamesStopTheToken(t *testing.T) {
 		"CLAUDE_CODE_RATE_LIMIT_TIER": true,
 		"ANTHROPIC_API_KEY":           false, "ANTHROPIC_BASE_URL": false,
 		"CLAUDE_CODE_USE_BEDROCK": false, "AWS_BEARER_TOKEN_BEDROCK": false,
+		// One more model to pick, and how the agent connects: none of them says where.
+		"ANTHROPIC_CUSTOM_MODEL_OPTION": true, "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": true,
+		"ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": true, "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": true,
+		"CLAUDE_CODE_CERT_STORE": true, "CLAUDE_CODE_CLIENT_CERT": true, "CLAUDE_CODE_CLIENT_KEY": true,
+		"CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS": true, "CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS": true,
+		"ANTHROPIC_CUSTOM_HEADERS": false, "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			hostEnv(t)
@@ -571,13 +582,13 @@ func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
 func TestRecentLoginsStaysSmall(t *testing.T) {
 	var r recentLogins
 	for i := range 5 * loginReuseMax {
-		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), loginAnswer{login: HostLoginEnded}, time.Now())
+		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}, ""), loginAnswer{login: HostLoginEnded}, time.Now())
 		if len(r.answers) > loginReuseMax {
 			t.Fatalf("%d answers kept, want at most %d", len(r.answers), loginReuseMax)
 		}
 	}
 	// The argv and the env cannot be shifted into each other.
-	if loginKey([]string{"a", "b"}, nil) == loginKey([]string{"a"}, []string{"b"}) {
+	if loginKey([]string{"a", "b"}, nil, "") == loginKey([]string{"a"}, []string{"b"}, "") {
 		t.Fatal("argv and env share a key")
 	}
 }

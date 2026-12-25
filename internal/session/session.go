@@ -1317,8 +1317,8 @@ type Session struct {
 	// pastRefused: the record would not take a conversation of this session, and
 	// the log says so. Guarded by Manager.pastMu.
 	pastRefused bool
-	// convMu orders the sidecar writes of the three fields above (and
-	// claudeSessionID): taken before the snapshot, held across the write.
+	// convMu orders the sidecar writes of a session's conversations and of refused:
+	// taken before the snapshot, held across the write.
 	convMu sync.Mutex
 	// cwdFormsCache is cwdFormsOf(Cwd), filled on first use (cwdForms); Cwd is
 	// immutable, so it is never invalidated. Guarded by mu.
@@ -5680,6 +5680,9 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 		sess.HostOwnLogin = slices.Clone(md.HostOwnLogin)
 		sess.hostOwnActor = md.HostOwnActor
 		sess.hostSignIn = md.HostSignIn
+		if md.RefusedSignIn != nil {
+			sess.refused = &refusedSignIn{in: *md.RefusedSignIn, at: time.Now()}
+		}
 		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
 		sess.Login = md.Login
 	}

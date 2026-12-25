@@ -106,6 +106,9 @@ var pathEscapes = map[string]int{
 	// (/etc/claude-code on Linux, /Library/Application Support/ClaudeCode on macOS) for
 	// the repo paths they name: reads only, never a write (#370).
 	"internal/clone/merge_refs_user.go literal Library": 1,
+	// Whether the person's Claude settings, the managed ones too, give a Host session
+	// another sign-in or address than its login: read for names, never written (#488).
+	"internal/launcher/othersignin_claude.go literal Library": 1,
 	// darwin caps a socket path at 103 bytes, so the socket dir cannot live in the
 	// data root there; it is still derived from it (a hash) and holds only sockets.
 	"internal/abduco/socketpath.go literal /tmp": 1,

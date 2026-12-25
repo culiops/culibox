@@ -684,6 +684,92 @@ func TestRefusedSignInIsAskedPerRefusal(t *testing.T) {
 	}
 }
 
+// CuliBox restarts while the card shows, and the person logs in again elsewhere: the
+// button still knows which login was refused, and leaves the new one alone.
+func TestRefusedSignInOutlivesCuliBox(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.card(t, r.s.ID, "saved")
+	was := sidecarEntry(t, r.path, r.s.ID).RefusedSignIn
+	if was == nil || was.Login != launcher.HostLoginUsable || was.Mark != "old" {
+		t.Fatalf("recorded %+v", was)
+	}
+	fb := newFakeBackend()
+	fb.seedLive("claude-2")
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{"claude-2": {Agent: "claude", Cwd: "/w", Created: time.Now(), HostSignIn: "own", RefusedSignIn: was}})
+	m := newReconcileManager(t, fb, path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill("claude-2") })
+	s, ok := m.Get("claude-2")
+	if !ok || !s.signedInAgain(newLogin) || s.signedInAgain(oldLogin) {
+		t.Fatalf("restored %v: the new login is not told from the refused one", ok)
+	}
+	if got := m.noteRefusedSignIn(s, true); got.at.IsZero() || got.asking || got.in.Mark != "old" {
+		t.Fatalf("it is asked again, and would take the new login for the refused one: %+v", got)
+	}
+	// The refusal is over: the next one is about the login there is then.
+	r.write(t, `{"type":"user","message":{"role":"user","content":"x"}}`+"\n")
+	_ = r.m.List()
+	if md := sidecarEntry(t, r.path, r.s.ID); md.RefusedSignIn != nil {
+		t.Fatalf("still recorded: %+v", md.RefusedSignIn)
+	}
+}
+
+// No answer is no login to remember: it is asked for again.
+func TestRefusedSignInWithoutAnAnswerIsNotRecorded(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.signIn(launcher.SignIn{Login: launcher.HostLoginUnknown})
+	r.card(t, r.s.ID, "unknown")
+	if md := sidecarEntry(t, r.path, r.s.ID); md.RefusedSignIn != nil {
+		t.Fatalf("recorded %+v", md.RefusedSignIn)
+	}
+}
+
+// The options the session was started with can bring another address, so they go with
+// the question.
+func TestRefusedSignInIsAskedWithTheSessionsOptions(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.s.options = map[string]any{"extra": "on"}
+	r.card(t, r.s.ID, "saved")
+	if got := r.l.specs[0].Options; got["extra"] != "on" {
+		t.Fatalf("asked with %+v", got)
+	}
+}
+
+// A session on the token that was refused: with a key in the settings it was the key,
+// with another address there it still was the token.
+func TestLoginCardOfASessionOnTheToken(t *testing.T) {
+	m := NewManager(&signInLauncher{ctlLauncher: &ctlLauncher{}}, nil, 1<<16, time.Minute)
+	for kind, want := range map[string]string{
+		"": savedTokenRefused, launcher.OtherRoute: savedTokenRefused, launcher.OtherUnknown: savedTokenRefused,
+		launcher.OtherKey: savedTokenOther, launcher.OtherHelper: savedTokenOther,
+		launcher.OtherToken: savedTokenOther, launcher.OtherProvider: savedTokenOther,
+	} {
+		was := refusedSignIn{in: launcher.SignIn{Login: launcher.HostLoginUsable, Other: launcher.OtherSignIn{Kind: kind}}, at: time.Now()}
+		if got := m.loginCardOf(hostSignInToken, was); got.saved != want || (got.other != nil) != (want == savedTokenOther) {
+			t.Errorf("%q: %+v, want %q", kind, got, want)
+		}
+	}
+}
+
+// An answer about the saved token is shown for a while when no newer one comes, then
+// no more.
+func TestSavedTokenAnswerGetsTooOld(t *testing.T) {
+	cardTimes(t, time.Millisecond, time.Minute, time.Minute)
+	keep := savedTokenKeep
+	savedTokenKeep = 300 * time.Millisecond
+	t.Cleanup(func() { savedTokenKeep = keep })
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.card(t, r.s.ID, "saved")
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	r.l.mu.Lock()
+	r.l.hang = hang
+	r.l.mu.Unlock()
+	r.card(t, r.s.ID, "checking")
+}
+
 // The token is there but cannot be read when the session starts: it runs on the
 // refused sign-in, and says so.
 func TestUseSavedTokenThatCannotBeRead(t *testing.T) {
