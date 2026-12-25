@@ -35,6 +35,9 @@ func TestPeekLoginRefused(t *testing.T) {
 	noStatus := func(words string) string {
 		return strings.NewReplacer(`"apiErrorStatus":401`, `"apiErrorStatus":null`, `Please run /login · API Error: 401 OAuth access token has expired. Re-authenticate to continue.`, words).Replace(after)
 	}
+	forbidden := func(words string) string {
+		return strings.NewReplacer(`"apiErrorStatus":401`, `"apiErrorStatus":403`, `Please run /login · API Error: 401 OAuth access token has expired. Re-authenticate to continue.`, words).Replace(after)
+	}
 	for name, tc := range map[string]struct {
 		tail string
 		want string
@@ -49,7 +52,10 @@ func TestPeekLoginRefused(t *testing.T) {
 		"an older one, as a message":                {after + `{"type":"user","message":{"role":"user","content":"<command-name>/login</command-name>"}}` + "\n", ""},
 		"answered since":                            {after + `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}` + "\n", ""},
 		"another API error":                         {strings.NewReplacer("authentication_failed", "rate_limit", "401", "429").Replace(after), ""},
-		"a login that was revoked":                  {strings.Replace(after, `"apiErrorStatus":401`, `"apiErrorStatus":403`, 1), loginRefused},
+		"a login that was revoked":                  {forbidden("API Error: 403 OAuth token has been revoked. Please obtain a new token"), loginRefused},
+		"a login that was revoked, with -p":         {forbidden("Failed to authenticate: OAuth token revoked. Log in again."), loginRefused},
+		"a model the account does not have":         {forbidden("API Error: 403 Your account does not have access to this model"), ""},
+		"an API key":                                {strings.Replace(after, "Please run /login · API Error: 401 OAuth access token has expired. Re-authenticate to continue.", "Invalid API key · Fix external API key", 1), loginKey},
 		"it could not be renewed, in the terminal":  {noStatus("Login expired · Please run /login"), loginExpired},
 		"it could not be renewed, with -p":          {noStatus("Failed to authenticate: OAuth session expired and could not be refreshed"), loginExpired},
 		"nobody signed in":                          {noStatus("Not logged in · Please run /login"), loginNone},
@@ -108,12 +114,15 @@ func (l *signInLauncher) signIn(in launcher.SignIn) {
 
 func (l *signInLauncher) SignIn(spec launcher.SpawnSpec) launcher.SignIn {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	l.asked++
 	l.specs = append(l.specs, spec)
-	if l.hook != nil {
-		l.hook()
+	hook := l.hook
+	l.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	in := l.in
 	in.Scope = "how " + spec.Agent + " asks"
 	return in
@@ -437,6 +446,78 @@ func TestUseSavedToken(t *testing.T) {
 	}
 	if got := r.info(t, shell.ID); got.ParentID != ns.ID || got.Exited {
 		t.Fatalf("the shell beside it: parent %q, exited %v", got.ParentID, got.Exited)
+	}
+}
+
+// A login that has ended is not set aside: the token stands in for it by itself.
+func TestUseSavedTokenOfAnEndedLogin(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.signIn(launcher.SignIn{Login: launcher.HostLoginEnded})
+	r.asksOnce(t, 1)
+	r.l.names = launcher.SpawnEnvNames{AccountToken: true} // what the real one answers for it
+	ns, signedIn, err := r.m.UseSavedToken(r.s.ID, "")
+	if err != nil || signedIn != "token" || ns.hostSignIn != hostSignInToken {
+		t.Fatalf("%q, %v", signedIn, err)
+	}
+	if len(r.l.asides)+len(r.audit.asides) != 0 {
+		t.Fatalf("set aside %+v, audited %+v", r.l.asides, r.audit.asides)
+	}
+}
+
+// The place the token is kept in does not answer (a keychain that waits for the
+// person): the press ends all the same, and the next one is not in its way.
+func TestUseSavedTokenWhenItsPlaceHangs(t *testing.T) {
+	cardTimes(t, time.Minute, 200*time.Millisecond, time.Minute)
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	hang := make(chan struct{})
+	r.l.hang = hang
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrSavedTokenSlow) {
+		t.Fatal(err)
+	}
+	if in := r.info(t, r.s.ID); in.Exited || len(r.l.asides)+len(r.audit.asides) != 0 {
+		t.Fatalf("exited %v, set aside %+v", in.Exited, r.l.asides)
+	}
+	close(hang)
+	if _, signedIn, err := r.m.UseSavedToken(r.s.ID, ""); err != nil || signedIn != "token" {
+		t.Fatalf("%q, %v", signedIn, err)
+	}
+}
+
+// Each question to the agent starts a process of it: sessions that are refused
+// together ask one after the other.
+func TestRefusedSignInsAreAskedOneAtATime(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	var mu sync.Mutex
+	now, most := 0, 0
+	r.l.hook = func() {
+		mu.Lock()
+		now++
+		most = max(most, now)
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		now--
+		mu.Unlock()
+	}
+	ids := []string{r.s.ID}
+	for _, conv := range []string{"abcd-2", "abcd-3"} {
+		s, err := r.m.Spawn(launcher.SpawnSpec{Agent: "claude", Cwd: r.s.Cwd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.m.noteClaudeSessionID(s, s.ID, conv)
+		if err := os.WriteFile(filepath.Join(filepath.Dir(r.tx), conv+".jsonl"), []byte(refusedRecord(time.Now().Add(time.Second))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, s.ID)
+	}
+	for _, id := range ids {
+		r.card(t, id, "saved")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked, _ := r.l.counts(); most != 1 || asked != len(ids) {
+		t.Fatalf("%d at once, asked %d times", most, asked)
 	}
 }
 

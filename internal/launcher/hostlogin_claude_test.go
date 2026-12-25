@@ -979,10 +979,11 @@ const expiredLogin = `{"loggedIn": true, "authMethod": "claude.ai", "email": "a@
 // asideLauncher is a launcher whose claude answers what $D/answer holds.
 func asideLauncher(t *testing.T, cfg func(*config.AgentConfig)) (*AgentLauncher, *asideAccounts, func(answer string)) {
 	t.Helper()
-	hostEnv(t)
+	home := hostEnv(t)
 	f := newFake(t, "claude", `cat "$D/answer"`)
 	say := func(answer string) {
 		t.Helper()
+		answer = strings.Replace(answer, "/h/.claude", filepath.Join(home, ".claude"), 1) // as the real one says it
 		if err := os.WriteFile(filepath.Join(f.dir, "answer"), []byte(answer), 0o600); err != nil {
 			t.Fatal(err)
 		}

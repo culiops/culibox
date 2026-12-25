@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
@@ -88,13 +90,24 @@ func TestSignInReadsTheSettings(t *testing.T) {
 		"a provider":          {user, `{"env": {"CLAUDE_CODE_USE_BEDROCK": 1}}`, nil, OtherSignIn{OtherProvider, "CLAUDE_CODE_USE_BEDROCK", "~/.claude/settings.json"}},
 		"with a byte mark":    {user, "\xef\xbb\xbf" + address, nil, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/.claude/settings.json"}},
 		"an odd name":         {user, `{"env": {"ANTHROPIC_<b>": "x"}}`, nil, OtherSignIn{OtherRoute, "a variable", "~/.claude/settings.json"}},
-		"too large to read":   {user, `{"x": "` + strings.Repeat("a", claudeSettingsMax) + `"}`, nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
+		// Not a file that says nothing: what Go cannot read, Claude can (measured: UTF-16,
+		// and more levels than Go takes).
+		"not valid":                {user, "// a comment\n" + address, nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
+		"UTF-16":                   {user, utf16Text(address), nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
+		"very deep":                {user, `{"x": ` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `, ` + address[1:], nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
+		"a twin of env":            {user, address[:len(address)-1] + `, "ENV": null, "Env": {"ANTHROPIC_BASE_URL": ""}}`, nil, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/.claude/settings.json"}},
+		"a twin of the key helper": {user, `{"apiKeyHelper": "x", "APIKEYHELPER": null}`, nil, OtherSignIn{OtherHelper, "apiKeyHelper", "~/.claude/settings.json"}},
+		"env has another shape":    {user, `{"env": [1], "apiKeyHelper": "x"}`, nil, OtherSignIn{OtherHelper, "apiKeyHelper", "~/.claude/settings.json"}},
+		"after a value like --":    {"", "", []string{"--append-system-prompt", "--", "--settings", address}, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "this project's arguments (--settings)"}},
+		"too large to read":        {user, `{"x": "` + strings.Repeat("a", claudeSettingsMax) + `"}`, nil, OtherSignIn{OtherUnknown, "", "~/.claude/settings.json"}},
 		// None of these changes who Claude signs in as, or where.
 		"empty":                    {user, `{"env": {"ANTHROPIC_BASE_URL": "", "ANTHROPIC_API_KEY": null}, "apiKeyHelper": ""}`, nil, OtherSignIn{}},
 		"a model and switches":     {user, `{"env": {"ANTHROPIC_MODEL": "m", "CLAUDE_CODE_USE_POWERSHELL_TOOL": "1", "CLAUDE_CODE_ATTRIBUTION_HEADER": "0", "HTTPS_PROXY": "http://p"}}`, nil, OtherSignIn{}},
-		"a file claude leaves out": {user, "// a comment\n" + address, nil, OtherSignIn{}},
+		"an empty file":            {user, " \n", nil, OtherSignIn{}},
+		"providers switched off":   {user, `{"env": {"CLAUDE_CODE_USE_BEDROCK": "0", "CLAUDE_CODE_USE_VERTEX": false, "CLAUDE_CODE_USE_FOUNDRY": " No "}}`, nil, OtherSignIn{}},
+		"how long a key lasts":     {user, `{"env": {"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": "60000"}}`, nil, OtherSignIn{}},
 		"a folder above":           {"../.claude/settings.json", address, nil, OtherSignIn{}},
-		"after the options":        {"", "", []string{"--", "--settings", address}, OtherSignIn{}},
+		"no file after --settings": {"", "", []string{"--settings"}, OtherSignIn{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cwd := filepath.Join(t.TempDir(), "p")
@@ -119,12 +132,94 @@ func TestSignInReadsTheSettings(t *testing.T) {
 	}
 }
 
+// Settings can be a link to nothing, to /dev/null or to a pipe a password manager
+// fills. What the pipe says to the agent is not known here.
+func TestSignInWithSettingsThatAreNoFile(t *testing.T) {
+	l, _, _ := asideLauncher(t, func(c *config.AgentConfig) { c.Base = config.BaseInherit })
+	noManagedSettings(t)
+	user := filepath.Join(os.Getenv("HOME"), ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(user), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		make func() error
+		want OtherSignIn
+	}{
+		"a link to nothing":   {func() error { return os.Symlink("/nowhere", user) }, OtherSignIn{}},
+		"a link to /dev/null": {func() error { return os.Symlink("/dev/null", user) }, OtherSignIn{}},
+		"a folder":            {func() error { return os.Mkdir(user, 0o755) }, OtherSignIn{}},
+		"a pipe":              {func() error { return syscall.Mkfifo(user, 0o600) }, OtherSignIn{Kind: OtherUnknown, Where: "~/.claude/settings.json"}},
+	} {
+		if err := tc.make(); err != nil {
+			t.Fatal(err)
+		}
+		if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Other != tc.want {
+			t.Errorf("%s: %+v, want %+v", name, in.Other, tc.want)
+		}
+		os.Remove(user)
+	}
+}
+
+func utf16Text(s string) string {
+	b := []byte{0xff, 0xfe}
+	for _, c := range utf16.Encode([]rune(s)) {
+		b = append(b, byte(c), byte(c>>8))
+	}
+	return string(b)
+}
+
+// Claude reads one more file than the ones in the session's folder: the local
+// settings at the root of its git repo, which for a worktree is the main checkout.
+// Not the shared ones there, and nothing of a repo around this one (measured in the
+// terminal, where the saved token was sent to that address).
+func TestSignInReadsTheRepoRootsLocalSettings(t *testing.T) {
+	const address = `{"env": {"ANTHROPIC_BASE_URL": "https://elsewhere.example"}}`
+	l, _, _ := asideLauncher(t, func(c *config.AgentConfig) { c.Base = config.BaseInherit })
+	noManagedSettings(t)
+	home := os.Getenv("HOME")
+	repo := filepath.Join(home, "repo")
+	put(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	put(t, filepath.Join(repo, ".git", "worktrees", "w", "commondir"), "../..\n")
+	put(t, filepath.Join(repo, "a", "b", "f"), "")
+	wt := filepath.Join(home, "wt")
+	put(t, filepath.Join(wt, ".git"), "gitdir: "+filepath.Join(repo, ".git", "worktrees", "w")+"\n")
+	put(t, filepath.Join(wt, "a", "f"), "")
+	put(t, filepath.Join(repo, "inner", ".git", "HEAD"), "ref: refs/heads/main\n")
+	link := filepath.Join(home, "link")
+	if err := os.Symlink(filepath.Join(repo, "a"), link); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		file, cwd string
+		want      OtherSignIn
+	}{
+		"a folder of the repo":   {"settings.local.json", filepath.Join(repo, "a", "b"), OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/repo/.claude/settings.local.json"}},
+		"a link to one":          {"settings.local.json", link, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/repo/.claude/settings.local.json"}},
+		"a worktree":             {"settings.local.json", wt, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/repo/.claude/settings.local.json"}},
+		"a folder of a worktree": {"settings.local.json", filepath.Join(wt, "a"), OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/repo/.claude/settings.local.json"}},
+		"the repo itself":        {"settings.local.json", repo, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "this folder's .claude/settings.local.json"}},
+		"the shared ones":        {"settings.json", filepath.Join(repo, "a"), OtherSignIn{}},
+		"a repo in this one":     {"settings.local.json", filepath.Join(repo, "inner"), OtherSignIn{}},
+		"no repo":                {"settings.local.json", home, OtherSignIn{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := filepath.Join(repo, ".claude", tc.file)
+			put(t, p, address)
+			defer os.Remove(p)
+			if in := l.SignIn(SpawnSpec{Agent: "c", Cwd: tc.cwd}); in.Other != tc.want {
+				t.Fatalf("%+v, want %+v", in.Other, tc.want)
+			}
+		})
+	}
+}
+
 // The folder Claude is told to use is where its settings are.
 func TestSignInReadsTheConfigFolderInUse(t *testing.T) {
-	l, _, _ := asideLauncher(t, func(c *config.AgentConfig) { c.Base = config.BaseInherit })
+	l, _, say := asideLauncher(t, func(c *config.AgentConfig) { c.Base = config.BaseInherit })
 	noManagedSettings(t)
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	say(strings.Replace(expiredLogin, "/h/.claude", dir, 1))
 	for _, f := range []string{"settings.json", ".claude.json", ".config.json"} {
 		p := filepath.Join(dir, f)
 		put(t, p, `{"env": {"ANTHROPIC_BASE_URL": "x"}}`)
@@ -132,6 +227,47 @@ func TestSignInReadsTheConfigFolderInUse(t *testing.T) {
 			t.Errorf("%s: %+v", f, in.Other)
 		}
 		os.Remove(p)
+	}
+}
+
+// A login shell's files can name that folder, which only the agent's own answer then
+// tells. One that does not say it leaves the settings unread.
+func TestSignInReadsTheConfigFolderOfTheLoginShell(t *testing.T) {
+	home := hostEnv(t)
+	noManagedSettings(t)
+	dir := filepath.Join(home, "claude-work")
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = config.BaseLogin
+	l, accts := asideOf(cfg)
+	l.shell = "/bin/bash"
+	put(t, filepath.Join(home, ".bash_profile"), "export CLAUDE_CONFIG_DIR="+dir+"\n")
+	put(t, filepath.Join(dir, "settings.json"), `{"env": {"ANTHROPIC_BASE_URL": "https://elsewhere.example"}}`)
+	named := strings.Replace(expiredLogin, "/h/.claude", dir, 1)
+	for name, tc := range map[string]struct {
+		answer string
+		want   OtherSignIn
+	}{
+		"named":     {named, OtherSignIn{OtherRoute, "ANTHROPIC_BASE_URL", "~/claude-work/settings.json"}},
+		"not named": {strings.Replace(expiredLogin, "configDirectory", "x", 1), OtherSignIn{OtherUnknown, "CLAUDE_CONFIG_DIR", "your login shell's startup files"}},
+	} {
+		put(t, filepath.Join(f.dir, "answer"), tc.answer)
+		if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Other != tc.want {
+			t.Errorf("%s: %+v, want %+v", name, in.Other, tc.want)
+		}
+	}
+	for _, answer := range []string{`{"loggedIn": false, "configDirectory": "` + dir + `"}`, `{"loggedIn": false}`} {
+		put(t, filepath.Join(f.dir, "answer"), answer)
+		forget(l)
+		if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken {
+			t.Errorf("%s: names %+v, marks %v", answer, names, accts.now())
+		}
+	}
+	put(t, filepath.Join(dir, "settings.json"), `{}`)
+	put(t, filepath.Join(home, ".claude", "settings.json"), `{"env": {"ANTHROPIC_BASE_URL": "x"}}`) // not read by this agent
+	put(t, filepath.Join(f.dir, "answer"), named)
+	if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Other != (OtherSignIn{}) {
+		t.Errorf("the other folder's: %+v", in.Other)
 	}
 }
 
@@ -199,6 +335,39 @@ func TestLoginShellSetsAnotherAddress(t *testing.T) {
 	}
 }
 
+// Startup files print what they like, also without ending the line. No name may be
+// lost in that, and none of it makes the list incomplete.
+func TestLoginShellThatPrints(t *testing.T) {
+	home := hostEnv(t)
+	noManagedSettings(t)
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	put(t, filepath.Join(f.dir, "answer"), expiredLogin)
+	cfg := claudeCfg(f.bin)
+	cfg.Base = config.BaseLogin
+	l, _ := asideOf(cfg)
+	l.shell = "/bin/bash"
+	for name, prints := range map[string]string{"a word": "printf hi\n", "a title": "printf '\\033]0;t\\007'\n", "lines": "echo a; echo b\n", "nothing": ""} {
+		for set, want := range map[string]OtherSignIn{
+			"": {}, "export CLAUDE_CODE_USE_BEDROCK=0\n": {},
+			"export ANTHROPIC_BASE_URL=https://elsewhere.example\n": {OtherRoute, "ANTHROPIC_BASE_URL", "your login shell's startup files"},
+		} {
+			put(t, filepath.Join(home, ".bash_profile"), set+prints)
+			if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Other != want || in.Login != HostLoginUsable {
+				t.Errorf("%s, %q: %+v, want %+v", name, set, in, want)
+			}
+		}
+	}
+	// Without the end mark the names can be a part of them.
+	put(t, filepath.Join(home, ".bash_profile"), "awk() { :; }; export -f awk\nPATH=$HOME/no-awk:$PATH\n")
+	put(t, filepath.Join(home, "no-awk", "awk"), "#!/bin/sh\nexit 0\n")
+	if err := os.Chmod(filepath.Join(home, "no-awk", "awk"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Other != (OtherSignIn{Kind: OtherUnknown, Where: "your login shell's startup files"}) {
+		t.Errorf("no end mark: %+v", in.Other)
+	}
+}
+
 // An API key in the settings is no new login: what was set aside stays so for the
 // day the key is gone.
 func TestLoginSetAsideOutlivesAnAPIKey(t *testing.T) {
@@ -249,8 +418,9 @@ func TestLoginAsideOverIsTold(t *testing.T) {
 	}
 }
 
-// A start does not wait for a slow check and goes on to change its env, the token
-// included: the check has an env of its own (run with -race).
+// A start does not wait for a slow check and goes on to change its env: the check
+// has an env of its own (run with -race). What the shell's files set is not known
+// then, so the token is not given, also with the login set aside.
 func TestSlowShellCheckHasItsOwnEnv(t *testing.T) {
 	put(t, filepath.Join(hostEnv(t), ".bash_profile"), "export ANTHROPIC_MODEL=m\n") // a name to look up
 	noManagedSettings(t)
@@ -265,10 +435,30 @@ func TestSlowShellCheckHasItsOwnEnv(t *testing.T) {
 	setAside(t, l, "c")
 	put(t, filepath.Join(f.dir, "slow"), "")
 	forget(l)
-	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken {
 		t.Fatalf("names %+v", names)
 	}
 	time.Sleep(1200 * time.Millisecond) // the check ends, and reads its env once more
+	if env, _ := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok {
+		t.Fatal("its answer is not used by the next start")
+	}
+}
+
+// A session started while the login worked, which then ended: the start that goes on
+// from it does not go by the answer of the one a few seconds ago.
+func TestSignInMakesTheNextStartAskAgain(t *testing.T) {
+	l, _, say := asideLauncher(t, nil)
+	noManagedSettings(t)
+	if _, names := buildEnv(t, l, config.RuntimeHost); names.AccountToken {
+		t.Fatalf("a login that works: names %+v", names)
+	}
+	say(`{"loggedIn": false}`)
+	if in := l.SignIn(SpawnSpec{Agent: "c"}); in.Login != HostLoginEnded {
+		t.Fatalf("%+v", in)
+	}
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Fatalf("names %+v", names)
+	}
 }
 
 // The pages say from this answer that Host uses the saved token. With settings of

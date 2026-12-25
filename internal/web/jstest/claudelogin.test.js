@@ -61,8 +61,8 @@ test("what was refused is not the login: the card names it, and the saved token 
   const other = (kind, name, where, over) => claudeLoginCard(refused({ saved_token: "other", login_other: { kind, name, where }, ...over }));
   const at = "~/.claude/settings.json";
   for (const [c, text] of [
-    [other("api_key", "ANTHROPIC_API_KEY", at), "Claude refused an API key, not your Claude login. This session uses ANTHROPIC_API_KEY in ~/.claude/settings.json. Replace or remove it, then start a new session."],
-    [other("api_key"), "Claude refused an API key, not your Claude login. Replace or remove it, then start a new session."],
+    [other("api_key", "ANTHROPIC_API_KEY", at, { login_refused: "key" }), "Claude refused an API key, not your Claude login. This session uses ANTHROPIC_API_KEY in ~/.claude/settings.json. Replace or remove it, then start a new session."],
+    [other("api_key", undefined, undefined, { login_refused: "key" }), "Claude refused an API key, not your Claude login. Replace or remove it, then start a new session."],
     [other("key_helper", "apiKeyHelper", at), "Claude refused the key of a key helper, not your Claude login. This session uses apiKeyHelper in ~/.claude/settings.json. Fix or remove it, then start a new session."],
     [other("token", "ANTHROPIC_AUTH_TOKEN", at), "Claude refused a token from your settings, not your Claude login. This session uses ANTHROPIC_AUTH_TOKEN in ~/.claude/settings.json. Replace or remove it, then start a new session."],
     [other("provider", "CLAUDE_CODE_USE_BEDROCK", at), "Another provider refused this session, not your Claude login. This session uses CLAUDE_CODE_USE_BEDROCK in ~/.claude/settings.json. Fix or remove it, then start a new session."],
@@ -73,7 +73,8 @@ test("what was refused is not the login: the card names it, and the saved token 
   const EXPIRED = "The Claude login on this machine has expired. ";
   for (const [c, text] of [
     [other("route", "ANTHROPIC_BASE_URL", "this folder's .claude/settings.json"), EXPIRED + "Log in again. The saved token is not offered: ANTHROPIC_BASE_URL in this folder's .claude/settings.json can send it to another address."],
-    [other("unknown", "", at), EXPIRED + "Log in again. The saved token is not offered: CuliBox cannot tell what ~/.claude/settings.json does with it."],
+    [other("unknown", "", at), EXPIRED + "Log in again. The saved token is not offered: CuliBox could not check ~/.claude/settings.json for another address."],
+    [other("unknown", "CLAUDE_CONFIG_DIR", "your login shell's startup files"), EXPIRED + "Log in again. The saved token is not offered: CuliBox could not check your login shell's startup files for another address."],
     [other("unknown"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
     [other("something new"), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
     [claudeLoginCard(refused({ saved_token: "other" })), EXPIRED + "Log in again. The saved token is not offered: CuliBox does not know this way to sign in."],
@@ -81,6 +82,19 @@ test("what was refused is not the login: the card names it, and the saved token 
     assert.strictEqual(c.text, text);
     assert.deepStrictEqual(acts(c), ["login:Log in"]);
   }
+});
+
+// Claude asks whether to use a key from the environment. After a No it uses the login and still names the key as its way in, so only
+// the words of the refusal tell which of the two was refused.
+test("a session with an API key it may not use can log in again", () => {
+  const key = { saved_token: "other", login_refused: "expired" };
+  const c = claudeLoginCard(refused({ ...key, login_other: { kind: "api_key", name: "ANTHROPIC_API_KEY", where: "~/.claude/settings.json" } }));
+  assert.strictEqual(c.text, "Claude could not sign in. This session has an API key, ANTHROPIC_API_KEY in ~/.claude/settings.json. If you told Claude not to use it, log in again. If not, replace or remove the key, then start a new session.");
+  assert.deepStrictEqual(acts(c), ["login:Log in"]);
+  assert.strictEqual(claudeLoginCard(refused({ ...key, login_other: { kind: "api_key" } })).text,
+    "Claude could not sign in. This session has an API key. If you told Claude not to use it, log in again. If not, replace or remove the key, then start a new session.");
+  // The key is gone from the settings since, or was the Console login's own.
+  assert.strictEqual(claudeLoginCard(refused({ login_refused: "key" })).text, "Claude refused an API key. " + TOKEN + ", or log in again.");
 });
 
 test("on the phone a locked store is unlocked in the banner, as the store card says", () => {

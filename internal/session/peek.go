@@ -59,7 +59,7 @@ type Peek struct {
 	AskFull string `json:"-"`
 	// LoginRefused: the last thing in the conversation is the agent's own record
 	// that it could not sign in, written in this run, and this is how
-	// (loginExpired, loginRefused, loginNone). "" when it is not, also once a
+	// (loginExpired, loginRefused, loginNone, loginKey). "" when it is not, also once a
 	// message or a slash command came after it (the person signed in again).
 	LoginRefused string `json:"-"`
 
@@ -109,8 +109,9 @@ type peekRec struct {
 // How a sign-in did not work: Peek.LoginRefused and Info.LoginRefused.
 const (
 	loginExpired = "expired"
-	loginRefused = "refused" // the account's, not its age: revoked, or without access
+	loginRefused = "refused" // the account's, not its age: revoked, or not allowed any more
 	loginNone    = "none"    // there is none
+	loginKey     = "key"     // it was an API key
 )
 
 // refusedLogin is how Claude Code marks the assistant record it writes when it could
@@ -118,7 +119,9 @@ const (
 // change. Measured on 2.1.354, in the terminal and with -p:
 //
 //	the API answered 401              authentication_failed, 401
-//	it answered 403, a revoked login  authentication_failed, 403
+//	it answered 403                   authentication_failed, 403: a revoked login, or
+//	                                  a model or feature the account does not have
+//	it refused an API key             authentication_failed, 401, "Invalid API key ..."
 //	the login could not be renewed    authentication_failed, null
 //	there is no login                 authentication_failed, null, "Not logged in ..."
 //	the service was not reached       server_error, null
@@ -129,19 +132,26 @@ type refusedLogin struct {
 }
 
 // how is the record as one of the words above, "" for any other record. words is
-// its text: it only tells no login from one that ended, and without it that is
-// called ended.
+// its text. It tells apart what the fields do not: no login and a refused key are
+// called an ended login without it, and a 403 counts when it speaks of the login.
 func (r refusedLogin) how(words string) string {
 	switch {
 	case !r.IsAPIError || r.Error != "authentication_failed":
 		return ""
 	case r.Status == http.StatusForbidden:
+		if !aboutLogin.MatchString(words) {
+			return ""
+		}
 		return loginRefused
+	case strings.HasPrefix(words, "Invalid API key"):
+		return loginKey
 	case r.Status == 0 && strings.HasPrefix(words, "Not logged in"):
 		return loginNone
 	}
 	return loginExpired
 }
+
+var aboutLogin = regexp.MustCompile(`(?i)oauth|revoked|log ?in\b`)
 
 // before reports whether the record says it was written before t. One without a
 // readable time, and a zero t (no session behind the tail), are not.

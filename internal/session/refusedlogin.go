@@ -61,6 +61,8 @@ var (
 	// ErrNotEnded: the agent did not end in time. It may still run, so no second one
 	// is started on its conversation.
 	ErrNotEnded = errors.New("the agent did not end in time; the saved token is used by the next session you start")
+	// ErrSavedTokenSlow: the place the saved token is kept in did not answer in time.
+	ErrSavedTokenSlow = errors.New("the place your token is saved in did not answer, so nothing was changed; try again in a moment")
 	// ErrLoginAsideAudit refuses to change the sign-in when the row that records it
 	// cannot be written (or no auditor is wired): nothing is changed or ended.
 	ErrLoginAsideAudit error = &spawnAuditError{
@@ -146,6 +148,20 @@ func (m *Manager) savedTokenNow() string {
 		return savedTokenNone
 	}
 	return savedTokenChecking
+}
+
+// savedTokenIn is the launcher's SavedToken, or ErrSavedTokenSlow after d.
+func savedTokenIn(sw signInSwitcher, d time.Duration) error {
+	said := make(chan error, 1)
+	go func() { said <- sw.SavedToken() }()
+	wait := time.NewTimer(d)
+	defer wait.Stop()
+	select {
+	case err := <-said:
+		return err
+	case <-wait.C:
+		return ErrSavedTokenSlow
+	}
 }
 
 // savedTokenWord is what the launcher's SavedToken said, in Info.SavedToken's words.
@@ -312,7 +328,7 @@ func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string,
 	case in.Login == launcher.HostLoginUnknown:
 		return nil, "", launcher.ErrLoginUnknown
 	}
-	if err := sw.SavedToken(); err != nil {
+	if err := savedTokenIn(sw, savedTokenSlow); err != nil {
 		return nil, "", err
 	}
 	if !refused() { // it was a while: the person can have gone on in the session

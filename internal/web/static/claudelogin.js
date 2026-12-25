@@ -2,7 +2,7 @@
 
 // The card of a Host session whose Claude login was refused: need "login" (internal/session/refusedlogin.go). Claude Code keeps a
 // login that has ended and still calls it usable, so the session starts and its first message fails. The session's `login_refused` says
-// how (expired, refused, none), its `saved_token` what can stand in for that login:
+// how (expired, refused, none, key: an API key was), its `saved_token` what can stand in for that login:
 //   checking  not known yet, nor is what was refused
 //   saved     the token saved on the default account, now
 //   locked    the same, once the store is unlocked
@@ -16,6 +16,7 @@
 const CLAUDE_LOGIN_HOW = {
   refused: "Claude refused the login on this machine. ",
   none: "Claude is not logged in on this machine. ",
+  key: "Claude refused an API key. ",
 };
 // What signs a session in instead of the login: a login made in it changes nothing, so there is no button. [what happened, what to do]
 const CLAUDE_LOGIN_OTHER = {
@@ -29,13 +30,17 @@ const CLAUDE_TOKEN_UNTIL = "until you log in again or press Use my login again i
 const CLAUDE_LOGIN_AGAIN_MS = 3000; // a second press of Log in this soon types nothing more
 
 // claudeLoginOtherCard: the card of saved_token "other".
-function claudeLoginOtherCard(expired, login, other) {
+function claudeLoginOtherCard(how, expired, login, other) {
   const o = other || {};
   const at = o.name && o.where ? o.name + " in " + o.where : "";
+  // Claude asks before it uses a key from the environment, and names it as its way in after a No too.
+  if (o.kind === "api_key" && how !== "key") {
+    return { text: "Claude could not sign in. This session has an API key" + (at ? ", " + at : "") + ". If you told Claude not to use it, log in again. If not, replace or remove the key, then start a new session.", acts: [login] };
+  }
   const k = Object.hasOwn(CLAUDE_LOGIN_OTHER, o.kind || "") ? CLAUDE_LOGIN_OTHER[o.kind] : null;
   if (k) return { text: k[0] + ", not your Claude login. " + (at ? "This session uses " + at + ". " : "") + k[1] + " or remove it, then start a new session.", acts: [] };
   const why = o.kind === "route" && at ? at + " can send it to another address."
-    : o.where ? "CuliBox cannot tell what " + o.where + " does with it."
+    : o.where ? "CuliBox could not check " + o.where + " for another address."
     : "CuliBox does not know this way to sign in.";
   return { text: expired + "Log in again. The saved token is not offered: " + why, acts: [login] };
 }
@@ -52,7 +57,7 @@ function claudeLoginCard(s, opts) {
     case "unknown":
       return { text: "Claude could not sign in, and did not say which login this session uses. Log in again.", acts: [login] };
     case "other":
-      return claudeLoginOtherCard(expired, login, s.login_other);
+      return claudeLoginOtherCard(how, expired, login, s.login_other);
     case "saved":
       // Said in the sentence too: a phone shows no title.
       return { text: expired + "Use the token you saved (new Host sessions will use it too), or log in" + again + ".", acts: [

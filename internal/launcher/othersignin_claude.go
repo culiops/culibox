@@ -13,8 +13,10 @@ package launcher
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/memhome"
 )
 
 // OtherSignIn is what a session signs in with instead of this machine's login, or
@@ -94,6 +97,15 @@ func signInMethod(answer map[string]any) OtherSignIn {
 
 var plainName = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
+// switchedOff reports whether the variable is a provider's switch with a value that
+// says no (measured on 2.1.354, which takes any value but a plain yes for one).
+func switchedOff(name, value string) bool {
+	if !strings.HasPrefix(name, "CLAUDE_CODE_USE_") {
+		return false
+	}
+	return slices.Contains([]string{"0", "false", "no", "off"}, strings.ToLower(strings.TrimSpace(value)))
+}
+
 // otherVariable is what a variable with a value says, zero when it is not about the
 // sign-in.
 func otherVariable(name, where string) OtherSignIn {
@@ -129,10 +141,11 @@ var claudeManagedDir = func() string {
 }()
 
 // settingsSignIn reads the settings that a Host session with env, args and folder
-// cwd starts with. A file the agent would leave out, because it is not there or is
-// not valid JSON, says nothing; which sources the arguments turn off is not asked,
-// so one of those can count.
-func settingsSignIn(env map[string]string, cwd string, args []string) OtherSignIn {
+// cwd starts with. dir is the folder the agent says it keeps its own in
+// (loginAnswer.dir), "" to go by env. Which sources the arguments turn off is not
+// asked, so one of those can count. Settings that no file here holds are not read:
+// what an organisation sends from its own server or through device management.
+func settingsSignIn(env map[string]string, dir, cwd string, args []string) OtherSignIn {
 	var found []OtherSignIn
 	add := func(where, path string) { found = append(found, settingsFile(path, where)) }
 
@@ -146,10 +159,7 @@ func settingsSignIn(env map[string]string, cwd string, args []string) OtherSignI
 		}
 	}
 
-	for i, a := range args {
-		if a == "--" { // what follows is no option
-			break
-		}
+	for i, a := range args { // also after a "--", which can be the value of an option
 		name, v, joined := strings.Cut(a, "=")
 		if name != "--settings" {
 			continue
@@ -172,11 +182,6 @@ func settingsSignIn(env map[string]string, cwd string, args []string) OtherSignI
 		}
 	}
 
-	if cwd != "" {
-		for _, f := range []string{".claude/settings.local.json", ".claude/settings.json"} {
-			add("this folder's "+f, filepath.Join(cwd, filepath.FromSlash(f)))
-		}
-	}
 	home := env["HOME"]
 	mine := func(path string) {
 		shown := path
@@ -185,28 +190,42 @@ func settingsSignIn(env map[string]string, cwd string, args []string) OtherSignI
 		}
 		add(shown, path)
 	}
-	switch dir := env[claudeConfigDir]; {
-	case dir != "":
+	if cwd != "" {
+		for _, f := range []string{".claude/settings.local.json", ".claude/settings.json"} {
+			add("this folder's "+f, filepath.Join(cwd, filepath.FromSlash(f)))
+		}
+		// In a folder of a repo or a worktree the agent takes the local settings of
+		// the main checkout's root too, and not the shared ones (measured on 2.1.354,
+		// in the terminal).
+		mine(filepath.Join(memhome.ClaudeProjectRoot(cwd), ".claude", "settings.local.json"))
+	}
+	if dir = cmp.Or(dir, env[claudeConfigDir]); dir == "" && home != "" {
+		dir = filepath.Join(home, ".claude")
+	}
+	if dir != "" {
 		for _, f := range []string{"settings.json", ".claude.json", ".config.json"} {
 			mine(filepath.Join(dir, f))
 		}
-	case home != "":
-		for _, f := range []string{".claude/settings.json", ".claude.json", ".claude/.config.json"} {
-			mine(filepath.Join(home, filepath.FromSlash(f)))
+		if filepath.Base(dir) == ".claude" { // without the variable that names it, one file is beside it
+			mine(filepath.Join(filepath.Dir(dir), ".claude.json"))
 		}
 	}
 	return firstOther(found...)
 }
 
-// settingsFile is settingsWords of a file. One too large to read may say anything.
+// settingsFile is settingsWords of a file. One too large to read, or a pipe, may say
+// anything.
 func settingsFile(path, where string) OtherSignIn {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return OtherSignIn{}
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+	switch st, err := f.Stat(); {
+	case err != nil || st.IsDir():
 		return OtherSignIn{}
+	case st.Mode()&os.ModeNamedPipe != 0: // reading it would take from the agent what it says
+		return OtherSignIn{Kind: OtherUnknown, Where: where}
 	}
 	b, err := io.ReadAll(io.LimitReader(f, claudeSettingsMax+1))
 	if err != nil || len(b) > claudeSettingsMax {
@@ -215,32 +234,31 @@ func settingsFile(path, where string) OtherSignIn {
 	return settingsWords(b, where)
 }
 
-// settingsWords is what one settings document says, by the names in it.
+// settingsWords is what one settings document says, by the names in it. One that is
+// not valid JSON here may say anything: the agent leaves most of those out, but takes
+// UTF-16 and any depth. The names are compared as they are written, as it does;
+// Go's struct fields would take another case for the same.
 func settingsWords(b []byte, where string) OtherSignIn {
-	var doc struct {
-		Env    map[string]any `json:"env"`
-		Helper any            `json:"apiKeyHelper"`
-	}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
-	if json.Unmarshal(b, &doc) != nil {
-		// Not valid for the agent either, or one of the two has a shape it does not
-		// take. Then the other still counts.
-		var raw map[string]json.RawMessage
-		if json.Unmarshal(b, &raw) != nil {
-			return OtherSignIn{}
-		}
-		doc.Env, doc.Helper = nil, nil
-		_ = json.Unmarshal(raw["env"], &doc.Env)
-		_ = json.Unmarshal(raw["apiKeyHelper"], &doc.Helper)
+	if len(bytes.TrimSpace(b)) == 0 {
+		return OtherSignIn{}
 	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(b, &doc) != nil {
+		return OtherSignIn{Kind: OtherUnknown, Where: where}
+	}
+	var env map[string]any // one of another shape is none for the agent either
+	var helper any
+	_ = json.Unmarshal(doc["env"], &env)
+	_ = json.Unmarshal(doc["apiKeyHelper"], &helper)
 	set := func(v any) bool { return v != nil && v != "" }
 	var found []OtherSignIn
-	if set(doc.Helper) {
+	if set(helper) {
 		found = append(found, OtherSignIn{OtherHelper, "apiKeyHelper", where})
 	}
-	names := make([]string, 0, len(doc.Env))
-	for n, v := range doc.Env {
-		if set(v) {
+	names := make([]string, 0, len(env))
+	for n, v := range env {
+		if set(v) && !switchedOff(n, fmt.Sprint(v)) {
 			names = append(names, n)
 		}
 	}
@@ -253,9 +271,11 @@ func settingsWords(b []byte, where string) OtherSignIn {
 
 // A project on the login shell gets what that shell's files export, and only a run
 // of the shell can say what that is: the check prints the names, then becomes the
-// agent. The last line says that all of them are there.
+// agent. The files can have printed too, without ending the line, so an empty one
+// goes first. The last line says that all names are there. A switch that is off
+// (switchedOff) is not named.
 const (
-	shellNamesScript = `awk 'BEGIN { for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/) print "` + shellNameMark + `" k; print "` + shellNameMark + `" }'; exec "$@"`
+	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/)) print "` + shellNameMark + `" k; print "` + shellNameMark + `" }'; exec "$@"`
 	shellNameMark    = "culibox-env "
 	shellFiles       = "your login shell's startup files"
 )
@@ -270,8 +290,10 @@ func statusCommand(cfg config.AgentConfig) []string {
 }
 
 // shellSignIn reads the names a login shell's check printed. was is the env the
-// shell was given: what is in it is no word of the shell's files.
-func shellSignIn(out []byte, was map[string]string) OtherSignIn {
+// shell was given: what is in it is no word of the shell's files. dir is
+// loginAnswer.dir: without it a CLAUDE_CONFIG_DIR there leaves open which settings
+// the agent has.
+func shellSignIn(out []byte, was map[string]string, dir string) OtherSignIn {
 	var found []OtherSignIn
 	whole := false
 	for line := range strings.Lines(string(out)) {
@@ -280,6 +302,8 @@ func shellSignIn(out []byte, was map[string]string) OtherSignIn {
 		case !ok:
 		case name == "":
 			whole = true
+		case name == claudeConfigDir && dir == "":
+			found = append(found, OtherSignIn{OtherUnknown, name, shellFiles})
 		case was[name] == "":
 			found = append(found, otherVariable(name, shellFiles))
 		}

@@ -867,4 +867,9 @@ func TestLoginAside(t *testing.T) {
 	if r, err := s2.SetDefaultToken(""); err != nil || len(r.LoginAside) != 0 {
 		t.Fatalf("no token: %+v, %v", r, err)
 	}
+	// It was removed while the person pressed the button: a token saved later must
+	// not take over from the login without another press.
+	if err := s2.SetLoginAside("a", "m2"); !errors.Is(err, ErrNoToken) || len(s2.Personal().LoginAside) != 0 {
+		t.Fatalf("set aside for no token: %v, %+v", err, s2.Personal())
+	}
 }

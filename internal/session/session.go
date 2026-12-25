@@ -959,7 +959,7 @@ type Info struct {
 	// refuses every other). Filled by List only.
 	AskFull string `json:"ask_full,omitempty"`
 	// LoginRefused goes with Need=="login" (the agent could not sign in): how, as
-	// "expired", "refused" or "none" (Peek.LoginRefused).
+	// "expired", "refused", "none" or "key" (Peek.LoginRefused).
 	LoginRefused string `json:"login_refused,omitempty"`
 	// SavedToken goes with it too: what can stand in for this machine's own sign-in.
 	// "saved", "locked" (once the store is unlocked), "none", or "refused" when the

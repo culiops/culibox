@@ -1025,7 +1025,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			errors.Is(err, session.ErrNotLive), errors.Is(err, session.ErrLoginNotRefused), errors.Is(err, session.ErrNotEnded),
 			errors.Is(err, launcher.ErrOtherSignIn):
 			writeErr(w, http.StatusConflict, err.Error())
-		case errors.Is(err, launcher.ErrLoginUnknown):
+		case errors.Is(err, launcher.ErrLoginUnknown), errors.Is(err, session.ErrSavedTokenSlow):
 			writeErr(w, http.StatusServiceUnavailable, err.Error())
 		case errors.Is(err, session.ErrParentStopped):
 			writeErrCode(w, http.StatusConflict, err.Error(), "parent_stopped")

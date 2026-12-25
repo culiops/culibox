@@ -74,11 +74,13 @@ var ( // a test lowers them
 func HasLoginStatus(bin string) bool { return IsClaudeBin(bin) }
 
 // loginAnswer is what one check said: the word, a mark of the sign-in it was about
-// ("" without a word), and whether that is another one than the login, or goes to
+// ("" without a word), the folder the agent keeps its settings in ("" when it does
+// not say), and whether that sign-in is another one than the login, or goes to
 // another address, as far as the check can tell (SignIn.Other).
 type loginAnswer struct {
 	login HostLogin // usable, ended or unknown
 	mark  string
+	dir   string
 	other OtherSignIn
 }
 
@@ -152,11 +154,11 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 		return nil
 	}
 	if !boxed {
-		in, other := l.spawnLogin(cfg, env, acct.LoginAside)
+		in, dir, other := l.spawnLogin(cfg, env, acct.LoginAside)
 		if in != HostLoginEnded && in != HostLoginAside {
 			return nil
 		}
-		if o := firstOther(settingsSignIn(env, cwd, args), other); o.Kind != "" {
+		if o := firstOther(settingsSignIn(env, dir, cwd, args), other); o.Kind != "" {
 			log.Printf("launcher: the default account's token is not given to this Host session: its Claude settings can sign it in, or send it, elsewhere (%s, %s in %s)", o.Kind, cmp.Or(o.Name, "?"), cmp.Or(o.Where, "?"))
 			return nil
 		}
@@ -208,9 +210,10 @@ var notClaudeCredential = map[string]bool{
 	"CLAUDE_CODE_USER_EMAIL": true, "CLAUDE_CODE_ACCOUNT_TAGGED_ID": true,
 	"CLAUDE_CODE_SUBSCRIPTION_TYPE": true, "CLAUDE_CODE_RATE_LIMIT_TIER": true,
 	// Switches people keep in their settings: tools, a header without a
-	// credential in it, API features, logging.
+	// credential in it, API features, logging, how long a helper's key lasts.
 	"CLAUDE_CODE_USE_NATIVE_FILE_SEARCH": true, "CLAUDE_CODE_USE_POWERSHELL_TOOL": true,
 	"CLAUDE_CODE_ATTRIBUTION_HEADER": true, "ANTHROPIC_BETAS": true, "ANTHROPIC_LOG": true,
+	"CLAUDE_CODE_API_KEY_HELPER_TTL_MS": true,
 }
 
 // claudeCredentialEnv reports whether a variable of this name signs Claude in
@@ -239,12 +242,13 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string)
 
 // spawnLogin is the check for a spawn: the answer of the same command and env
 // from a few seconds ago, else that of a run, for which it waits
-// loginStatusTimeout at most. aside is the default account's LoginAside. other is
-// SignIn.Other as far as the check can tell.
-func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string]string) (in HostLogin, other OtherSignIn) {
+// loginStatusTimeout at most. aside is the default account's LoginAside. dir is
+// loginAnswer.dir, other SignIn.Other as far as the check can tell: without an
+// answer nobody knows what a login shell's files set.
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string]string) (in HostLogin, dir string, other OtherSignIn) {
 	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
-		return HostLoginUnknown, OtherSignIn{}
+		return HostLoginUnknown, "", OtherSignIn{}
 	}
 	env = maps.Clone(env) // the check can outlast this start, which goes on to change its own
 	envs := envSlice(env)
@@ -254,7 +258,10 @@ func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string
 		l.noteSignIn(scope, aside[scope], a)
 		return a
 	})
-	return a.given(scope, aside), a.other
+	if a.login == HostLoginUnknown && cfg.BasePolicy() == config.BaseLogin {
+		a.other = OtherSignIn{Kind: OtherUnknown, Where: shellFiles}
+	}
+	return a.given(scope, aside), a.dir, a.other
 }
 
 // noteSignIn drops the mark was (as read before the check that said a) once a
@@ -320,7 +327,7 @@ func (l *AgentLauncher) hostLogin(cfg config.AgentConfig, argv []string, env map
 	}
 	a := parseHostLogin(out.buf.Bytes())
 	if a.login != HostLoginUnknown && cfg.BasePolicy() == config.BaseLogin {
-		a.other = firstOther(shellSignIn(out.buf.Bytes(), env), a.other)
+		a.other = firstOther(shellSignIn(out.buf.Bytes(), env, a.dir), a.other)
 	}
 	return a
 }
@@ -349,10 +356,11 @@ func parseHostLogin(out []byte) loginAnswer {
 			continue
 		}
 		if in, ok := m["loggedIn"].(bool); ok {
+			dir, _ := m["configDirectory"].(string)
 			if in {
-				return loginAnswer{HostLoginUsable, loginMark(m), signInMethod(m)}
+				return loginAnswer{HostLoginUsable, loginMark(m), dir, signInMethod(m)}
 			}
-			return loginAnswer{login: HostLoginEnded}
+			return loginAnswer{login: HostLoginEnded, dir: dir}
 		}
 		i += int(dec.InputOffset()) - 1
 	}
@@ -390,7 +398,7 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 		go func() {
 			answer := ask()
 			l.noteSignIn(scope, was, answer)
-			answer.other = firstOther(settingsSignIn(env, "", nil), answer.other)
+			answer.other = firstOther(settingsSignIn(env, answer.dir, "", nil), answer.other)
 			c.mu.Lock()
 			if c.running = nil; answer.login != HostLoginUnknown {
 				c.answer, c.at = answer, began
@@ -487,8 +495,9 @@ func (l *AgentLauncher) SignIn(spec SpawnSpec) SignIn {
 	}
 	scope, env, ask := l.loginCheck(cfg, cfg.Env)
 	a := ask()
+	l.recent.forget() // a start from here on is not to go by what was true before
 	args := l.applyOptionFlags(config.StripBoxOnly(l.optionDefs, l.mergeOptions(cfg, spec)), slices.Clone(cfg.Args))
-	return SignIn{Login: a.login, Scope: scope, Mark: a.mark, Other: firstOther(settingsSignIn(env, spec.Cwd, args), a.other)}
+	return SignIn{Login: a.login, Scope: scope, Mark: a.mark, Other: firstOther(settingsSignIn(env, a.dir, spec.Cwd, args), a.other)}
 }
 
 // SetLoginAside sets the usable sign-in in aside for the saved token: the Host
@@ -511,6 +520,9 @@ func (l *AgentLauncher) SetLoginAside(in SignIn) error {
 		return account.ErrUnknown
 	}
 	if err := st.SetLoginAside(in.Scope, in.Mark); err != nil {
+		if errors.Is(err, account.ErrNoToken) {
+			return ErrAccountNoToken
+		}
 		return err
 	}
 	l.recent.forget() // an answer from before says nothing about this one

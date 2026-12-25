@@ -219,9 +219,22 @@ func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	return s.defaultLocked(), nil
 }
 
-// SetLoginAside records mark in Personal.LoginAside.
+// ErrNoToken: the default account has no token, so nothing can stand in for a login.
+var ErrNoToken = errors.New("account: the default account has no token")
+
+// SetLoginAside records mark in Personal.LoginAside, for the token there is now:
+// ErrNoToken without one, or a token saved later would take over unasked.
 func (s *Store) SetLoginAside(scope, mark string) error {
-	return s.changeLoginAside(func(m map[string]string) { m[scope] = mark })
+	none := false
+	err := s.changeLoginAside(func(m map[string]string) {
+		if none = s.personalNow().TokenSecret == ""; !none {
+			m[scope] = mark
+		}
+	})
+	if err == nil && none {
+		return ErrNoToken
+	}
+	return err
 }
 
 // DropLoginAside takes mark out again when scope still has it: another sign-in is
