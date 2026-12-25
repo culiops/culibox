@@ -16,25 +16,32 @@ package main
 //	                              or a schedule slot really runs; the H3 host recipe)
 //	CULIBOX_APPS_FIXTURE=hosts    a small world whose app also reaches a website outside the default
 //	                              allow-list (the card's add_host problem)
+//	CULIBOX_APPS_FIXTURE=two      a small world whose app reads two AWS connections
+//	CULIBOX_APPS_FIXTURE=unattended  a small world for running without a sign-in, with a made-up AWS account
+//	                              (appsfixture_unattended.go), and for a limit AWS no longer gives
 //
 // The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
-// In the world and hosts modes the scheduler is built but never started, so nothing runs, no slot
+// In every mode but catalog the scheduler is built but never started, so nothing runs, no slot
 // fires and no AWS call is made (their rows are fake). The clock is a fixed Monday morning that
 // moves forward with real time, so "Sign in before Monday 07:00" is within the lead time. The
 // catalog mode does neither: it swaps the catalog and nothing else.
-// The box VM is "stopped by hand" while <data root>/apps-fixture-vm-off exists.
+// The box VM is "stopped by hand" while <data root>/apps-fixture-vm-off exists, and every connection reads as signed in while
+// <data root>/apps-fixture-signed-in exists (without it, the ones named *-out read as signed out).
 //
 // Every account id here is a documented made-up one.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
@@ -45,6 +52,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/web"
 )
@@ -53,7 +61,7 @@ const appsFixtureEnv = "CULIBOX_APPS_FIXTURE"
 
 func init() {
 	switch os.Getenv(appsFixtureEnv) {
-	case "1", "catalog", "hosts":
+	case "1", "catalog", "hosts", "two", "unattended":
 		appsFixture = newAppsFixture(os.Getenv(appsFixtureEnv))
 	}
 }
@@ -65,8 +73,11 @@ var fxBase = time.Date(2026, 12, 21, 5, 0, 0, 0, time.Local)
 // fxStart is the real time the fixture clock started at.
 var fxStart = time.Now()
 
+// fxShift moves the fixture clock while the seed makes an approval of another day (fx.at); 0 at any other time.
+var fxShift atomic.Int64
+
 // fxNow is the fixture clock: fxBase, moving with real time.
-func fxNow() time.Time { return fxBase.Add(time.Since(fxStart)) }
+func fxNow() time.Time { return fxBase.Add(time.Since(fxStart) + time.Duration(fxShift.Load())) }
 
 type fxClock struct{}
 
@@ -94,12 +105,15 @@ func fxIsHome(dir string) bool {
 // fxVMOffFile is the mark the kit creates to say the VM was stopped by hand.
 const fxVMOffFile = "apps-fixture-vm-off"
 
+// fxSignedInFile is the mark the kit creates to say every AWS sign-in was done.
+const fxSignedInFile = "apps-fixture-signed-in"
+
 // fxCurrent is the world of the newest fixture (tests read it): one table
 // shared by the adapter, the headless check and the seed, so what the seed
 // changes afterwards is what the adapter reads.
 var fxCurrent map[string]*fxProject
 
-// newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem) or "catalog" (the fixture
+// newAppsFixture builds the hooks of a mode: "1" (the world), "hosts" (the small world of the add_host problem), "two" (the one of the app that reads two connections), "unattended" (the one that runs without a sign-in) or "catalog" (the fixture
 // catalog alone: it swaps only the catalog, so the engine starts and runs for real).
 func newAppsFixture(mode string) *appsFixtureHooks {
 	world := mode != "catalog"
@@ -107,11 +121,18 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 	if mode == "hosts" {
 		list, cat = fxHostsList, catalog.FixtureHostsCatalog
 	}
+	if mode == "two" {
+		list, cat = fxTwoList, catalog.FixtureTwoCatalog
+	}
+	if mode == "unattended" {
+		list = fxUnattendedList
+	}
 	projects := list()
 	tbl := fxTable(projects)
 	fxCurrent = tbl
 	// engaged is set by Deps (the first hook startApps calls) when the data folder is a fixture home; every other hook does nothing before.
 	engaged := false
+	home := ""
 	h := &appsFixtureHooks{
 		Catalog: func(dataDir string) *catalog.Catalog {
 			if !fxIsHome(dataDir) {
@@ -125,11 +146,12 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 				log.Printf("apps fixture: refused: %s has no %s file, so it is not a fixture home; running as normal", d.dataDir, fxHomeMarker)
 				return
 			}
-			engaged = true
+			engaged, home = true, d.dataDir
 			d.catalog = cat()
 			if !world {
 				return
 			}
+			d.now = fxNow
 			real := d.projects
 			d.projects = &fxProjects{real: real, byName: tbl}
 			fxOpenProjects = real // the config's profile of the same name carries the default folder; the fixture's table does not
@@ -147,7 +169,8 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			c.Clock = fxClock{}
 			c.Location = time.Local
 			c.SignInRead = func(_ context.Context, cn config.AWSConnection, now time.Time) broker.SignIn {
-				if strings.HasSuffix(cn.Name, "-out") {
+				_, err := os.Lstat(filepath.Join(home, fxSignedInFile))
+				if strings.HasSuffix(cn.Name, "-out") && err != nil {
 					return broker.SignIn{State: broker.SignInExpired, Until: now.Add(-3 * time.Hour)}
 				}
 				return broker.SignIn{State: broker.SignedIn, Until: now.Add(72 * time.Hour)}
@@ -185,6 +208,9 @@ func newAppsFixture(mode string) *appsFixtureHooks {
 			return true, fxSeed(e, projects)
 		},
 	}
+	if mode == "unattended" {
+		h.Unattended = fxUnattendedDeps
+	}
 	return h
 }
 
@@ -198,6 +224,7 @@ type fxConn struct {
 	profile string   // sso_direct: the source profile
 	full    bool     // sso_direct: carries a full-access acknowledgement
 	hosts   []string // websites the connection allows beyond the AWS ones
+	role    string   // assume_role: the role's name; "" = culibox-reader
 }
 
 // fxProject is what the adapter says of a fixture project.
@@ -210,8 +237,14 @@ type fxProject struct {
 	gone bool
 	// seed is what the seed does for the project; "" = nothing (a bare project).
 	seed string
+	// term is how long the approval lasts; "" = 90 days.
+	term permission.Term
+	// second is the connection the app's second AWS source reads ("two" mode).
+	second string
 	// late changes the project after the seed (the project "moved on").
 	late func(p *fxProject)
+	// seen: the engine then looked at the project, and paused the app when what was approved is not what it finds.
+	seen bool
 }
 
 var fxHosts = []string{"ce.us-east-1.amazonaws.com", "sts.us-east-1.amazonaws.com"}
@@ -236,12 +269,25 @@ func fxWorldList() []*fxProject {
 		{name: "fx-waiting", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "waiting"},
 		{name: "fx-approved", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved"},
 		{name: "fx-signin", conns: []fxConn{roConn("sso-out", "111122223333")}, seed: "approved-quiet"},
+		// The approval's days: ten left, none left, no end, and one that starts later than the clock says.
+		{name: "fx-ending", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "ending"},
+		{name: "fx-ended", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "ended"},
+		{name: "fx-forever", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet", term: permission.TermUntilStopped},
+		{name: "fx-later", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "later"},
+		// Monday's run failed for an AWS sign-in that had ended; the person signed in since.
+		{name: "fx-missed", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "missed"},
+		{name: "fx-trial-out", conns: []fxConn{roConn("sso-out", "111122223333")}, seed: "trial"},
+		{name: "fx-bare-out", conns: []fxConn{roConn("sso-out", "111122223333")}},
 		{name: "fx-running", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "running"},
+		{name: "fx-running-full", conns: []fxConn{{name: "sso-full", direct: true, profile: "fx-full", account: "111122223333", full: true}}, seed: "running-full"},
 		{name: "fx-ceiling", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "ceiling"},
 		{name: "fx-reconfirm", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "reconfirm"},
 		{name: "fx-migration", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "migration"},
 		{name: "fx-drift", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.conns = []fxConn{roConn("ro-main", "210987654321")} }},
+		// The app signs in as another role than the one that was approved.
+		{name: "fx-role", conns: []fxConn{roConn("ro-main", "123456789012")}, seed: "approved-quiet", seen: true,
+			late: func(p *fxProject) { p.conns[0].role = "culibox-auditor" }},
 		{name: "fx-unread", conns: []fxConn{{name: "sso-main", direct: true, profile: "fx-unread", account: "111122223333"}}, seed: "approved-quiet",
 			late: func(p *fxProject) { p.conns[0].profile = "fx-no-such-profile" }},
 		// What the project lost after the app was approved: a website and the agent's token,
@@ -280,6 +326,20 @@ func fxHostsList() []*fxProject {
 	}
 }
 
+// fxTwoList is the world of the "two" mode: the app on two accounts, approved, ending soon, and never turned on.
+func fxTwoList() []*fxProject {
+	conns := func() []fxConn {
+		tags := roConn("ro-tags", "111122223333")
+		tags.hosts = []string{"tagging.us-east-1.amazonaws.com"}
+		return []fxConn{roConn("ro-main", "123456789012"), tags}
+	}
+	return []*fxProject{
+		{name: "fx-two", conns: conns(), seed: "approved-quiet", second: "ro-tags"},
+		{name: "fx-two-ending", conns: conns(), seed: "ending", second: "ro-tags"},
+		{name: "fx-two-new", conns: conns()},
+	}
+}
+
 // fxTicketingHost is the website the "hosts" app reaches and the default allow-list does not hold.
 const fxTicketingHost = "api.ticketing.example.net"
 
@@ -299,6 +359,8 @@ type fxProjects struct {
 }
 
 func (f *fxProjects) SetDeleteGuard(g func(string) error) { f.real.SetDeleteGuard(g) }
+
+func (f *fxProjects) Unreadable() error { return f.real.Unreadable() }
 
 func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
 	p, ok := f.byName[name]
@@ -329,7 +391,7 @@ func (c fxConn) config() config.AWSConnection {
 		return cc
 	}
 	cc.SourceProfile = "fx-source"
-	cc.RoleARN = "arn:aws:iam::" + c.account + ":role/culibox-reader"
+	cc.RoleARN = "arn:aws:iam::" + c.account + ":role/" + cmp.Or(c.role, "culibox-reader")
 	return cc
 }
 
@@ -396,6 +458,16 @@ func fxSeed(e *appsEngine, world []*fxProject) error {
 		if p.late != nil {
 			p.late(p)
 		}
+		if !p.seen {
+			continue
+		}
+		in, err := f.st.FindInstance(p.name, "fixture")
+		if err == nil {
+			err = f.svc.BeforeTrial(in)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
 	}
 	return nil
 }
@@ -406,6 +478,9 @@ func (f *fx) enable(p *fxProject) (store.Instance, error) {
 	picks := map[string]string{}
 	if len(p.conns) > 0 {
 		picks["demo"] = p.conns[0].name
+	}
+	if p.second != "" {
+		picks["tags"] = p.second
 	}
 	res, err := f.svc.PreviewAcked(p.name, "fixture", picks, nil)
 	if err != nil {
@@ -422,16 +497,53 @@ func (f *fx) enable(p *fxProject) (store.Instance, error) {
 			return store.Instance{}, err
 		}
 	}
-	return f.svc.EnableAcked(p.name, "fixture", picks, acked, nil, res.NeedsHash, "fixture")
+	if p.term == "" {
+		return f.svc.EnableAcked(p.name, "fixture", picks, acked, nil, res.NeedsHash, "fixture")
+	}
+	_, pw, err := f.svc.PreviewPower(p.name, "fixture", picks, acked)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	return f.svc.EnableTerm(p.name, "fixture", picks, acked, nil, apps.Shown{NeedsHash: res.NeedsHash, PowerDigest: pw.Digest()}, p.term, "fixture")
+}
+
+// fxDays are the seeds whose approval was given on another day, as days from the fixture's Monday.
+var fxDays = map[string]int{"ending": -80, "ended": -91, "later": 3}
+
+// at runs fn with the fixture clock moved by that many days, so what the service writes in it carries that day's dates.
+func (f *fx) at(days int, fn func() error) error {
+	fxShift.Store(int64(time.Duration(days) * 24 * time.Hour))
+	defer fxShift.Store(0)
+	return fn()
 }
 
 func (f *fx) seed(p *fxProject) error {
+	if d, ok := fxDays[p.seed]; ok {
+		return f.at(d, func() error { return f.approvedOn(p, d) })
+	}
 	in, err := f.enable(p)
 	if err != nil {
 		return err
 	}
 	if err := f.seedKind(p, in); err != nil {
 		return err
+	}
+	return f.err
+}
+
+// approvedOn turns the app on, runs its trial and approves it on that day; its last run is of the fixture's own week.
+func (f *fx) approvedOn(p *fxProject, days int) error {
+	in, err := f.enable(p)
+	if err != nil {
+		return err
+	}
+	if err := f.approve(in, f.trialRun(in, fxNow().Add(-2*time.Hour), "step-fxplain", false)); err != nil {
+		return err
+	}
+	if days < 0 {
+		r := f.run(in, fxRun{trigger: "schedule", state: store.StateSucceeded, at: fxBase.Add(-7*24*time.Hour + 2*time.Hour), cost: 0.41,
+			paid: map[string]int{"demo": 6}, steps: okSteps("step-fxplain", false)})
+		f.files(in, r, f.okFiles("Spend is flat week on week."))
 	}
 	return f.err
 }
@@ -460,6 +572,26 @@ func (f *fx) seedKind(p *fxProject, in store.Instance) error {
 		}
 		f.run(in, fxRun{trigger: "now", state: store.StateRunning, at: fxBase.Add(-2 * time.Minute),
 			steps: []fxStep{{id: "collect", state: store.StateSucceeded}, {id: "think", state: store.StateRunning}}})
+	case "running-full":
+		if err := f.approve(in, f.trialRun(in, fxBase.Add(-30*time.Hour), "step-fxfull", true)); err != nil {
+			return err
+		}
+		f.run(in, fxRun{trigger: "now", state: store.StateRunning, at: fxBase.Add(-2 * time.Minute),
+			steps: []fxStep{{id: "collect", state: store.StateRunning, notNarrowed: true}}})
+	case "missed":
+		if err := f.approve(in, f.trialRun(in, fxBase.Add(-9*24*time.Hour), "step-fxplain", false)); err != nil {
+			return err
+		}
+		why := fmt.Sprintf("the AWS sign-in of connection %q has expired: sign in again, then the next run will work", p.conns[0].name)
+		f.run(in, fxRun{trigger: "schedule", state: store.StateFailed, class: "auth", at: fxBase.Add(-7*24*time.Hour + 2*time.Hour), reason: why,
+			steps: []fxStep{{id: "collect", state: store.StateFailed, class: "auth", reason: why}}})
+	case "limit":
+		if err := f.approve(in, f.trialRun(in, fxBase.Add(-9*24*time.Hour), "step-fxfull", true)); err != nil {
+			return err
+		}
+		return f.lostLimit(p, in, "schedule")
+	case "limit-trial":
+		return f.lostLimit(p, in, store.TriggerTrial)
 	case "ceiling":
 		if err := f.approve(in, f.trialRun(in, fxBase.Add(-30*time.Hour), "step-fxplain", false)); err != nil {
 			return err
@@ -517,6 +649,7 @@ type fxStep struct {
 	paid                     int
 	notNarrowed              bool
 	principal                string
+	noLimit                  store.NoLimit
 }
 
 type fxRun struct {
@@ -569,6 +702,11 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 			row.EndedAt = r.at.Add(r.dur)
 		}
 	}
+	if r.trigger == store.TriggerTrial || slices.ContainsFunc(r.steps, func(s fxStep) bool { return s.noLimit != (store.NoLimit{}) }) {
+		if q, err := f.st.LatestRequest(in.ID); err == nil {
+			row.RequestID = q.ID // as its claim does
+		}
+	}
 	if err := f.st.InsertRun(row); err != nil {
 		f.fail(fmt.Errorf("run: %w", err))
 		return row
@@ -593,7 +731,7 @@ func (f *fx) run(in store.Instance, r fxRun) store.Run {
 			s.attempt = 1
 		}
 		st := store.Step{RunID: row.ID, Step: s.id, Attempt: s.attempt, State: s.state, Class: s.class, Reason: s.reason,
-			CostUSD: s.cost, PaidRequests: s.paid, NotNarrowed: s.notNarrowed, Principal: s.principal}
+			CostUSD: s.cost, PaidRequests: s.paid, NotNarrowed: s.notNarrowed, Principal: s.principal, NoLimit: s.noLimit}
 		if s.state != store.StateSkipped && s.state != store.StateNotRun {
 			st.StartedAt = r.at
 			if s.state != store.StateRunning {

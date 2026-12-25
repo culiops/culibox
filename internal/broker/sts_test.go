@@ -235,6 +235,24 @@ func TestSSOAccountOf(t *testing.T) {
 	}
 }
 
+func TestSSOIdentityOf(t *testing.T) {
+	ssoDirectFiles(t)
+	if got, err := SSOIdentityOf(context.Background(), "sso-ro"); err != nil || !strings.HasPrefix(got, "AWSReservedSSO_") || got == "AWSReservedSSO_" {
+		t.Errorf("sso-ro: %q %v", got, err)
+	}
+	// One derivation with the check of a credential about to leave.
+	if _, id, err := ssoProfileIdentity(context.Background(), "sso-ro"); err != nil || id != "AWSReservedSSO_ReadOnly" {
+		t.Errorf("ssoProfileIdentity: %q %v", id, err)
+	} else if got, _ := SSOIdentityOf(context.Background(), "sso-ro"); got != id {
+		t.Errorf("SSOIdentityOf %q, ssoProfileIdentity %q", got, id)
+	}
+	for _, p := range []string{"static", "chain", "no-such-profile"} {
+		if got, err := SSOIdentityOf(context.Background(), p); err == nil {
+			t.Errorf("%s: %q, want an error", p, got)
+		}
+	}
+}
+
 // AssumeRole never sets the mode.
 func TestAssumeRoleMintInputHasNoMode(t *testing.T) {
 	b, fm, _, _ := setup(t, map[string]SessionView{"claude-3": live()})

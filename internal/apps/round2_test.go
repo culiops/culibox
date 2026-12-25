@@ -126,7 +126,7 @@ func TestUpgradeOverUnreadablePicksClearsApproval(t *testing.T) {
 	if got.ApprovedHash != "" {
 		t.Fatalf("approval carried over unreadable picks: %q", got.ApprovedHash)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != ActionUpgrade || !strings.Contains(r.au.events[0].Detail, "stored choices could not be read") {
+	if a := r.au.appActions(); len(a) != 1 || a[0] != ActionUpgrade || !strings.Contains(r.au.events[0].Detail, "stored choices could not be read") {
 		t.Fatalf("audit %+v", r.au.events)
 	}
 	// Readable picks: the E5 rule still carries it (TestNoGrowthKeepsApproval).

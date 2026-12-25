@@ -11,17 +11,21 @@ package apps
 // the gate by itself; the run's claim checks the stored approval again
 // (store.ApprovalRefusal). A growth also clears the stored
 // approval (pauseLocked), so a later shrink back does not reopen an old one;
-// an upgrade that asks for nothing new carries it (upgradeLocked).
+// an upgrade that asks for nothing new carries it (upgradeLocked). Beside it the
+// app's record says until when, as whom and for what (requests.go), and the gate
+// is open only when both agree.
 
 import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 const (
@@ -80,114 +84,162 @@ var approvableClasses = []string{"check_failed", "schema_invalid", "missing_file
 // ApprovableClasses returns approvableClasses (for the runner's pin test).
 func ApprovableClasses() []string { return slices.Clone(approvableClasses) }
 
-// Live is what the approval gate needs from the live project. LiveApproval
-// reads it (I/O: the project, and for an sso_direct connection its account
-// from the host's AWS files), so the scheduler gets it without its lock;
-// ApprovalDecision only compares, under the lock.
+// Live is what the approval gate needs from the live project and the app's
+// record. LiveApproval reads it (I/O: the store, the project, and for an
+// sso_direct connection its account and identity from the host's AWS files), so
+// the scheduler gets it without its lock; ApprovalDecision only compares, under
+// the lock.
 type Live struct {
 	// Hash is the live needs hash; "" when it cannot be worked out (the
 	// project is gone or unreadable, the stored choices cannot be read).
 	Hash string
 	// Hold is why the instance cannot run whatever its approval: the words of
-	// an sso_direct account that cannot be read (needs.UnmetAccountUnread).
+	// an sso_direct account that cannot be read (needs.UnmetAccountUnread), or
+	// why it is not known how the app signs in (signingWords).
 	Hold string
+	// Power is what the app may do as the project is now; PowerKnown false: it
+	// cannot be worked out. Its Digest is what a press on the card is bound to.
+	Power      permission.Power
+	PowerKnown bool
+	// Request is the app's newest record, nil for none or one that cannot be read.
+	Request *permission.Request
+	Now     time.Time
 }
 
 // LiveApproval reads an instance's Live through project, the one project
-// adapter (R13). It never calls back into the scheduler and takes no lock of
-// the Service.
-func LiveApproval(project func(string) (needs.Project, error)) func(store.Instance) Live {
+// adapter (R13), sg, latest (store.LatestRequest) and now. It never calls back
+// into the scheduler and takes no lock of the Service.
+func LiveApproval(project func(string) (needs.Project, error), sg Signer, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) Live {
 	return func(in store.Instance) Live {
-		res, err := liveResolution(in, project)
-		if err != nil {
-			return Live{}
+		lv := Live{Now: now()}
+		if r, err := latest(in.ID); err == nil {
+			lv.Request = &r
 		}
-		lv := Live{Hash: res.NeedsHash}
-		for _, u := range res.Unmet {
+		live, err := readLive(in, project, sg, lv.Request)
+		if err != nil {
+			return lv
+		}
+		lv.Hash, lv.Power, lv.PowerKnown = live.res.NeedsHash, live.power, live.perr == nil
+		for _, u := range live.res.Unmet {
 			if u.Kind == needs.UnmetAccountUnread {
 				lv.Hold = u.Text
 				break
 			}
 		}
+		if lv.Hold == "" && !lv.PowerKnown {
+			lv.Hold = signingWords(live.perr)
+		}
 		return lv
 	}
 }
 
+// Live is LiveApproval over the service's own project, signer, store and clock.
+func (s *Service) Live(in store.Instance) Live {
+	return LiveApproval(s.project, s.cfg.Signer, s.cfg.Store.LatestRequest, s.cfg.Now)(in)
+}
+
 // ApprovalDecision is the scheduler's gate (schedule.Gate): open only for an
-// instance approved for its confirmed needs hash, while the live hash is that
-// one. It closes on a definite answer only: a Hold (with its own words, not
-// the trial's), no approval or one of another confirm (the trial's words), or
-// a live hash that differs (ReasonChangedSinceApproval). A live hash that cannot be worked out leaves it open: the runner
-// refuses that run with its own words. It reads nothing, so it is safe under
-// the scheduler's lock.
+// instance that holds an approval of what it confirmed, with a record that is
+// approved for the same needs on the same trial, inside its dates, and covers
+// what the app may do now, while the live hash is the confirmed one. The words
+// say what to do: a Hold its own, an approval that ended, was stopped or starts
+// in the future its own, a project or a way of signing that changed
+// (ReasonChangedSinceApproval, ReasonSigningChanged), and the trial's words for
+// everything else. A live hash that cannot be worked out leaves it open: the
+// runner refuses that run with its own words. It reads nothing, so it is safe
+// under the scheduler's lock.
 func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
 	if lv.Hold != "" {
 		return false, lv.Hold
 	}
-	if in.ApprovedHash == "" || subtle.ConstantTimeCompare([]byte(in.ApprovedHash), []byte(in.NeedsHash)) != 1 {
+	r := lv.Request
+	if !approvedNow(in) || !sameTrial(in, r) {
 		return false, ReasonWaitingApproval
 	}
-	if lv.Hash != "" && subtle.ConstantTimeCompare([]byte(lv.Hash), []byte(in.ApprovedHash)) != 1 {
+	if r.State == permission.Stopped {
+		return false, ReasonStopped
+	}
+	switch err := r.Usable(false, lv.Now); {
+	case errors.Is(err, permission.ErrEnded):
+		return false, EndedWords(endedAt(*r, lv.Now))
+	case errors.Is(err, permission.ErrNotYet):
+		return false, ReasonNotYet
+	case err != nil || !held(in, r, lv.Now):
+		return false, ReasonWaitingApproval
+	}
+	if lv.Hash == "" {
+		return true, ""
+	}
+	if !sameText(lv.Hash, in.ApprovedHash) {
 		return false, ReasonChangedSinceApproval
+	}
+	if !lv.PowerKnown {
+		return false, ReasonSigningUnknown
+	}
+	if ok, _ := covers(r, lv.Power); !ok {
+		return false, ReasonSigningChanged
 	}
 	return true, ""
 }
 
-// ApprovalGate is LiveApproval and ApprovalDecision together, for a caller
-// that holds no lock (the card, tests).
-func ApprovalGate(project func(string) (needs.Project, error)) func(store.Instance) (bool, string) {
-	live := LiveApproval(project)
+// ApprovalGate is live and ApprovalDecision together, for a caller that holds
+// no lock (the card, tests).
+func ApprovalGate(live func(store.Instance) Live) func(store.Instance) (bool, string) {
 	return func(in store.Instance) (bool, string) {
+		if live == nil {
+			return ApprovalDecision(in, Live{}) // no record is known: closed
+		}
 		return ApprovalDecision(in, live(in))
 	}
 }
 
-// liveResolution is the resolution of the instance's confirmed choices
-// against the project as it is now (LiveNeeds).
-func liveResolution(in store.Instance, project func(string) (needs.Project, error)) (*needs.Resolution, error) {
-	if project == nil {
-		return nil, errors.New("apps: no project reader")
+// Approve is ApproveShown for a caller that has no digest of the power on
+// screen: the live one is taken.
+func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error {
+	sh := Shown{NeedsHash: shownHash}
+	if in, err := s.find(project, app); err == nil {
+		if lv := s.Live(in); lv.PowerKnown {
+			sh.PowerDigest = lv.Power.Digest()
+		}
 	}
-	m, err := ConfirmedManifest(in)
-	if err != nil {
-		return nil, err
-	}
-	p, err := project(in.Project)
-	if err != nil {
-		return nil, err
-	}
-	res, _, err := LiveNeeds(m, p, in)
-	return res, err
+	return s.ApproveShown(project, app, trialRun, sh, actor)
 }
 
-// Approve approves a trial run of the project's app: from now on its
-// schedule and Run now may run, as long as the live needs hash stays
-// shownHash. It refuses, changing nothing, unless all of these hold:
+// ApproveShown approves a trial run of the project's app: from now on its
+// schedule and Run now may run, until the end of the term chosen when it was
+// turned on, as long as the live needs hash and power stay what was shown. It
+// refuses, changing nothing, unless all of these hold:
 //   - trialRun is a run of this instance with trigger trial (ErrNotTrialRun);
 //   - it ran at the instance's version and under its confirmed needs hash
 //     (ErrTrialOutdated);
 //   - it ended with every step started: succeeded, or check_failed with every
 //     step run (ErrTrialIncomplete);
 //   - the instance is not waiting for a reconfirm (ErrApproveReconfirm);
-//   - shownHash is the live needs hash now, and that is the confirmed one
-//     (ErrNeedsChanged).
+//   - its record is in trial (ErrNotInTrial), trialRun was claimed under that
+//     very record, and it is for the power the app has now (ErrTrialOutdated:
+//     the trial ran before a confirm, or as another role, for example);
+//   - shown is the live needs hash and power now, and that hash is the
+//     confirmed one (ErrNeedsChanged).
 //
 // The app_approved audit row (run id and hash) is written first; if that
 // fails nothing is approved. browserOnly is the API's job (slice F).
-func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error {
+func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	in, run, live, err := s.approveChecks(project, app, trialRun)
+	c, err := s.approveChecks(project, app, trialRun)
 	if err != nil {
 		return err
 	}
-	if shownHash == "" || subtle.ConstantTimeCompare([]byte(shownHash), []byte(live)) != 1 {
+	if !sameText(shown.NeedsHash, c.live) || !sameText(shown.PowerDigest, c.power.Digest()) {
 		return ErrNeedsChanged
 	}
-	if err := s.record(ActionApproved, project, app, actor, "trial run "+run.ID+" · needs "+live); err != nil {
+	now := s.cfg.Now()
+	r := c.request
+	r.EndsAt = r.Term.End(now)
+	if err := s.recordRequest(ActionApproved, c.in, r, actor, "trial run "+c.run.ID+" · needs "+c.live); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
 	}
-	done, err := s.cfg.Store.SetApproval(in.ID, in.Version, live, run.ID)
+	done, err := s.cfg.Store.ApproveTrial(c.in.ID, c.in.Version, c.live, c.run.ID, actor, approvedHere, now)
 	if err != nil {
 		return err
 	}
@@ -205,63 +257,85 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 func (s *Service) Approvable(project, app, trialRun string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, _, live, err := s.approveChecks(project, app, trialRun)
-	if err != nil {
-		return "", err
-	}
-	return live, nil
+	c, err := s.approveChecks(project, app, trialRun)
+	return c.live, err
 }
 
-// approveChecks is every check of Approve but the shown hash, s.mu held: the
-// instance, the trial run, and live, the live needs hash, which equals the
-// confirmed one and the run's.
-func (s *Service) approveChecks(project, app, trialRun string) (in store.Instance, run store.Run, live string, err error) {
-	in, err = s.find(project, app)
+// approvable is a trial run that can be approved: live is the live needs hash,
+// which equals the confirmed one and the run's, and power the live power, which
+// is the record's.
+type approvable struct {
+	in      store.Instance
+	run     store.Run
+	live    string
+	power   permission.Power
+	request permission.Request
+}
+
+// approveChecks is every check of ApproveShown but the shown ones, s.mu held.
+func (s *Service) approveChecks(project, app, trialRun string) (approvable, error) {
+	var none approvable
+	in, err := s.find(project, app)
 	if err != nil {
-		return in, run, "", err
+		return none, err
 	}
 	if in.Paused == PausedNeedReconfirm {
-		return in, run, "", ErrApproveReconfirm
+		return none, ErrApproveReconfirm
 	}
-	run, err = s.cfg.Store.GetRun(trialRun)
+	run, err := s.cfg.Store.GetRun(trialRun)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && (run.InstanceID != in.ID || run.Trigger != store.TriggerTrial)) {
-		return in, run, "", ErrNotTrialRun
+		return none, ErrNotTrialRun
 	}
 	if err != nil {
-		return in, run, "", err
+		return none, err
 	}
 	// Only the newest trial: a newer one, crashed or still running, is what
 	// the card shows (F1 review m1).
 	if latest, err := s.cfg.Store.LatestTrial(in.ID); err != nil {
-		return in, run, "", err
+		return none, err
 	} else if latest.ID != run.ID {
-		return in, run, "", ErrTrialNotNewest
+		return none, ErrTrialNotNewest
 	}
 	if run.AppVersion != in.Version || run.NeedsHash == "" ||
 		subtle.ConstantTimeCompare([]byte(run.NeedsHash), []byte(in.NeedsHash)) != 1 {
-		return in, run, "", ErrTrialOutdated
+		return none, ErrTrialOutdated
 	}
 	m, err := ConfirmedManifest(in)
 	if err != nil {
-		return in, run, "", err
+		return none, err
 	}
 	if ok, err := s.trialComplete(run, m.Steps); err != nil {
-		return in, run, "", err
+		return none, err
 	} else if !ok {
-		return in, run, "", ErrTrialIncomplete
+		return none, ErrTrialIncomplete
 	}
-	p, err := s.project(in.Project)
+	latest, err := s.latest(in.ID)
 	if err != nil {
-		return in, run, "", err
+		return none, err
 	}
-	res, same, err := LiveNeeds(m, p, in)
+	live, err := s.readLive(in, latest)
 	if err != nil {
-		return in, run, "", err
+		return none, err
 	}
-	if !same || subtle.ConstantTimeCompare([]byte(res.NeedsHash), []byte(run.NeedsHash)) != 1 {
-		return in, run, "", ErrNeedsChanged
+	if !live.same || !sameText(live.res.NeedsHash, run.NeedsHash) {
+		return none, ErrNeedsChanged
 	}
-	return in, run, res.NeedsHash, nil
+	if latest == nil || latest.State != permission.Trial || latest.NeedsHash != in.NeedsHash {
+		return none, ErrNotInTrial
+	}
+	// The needs hash leaves out who the app signs in as, so an earlier trial can
+	// have the same one and have shown something else.
+	if run.RequestID != latest.ID {
+		return none, ErrTrialOutdated
+	}
+	if live.perr != nil {
+		return none, fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)
+	}
+	// The approval is for what the trial ran with, all of it and nothing more.
+	if latest.Power.Digest() != live.power.Digest() {
+		return none, ErrTrialOutdated
+	}
+	return approvable{in: in, run: run, live: live.res.NeedsHash, power: live.power, request: *latest}, nil
 }
 
 // trialComplete says whether a trial run ended with every step started:

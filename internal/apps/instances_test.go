@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,13 @@ func (f *fakeAudit) actions() []string {
 		out = append(out, e.Action)
 	}
 	return out
+}
+
+// appActions is actions without the rows about the permission record, which a
+// confirm, an update and a pause write beside their own row
+// (TestPermissionRowsNameTheRecord).
+func (f *fakeAudit) appActions() []string {
+	return slices.DeleteFunc(f.actions(), func(a string) bool { return strings.HasPrefix(a, "app_permission_") })
 }
 
 // fixtureCatalog loads the fixture app from the catalog package's testdata,
@@ -111,6 +119,20 @@ type rig struct {
 	proj  needs.Project
 	pmu   sync.Mutex
 	known map[string]bool
+	now   time.Time // the clock of the service and of the store
+	perr  error     // what reading a project fails with
+}
+
+// fixtureIdentity is who a connection of a test project signs in as when the
+// test does not say it.
+func fixtureIdentity(c needs.AWSConn) string {
+	switch {
+	case c.Identity != "" || c.AccountID == "":
+		return c.Identity
+	case c.Kind == needs.KindSSODirect:
+		return "AWSReservedSSO_ReadOnly"
+	}
+	return "arn:aws:iam::" + c.AccountID + ":role/reader"
 }
 
 func newRig(t *testing.T, cat *catalog.Catalog) *rig {
@@ -121,7 +143,7 @@ func newRig(t *testing.T, cat *catalog.Catalog) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	r := &rig{st: st, au: &fakeAudit{}, data: data, known: map[string]bool{"proj": true, "other": true}}
+	r := &rig{st: st, au: &fakeAudit{}, data: data, known: map[string]bool{"proj": true, "other": true}, now: testNow}
 	r.proj = needs.Project{
 		AWSConnections:  []needs.AWSConn{{Name: "prod", Kind: needs.KindAssumeRole, AccountID: "123456789012", Region: "us-east-1"}},
 		Account:         "work",
@@ -136,11 +158,33 @@ func newRig(t *testing.T, cat *catalog.Catalog) *rig {
 			if !r.known[name] {
 				return needs.Project{}, ErrNoProject
 			}
-			return r.proj, nil
+			if r.perr != nil {
+				return needs.Project{}, r.perr
+			}
+			p := r.proj
+			p.AWSConnections = slices.Clone(p.AWSConnections)
+			for i, c := range p.AWSConnections {
+				p.AWSConnections[i].Identity = fixtureIdentity(c)
+			}
+			return p, nil
 		},
-		Now: func() time.Time { return testNow },
+		Now:     r.clock,
+		AppRole: roleOf,
 	})
+	st.SetClock(r.clock)
 	return r
+}
+
+func (r *rig) clock() time.Time {
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	return r.now
+}
+
+func (r *rig) at(now time.Time) {
+	r.pmu.Lock()
+	defer r.pmu.Unlock()
+	r.now = now
 }
 
 func (r *rig) enable(t *testing.T, project string) store.Instance {
@@ -176,7 +220,7 @@ func TestEnableWritesAuditBeforeInstance(t *testing.T) {
 	if instanceAtAudit != 0 {
 		t.Fatalf("instances present when the audit row was written: %d, want 0", instanceAtAudit)
 	}
-	if len(r.au.events) != 1 {
+	if len(r.au.appActions()) != 1 {
 		t.Fatalf("audit rows = %+v", r.au.events)
 	}
 	e := r.au.events[0]
@@ -320,16 +364,6 @@ func TestDisableKeepsData(t *testing.T) {
 	}
 	r.au.events = nil
 
-	// The audit is down: nothing changes.
-	r.au.failOn = "app_disable"
-	if err := r.svc.Disable("proj", "fixture", "web"); err == nil {
-		t.Fatal("Disable succeeded with the audit down")
-	}
-	if got, _ := r.st.GetInstance(in.ID); !got.Enabled {
-		t.Fatal("disabled with the audit down")
-	}
-	r.au.failOn = ""
-
 	if err := r.svc.Disable("proj", "fixture", "web"); err != nil {
 		t.Fatal(err)
 	}
@@ -383,7 +417,7 @@ func TestReenableContinues(t *testing.T) {
 	if list, _ := r.st.ListInstances(); len(list) != 1 {
 		t.Errorf("instances = %d", len(list))
 	}
-	if a := r.au.actions(); len(a) != 3 || a[2] != "app_enable" {
+	if a := r.au.appActions(); len(a) != 3 || a[2] != "app_enable" {
 		t.Errorf("audit actions %v", a)
 	}
 }
@@ -525,15 +559,15 @@ func TestUpgradeGrowthPauses(t *testing.T) {
 			t.Errorf("%s: version moved to %s before the person confirmed", id, got.Version)
 		}
 	}
-	if a := r.au.actions(); len(a) != 2 || a[0] != "app_paused" || a[1] != "app_paused" {
+	if a := r.au.appActions(); len(a) != 2 || a[0] != "app_paused" || a[1] != "app_paused" {
 		t.Fatalf("audit %v", a)
 	}
 	if e := r.au.events[0]; e.Kind != "app" || !strings.Contains(e.Detail, "1.1.0") {
 		t.Errorf("event %+v", e)
 	}
 	// A second load of the same catalog does not pause or write again.
-	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.events) != 2 {
-		t.Errorf("second load: err %v, audit rows %d", err, len(r.au.events))
+	if err := r.svc.OnCatalogLoad(); err != nil || len(r.au.appActions()) != 2 {
+		t.Errorf("second load: err %v, audit rows %d", err, len(r.au.appActions()))
 	}
 	if strings.Contains(strings.ToLower(r.au.events[0].Detail), "profile") {
 		t.Errorf("detail says profile: %q", r.au.events[0].Detail)
@@ -567,7 +601,7 @@ func TestUpgradeWithoutGrowthUpdatesQuietly(t *testing.T) {
 	if got.SourcesOn != `["demo"]` || got.Picks != `{"demo":"prod"}` {
 		t.Errorf("sources on %s picks %s", got.SourcesOn, got.Picks)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != "app_upgrade" || !strings.Contains(r.au.events[0].Detail, "1.0.0") ||
+	if a := r.au.appActions(); len(a) != 1 || a[0] != "app_upgrade" || !strings.Contains(r.au.events[0].Detail, "1.0.0") ||
 		!strings.Contains(r.au.events[0].Detail, "1.0.1") {
 		t.Errorf("audit %+v", r.au.events)
 	}
@@ -683,7 +717,7 @@ func TestReconfirmAudited(t *testing.T) {
 	if m == nil || len(m.Sources["demo"].AWS.Actions) != 3 {
 		t.Errorf("confirmed manifest %+v", m)
 	}
-	if a := r.au.actions(); len(a) != 1 || a[0] != "app_reconfirm" || r.au.events[0].Actor != "bearer" ||
+	if a := r.au.appActions(); len(a) != 1 || a[0] != "app_reconfirm" || r.au.events[0].Actor != "bearer" ||
 		r.au.events[0].Name != "proj/fixture" || !strings.Contains(r.au.events[0].Detail, "1.1.0") {
 		t.Errorf("audit %+v", r.au.events)
 	}
@@ -1019,7 +1053,7 @@ func TestCatalogRowsUseTheSystemActor(t *testing.T) {
 	r.svc.OnCatalogLoad()
 	r.svc.SetCatalog(growing(t))
 	r.svc.OnCatalogLoad()
-	if a := r.au.actions(); len(a) != 2 || a[0] != "app_upgrade" || a[1] != "app_paused" {
+	if a := r.au.appActions(); len(a) != 2 || a[0] != "app_upgrade" || a[1] != "app_paused" {
 		t.Fatalf("audit %v", a)
 	}
 	for _, e := range r.au.events {

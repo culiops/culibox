@@ -16,7 +16,8 @@ import (
 // rawRow is one row of the UNION in the shared shape. What the slots hold
 // depends on src (see the table definitions in auditlog.go):
 //
-//	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=sso_direct
+//	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=1 for sso_direct
+//	            an app's own role: n3=2, c=the serial number of its certificate
 //	approval:   a=action   b=entry c=account_id d=profile e=reason f=cred n1=minutes
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
 //	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
@@ -140,8 +141,13 @@ func credentialParts(r rawRow) []Part {
 	if r.n1 != 0 {
 		p = append(p, txt(" · elevated"))
 	}
-	if r.n3 != 0 {
+	switch r.n3 {
+	case 1:
 		p = append(p, txt(" · SSO role directly"))
+	case 2:
+		if p = append(p, txt(" · without a sign-in")); r.c != "" {
+			p = append(p, txt(" · certificate "), ident(r.c))
+		}
 	}
 	return p
 }
@@ -210,6 +216,9 @@ func settingsParts(r rawRow) []Part {
 		return p
 	}
 	if p := savedParts(r); p != nil {
+		return p
+	}
+	if p := unattendedParts(r); p != nil {
 		return p
 	}
 	if r.a == handbackReviewedAction && (r.b == "clone" || r.b == "in-place") {
@@ -1111,7 +1120,8 @@ const appKind = "app"
 
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
 // the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
-// Run now, Run trial, the approval of a trial, a changed run time and a change
+// Run now, Run trial, the approval of a trial and how that approval goes on, the
+// life of a request for one change, a changed run time and a change
 // the API refused.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
@@ -1143,6 +1153,30 @@ func appParts(r rawRow) []Part {
 		head = "Run trial of app " // the detail says started or refused
 	case "app_approved":
 		head = "Approved the trial of app " // the detail names the trial run and the needs hash
+	case "app_permission_asked":
+		head = "Asked for the approval of app " // the detail names the request and how long it lasts
+	case "app_permission_renewed":
+		head = "Renewed the approval of app "
+	case "app_permission_ended":
+		head = "The approval ended for app "
+	case "app_permission_void":
+		head = "The approval no longer holds for app "
+	case "app_permission_narrowed":
+		head = "AWS limits the sign-in to the reads of app "
+	case "app_write_asked":
+		head = "Asked to make a change with app " // of all six the detail names the request
+	case "app_write_approved":
+		head = "Approved a change of app "
+	case "app_write_refused":
+		head = "Said no to a change of app "
+	case "app_write_used":
+		head = "Started an approved change of app " // the right to make it was given; it may still fail
+	case "app_write_void":
+		head = "Took back an open change of app "
+	case "app_write_ended":
+		head = "The approval ended for a change of app "
+	case "app_permission_not_narrowed":
+		head = "Accepted that AWS does not limit the sign-in to the reads of app "
 	case "app_sign_in_needed":
 		head = "Sign-in needed for app " // the scheduler, once per slot
 	case "app_paid_uncounted":
@@ -1167,6 +1201,45 @@ func appParts(r rawRow) []Part {
 		p = append(p, txt(" in project "), ident(project))
 	}
 	p = append(p, txt(tail))
+	if r.e != "" {
+		p = append(p, txt(" · "+r.e))
+	}
+	return compact(p...)
+}
+
+// unattendedKind is the cred_audit kind of a connection whose apps run without a
+// sign-in (cmd/culibox/unattendedwire.go); name is the connection's. The detail
+// names the setup, the account and serial numbers, never a key.
+const unattendedKind = "unattended"
+
+// unattendedParts: "Turned on running apps without a sign-in on connection
+// sandbox · account ...". nil for any other row.
+func unattendedParts(r rawRow) []Part {
+	if r.b != unattendedKind {
+		return nil
+	}
+	var head string
+	switch r.a {
+	case "unattended_start":
+		head = "Set up running apps without a sign-in"
+	case "unattended_test":
+		head = "Tried an app's role without a sign-in"
+	case "unattended_on":
+		head = "Turned on running apps without a sign-in"
+	case "unattended_on_undone":
+		head = "Did not turn on running apps without a sign-in"
+	case "unattended_off":
+		head = "Turned off running apps without a sign-in" // the detail says if it is finished
+	case "unattended_broken":
+		head = "Stopped running apps without a sign-in"
+	case "unattended_recovered":
+		head = "Cleared up after a stop while turning on running apps without a sign-in" // the detail says which way
+	case "unattended_mended":
+		head = "Started again running apps without a sign-in"
+	default:
+		return nil
+	}
+	p := []Part{txt(head + " on connection "), ident(r.c)}
 	if r.e != "" {
 		p = append(p, txt(" · "+r.e))
 	}

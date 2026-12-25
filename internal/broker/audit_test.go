@@ -1280,3 +1280,42 @@ func TestOpenAddsTokenToAnOldMCPAudit(t *testing.T) {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }
+
+// Which account a write credential that may still be good is of, from its row.
+func TestWriteCredentialValid(t *testing.T) {
+	a, err := OpenAudit(filepath.Join(t.TempDir(), "audit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	now := time.Unix(1_800_000_000, 0)
+	for _, r := range []Row{
+		{AccountID: "111122223333", RoleARN: "arn:aws:iam::123456789012:role/w", Elevated: true, Outcome: OutcomeMinted, Expires: now.Add(9 * time.Minute)},
+		{RoleARN: "arn:aws:iam::111122223333:role/r", Outcome: OutcomeMinted, Expires: now.Add(9 * time.Minute)},
+		{RoleARN: "arn:aws:iam::111122223333:role/w", Elevated: true, Outcome: OutcomeSTSError, Expires: now.Add(9 * time.Minute)},
+		{RoleARN: "arn:aws:iam::111122223333:role/w", Elevated: true, Outcome: OutcomeMinted, Expires: now.Add(-2 * dropHoldSkew)},
+	} {
+		r.Time, r.SessionID = now.Add(-6*time.Minute), "gone"
+		if err := a.Record(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		account string
+		at      time.Time
+		want    bool
+	}{
+		{"123456789012", now, true},
+		{"123456789012", now.Add(9*time.Minute + dropHoldSkew/2), true},
+		{"123456789012", now.Add(9*time.Minute + dropHoldSkew), false},
+		{"111122223333", now, false},
+	} {
+		if got, err := a.WriteCredentialValid(c.account, c.at); err != nil || got != c.want {
+			t.Errorf("%s at %s: %v, %v", c.account, c.at, got, err)
+		}
+	}
+	a.Close()
+	if _, err := a.WriteCredentialValid("123456789012", now); err == nil {
+		t.Error("a log that cannot be read says no")
+	}
+}

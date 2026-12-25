@@ -679,3 +679,17 @@ func TestResolveUnreadAccountIsUnmet(t *testing.T) {
 		t.Fatalf("an unread connection the source does not use: %+v", r.Unmet)
 	}
 }
+
+// TestIdentityIsNotInTheHash: the identity is compared on its own. In the hash
+// it would make every app turned on before it existed ask for a new confirm.
+func TestIdentityIsNotInTheHash(t *testing.T) {
+	a, b := connA, connA
+	a.Identity = "arn:aws:iam::123456789012:role/agentbox-read"
+	b.Identity = "arn:aws:iam::123456789012:role/agentbox-other"
+	none := mustResolve(t, fixture(t), okProject(connA), nil).NeedsHash
+	for _, c := range []AWSConn{a, b} {
+		if got := mustResolve(t, fixture(t), okProject(c), nil).NeedsHash; got != none {
+			t.Fatalf("identity %q changed the needs hash", c.Identity)
+		}
+	}
+}

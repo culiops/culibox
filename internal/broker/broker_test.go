@@ -45,7 +45,11 @@ func (f *fakeMinter) Mint(_ context.Context, in MintInput) (Creds, error) {
 	f.mu.Lock()
 	f.exps[i] = exp
 	f.mu.Unlock()
-	return Creds{AccessKeyID: "ASIAFAKE", SecretAccessKey: "s", SessionToken: "t", Expiration: exp}, nil
+	c := Creds{AccessKeyID: "ASIAFAKE", SecretAccessKey: "s", SessionToken: "t", Expiration: exp}
+	if in.Unattended != nil {
+		c.Principal, c.SessionName = in.Unattended.RoleARN, ownSerial
+	}
+	return c, nil
 }
 
 // expOf is the Expiration handed out for call i; calls0Exp for the first call.
@@ -69,7 +73,8 @@ type memRec struct {
 	rows    []Row
 	appr    []ApprovalRow
 	apprErr error
-	recErr  error // fails every Record while set
+	recErr  error     // fails every Record while set
+	onRow   func(Row) // runs inside Record, without mu held
 	mcp     []MCPRow
 	mcpErr  error // fails every RecordMCP while set
 }
@@ -110,6 +115,9 @@ func (m *memRec) RecordApproval(r ApprovalRow) error {
 }
 
 func (m *memRec) Record(r Row) error {
+	if m.onRow != nil {
+		m.onRow(r)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.recErr != nil {
@@ -153,6 +161,7 @@ func setup(t *testing.T, sessions map[string]SessionView) (*Broker, *fakeMinter,
 	// A write window needs a current guardrail (#392): the shared broker passes
 	// the check. A test that needs no reader calls b.SetPolicyReader(nil).
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
+	b.SetApprovals(&fakeApprovals{})
 	return b, fm, rec, &now
 }
 

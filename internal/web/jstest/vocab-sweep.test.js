@@ -184,6 +184,7 @@ const ALLOW = [
   ["spawnpanel.js", "/api/profiles/", WHY_API],
   ["spawnpreview.js", /^profile$/, WHY_FIELD + " (the New session folder's source tag)"],
   ["index.html", "login: source profile", "the base environment 'login' sources the user's shell profile (.profile), not a CuliBox profile"],
+  ["unattmodel.js", /^profile$/, "the name of a step of the server's check (Step.name): the IAM Roles Anywhere profile, AWS's word; not shown"],
 ];
 
 const files = fs.readdirSync(STATIC).filter((f) => f.endsWith(".js")).sort();

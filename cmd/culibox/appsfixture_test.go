@@ -13,11 +13,15 @@ import (
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/needs"
+	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/library"
+	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/unattended"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -140,8 +144,8 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 			t.Errorf("%s is not approved: %+v", p, in)
 		}
 	}
-	// The three pauses and the off one.
-	for p, paused := range map[string]string{"fx-ceiling": apps.PausedBudgetCeiling, "fx-reconfirm": apps.PausedNeedReconfirm, "fx-migration": apps.PausedMigrationFailed} {
+	// The pauses and the off one.
+	for p, paused := range map[string]string{"fx-ceiling": apps.PausedBudgetCeiling, "fx-reconfirm": apps.PausedNeedReconfirm, "fx-role": apps.PausedNeedReconfirm, "fx-migration": apps.PausedMigrationFailed} {
 		if in := byProject(p); in.Paused != paused {
 			t.Errorf("%s paused %q, want %q", p, in.Paused, paused)
 		}
@@ -155,7 +159,8 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 	}
 	// A running run, and runs of every class on the history project.
 	in = byProject("fx-running")
-	if rr, _ := eng.Store.RunningRuns(); len(rr) != 1 || rr[0].InstanceID != in.ID {
+	if rr, _ := eng.Store.RunningRuns(); len(rr) != 2 || !slices.ContainsFunc(rr, func(r store.Run) bool { return r.InstanceID == in.ID }) ||
+		!slices.ContainsFunc(rr, func(r store.Run) bool { return r.InstanceID == byProject("fx-running-full").ID }) {
 		t.Errorf("running runs %+v", rr)
 	}
 	in = byProject("fx-approved")
@@ -185,10 +190,111 @@ func TestAppsFixtureSeedsEveryCardState(t *testing.T) {
 	if _, _, ok := (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-gone"); ok {
 		t.Error("fx-gone still reads as a project")
 	}
+	// The role that was approved is still in the record, and the live one is another.
+	if lv := eng.Svc.Live(byProject("fx-role")); lv.Request == nil || lv.Request.State != permission.Void {
+		t.Errorf("fx-role: record %+v", lv.Request)
+	} else if got := apps.SigningChanges(lv.Request, lv.Power); len(got) != 1 || !got[0].Approved ||
+		!strings.HasSuffix(got[0].Was.Identity, "/culibox-reader") || !strings.HasSuffix(got[0].Now.Identity, "/culibox-auditor") {
+		t.Errorf("fx-role: %+v", got)
+	}
 	var live config.Bindings
 	_, live, _ = (&fxProjects{real: eng.deps.projects, byName: fxCurrent}).GetWithBindings("fx-drift")
 	if len(live.AWSConns) != 1 || !strings.Contains(live.AWSConns[0].RoleARN, "210987654321") {
 		t.Errorf("fx-drift bindings %+v: the account did not move on", live)
+	}
+}
+
+// The approval's states, each on a project of its own: the days are the service's, counted from the day the seed gave the approval.
+func TestAppsFixtureSeedsTheApprovalsDays(t *testing.T) {
+	eng, _ := startFixture(t, "")
+	now := fxNow()
+	for project, want := range map[string]struct {
+		open  bool
+		renew bool
+		why   string
+		left  int // whole days to the end; ignored when the approval has none
+		none  bool
+	}{
+		"fx-approved": {open: true, left: 89},
+		"fx-ending":   {open: true, renew: true, left: 9},
+		"fx-ended":    {renew: true, left: -1, why: "The approval ended on 20 Dec 2026"},
+		"fx-forever":  {open: true, none: true},
+		"fx-later":    {renew: true, left: 92, why: apps.ReasonNotYet},
+	} {
+		in, err := eng.Store.FindInstance(project, "fixture")
+		if err != nil {
+			t.Fatalf("%s: %v", project, err)
+		}
+		lv := eng.Svc.Live(in)
+		open, why := apps.ApprovalDecision(in, lv)
+		if lv.Request == nil {
+			t.Fatalf("%s has no approval", project)
+		}
+		if open != want.open || !strings.HasPrefix(why, want.why) || apps.RenewOffered(in, lv) != want.renew {
+			t.Errorf("%s: open %v (%q), renew %v", project, open, why, apps.RenewOffered(in, lv))
+		}
+		if ends := lv.Request.EndsAt; want.none != ends.IsZero() || !want.none && int(ends.Sub(now).Hours()/24) != want.left {
+			t.Errorf("%s ends %v, now %v", project, ends, now)
+		}
+	}
+	if fxShift.Load() != 0 {
+		t.Error("the seed left the clock moved")
+	}
+}
+
+// A connection named *-out is signed out until the mark says the sign-in was done.
+func TestAppsFixtureSignInMark(t *testing.T) {
+	eng, deps := startFixture(t, "")
+	in, err := eng.Store.FindInstance("fx-missed", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := eng.Store.ListRuns(in.ID, 0)
+	if err != nil || len(runs) == 0 || !slices.Equal(runner.SignedOutConnections(runs[0].Reason), []string{"ro-main"}) {
+		t.Errorf("fx-missed runs %+v (%v), want the newest to have ended for ro-main's sign-in", runs, err)
+	}
+	read := func() broker.SignInState {
+		c := schedule.Config{}
+		appsFixture.Sched(&c)
+		return c.SignInRead(t.Context(), config.AWSConnection{Name: "sso-out"}, fxNow()).State
+	}
+	if got := read(); got != broker.SignInExpired {
+		t.Errorf("sso-out reads %v before the mark", got)
+	}
+	if err := os.WriteFile(filepath.Join(deps.dataDir, fxSignedInFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != broker.SignedIn {
+		t.Errorf("sso-out reads %v with the mark", got)
+	}
+}
+
+// The "two" mode: one approval that reads two connections, each with its own account and its own list.
+func TestAppsFixtureTwoModeReadsTwoConnections(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture("two")
+	defer func() { appsFixture = prev }()
+	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+	in, err := eng.Store.FindInstance("fx-two", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lv := eng.Svc.Live(in)
+	if lv.Request == nil || lv.Request.State != permission.Approved {
+		t.Fatalf("fx-two is not approved: %+v", lv.Request)
+	}
+	got := map[string]string{}
+	for _, x := range lv.Request.Power.Targets {
+		got[x.Connection] = x.Account
+	}
+	if len(got) != 2 || got["ro-main"] != "123456789012" || got["ro-tags"] != "111122223333" {
+		t.Errorf("the approval reads %v", got)
+	}
+	if _, err := eng.Store.FindInstance("fx-two-new", "fixture"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("fx-two-new has an instance (%v)", err)
 	}
 }
 
@@ -215,8 +321,8 @@ func TestAppsFixtureStartsNothing(t *testing.T) {
 	if eng.Sched == nil {
 		t.Fatal("no scheduler")
 	}
-	if rr, _ := eng.Store.RunningRuns(); len(rr) != 1 {
-		t.Fatalf("the seed holds one running row, got %d", len(rr))
+	if rr, _ := eng.Store.RunningRuns(); len(rr) != 2 {
+		t.Fatalf("the seed holds two running rows, got %d", len(rr))
 	}
 }
 
@@ -408,5 +514,69 @@ func TestAppsFixtureHostsModeHasAnAddHostProblem(t *testing.T) {
 	res, err := needs.Resolve(app.Manifest, needs.Project{EffectiveEgress: needs.Egress{Open: true}}, nil)
 	if err != nil || !slices.Contains(res.Hosts, host) {
 		t.Fatalf("the hosts app does not declare the host: %v %+v", err, res)
+	}
+}
+
+// The "unattended" mode sets the real thing up against a made-up account, and has two apps whose limit AWS no longer gives.
+func TestAppsFixtureUnattendedMode(t *testing.T) {
+	prev := appsFixture
+	appsFixture = newAppsFixture("unattended")
+	defer func() { appsFixture = prev }()
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte(fxAWSConfig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", cfg)
+	d, _, _ := appsTestDeps(t)
+	markFixtureHome(t, d.dataDir)
+	audit := &lazyAudit{path: filepath.Join(d.dataDir, "audit.db")}
+	defer audit.Close()
+	conn := roConn("ro-main", fxAcct).config()
+	conn.Elevate = &config.AWSElevate{RoleARN: fxRole("culibox-writer")}
+	d.unattended = startUnattended(unattendedDeps{cfg: config.Config{AppsUnattended: true}, dataDir: d.dataDir, audit: audit,
+		conns: func() []config.AWSConnection { return []config.AWSConnection{conn} }})
+	eng := startApps(d)
+	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
+
+	v, err := d.unattended.Start("ro-main", "fixture")
+	if err != nil || v.File == "" || len(v.Apps) != 2 {
+		t.Fatalf("start: %v %+v", err, v)
+	}
+	check := func() unattended.Report {
+		t.Helper()
+		rep, err := d.unattended.Check(t.Context(), "ro-main", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := check(); rep.OK {
+		t.Fatalf("nothing is applied: %+v", rep)
+	}
+	for name, text := range map[string]string{"apps-fixture-applied.tf": v.File, fxOpenProfile: ""} {
+		if err := os.WriteFile(filepath.Join(d.dataDir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep := check()
+	if !rep.OK || len(rep.Unpinned) != 1 {
+		t.Fatalf("applied: %+v", rep)
+	}
+	if err := d.unattended.TurnOn(t.Context(), "ro-main", rep.Digest, []string{rep.Unpinned[0].ARN}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if v, err = d.unattended.View("ro-main"); err != nil || v.Phase != unattended.PhaseOn {
+		t.Fatalf("turned on: %v %+v", err, v)
+	}
+
+	for project, state := range map[string]permission.State{"fx-limit": permission.Approved, "fx-limit-trial": permission.Trial} {
+		in, err := eng.Store.FindInstance(project, "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lv := eng.Svc.Live(in)
+		if l, ok, err := eng.Svc.LostLimit(in, lv); err != nil || !ok || !l.Offered || lv.Request.State != state {
+			t.Errorf("%s: %+v, %v, %v", project, l, ok, err)
+		}
 	}
 }

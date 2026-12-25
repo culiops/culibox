@@ -19,6 +19,10 @@ import (
 
 const mintTimeout = 20 * time.Second
 
+// codeUnattended: the mint is for an app's own role, which this minter cannot
+// open.
+const codeUnattended = "Unattended"
+
 // STSMinter mints with the host user's own AWS config: the binding's
 // source_profile (normally an SSO profile) signs an AssumeRole into the agent
 // role with the session policy attached. It reads the host's shared config and
@@ -29,6 +33,9 @@ type STSMinter struct{}
 func (STSMinter) Mint(ctx context.Context, in MintInput) (Creds, error) {
 	ctx, cancel := context.WithTimeout(ctx, mintTimeout)
 	defer cancel()
+	if in.Unattended != nil { // it signs with the person's sign-in only: never that in the place of an app's own role
+		return Creds{}, &MintError{Code: codeUnattended, Detail: "this credential is for the app's own role, which the person's sign-in must not replace"}
+	}
 	if in.Mode == config.AWSModeSSODirect {
 		return mintSSODirect(ctx, in)
 	}
@@ -161,6 +168,15 @@ func SSOAccountOf(ctx context.Context, profile string) (string, error) {
 		return "", fmt.Errorf("profile %q has %w", profile, ErrNoSSOAccount)
 	}
 	return sc.SSOAccountID, nil
+}
+
+// SSOIdentityOf is who the source profile's SSO credentials are, as an app's
+// approval names it: "AWSReservedSSO_<sso_role_name>". It is a local read. The
+// role AWS makes for a permission set has a random suffix after that name, which
+// no host file has.
+func SSOIdentityOf(ctx context.Context, profile string) (string, error) {
+	_, identity, err := ssoProfileIdentity(ctx, profile)
+	return identity, err
 }
 
 // loadProfile reads one profile from the host's shared config files, as the

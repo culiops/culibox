@@ -68,6 +68,9 @@ func TestAppsReady(t *testing.T) {
 	} {
 		var lr logRec
 		err := appsReady(func(context.Context) (bool, error) { return c.started, c.err }, nil, lr.logf)(context.Background(), in, "now")
+		if u := (*runner.Unready)(nil); c.refuse && !errors.As(err, &u) {
+			t.Errorf("%s: no words for a person: %#v", c.name, err)
+		}
 		if c.refuse != (err != nil) || (c.refuse && !errors.Is(err, box.ErrVMRestarting)) {
 			t.Errorf("%s: Ready = %v, refuse %v", c.name, err, c.refuse)
 		}
@@ -124,7 +127,7 @@ func TestAppsRunStartsTheVM(t *testing.T) {
 		t.Fatal("the boot started the box VM")
 	}
 	// Approved (E5): an instance in trial gets no Run now at the claim.
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	ctx := context.Background()
 	if _, err := eng.runner.Run(ctx, runner.Request{InstanceID: "00000000000000f1", Trigger: "now"}); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("unknown instance: %v", err)

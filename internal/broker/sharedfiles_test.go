@@ -32,8 +32,9 @@ func TestProfileReadersDoNotBlockOnAFIFO(t *testing.T) {
 	t.Setenv("AWS_CONFIG_FILE", pipe)
 	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(dir, "none"))
 	for name, read := range map[string]func(ctx context.Context) error{
-		"SSOAccountOf": func(ctx context.Context) error { _, err := SSOAccountOf(ctx, "x"); return err },
-		"SourceKey":    func(ctx context.Context) error { _, err := STSMinter{}.SourceKey(ctx, "x"); return err },
+		"SSOIdentityOf": func(ctx context.Context) error { _, err := SSOIdentityOf(ctx, "x"); return err },
+		"SSOAccountOf":  func(ctx context.Context) error { _, err := SSOAccountOf(ctx, "x"); return err },
+		"SourceKey":     func(ctx context.Context) error { _, err := STSMinter{}.SourceKey(ctx, "x"); return err },
 		"SignInOf": func(ctx context.Context) error {
 			if s := SignInOf(ctx, "x", time.Now()); s.State != SignInUnknown {
 				t.Errorf("SignInOf state %q, want unknown", s.State)

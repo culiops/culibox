@@ -100,6 +100,8 @@ type runRig struct {
 	audit   *fakeRecorder
 	app     *catalog.App
 	runner  *Runner
+	svc     *apps.Service // the approvals: the real service over the same store
+	askErr  error         // what asking the real broker's approvals fails with (rigApprovals)
 	now     time.Time
 	mu      sync.Mutex
 	project needs.Project
@@ -151,7 +153,6 @@ func newRunRig(t *testing.T) *runRig {
 	if err := st.InsertInstance(in); err != nil {
 		t.Fatal(err)
 	}
-	r.confirm()
 	r.box = &countingBox{fakeBox: &fakeBox{Runner: sb}}
 	r.box.run = r.dispatch
 	r.play = map[string]player{
@@ -182,11 +183,42 @@ func newRunRig(t *testing.T) *runRig {
 			if name != "demo" {
 				return needs.Project{}, apps.ErrNoProject
 			}
-			return r.project, nil
+			p := r.project
+			p.AWSConnections = slices.Clone(p.AWSConnections)
+			for i, c := range p.AWSConnections {
+				if c.Identity == "" {
+					p.AWSConnections[i].Identity = testRole
+					if c.Kind == needs.KindSSODirect {
+						p.AWSConnections[i].Identity = "AWSReservedSSO_ReadOnly"
+					}
+				}
+			}
+			return p, nil
 		},
-		Now: func() time.Time { return r.now },
+		Now: func() time.Time { return r.clock() },
+		// The closure asks the service of the test, as cmd/culibox wires it.
+		BeforeStep: func(a broker.StepApproval) error { return r.svc.BeforeStep(a) },
 	})
+	st.SetClock(r.clock)
+	r.svc = apps.New(apps.Config{Store: st, DataDir: data, Audit: &fakeRecorder{}, Project: r.runner.cfg.Project, Now: r.clock})
+	r.confirm()
 	return r
+}
+
+// testRole is the role the test project's connection assumes.
+const testRole = "arn:aws:iam::123456789012:role/agentbox-agent"
+
+func (r *runRig) clock() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.now
+}
+
+// at moves the clock of the runner, the service and the store.
+func (r *runRig) at(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = now
 }
 
 // dispatch plays the step the folder is for, and notes what it saw.
@@ -283,15 +315,17 @@ func (r *runRig) confirm() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.st.SetConfirmed(testInst, store.Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds,
+	m, err := json.Marshal(r.app.Manifest)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.SetConfirmed(testInst, store.Confirmed{Version: in.Version, ConfirmedNeeds: string(m),
 		NeedsHash: res.NeedsHash, Params: in.Params, Picks: in.Picks, SourcesOn: in.SourcesOn, Acks: in.Acks,
 		ClearPaused: apps.PausedNeedReconfirm}); err != nil {
 		r.t.Fatal(err)
 	}
 	// The person approves what they confirmed (E5): most tests run "now".
-	if ok, err := r.st.SetApproval(testInst, in.Version, res.NeedsHash, "trial-run"); !ok || err != nil {
-		r.t.Fatalf("SetApproval = %v %v", ok, err)
-	}
+	r.approve()
 }
 
 func (r *runRig) setProject(fn func(p *needs.Project)) {

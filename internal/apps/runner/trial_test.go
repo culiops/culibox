@@ -5,19 +5,19 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // newTrialRig is a rig whose instance is in trial (never approved).
 func newTrialRig(t *testing.T) *runRig {
 	t.Helper()
 	r := newRunRig(t)
-	if err := r.st.ClearApproval(testInst); err != nil {
-		t.Fatal(err)
-	}
+	putInTrial(t, r.st, testInst, r.power())
 	return r
 }
 
@@ -25,9 +25,62 @@ func newTrialRig(t *testing.T) *runRig {
 // after a trial.
 func (r *runRig) approve() {
 	r.t.Helper()
+	approveInStore(r.t, r.st, testInst, "trial-run", r.power())
+}
+
+// power is what the instance may do as its project is now, as the record of its
+// approval says it.
+func (r *runRig) power() permission.Power {
+	r.t.Helper()
 	in := r.instance()
-	if ok, err := r.st.SetApproval(testInst, in.Version, in.NeedsHash, "trial-run"); !ok || err != nil {
-		r.t.Fatalf("SetApproval = %v %v", ok, err)
+	p, err := r.runner.cfg.Project(in.Project)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	res, _, err := apps.LiveNeeds(r.app.Manifest, p, in)
+	if err != nil {
+		return permission.Power{Format: permission.ReadFormat} // choices a test damaged on purpose
+	}
+	pw, err := apps.PowerOf(r.app.Manifest, res, apps.ProjectSigner(r.runner.cfg.Project), in.Project, in.App, nil)
+	if err != nil {
+		return permission.Power{Format: permission.ReadFormat} // no account to name: it allows no connection
+	}
+	return pw
+}
+
+// putInTrial gives the instance a new approval record in trial, for the needs
+// it is confirmed with, as a confirm does.
+func putInTrial(t *testing.T, st *store.Store, id string, power permission.Power) store.Instance {
+	t.Helper()
+	in, err := st.GetInstance(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := st.LatestRequest(id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		t.Fatal(err)
+	}
+	rid, err := permission.NewID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ReplaceRequest(id, last.ID, permission.Void, permission.Request{ID: rid, InstanceID: id, Project: in.Project, App: in.App,
+		Mode: permission.Reusable, State: permission.Trial, NeedsHash: in.NeedsHash, Term: permission.TermUntilStopped,
+		Power: power, CreatedAt: approvedAt}); err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// approvedAt is before every clock of the tests.
+var approvedAt = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+
+// approveInStore puts it in trial and approves that trial until it is stopped.
+func approveInStore(t *testing.T, st *store.Store, id, trialRun string, power permission.Power) {
+	t.Helper()
+	in := putInTrial(t, st, id, power)
+	if ok, err := st.ApproveTrial(id, in.Version, in.NeedsHash, trialRun, "web", "CuliBox", approvedAt); !ok || err != nil {
+		t.Fatalf("ApproveTrial = %v %v", ok, err)
 	}
 }
 
@@ -116,7 +169,7 @@ func TestRunClaimNeedsTheApproval(t *testing.T) {
 		}
 	}
 	for _, trig := range []string{"now", "schedule", "catch_up"} {
-		refused(trig, store.ErrNotApproved)
+		refused(trig, permission.ErrTrialOnly)
 	}
 	// Approved, then the confirm changed (no carry): the approval is of the
 	// old hash.

@@ -6,9 +6,10 @@
 //   trial            -> Run trial (runs left today)
 //   waiting_approval -> Approve (posts exactly approve_run + needs_hash from the server)
 //   approved         -> Run now (runs left today)
+//   ended            -> Renew, on the line that says so
 //   anything else    -> no run button
 // A problem's fix: add_host, open_accounts, add_connection, check_aws_config, choose_connection and reconfirm (both open F3's confirm),
-// raise_ceiling (to the server's raise_to_usd). migration_failed has words and no button; every other kind is words only.
+// raise_ceiling (to the server's raise_to_usd), accept-not-narrowed (asks once more: appsWidenAsk). migration_failed has words and no button; every other kind is words only.
 // pfv-apps.js draws the model. Classic script: no require in the page; the names below are page globals (apps-model.test.js, vm test).
 
 // The founder's line for an instance that uses an AWS connection signing in through IAM Identity Center (plan §8, F2, exact text).
@@ -22,14 +23,26 @@ const APPS_NEXT_RELEASE_RE = /\bnext (?:CuliBox )?(?:release|version)\b/i;
 const APPS_READ_ONLY_TEXT = "A newer CuliBox made the apps store, so apps can be looked at but not changed";
 // Delete while a run is going: the server's refusal (code busy), said before the click.
 const APPS_RUNNING_WHY = "This app is running; wait for the run to end";
+// Renew while a run is going: the server's refusal, said before the click.
+const APPS_RENEW_RUNNING_WHY = "This app is running now: try again when it is done";
+// How long an approval lasts: the words the server takes, and what the person reads. The first is preselected.
+const APPS_TERM_LABEL = "Allow this for";
+const APPS_TERMS = [{ value: "90d", label: "90 days, then ask me again" }, { value: "until_stopped", label: "Until I stop it" }];
+const APPS_TERM_DAYS = 90;
+// Where an approval was given that was taken over from a CuliBox without records (internal/apps/requests.go adoptApproval): its approved_at is
+// the day it was taken over, not the day a person approved it.
+const APPS_OLDER = "an older CuliBox";
+// The ways of narrowing that limit a step to the app's own reads. Any other word, or none, is shown as not limited.
+const APPS_LIMITED = ["per_task", "premade_role"];
+const APPS_MISSED_TEXT = "Last run missed: your AWS sign-in had expired.";
 const APPS_NONE_LEFT_WHY = "No runs left today: the limit counts Run now and Run trial together";
 
 const APPS_CHIP = {
-  trial: "Trial", waiting_approval: "Waiting for approval", approved: "Approved", running: "Running", paused: "Paused", held: "Held", off: "Off",
+  trial: "Trial", waiting_approval: "Waiting for approval", approved: "Approved", running: "Running", paused: "Paused", held: "Held", off: "Off", ended: "Ended",
   project_missing: "Project deleted",
 };
 // The chip's colour: the kit's chip-ok, chip-needs (the person has something to do), or the plain chip.
-const APPS_TONE = { approved: "ok", waiting_approval: "needs", paused: "needs", held: "needs", project_missing: "needs" };
+const APPS_TONE = { approved: "ok", waiting_approval: "needs", paused: "needs", held: "needs", project_missing: "needs", ended: "needs" };
 
 // A problem's fix as the button that does it. confirm is F3's dialog (reconfirm, or choose another connection).
 const APPS_FIX = {
@@ -39,7 +52,13 @@ const APPS_FIX = {
   check_aws_config: { id: "check_aws_config", label: "Open Credentials" },
   choose_connection: { id: "confirm", label: "Choose a connection" },
   reconfirm: { id: "confirm", label: "Review and confirm" },
+  "accept-not-narrowed": { id: "widen", label: "Allow it without the limit" },
 };
+const APPS_LOST_TEXT = "AWS no longer lets CuliBox limit this connection, so the app does not run.";
+
+const APPS_OWN_ON = "Runs without you.";
+// What could not start, by what asked for the run.
+const APPS_NOT_STARTED = { trial: "The trial", schedule: "The scheduled run", catch_up: "The catch-up run" };
 
 // How a run ended, in plain words, by class (the runner's classes.go and the scheduler's skipped rows). A class not listed: the state's word.
 const APPS_CLASS_WORDS = {
@@ -86,15 +105,27 @@ function appsHostTime(rfc) {
   return APPS_DAYS[day.getUTCDay()] + " " + Number(m[3]) + " " + APPS_MONTHS[Number(m[2]) - 1] + " " + m[4] + ":" + m[5];
 }
 
+// appsHostDay: "24 Mar 2027", the host's day of a time the server wrote (read off the string, as appsHostTime does). "" for anything else.
+function appsHostDay(rfc) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}/.exec(appsStr(rfc));
+  const month = m ? APPS_MONTHS[Number(m[2]) - 1] : "";
+  return month ? Number(m[3]) + " " + month + " " + m[1] : "";
+}
+
+// appsOtherSignIn: a run that stopped for a sign-in names one that is not AWS's. An auth stop is not always the AWS sign-in: the runner also
+// writes "the agent account is not signed in" (runner/success.go). The run's own reason says which; an AWS reason (runner/broker.go) or none
+// counts as AWS.
+function appsOtherSignIn(run) {
+  const reason = appsStr(run.reason).trim();
+  return reason !== "" && !/\bAWS\b/.test(reason);
+}
+
 // appsRunWords: how a run ended ("finished", "skipped, the box VM was off"), "" for no run.
 function appsRunWords(run) {
   if (!run || typeof run !== "object") return "";
   const st = appsStr(run.state);
   if (st === "running") return APPS_STATE_WORDS.running;
-  // An auth stop is not always the AWS sign-in: the runner also writes "the agent account is not signed in" (runner/success.go). The
-  // run's own reason says which; the AWS words stay for an AWS reason (runner/broker.go) or none.
-  const reason = appsStr(run.reason).trim();
-  if (appsStr(run.class) === "auth" && reason !== "" && !/\bAWS\b/.test(reason)) return "stopped, " + reason;
+  if (appsStr(run.class) === "auth" && appsOtherSignIn(run)) return "stopped, " + appsStr(run.reason).trim();
   return APPS_CLASS_WORDS[appsStr(run.class)] || APPS_STATE_WORDS[st] || st;
 }
 
@@ -120,24 +151,348 @@ function appsRunAction(id, label, left) {
 function appsActions(c) {
   switch (c.state) {
     case "trial":
+      // An approval that starts in the future (a wrong clock) is a trial with a renewal: the server refuses a trial there, and Renew is the way on.
+      if ((appsApproval(c) || {}).renew === true) return [];
       return [appsRunAction("trial", "Run trial", c.run_now_left)];
     case "approved":
       return [appsRunAction("run", "Run now", c.run_now_left)];
     case "waiting_approval":
       // Approve posts the run and the hash the server showed; without both there is nothing to approve.
       if (appsStr(c.approve_run) === "" || appsStr(c.needs_hash) === "") return [];
-      return [{ id: "approve", label: "Approve", left: null, off: false, why: "", run: c.approve_run, hash: c.needs_hash }];
+      return [{ id: "approve", label: "Approve", left: null, off: false, why: "", run: c.approve_run, hash: c.needs_hash, digest: appsStr((appsApproval(c) || {}).power_digest) }];
   }
   return [];
 }
 
-// appsPower: the card's Turn off / Turn on (POST …/disable, or F3's Turn on dialog). An instance that is off is turned on again from its
+// --- the approval: what the app may read, until when, and its renewal ---------------------------------------------------------------------
+
+// appsApproval: the card's approval, null when it has none (an older server, or an app that waits for a confirm).
+function appsApproval(c) {
+  const a = c && typeof c === "object" ? c.approval : null;
+  return a && typeof a === "object" && !Array.isArray(a) ? a : null;
+}
+
+const appsList = (v) => (Array.isArray(v) ? v : []);
+const appsObjs = (v) => appsList(v).filter((x) => x && typeof x === "object");
+const appsStrs = (v) => appsList(v).filter((x) => typeof x === "string" && x !== "");
+const appsCount = (n, one) => n + " " + one + (n === 1 ? "" : "s");
+const appsOffOrGone = (c) => c.state === "off" || c.state === "project_missing" || c.enabled === false;
+const appsHasProblem = (c) => appsObjs(c.problems).length > 0 || appsOwnProblems(c).length > 0;
+
+// appsOwnTroubles: of the connections that an app opens with its own role (`unattended` of the card or of the preview), those that do not work:
+// [{connection, text}], each named in its text. Only "on" works; a state this page does not know does not.
+function appsOwnTroubles(list) {
+  return appsObjs(list).filter((u) => u.state !== "on").map((u) => {
+    const connection = appsStr(u.connection);
+    const name = '"' + connection + '"';
+    const said = appsUp(appsStr(u.text));
+    return { connection, said, text: said === "" ? "This app cannot get into the connection " + name + " without you now" : said.includes(name) ? said : "The connection " + name + ": " + said };
+  });
+}
+
+// appsOwnProblems: the same as problems of the card, each with Fix (the dialog of that connection) and Turn off beside it. text is "" when it
+// is the card's state line.
+function appsOwnProblems(c, readOnly) {
+  if (appsOffOrGone(c)) return [];
+  return appsOwnTroubles(c.unattended).map((u) => {
+    const buttons = !readOnly && u.connection !== "";
+    return {
+      kind: "own_role", text: u.said !== "" && u.said === appsUp(appsStr(c.state_text)) ? "" : u.text,
+      fix: buttons ? { id: "own_role", label: "Fix", connection: u.connection } : null, off: buttons ? { label: "Turn off" } : null, note: "",
+    };
+  });
+}
+
+// appsUntil: "until 24 Mar 2027" or "until you stop it". "" when the end cannot be read: that is never told as an approval without an end.
+function appsUntil(a) {
+  const day = appsHostDay(a.ends);
+  if (day) return "until " + day;
+  return a.term === "until_stopped" && a.ends === "" ? "until you stop it" : "";
+}
+
+// appsEnd: the end of an approval, to compare: ms, Infinity for one with no end, NaN (later than nothing) when it cannot be read.
+const appsEnd = (a) => (a.term === "until_stopped" && a.ends === "" ? Infinity : Date.parse(a.ends));
+
+// appsMayRead: 'May read 5 things in account "sandbox", until 24 Mar 2027', only for an approval in force ("" for any other). The count is
+// of different reads (the case of an action does not make another one), over every account the app reads. Where AWS does not limit its runs to
+// those reads the sentence says so: they get all that the permission set allows.
+function appsMayRead(a) {
+  const until = appsUntil(a);
+  if (a.state !== "approved" || until === "") return "";
+  const reads = new Set();
+  const accounts = new Set();
+  const wide = new Set();
+  for (const t of appsObjs(a.targets)) {
+    const actions = appsStrs(t.actions);
+    for (const x of actions) reads.add(appsStr(t.provider) + " " + x.toLowerCase());
+    if (!actions.length) continue;
+    const name = '"' + (appsStr(t.connection) || appsStr(t.account)) + '"';
+    accounts.add(name);
+    if (!appsLimited(t)) wide.add(name);
+  }
+  if (reads.size) {
+    const names = [...accounts];
+    const last = names.pop();
+    const but = !wide.size ? "" : ", but its runs" + (wide.size < accounts.size ? " on " + [...wide].join(" and ") : "") + " are not limited to them";
+    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but + ", " + until;
+  }
+  const hosts = appsStrs(a.hosts).length;
+  return hosts ? "May reach " + appsCount(hosts, "website") + ", " + until : "";
+}
+
+// appsPrice: the price of one request as it is: "$0.01", and "$0.0004" where cents would round it away. Rounded to 6 places first, so a
+// value floating point left a hair off its cents is still told in cents.
+function appsPrice(usd) {
+  const n = Number(appsNum(usd).toFixed(6)) || appsNum(usd);
+  return "$" + (Number(n.toFixed(2)) === n ? n.toFixed(2) : String(n));
+}
+
+const appsLimited = (t) => APPS_LIMITED.includes(t.narrowed_by);
+
+// appsSignsAs: the words after "signs in" for a target's identity ("" when there is none). whole: its full name, not the role's short one.
+function appsSignsAs(t, whole) {
+  const id = appsStr(t.identity);
+  if (id === "") return "";
+  const role = /^arn:[^:]*:iam::\d*:role\/(?:.*\/)?([^/]+)$/.exec(id);
+  if (role) return (t.narrowed_by === "premade_role" ? "as its own role " : "as the role ") + (whole ? id : role[1]);
+  if (id.startsWith("AWSReservedSSO_") && !whole) return "with the permission set " + id.slice("AWSReservedSSO_".length);
+  return "as " + id;
+}
+
+// appsSignsLine: who the app signs in as on one connection: {text, full}. named: the line says which connection. full is the whole name, ""
+// when the text has all of it.
+function appsSignsLine(t, named) {
+  const on = named ? 'On "' + appsStr(t.connection) + '" ' : "";
+  const as = appsSignsAs(t);
+  if (as === "") return { text: on + "CuliBox cannot read who it signs in as", full: "" };
+  const id = appsStr(t.identity);
+  return { text: (on ? on + "it signs in " : "Signs in ") + as + (t.narrowed_by === "premade_role" ? ", without you" : ""), full: id.startsWith("arn:") && !as.endsWith(id) ? id : "" };
+}
+
+// appsSigningLines: what changed in how the app signs in, a line for each connection: the server's record against what is there now (signing, on
+// the card and in the preview). named: each line says which connection.
+function appsSigningLines(signing, named) {
+  return appsObjs(signing).map((c) => {
+    const [was, now] = [c.was, c.now].map((t) => (t && typeof t === "object" ? t : {}));
+    const then = c.approved === true ? "when you approved it" : "before";
+    const on = named ? 'On "' + appsStr(c.connection) + '" it ' : "It ";
+    const moved = appsStr(was.account) !== appsStr(now.account);
+    const out = [];
+    if (moved || appsStr(was.identity) !== appsStr(now.identity) || appsSignsAs(was) !== appsSignsAs(now)) {
+      const whole = !moved && appsSignsAs(was) === appsSignsAs(now); // two roles with one short name
+      const say = (t) => (appsSignsAs(t, whole) || "as someone CuliBox cannot read") + (moved ? " in account " + (appsStr(t.account) || "unknown") : "");
+      out.push(on + "signed in " + say(was) + " " + then + ", and signs in " + say(now) + " now.");
+    }
+    if (appsLimited(was) !== appsLimited(now)) {
+      out.push(appsLimited(was) ? "AWS limited it to this app's reads then, and does not now." : "AWS did not limit it to this app's reads then, and does now.");
+    }
+    return out.join(" ");
+  }).filter((x) => x !== "");
+}
+
+// appsSeeList: what stands behind See, and in the renew dialog.
+//   -> {groups: [{kind: "actions" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note}], approved}
+// One "actions" group for each account: who the app signs in as there, and its note says whether a step gets these reads only. approved is ""
+// before it is approved.
+function appsSeeList(approval) {
+  const a = approval && typeof approval === "object" ? approval : {};
+  const groups = [];
+  for (const t of appsObjs(a.targets)) {
+    const name = appsStr(t.connection);
+    const id = appsStr(t.account);
+    const limited = appsLimited(t);
+    groups.push({
+      kind: "actions", head: "Account " + (name ? '"' + name + '"' + (id ? " (" + id + ")" : "") : id), signs: appsSignsLine(t), items: appsStrs(t.actions),
+      limited, note: limited ? "Limited to these reads" : "Not limited to these reads",
+    });
+  }
+  const hosts = appsStrs(a.hosts);
+  if (hosts.length) groups.push({ kind: "hosts", head: "Websites", signs: null, items: hosts, limited: null, note: "" });
+  const paid = appsObjs(a.paid).map((p) => appsStr(p.name) + ": " + appsPrice(p.usd_per_request) + " a request, up to " + appsCount(appsNum(p.per_run_requests), "request")
+    + " a run, at most " + appsMoney(p.per_month_usd) + " a month");
+  if (paid.length) groups.push({ kind: "paid", head: "Paid APIs", signs: null, items: paid, limited: null, note: "" });
+  const day = appsHostDay(a.approved_at);
+  const where = appsStr(a.approved_where);
+  return { groups, approved: day === "" ? "" : where === APPS_OLDER ? "Approved in " + where + "." + (a.term === "90d" ? " Its " + APPS_TERM_DAYS + " days count from " + day + "." : "")
+    : "Approved " + day + (where ? " in " + where : "") };
+}
+
+// appsTermField: the choice of how long, for the Turn on and the renew dialog.
+function appsTermField(value) {
+  return { label: APPS_TERM_LABEL, value, options: APPS_TERMS.map((t) => Object.assign({}, t)) };
+}
+
+const appsIsTerm = (term) => APPS_TERMS.some((t) => t.value === term);
+
+// appsApprovalNotice: the one sentence about an approval that ends soon or has ended, with Renew, for the card and for the run page above the
+// report: {kind: "ends" | "ended" | "future", text, button: {id: "renew", label, off, why} | null}, or null when there is nothing to say. With a problem
+// on the card there is none: the problem is said first, and Renew comes when it is fixed. The same for a paused card (the server refuses to renew it).
+// Whether it may be renewed is the server's (approval.renew). The button needs the hash and the digest it posts. An ended
+// card with no Renew keeps the server's sentence, which says what to do; so does one that was stopped, or whose end is still to come (o.now, ms):
+// its end did not happen. "future": it starts later (a wrong clock), in the server's words. o.readOnly: no Renew, and the block says why.
+function appsApprovalNotice(card, o) {
+  const c = card && typeof card === "object" ? card : {};
+  const a = appsApproval(c);
+  const readOnly = !!(o && o.readOnly === true);
+  if (!a || appsOffOrGone(c) || appsHasProblem(c) || c.state === "paused" || appsStr(c.paused) !== "") return null;
+  const now = o && typeof o.now === "number" ? o.now : Date.now();
+  const day = appsHostDay(a.ends);
+  const server = appsUp(appsStr(c.state_text));
+  let button = null;
+  if (!readOnly && a.renew === true && appsStr(c.needs_hash) !== "" && appsStr(a.power_digest) !== "") {
+    const off = appsRunning(c);
+    button = { id: "renew", label: "Renew", off, why: off ? APPS_RENEW_RUNNING_WHY : "" };
+  }
+  // A card held for another reason has a problem of its own, or no renewal.
+  if ((c.state === "held" || c.state === "trial") && a.renew === true && server) return { kind: "future", text: server, button };
+  if (c.state === "ended") {
+    const past = day !== "" && a.state === "ended" && Date.parse(a.ends) <= now;
+    const own = past ? "The approval ended on " + day + ", so it does not run." : "";
+    const text = own && (button || readOnly) ? own : server || own;
+    return text ? { kind: "ended", text, button } : null;
+  }
+  if (day === "") return null;
+  if (a.state === "approved" && a.renew === true && !readOnly) return { kind: "ends", text: "This approval ends on " + day + ".", button };
+  return null;
+}
+
+// appsRenewNew: the renew dialog's state, from the card it is opened on; null when the card offers no Renew. It keeps the list, the hash and
+// the digest of that card, so a card read again under the open dialog never changes what the press agrees to.
+function appsRenewNew(card, o) {
+  const n = appsApprovalNotice(card, o);
+  if (!n || !n.button || n.button.off) return null;
+  const a = appsApproval(card);
+  return {
+    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), end: appsEnd(a), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest,
+    term: APPS_TERMS[0].value, posting: false, err: "", said: "", gone: false,
+  };
+}
+
+// appsRenewAgain: the renewal was refused with `msg`, and this is the card as it is now: the dialog shows its list, and keeps the choice and the
+// words. A card that offers no Renew any more leaves nothing to press; one that could not be read (null) changes nothing. A card with another
+// approval in force that lasts longer was renewed after all (the answer was lost on the way, or another page did it): that is said instead.
+// One with the old end was not: confirming the app again, or another way to sign in, also makes a new approval.
+function appsRenewAgain(st, card, msg, o) {
+  st.posting = false;
+  st.err = appsStr(msg);
+  if (!card) return st;
+  const a = appsApproval(card);
+  if (a && a.state === "approved" && st.id !== "" && appsStr(a.id) !== "" && a.id !== st.id && appsEnd(a) > st.end) {
+    const until = appsUntil(a);
+    return Object.assign(st, { said: "The approval is renewed" + (until ? ", " + until : "") + ".", err: "", gone: true });
+  }
+  const now = appsRenewNew(card, o);
+  if (now) return Object.assign(now, { term: st.term, err: st.err });
+  st.gone = true;
+  return st;
+}
+
+function appsRenewTerm(st, term) {
+  if (appsIsTerm(term)) st.term = term;
+}
+
+function appsRenewView(st) {
+  return { title: "Renew " + st.app + " in " + st.project, see: st.see, term: appsTermField(st.term), confirmLabel: st.posting ? "Renewing…" : "Renew", ready: !st.posting && !st.gone, err: st.err, said: st.said };
+}
+
+// appsRenewBody: what POST …/renew is sent.
+function appsRenewBody(st) {
+  return { needs_hash: st.hash, power_digest: st.digest, term: st.term };
+}
+
+// appsApproveSentence: the approve panel's last line: until when the approval would last. The days start at the press, so the end is counted
+// from now (ms) on the host's calendar; the host's offset is read off a time the server wrote on this card. A card without an approval, or
+// with a term this page does not know, keeps the words it had.
+function appsApproveSentence(card, now) {
+  const c = card && typeof card === "object" ? card : {};
+  const a = appsApproval(c);
+  const lead = "Approving lets it run on its schedule and with Run now";
+  if (a && a.term === "until_stopped") return lead + " until you stop it.";
+  if (!a || a.term !== "90d") return lead + ", inside the same limits.";
+  const trial = c.last_trial && typeof c.last_trial === "object" ? c.last_trial : {};
+  const sch = c.schedule && typeof c.schedule === "object" ? c.schedule : {};
+  const at = new Date(now + appsHostOffset([trial.ended, trial.created, sch.next], now));
+  const end = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + APPS_TERM_DAYS));
+  return lead + " until " + appsHostDay(end.toISOString()) + ".";
+}
+
+// appsApproveSee: what stands behind See where a trial is approved: the press approves exactly this list. null when the card has none.
+function appsApproveSee(card) {
+  const a = appsApproval(card);
+  const see = a ? appsSeeList(a) : null;
+  return see && see.groups.length ? see : null;
+}
+
+// appsHostOffset: the host's offset from UTC in ms, off the first of these times that carries one; none: the browser's own.
+function appsHostOffset(times, now) {
+  for (const t of times) {
+    const m = /T[\d:.]+(?:(Z)|([+-])(\d{2}):(\d{2}))$/.exec(appsStr(t));
+    if (m) return m[1] ? 0 : (m[2] === "-" ? -1 : 1) * (Number(m[3]) * 60 + Number(m[4])) * 60000;
+  }
+  return -new Date(now).getTimezoneOffset() * 60000;
+}
+
+// appsApproveBody: what POST …/approve is sent: the run, the hash and the digest of the Approve action (appsActions) the panel was opened
+// with. An older server knows no digest and refuses a field it does not know, so there is none in its body.
+// null without an action: the card has nothing to approve now (a problem hides it).
+function appsApproveBody(action) {
+  if (!action) return null;
+  const b = { run: action.run, needs_hash: action.hash };
+  if (appsStr(action.digest) !== "") b.power_digest = action.digest;
+  return b;
+}
+
+// --- a run or a trial that needs a sign-in first --------------------------------------------------------------------------------------------
+
+// appsWaitNew: the wait for a sign-in, from the server's refusal (code sign_in_needed) of o.op ("run" | "trial") on o.app of o.project, o.gen
+// being the page's count of projects it held. null when it is another refusal, or names no sign-in to open: its words are then the card's
+// refusal as today. start: the sign-in opens by itself; not when `prev`, the wait just done, was for the very same sign-in, so a host that
+// keeps refusing one never makes the page go round.
+function appsWaitNew(o, prev) {
+  const r = o.reply && typeof o.reply === "object" ? o.reply : {};
+  const from = appsStr(r.source_profile);
+  if (r.code !== "sign_in_needed" || from === "" || (o.op !== "run" && o.op !== "trial")) return null;
+  return { op: o.op, project: appsStr(o.project), app: appsStr(o.app), gen: o.gen, profile: from, text: appsUp(appsStr(r.error)), start: !(prev && prev.profile === from), over: false };
+}
+
+// appsWaitView: what the card draws while it waits; null once it is over. flow: the sign-in as credentials.js holds it (its link and code are
+// drawn by ssoFlowNodes); with none, or one that is gone, signIn asks for the Sign in button.
+// A sign-in the page could not start here ("cmd": a command for the host) is not watched, so nothing would start by itself after it.
+function appsWaitView(w, flow) {
+  if (!w || w.over) return null;
+  const trial = w.op === "trial";
+  const note = flow && flow.state === "cmd" ? "Sign in on the host, then press " + (trial ? "Run trial" : "Run now") + " again."
+    : (trial ? "The trial" : "The run") + " starts by itself when the sign-in is done.";
+  return {
+    text: w.text, note, profile: w.profile,
+    signIn: !flow || flow.state === "gone", cancelLabel: "Cancel",
+  };
+}
+
+// appsWaitDone: the sign-in `profile` is done: the POST to make now ("run" | "trial"), or "". It is answered once, and only on the page that
+// asked: here is {project, gen} as they are now, and a page that left the project, even if it came back, starts nothing.
+function appsWaitDone(w, profile, here) {
+  if (!w || w.over || profile !== w.profile) return "";
+  w.over = true;
+  return here && here.project === w.project && here.gen === w.gen ? w.op : "";
+}
+
+function appsWaitCancel(w) {
+  if (w) w.over = true;
+}
+
+// appsWaitMissed: the sign-in is done, and nothing started by itself: the page was elsewhere. The card says what to press.
+function appsWaitMissed(w) {
+  return w.op === "trial" ? "The trial did not start: press Run trial." : "The run did not start: press Run now.";
+}
+
+// appsPower: the card's Turn off (Stop, on a card with an approval) / Turn on (POST …/disable, or F3's Turn on dialog). An instance that is off is turned on again from its
 // card (its data kept: it was never taken out of the list); one whose project is gone has neither (nothing could run, the card's way out is
 // Delete). A problem does not hide it: turning an app off is also the way out of one the person does not want to fix.
 function appsPower(c) {
   if (c.state === "off") return { id: "on", label: "Turn on" };
   if (c.state === "project_missing" || c.enabled === false) return null;
-  return { id: "off", label: "Turn off" };
+  return { id: "off", label: appsApproval(c) ? "Stop" : "Turn off" };
 }
 
 // appsRunning: a run is going now (the engine's busy check is on the run, whatever the card's state says first).
@@ -145,9 +500,30 @@ function appsRunning(c) {
   return c.state === "running" || !!(c.running && typeof c.running === "object" && c.running.state === "running");
 }
 
-// appsOffAsk: the Turn off confirm (askConfirm's options). Turning off stops future runs only: a run in progress is left to finish.
+// appsOffAsk: the Stop confirm (askConfirm's options). Stopping ends the approval, so a run in progress gets no new access; what a run was
+// given before that ends by itself, and the dialog says when, for each kind of connection: also with no run going, since one that ended a
+// moment ago can have left some.
+// On a card without an approval (an older server) it is Turn off: future runs only, a run in progress is left to finish.
 function appsOffAsk(card) {
   const c = card && typeof card === "object" ? card : {};
+  const a = appsApproval(c);
+  if (a) {
+    const targets = appsObjs(a.targets);
+    // Only a role's access is always short. AWS may limit a permission set only since the last run, and the record does not keep that.
+    const wide = targets.filter((t) => !appsLimited(t));
+    const either = targets.filter((t) => appsLimited(t) && !appsStr(t.identity).startsWith("arn:"));
+    const short = targets.length - wide.length - either.length;
+    const on = (list) => " on " + list.map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"').join(" and ");
+    const notes = [], has = "Access a run already has";
+    if (wide.length) notes.push(has + on(wide) + " is not limited, and can last for hours after this.");
+    if (either.length) notes.push(has + (either.length < targets.length ? on(either) : "") + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.");
+    if (short) notes.push(has + (short < targets.length ? " on the other connections" : "") + " ends within 15 minutes.");
+    return {
+      title: "Stop " + appsStr(c.app) + "?",
+      body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",
+      notes, confirmLabel: "Stop",
+    };
+  }
   return {
     title: "Turn off " + appsStr(c.app) + "?",
     body: "It stops running on its schedule, and Run now stops working. Its data, runs and settings stay. Turning it on again asks you to confirm what it needs, and it continues where it stopped.",
@@ -156,8 +532,19 @@ function appsOffAsk(card) {
   };
 }
 
+// appsWidenAsk: the second question of "Allow it without the limit" (askConfirm's options). A trial that ran with the limit proves nothing about
+// a run without it, so the server starts the trial anew.
+function appsWidenAsk(card, connection) {
+  const trial = card.state === "trial" || card.state === "waiting_approval";
+  return {
+    title: "Allow " + appsStr(card.app) + " without the limit?",
+    body: 'Its runs then get everything the permission set of "' + connection + "\" allows, not only this app's reads. AWS gives that access for hours, and it lasts past Stop or the end of the approval.",
+    notes: trial ? ["The trial has to run again before you can approve it."] : [], confirmLabel: APPS_FIX["accept-not-narrowed"].label, danger: true,
+  };
+}
+
 // appsProblem: one problem as {kind, text, fix, note}. text is "" when it would repeat the state line (a paused or held card's words).
-function appsProblem(p, c, phone) {
+function appsProblem(p, c, phone, readOnly) {
   const kind = appsStr(p.kind);
   const fix = appsStr(p.fix);
   // The server's words for a lost connection end "...: choose another"; the card's button says "Choose a connection" right after them, so the
@@ -167,12 +554,18 @@ function appsProblem(p, c, phone) {
   // The server's words for a connection with no other end "...and it has no other": the desktop's "Add AWS access" button finishes the
   // sentence. The phone has no such button, so its line ends itself and says where to add one (as the Library's phone lines do).
   if (fix === "add_connection" && phone === true) text = text.replace(/,?\s*and it has no other\s*$/i, ", and it has no other connection. Add one on a computer in Settings, Projects, Access.");
+  if (kind === "narrowing_lost" && text === "") text = APPS_LOST_TEXT;
   text = appsUp(text);
   const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "" };
   if (fix === "raise_ceiling") {
     const b = c.budget && typeof c.budget === "object" ? c.budget : null;
     // The amount is the server's (Budget.RaiseToUSD); with none to read there is no button rather than a guess.
     if (b && appsNum(b.raise_to_usd) > 0) out.fix = { id: "raise", label: "Raise this month's limit to " + appsMoney(b.raise_to_usd), usd: b.raise_to_usd, month: appsStr(b.month) };
+  } else if (fix === "accept-not-narrowed") {
+    // The press names what was on screen: the record the limit was lost under, and what the app gets without it. The digest is the problem's,
+    // not the approval's.
+    const body = { request_id: appsStr(p.request_id), needs_hash: appsStr(c.needs_hash), power_digest: appsStr(p.power_digest) };
+    if (!readOnly && Object.values(body).every(Boolean)) out.fix = Object.assign({}, APPS_FIX[fix], { connection: appsStr(p.connection), body });
   } else if (APPS_FIX[fix]) {
     out.fix = Object.assign({}, APPS_FIX[fix]);
     if (fix === "add_host") out.fix.host = appsStr(p.host);
@@ -187,8 +580,14 @@ function appsProblem(p, c, phone) {
   return out;
 }
 
-// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the sign-in flow is the desktop's), now (ms, for the token's end)}.
-//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text}], time, signIn, problems, actions, reportRun, power, del}
+// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the words of a fix the phone does not have), now (ms, for the token's end)}.
+//   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text, button?}], own, see, time, signIn, problems, actions, reportRun, power, del}
+// Lines about the approval carry their one button (null when there is none now): "approval" has See, which opens `see` (appsSeeList) in place;
+// "ends", "ended" and "future" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
+// can open in this card, whatever the width (button is the desktop's only).
+// o.unattended: {connection: unattOffer(...)}: what the missed line offers beside Run now, as its offer: {button, text} or null.
+// own: every AWS connection of the approval is one where the app signs in as its own role, so it never waits for a person's sign-in.
+// Where such a role does not work, that is a problem of the card (kind "own_role"), which has a second button: off, Turn off for that connection.
 // o.readOnly (the list's read_only): the apps store cannot be changed, so no run button, no time change and no Turn off/on is offered.
 // A card with any problem has no run button (Run trial, Run now, Approve): every problem the server puts on a card is one that makes the
 // run end need_unmet, pause for a reconfirm, or be refused, so the problem's fix is the card's one way forward. reportRun is the run the
@@ -203,7 +602,39 @@ function appsCardModel(card, o) {
   const sch = c.schedule && typeof c.schedule === "object" ? c.schedule : null;
   // A card with a problem cannot run: a run of it ends need_unmet, pauses for a reconfirm, or is refused (see appsActions). It promises
   // no next run either; the problem's line and its one fix are the card's way forward.
-  const hasProblem = (Array.isArray(c.problems) ? c.problems : []).some((p) => p && typeof p === "object");
+  const hasProblem = appsHasProblem(c);
+  const approval = appsApproval(c);
+  const notice = appsApprovalNotice(c, x);
+  // Only what it may read now: not after the end, not before an approval that starts later, and not while it waits for a confirm.
+  const waits = appsStr(c.paused) === "need_reconfirm" || appsObjs(c.problems).some((p) => (APPS_FIX[appsStr(p.fix)] || {}).id === "confirm");
+  const mayRead = approval && !waits && !appsOffOrGone(c) && state !== "ended" && !(notice && notice.kind === "future") ? appsMayRead(approval) : "";
+  for (const text of appsSigningLines(c.signing, appsObjs(approval && approval.targets).length > 1)) lines.push({ kind: "signing", text });
+  if (mayRead) lines.push({ kind: "approval", text: mayRead, button: { id: "see", label: "See", off: false, why: "" } });
+  if (notice) lines.push(notice);
+  // A run that was taken and could not start left no run to look at. A slot's one also has a row, which says that CuliBox was off.
+  const lost = c.not_started && typeof c.not_started === "object" && !appsOffOrGone(c) && appsStr(c.not_started.text) !== "" ? c.not_started : null;
+  if (lost) lines.push({ kind: "notstarted", text: (APPS_NOT_STARTED[appsStr(lost.trigger)] || "The run") + " could not start: " + lost.text });
+  const actions = hasProblem || readOnly ? [] : appsActions(c);
+  const last = c.last_run && typeof c.last_run === "object" ? c.last_run : null;
+  const slot = c.missed && typeof c.missed === "object" ? appsStr(c.missed.slot) : "";
+  const lastMissed = !!last && slot !== "" && last.slot === slot;
+  // Only a run missed for an AWS connection's sign-in is told so. When the run itself names another reason (the agent account was signed
+  // out), or no connection is named, its own "Last run" line says what happened.
+  // Nor is one told on a connection where the app signs in as its own role by now: no sign-in can be missed there any more.
+  const targets = approval ? appsObjs(approval.targets) : [];
+  const signsItself = (t) => t.narrowed_by === "premade_role";
+  const own = targets.length > 0 && targets.every(signsItself);
+  const missedOn = c.missed ? appsStr(c.missed.connection) : "";
+  const missed = missedOn !== "" && !appsOffOrGone(c) && !(lastMissed && appsOtherSignIn(last)) && !targets.some((t) => t.connection === missedOn && signsItself(t));
+  if (missed) lines.push({ kind: "missed", text: APPS_MISSED_TEXT, button: actions.find((a) => a.id === "run") || null, offer: (x.unattended && x.unattended[missedOn]) || null });
+  // The missed run is told once: its own "Last run" line goes, and a later run's stays. So does the row of the slot that could not start.
+  const lostSlot = lost && lost.trigger === "schedule" ? appsStr(lost.slot) : "";
+  const lastTold = (missed && lastMissed) || (lostSlot !== "" && !!last && last.class === "skipped_missed" && last.slot === lostSlot);
+  // Said only when it is so on every connection, and only of an app that is approved and runs (its first trial is "running" too, and still waits
+  // for the person). Not beside a line that says its scheduled runs do not happen.
+  const slotsFail = x.vmOff === true || (!!lost && (lost.trigger === "schedule" || lost.trigger === "catch_up"));
+  const runs = !!approval && approval.state === "approved" && (state === "approved" || state === "running");
+  if (own && runs && appsObjs(c.unattended).length && !hasProblem && !readOnly && !slotsFail) lines.push({ kind: "own", text: APPS_OWN_ON });
   // A read-only store runs nothing: no next run is promised and no VM-off line says a schedule is skipped, and the approved card's
   // "it runs on its schedule, and Run now works" is left out (the chip still says Approved; the list's note says why nothing runs).
   if (state === "approved" && !hasProblem && !readOnly && sch && appsHostTime(sch.next)) {
@@ -211,32 +642,38 @@ function appsCardModel(card, o) {
   }
   // F5: scheduled runs are skipped while the person has the VM off; only an approved instance runs on its schedule.
   if (state === "approved" && !readOnly && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
-  if (c.last_run && typeof c.last_run === "object" && c.last_run.state !== "running") lines.push({ kind: "last", text: appsRunLine(c.last_run) });
+  if (last && last.state !== "running" && !lastTold) lines.push({ kind: "last", text: appsRunLine(c.last_run) });
   if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
   else if (typeof c.open_findings === "number" && c.open_findings > 0) lines.push({ kind: "findings", text: c.open_findings + (c.open_findings === 1 ? " open finding" : " open findings") });
   else if (c.open_findings === 0 && appsStr(c.findings_run) !== "") lines.push({ kind: "findings", text: "No open findings" });
   if (c.budget && typeof c.budget === "object") lines.push({ kind: "budget", text: "Paid API this month: " + appsMoney(c.budget.spent_usd) + " of " + appsMoney(c.budget.ceiling_usd) });
 
   let signIn = null;
-  const si = c.sign_in && typeof c.sign_in === "object" ? c.sign_in : null;
+  const si = !own && c.sign_in && typeof c.sign_in === "object" ? c.sign_in : null;
   if (si && appsStr(si.text) !== "") {
     let until = "";
     const at = Date.parse(appsStr(si.until));
     if (appsHostTime(si.until) && !isNaN(at)) until = (typeof x.now === "number" && at <= x.now ? "Your sign-in ended " : "Your sign-in ends ") + appsHostTime(si.until);
     const profile = appsStr(si.source_profile);
-    signIn = { text: si.text, until, profile, button: x.phone !== true && si.fix === "sso_login" && profile !== "" };
+    const here = si.fix === "sso_login" && profile !== "";
+    signIn = { text: si.text, until, profile, button: x.phone !== true && here, here };
   }
-  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone));
+  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone, readOnly)).concat(appsOwnProblems(c, readOnly));
   // R16: the run time and its one control, when the app's schedule has a single time of day (schedule.time_editable); the server moves the
   // schedule (Scheduler.Retime). Not for an instance that is off or whose project is gone.
   let time = null;
   if (!readOnly && sch && sch.time_editable === true && /^\d{2}:\d{2}$/.test(appsStr(sch.hhmm)) && state !== "off" && state !== "project_missing") {
     time = { text: "Runs at " + sch.hhmm + " host time" + (appsStr(sch.zone) ? " (" + sch.zone + ")" : ""), hhmm: sch.hhmm, editable: true };
   }
+  let stateText = appsUp(appsStr(c.state_text));
+  if (state === "approved" && (problems.length || readOnly)) stateText = "";
+  // An ended approval is said in one sentence: the notice's, or the problem's when there is one.
+  if (state === "ended" && (notice || problems.some((p) => p.text))) stateText = "";
+  if (notice && notice.kind === "future") stateText = "";
   return {
     app: appsStr(c.app), project: appsStr(c.project), version: appsStr(c.version), summary: appsStr(c.summary),
-    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText: state === "approved" && (problems.length || readOnly) ? "" : appsUp(appsStr(c.state_text)),
-    lines, time, signIn, problems, actions: problems.length || readOnly ? [] : appsActions(c), reportRun: appsStr(c.report_run),
+    state, chip: APPS_CHIP[state] || appsUp(state), tone: APPS_TONE[state] || "", stateText,
+    lines, own, see: mayRead ? appsSeeList(approval) : null, time, signIn, problems, actions, reportRun: appsStr(c.report_run),
     power: readOnly ? null : appsPower(c),
     // Delete the server would refuse (a run going: busy; the store read-only) is drawn off, with the reason.
     del: readOnly ? { off: true, why: APPS_READ_ONLY_TEXT } : appsRunning(c) ? { off: true, why: APPS_RUNNING_WHY } : { off: false, why: "" },
@@ -311,6 +748,8 @@ function appsAddHostLocked(profile, host) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
+    appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsOwnTroubles, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
+    appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel, appsWaitMissed, appsWidenAsk,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };
 }

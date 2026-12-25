@@ -40,6 +40,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -60,10 +61,13 @@ const appsStopWait = 5 * time.Second
 const (
 	appsRetentionEvery = 24 * time.Hour
 	appsStepSweepEvery = 30 * time.Minute
+	// appsIdentityWait bounds one read of the host's AWS config.
+	appsIdentityWait = 2 * time.Second
 )
 
-// errNoBoxLayer refuses every run when serve has no box layer.
-var errNoBoxLayer = errors.New("the box layer is not available, so app steps cannot run")
+// errNoBoxLayer refuses every run when serve has no box layer. The app's card
+// shows it.
+var errNoBoxLayer = &runner.Unready{Words: "apps run in boxes, and boxes do not work on this computer. Run `culibox doctor` to see why, then restart CuliBox"}
 
 // appsProjects is what the engine reads of the projects: the live merged
 // project (config seeds and the stored ones) with its bindings resolved
@@ -76,12 +80,25 @@ var errNoBoxLayer = errors.New("the box layer is not available, so app steps can
 type appsProjects interface {
 	GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool)
 	SetDeleteGuard(f func(name string) error)
+	// Unreadable is why the stored projects could not be read, nil when they were.
+	Unreadable() error
+}
+
+// appsProjectsReadable is an error while the projects file is damaged or was
+// written by a newer CuliBox. No project is then known to be gone, and one of
+// config.json may lack what the person saved over it, so nothing is said of any.
+func appsProjectsReadable(pj appsProjects) error {
+	if err := pj.Unreadable(); err != nil {
+		return fmt.Errorf("the projects file cannot be read, so CuliBox does not know this project: %w", err)
+	}
+	return nil
 }
 
 // appsProject is the one needs.Project adapter (R13), for the Service and the
 // runner alike. It reads the project now: a project that is gone (deleted, or
 // a config seed removed) is apps.ErrNoProject, so the card says so and the
-// runner refuses. Its named AWS connections are the sources (a legacy inline
+// runner refuses. While the projects file cannot be read, every project is
+// another error: what is not known to be gone must not look gone. Its named AWS connections are the sources (a legacy inline
 // aws binding is not one); the egress ceiling is the proxy's own rule
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
@@ -89,6 +106,9 @@ type appsProjects interface {
 // cards and the Library's fits decrypt nothing).
 func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
+		if err := appsProjectsReadable(pj); err != nil {
+			return needs.Project{}, err
+		}
 		p, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
@@ -113,6 +133,9 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 // sso_direct connection (its account comes from the host's AWS config) that
 // is AccountUnknown too, which needs turns into an unmet with its own words.
 // The full-access acknowledgement's digest is set only for sso_direct (D4).
+// Identity is who the connection signs in as: the role it assumes, or the
+// person's permission set, read from the host's AWS config too; "" when it
+// cannot be read, and then nothing is approved over it.
 func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 	n := needs.AWSConn{Name: c.Name, Kind: needs.KindAssumeRole, Region: c.Region}
 	if c.SSODirect() {
@@ -120,6 +143,13 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 		if c.FullAccessAck != nil {
 			n.FullAccessAck = c.FullAccessAck.Digest()
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), appsIdentityWait)
+		defer cancel()
+		if id, err := broker.SSOIdentityOf(ctx, c.SourceProfile); err == nil {
+			n.Identity = id
+		}
+	} else {
+		n.Identity = c.RoleARN
 	}
 	id, err := runner.ConnAccount(c)
 	switch {
@@ -135,6 +165,9 @@ func appsNeedsConn(c config.AWSConnection) needs.AWSConn {
 // from the live config.
 func appsConns(pj appsProjects) func(string) ([]config.AWSConnection, error) {
 	return func(name string) ([]config.AWSConnection, error) {
+		if err := appsProjectsReadable(pj); err != nil {
+			return nil, err
+		}
 		_, bs, ok := pj.GetWithBindings(name)
 		if !ok {
 			return nil, apps.ErrNoProject
@@ -170,12 +203,12 @@ func appsEgress(l *boxLayer, eg *egressService) runner.StepEgress {
 }
 
 // appsBroker is the runner's broker seam, nil when the broker is not running:
-// then every step that uses AWS is refused.
-func appsBroker(b *brokerService, pj appsProjects) runner.StepBroker {
+// then every step that uses AWS is refused. scoped is the setting apps_scoped_sso.
+func appsBroker(b *brokerService, pj appsProjects, scoped bool) runner.StepBroker {
 	if b == nil {
 		return nil
 	}
-	return runner.NewServiceBroker(b.Hooks, appsConns(pj))
+	return runner.NewServiceBroker(b.Hooks, appsConns(pj), scoped)
 }
 
 // appsDeps are what serve hands the engine. layer, egress and broker are nil
@@ -199,9 +232,14 @@ type appsDeps struct {
 	// live ones the sweep must not take, and the ending of them at a stop. nil
 	// = no session layer (tests): none is live, and none is ended.
 	opens appOpens
+	// now is the clock of the approvals; nil = time.Now (the fixture has its own).
+	now func() time.Time
 	// sessions starts and ends an Open session (*session.Manager); nil = the
 	// page cannot offer Open session.
 	sessions openSessions
+	// unattended is the apps' own sign-in (unattendedwire.go); nil = every app
+	// signs in as its project's connection does, and nothing is checked weekly.
+	unattended *unattendedWire
 	// ticker makes the periodic passes' tickers (tests); nil = time.NewTicker.
 	ticker func(time.Duration) (<-chan time.Time, func())
 }
@@ -221,14 +259,15 @@ func appsWiring(d appsDeps) appsParts {
 		return out, err
 	}
 	var p appsParts
-	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project}
+	p.svc = apps.Config{Catalog: d.catalog, DataDir: d.dataDir, Audit: d.audit, Project: project, Signer: d.unattended.signer(project),
+		AppRole: d.unattended.role, Now: d.now}
 	if d.layer != nil {
 		p.steps = appsStepOptions(d.layer, d.egress, d.cfg)
 	}
 	p.run = runner.Config{
 		Auth:    d.auth,
 		Egress:  appsEgress(d.layer, d.egress),
-		Broker:  appsBroker(d.broker, d.projects),
+		Broker:  appsBroker(d.broker, d.projects, d.cfg.AppsScopedSSO),
 		App:     d.catalog.Get,
 		Project: project,
 		Audit:   d.audit,
@@ -241,8 +280,9 @@ func appsWiring(d appsDeps) appsParts {
 }
 
 // appsApprovalLive is the live half of the scheduler's E5 gate (plan §8
-// amendment A2; apps.LiveApproval): the live needs hash, and the words of an
-// sso_direct account that cannot be read. It reads the project through the
+// amendment A2; apps.LiveApproval): the live needs hash, what the app may do
+// now, its newest approval record, and the words of an sso_direct account that
+// cannot be read. It reads the project through the
 // one adapter (R13) but without the headless token check (the token is in no
 // needs hash; it only decides an unmet need, which the runner checks
 // itself). It reads the live project and its bindings (in memory) and, for an
@@ -251,8 +291,12 @@ func appsWiring(d appsDeps) appsParts {
 // (awshost.CheckedSharedFiles), so a FIFO there is an unread account, not a
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
-func appsApprovalLive(pj appsProjects) func(store.Instance) apps.Live {
-	return apps.LiveApproval(appsProject(pj, nil))
+func appsApprovalLive(pj appsProjects, un *unattendedWire, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
+	project := appsProject(pj, nil)
+	if now == nil {
+		now = time.Now
+	}
+	return apps.LiveApproval(project, un.signer(project), latest, now)
 }
 
 // appsScheduleConfig is the scheduler's config. Resume is the new-month end of
@@ -264,13 +308,18 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		App:    d.catalog.Get,
 		Resume: svc.ResumeIfNewMonth,
 		Audit:  d.audit,
-		Live:   appsApprovalLive(d.projects),
+		Live:   appsApprovalLive(d.projects, d.unattended, st.LatestRequest, d.now),
 		Gate:   apps.ApprovalDecision,
+		// Once a minute the approvals whose end came are ended, and before a
+		// trial the project is compared with what the person confirmed.
+		Tick:        svc.Tick,
+		BeforeTrial: svc.BeforeTrial,
+		OwnRole:     svc.OwnRoleTrouble,
 		// The sign-in ahead of a slot (E4): the lead time is the setting, the
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.
 		SignInLead:  d.cfg.AppsSignInLead(),
-		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects)),
+		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects), st.LatestRequest),
 		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
 			return broker.RenewSSO(ctx, c.SourceProfile)
 		},
@@ -279,9 +328,12 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 
 // appsSignInConns returns the AWS connections an instance's next run uses: the
 // ones its confirmed choices bind (needs.ResolveConfirmedAcked, as the runner
-// resolves them), read from the live project and its live connections. A
-// project that is gone is apps.ErrNoProject.
-func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error)) func(store.Instance) ([]config.AWSConnection, error) {
+// resolves them), read from the live project and its live connections, but not
+// those its approval (latest) opens with the app's own role: a sign-in changes
+// nothing for them, whether that works now or not. A project that is gone is
+// apps.ErrNoProject.
+func appsSignInConns(project func(string) (needs.Project, error), conns func(string) ([]config.AWSConnection, error),
+	latest func(instanceID string) (permission.Request, error)) func(store.Instance) ([]config.AWSConnection, error) {
 	return func(in store.Instance) ([]config.AWSConnection, error) {
 		m, err := apps.ConfirmedManifest(in)
 		if err != nil {
@@ -299,9 +351,13 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 		if err != nil {
 			return nil, err
 		}
+		var record *permission.Power // one that cannot be read leaves nothing out
+		if r, err := latest(in.ID); err == nil {
+			record = &r.Power
+		}
 		var out []config.AWSConnection
 		for _, st := range res.Sources {
-			if !st.On || !st.AWS {
+			if !st.On || !st.AWS || apps.SignsAsOwnRole(record, st.Connection) {
 				continue
 			}
 			if c, ok := config.AWSConnByName(all, st.Connection); ok && !slices.ContainsFunc(out, func(o config.AWSConnection) bool { return o.Name == c.Name }) {
@@ -465,6 +521,13 @@ func startApps(d appsDeps) *appsEngine {
 	parts := appsWiring(d)
 	parts.svc.Store = st
 	e.Svc = apps.New(parts.svc)
+	d.unattended.use(e.Svc, d.projects)
+	// What every credential of a step, and every start of one, is checked against:
+	// installed before anything can start a run. Without it both are refused.
+	if d.broker != nil {
+		d.broker.Hooks.B.SetApprovals(e.Svc.Approvals())
+	}
+	parts.run.BeforeStep = e.Svc.BeforeStep
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)
@@ -505,6 +568,14 @@ func startApps(d appsDeps) *appsEngine {
 			}
 		}
 	}
+	// A change of how the apps sign in that was cut off is finished or undone
+	// before anything compares the approvals with it.
+	d.unattended.recover(logf)
+	// The approval records first follow what an older CuliBox did on this store:
+	// a new app version is then judged by the record that is right.
+	if err := e.Svc.Reconcile(); err != nil {
+		logf("apps: comparing the approvals with the app instances: %v", err)
+	}
 	if err := e.Svc.OnCatalogLoad(); err != nil {
 		logf("apps: comparing the app instances with the catalog: %v", err)
 	}
@@ -519,7 +590,7 @@ func startApps(d appsDeps) *appsEngine {
 		if err != nil {
 			// Only a config the box layer refused too (a bad tmp size).
 			logf("apps: step boxes cannot run: %v", err)
-			e.runner = refusingRunner{err: err}
+			e.runner = refusingRunner{err: fmt.Errorf("step boxes cannot run: %w", err)}
 			sb = nil
 		} else {
 			parts.run.Box, parts.run.Store = sb, st
@@ -584,6 +655,13 @@ func startApps(d appsDeps) *appsEngine {
 		defer e.bg.Done()
 		e.every(ctx, appsRetentionEvery, func() { e.retention(ctx, st, d.dataDir, days) })
 	}()
+	if d.unattended != nil {
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.every(ctx, unattendedRecheckEvery, func() { d.unattended.recheck(ctx, logf) })
+		}()
+	}
 	e.Sched.Start()
 	return e
 }
@@ -729,7 +807,7 @@ func (e *appsEngine) runningNames() []string {
 type refusingRunner struct{ err error }
 
 func (r refusingRunner) Run(context.Context, runner.Request) (store.Run, error) {
-	return store.Run{}, fmt.Errorf("apps: step boxes cannot run: %w", r.err)
+	return store.Run{}, r.err
 }
 
 // appsSocketListWait bounds the docker listing the socket dir sweep asks for.
@@ -1130,7 +1208,7 @@ func appsReady(prepare func(context.Context) (bool, error), offByHand func(conte
 		case err == nil:
 			return nil
 		case errors.Is(err, box.ErrVMRestarting):
-			return err
+			return &runner.Unready{Words: box.ErrVMRestarting.Error(), Err: err}
 		}
 		logf("apps: readying the box layer for a run of %s/%s: %v (its steps are refused until it is ready)", in.Project, in.App, err)
 		return nil

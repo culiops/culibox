@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
 	"io/fs"
@@ -847,9 +848,24 @@ func TestValidateRefusesIdentityWrites(t *testing.T) {
 	}
 }
 
-// The identity reads and the two sts calls stay, and so does Cost Explorer.
+// An action that is no harmless read is refused at load, and the message says
+// the rule.
+func TestValidateRefusesWhatIsNoRead(t *testing.T) {
+	for _, a := range []string{"ssm:SendCommand", "ssm:sendcommand", "s3:PutBucketPolicy", "kms:CreateGrant", "codebuild:StartBuild",
+		"ecr:GetAuthorizationToken", "sts:GetAccessKeyInfo", "states:GetActivityTask", "ce:GetNoSuchThing"} {
+		m, files := loadFixture(t)
+		m.Sources["demo"].AWS.Actions[0] = a
+		err := Validate(m, files)
+		if err == nil || !strings.Contains(err.Error(), "aws.actions[0]") || !strings.Contains(err.Error(), awsprobe.AppReadRule) {
+			t.Errorf("%s: Validate = %v, want refused with the read rule", a, err)
+		}
+	}
+}
+
+// The identity reads and the sts call that says who is asking stay, and so
+// does Cost Explorer.
 func TestValidateKeepsReadOnlySTSActions(t *testing.T) {
-	for _, a := range []string{"sts:GetCallerIdentity", "sts:GetAccessKeyInfo", "iam:GetRole", "iam:ListRoles", "iam:ListAccessKeys",
+	for _, a := range []string{"sts:GetCallerIdentity", "iam:GetRole", "iam:ListRoles", "iam:ListAccessKeys",
 		"organizations:ListAccounts", "organizations:DescribeOrganization", "ce:GetCostAndUsage", "ce:GetCostForecast"} {
 		m, files := loadFixture(t)
 		m.Sources["demo"].AWS.Actions[0] = a

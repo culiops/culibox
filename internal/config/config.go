@@ -312,6 +312,14 @@ type Config struct {
 	// lasts about 8 hours, less than the default lead (founder call F2).
 	AppsSignInLeadHours *int `json:"apps_sign_in_lead_hours,omitempty"`
 
+	// AppsUnattended lets a connection be set up so that its app runs need no
+	// AWS sign-in. Absent = off.
+	AppsUnattended bool `json:"apps_unattended,omitempty"`
+
+	// AppsScopedSSO lets an app step on an sso_direct connection ask AWS to
+	// narrow its credential to the app's actions. Absent = off.
+	AppsScopedSSO bool `json:"apps_scoped_sso,omitempty"`
+
 	// ExtraCACerts are PEM files of CA certificates every box trusts on top of
 	// the image's own (a corporate TLS-inspection root). Operator-only: there is
 	// no per-profile equivalent. Read at daemon start.

@@ -2,6 +2,7 @@ package apps
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/culiops/culibox/internal/apps/needs"
@@ -26,7 +27,7 @@ func TestGrowthWhileWaitingAuditsTheClearedApproval(t *testing.T) {
 	in := r.enable(t, "proj")
 	r.approve(t, in)
 	r.st.SetPaused(in.ID, PausedNeedReconfirm, ReasonProjectChanged)
-	before := len(r.au.actions())
+	before := len(r.au.appActions())
 	r.svc.SetCatalog(growing(t))
 	if err := r.svc.OnCatalogLoad(); err != nil {
 		t.Fatal(err)
@@ -34,8 +35,8 @@ func TestGrowthWhileWaitingAuditsTheClearedApproval(t *testing.T) {
 	if got := r.get(t, in.ID); got.ApprovedHash != "" {
 		t.Fatalf("approval %q not cleared", got.ApprovedHash)
 	}
-	a := r.au.actions()
-	e := r.au.lastEvent()
+	a := r.au.appActions()
+	e := r.au.events[slices.Index(r.au.actions(), ActionPaused)]
 	if len(a) != before+1 || e.Action != ActionPaused || e.Name != "proj/fixture" || e.Actor != systemActor ||
 		e.Detail != "approval cleared: v1.1.0 asks for more" {
 		t.Fatalf("audit %v, last %+v; want one app_paused row saying the approval was cleared", a[before:], e)
@@ -45,12 +46,12 @@ func TestGrowthWhileWaitingAuditsTheClearedApproval(t *testing.T) {
 	r2 := newRig(t, fixtureCatalog(t, nil))
 	in2 := r2.enable(t, "proj")
 	r2.st.SetPaused(in2.ID, PausedNeedReconfirm, ReasonProjectChanged)
-	before = len(r2.au.actions())
+	before = len(r2.au.appActions())
 	r2.svc.SetCatalog(growing(t))
 	if err := r2.svc.OnCatalogLoad(); err != nil {
 		t.Fatal(err)
 	}
-	if a := r2.au.actions(); len(a) != before {
+	if a := r2.au.appActions(); len(a) != before {
 		t.Fatalf("a growth with no approval to clear wrote %v", a[before:])
 	}
 }
@@ -89,7 +90,7 @@ func TestEnableTakeBackIsAudited(t *testing.T) {
 	if _, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web"); !errors.Is(err, ErrNoProject) {
 		t.Fatalf("Enable = %v, want ErrNoProject", err)
 	}
-	a := r.au.actions()
+	a := r.au.appActions()
 	e := r.au.lastEvent()
 	if len(a) != 2 || a[0] != ActionEnable || e.Action != ActionDelete || e.Name != "proj/fixture" ||
 		e.Actor != systemActor || e.Detail != "project deleted while turning on" {

@@ -36,6 +36,15 @@ const (
 // bucket: a PAT has no cache, so every git or gh call fetches.
 const staticFetchesPerMinute = 60
 
+// stepRequestsPerMinute bounds the credential requests of one app step, cached
+// ones included: each reads the step's approval from the store. An AWS CLI call
+// asks once, so it is far above what a step that works needs.
+const stepRequestsPerMinute = 1200
+
+// approvalTimeout bounds one check of an app step's approval: as long as the
+// store waits for its own lock.
+const approvalTimeout = 5 * time.Second
+
 // SessionView is what the broker needs to know about a session. Nonce is the
 // per-spawn secret the session's token was issued with (see Token).
 type SessionView struct {
@@ -76,6 +85,13 @@ type Lookup func(id string) (SessionView, bool)
 type Creds struct {
 	AccessKeyID, SecretAccessKey, SessionToken string
 	Expiration                                 time.Time
+	// Principal is the ARN of the session these credentials act as, when the
+	// call that made them said so (STSScoper), else "". It can name the person's
+	// sign-in, so it stays on the host: never in a reply to a box.
+	Principal string `json:"-"`
+	// SessionName is what CloudTrail calls the session of an app's own role: the
+	// serial number of its certificate. "" for any other credential.
+	SessionName string `json:"-"`
 }
 
 // MintInput is one mint. Mode "" is AssumeRole into RoleARN with Policy for
@@ -85,6 +101,9 @@ type MintInput struct {
 	SourceProfile, Region, RoleARN, SessionName, Policy string
 	Duration                                            time.Duration
 	Mode                                                string
+	// Unattended is the app role to open with a certificate instead of a
+	// sign-in; nil: none.
+	Unattended *UnattendedRole
 }
 
 type Minter interface {
@@ -161,6 +180,7 @@ type Broker struct {
 	// which are set before the broker serves.
 	elev    map[string]*elevation
 	dropped map[string]droppedWin // sid -> the connection and latest Expiration still valid after a drop
+	past    []droppedWin          // leftovers of another account that a new window of the session replaced, until they expire
 	// granting counts, per session, the Elevate calls past their first conflict
 	// check and not yet returned: WriteHold holds the folder for them from before
 	// the claim check (#325).
@@ -226,11 +246,14 @@ type Broker struct {
 	probeClosing bool           // StopProbes ran: no re-probe starts
 	probeWG      sync.WaitGroup // every re-probe and guardrail-check goroutine; StopProbes and tests Wait on it
 
+	scoper Scoper // narrows an sso_direct credential (scoped.go); set before serving, nil: none can be narrowed
+
 	// Write-role guardrail check (guardrail.go). polRead is set before the
 	// broker serves (SetPolicyReader); guard and guardFlight are guarded by mu.
 	// baseCtx is cancelled by StopProbes, so a background check never outlives
 	// the broker.
 	polRead      PolicyReader
+	trustNeed    func(account string) (bool, string)   // the account lets apps run without a sign-in (SetTrustNeeded); guarded by mu, called without it
 	guard        map[guardKey]awsprobe.GuardrailResult // last result per write role; no TTL
 	guardStart   map[guardKey]time.Time                // when the cached result's check started
 	guardFlight  map[guardKey]struct{}                 // keys with a spawn-time check in flight
@@ -239,15 +262,17 @@ type Broker struct {
 	guardTimeout time.Duration // bound of the grant/extend check; New sets guardrailGrantTimeout, tests shrink it
 
 	// App step principals (steps.go), under their own lock.
-	steps stepRegistry
+	steps           stepRegistry
+	approvals       Approvals     // what every app credential is checked against; set before serving, nil refuses every step
+	approvalTimeout time.Duration // per check; New sets approvalTimeout, tests shrink it
 }
 
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
 // "" for denied_token (whose claimed id is never trusted). conn is set only for
-// a rate-limited row of a bound connection (at most maxBoundAWSConnections per
-// session), so each connection's row keeps its own entry; refusals of unbound
-// names are never keyed by name, or a client cycling made-up names would flood
-// the audit log.
+// a rate-limited row, or one an approval refused, of a bound connection (at most
+// maxBoundAWSConnections per session), so each connection's row keeps its own
+// entry; refusals of unbound names are never keyed by name, or a client cycling
+// made-up names would flood the audit log.
 type deniedKey struct {
 	outcome Outcome
 	sid     string
@@ -275,7 +300,8 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 		ghRevokeTimeout: ghRevokeTimeout, ghTokenTimeout: ghTokenTimeout,
 		probeTimeout: probeTimeout, probeCache: map[probeKey]probeCached{}, ssoFlights: map[ssoFlightKey]*ssoFlight{},
 		baseWatch: map[connKey]uint64{}, reprobing: map[connKey]uint64{},
-		guardTimeout: guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardStart: map[guardKey]time.Time{}, guardFlight: map[guardKey]struct{}{},
+		approvalTimeout: approvalTimeout,
+		guardTimeout:    guardrailGrantTimeout, guard: map[guardKey]awsprobe.GuardrailResult{}, guardStart: map[guardKey]time.Time{}, guardFlight: map[guardKey]struct{}{},
 		after: func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) }}
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.started = b.now()
@@ -755,6 +781,8 @@ const (
 	// name); a connection's burst never starves another's. Legacy mints stay in
 	// bucketMint, shared with GitHub App tokens.
 	bucketAWSConn
+	// bucketStep counts every credential request of an app step, minted or not.
+	bucketStep
 )
 
 type bucketKey struct {
@@ -778,8 +806,11 @@ func (b *Broker) allowLocked(sid string, k bucket, now time.Time) bool {
 
 func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Time) bool {
 	limit := mintsPerMinute
-	if k == bucketStatic {
+	switch k {
+	case bucketStatic:
 		limit = staticFetchesPerMinute
+	case bucketStep:
+		limit = stepRequestsPerMinute
 	}
 	key := bucketKey{sid, k, name}
 	kept := b.mintTimes[key][:0]
@@ -804,7 +835,7 @@ func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Ti
 // summary row the next time the (at most once-a-second) prune runs.
 func (b *Broker) recordDenied(r Row) {
 	key := deniedKey{outcome: r.Outcome, sid: r.SessionID}
-	if r.Outcome == OutcomeRateLimited {
+	if r.Outcome == OutcomeRateLimited || r.Outcome == OutcomeDeniedApproval {
 		key.conn = r.Entry // always a bound connection name, or "" for the legacy binding
 	}
 	var out []Row

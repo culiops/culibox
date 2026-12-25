@@ -32,16 +32,13 @@ func inst(id, project, app string) Instance {
 	}
 }
 
-// insertApproved adds the instance approved for its needs hash (E5), so a run
+// insertApproved adds the instance approved for its needs hash (E5), with its
+// permission record "req-<id>", so a run
 // that is not a trial may claim it under that hash.
 func insertApproved(t *testing.T, s *Store, in Instance) {
 	t.Helper()
-	if err := s.InsertInstance(in); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := s.SetApproval(in.ID, in.Version, in.NeedsHash, "trial-"+in.ID); !ok || err != nil {
-		t.Fatalf("SetApproval(%s) = %v %v", in.ID, ok, err)
-	}
+	insertTrial(t, s, in)
+	approve(t, s, in)
 }
 
 func tableNames(t *testing.T, db *sql.DB) map[string]bool {
@@ -404,6 +401,7 @@ func TestRunRoundTripAndUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.PromptVersions, r.Tunnels, r.PaidRequests = "{}", "{}", "{}"
+	r.RequestID = "req-i1" // the claim notes the record
 	if got != r {
 		t.Errorf("round trip:\n got %+v\nwant %+v", got, r)
 	}

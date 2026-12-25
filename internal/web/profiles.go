@@ -223,6 +223,7 @@ type profileStore interface {
 	Get(name string) (config.AgentConfig, bool)
 	Save(config.AgentConfig) error
 	Delete(name string) error
+	Unreadable() error
 }
 
 // ProfileManager merges read-only config seeds with the editable runtime store,
@@ -436,6 +437,23 @@ func (m *ProfileManager) SetAWSConnections(list []config.AWSConnection) {
 	m.mu.Lock()
 	m.awsConns = cp
 	m.mu.Unlock()
+}
+
+// AWSBindings is every AWS access the instance's projects can be given: the
+// named connections, and with an empty name what a project holds itself.
+func (m *ProfileManager) AWSBindings() []config.AWSConnection {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]config.AWSConnection, 0, len(m.awsConns))
+	for _, c := range m.awsConns {
+		out = append(out, c.Clone())
+	}
+	for _, p := range m.merged() {
+		if p.AWS != nil {
+			out = append(out, config.AWSConnection{AWSBinding: *p.AWS}.Clone())
+		}
+	}
+	return out
 }
 
 // SetStaticTokens installs the instance's static token entries, which Save
@@ -951,6 +969,7 @@ func (s staticStore) Get(name string) (config.AgentConfig, bool) {
 }
 func (staticStore) Save(config.AgentConfig) error { return errors.New("read-only profile list") }
 func (staticStore) Delete(string) error           { return errors.New("read-only profile list") }
+func (staticStore) Unreadable() error             { return nil }
 
 // MergeProfiles is the effective profile set for config seeds and stored
 // profiles without a running manager (the CLI): the same merge and option
@@ -1845,6 +1864,11 @@ func (m *ProfileManager) SetShares(f box.SharesFunc) {
 	m.shares = f
 	m.mu.Unlock()
 }
+
+// Unreadable is why the stored profiles could not be read at start, nil when they
+// were. A name that is not there may then be a stored profile all the same, and
+// one of config.json lacks what the person saved over it.
+func (m *ProfileManager) Unreadable() error { return m.store.Unreadable() }
 
 // GetWithBindings is Get and DraftBindings in one hold of the lock: the
 // project and its bindings are of the same version (the apps engine's

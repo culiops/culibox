@@ -5,9 +5,9 @@
 //
 // Every confirm is audited before it changes anything (fail closed, like the
 // credential rows): when the audit row cannot be written, the state does not
-// change. The one deliberate exception is the pause an upgrade causes: a pause
-// only tightens, so it is applied even when its audit row cannot be written
-// (the error still comes back).
+// change. What only takes power away (a pause, turning off, the end of an
+// approval) is applied even when its audit row cannot be written, and the error
+// still comes back.
 //
 // The service binds a confirm to what the person was shown: Enable and
 // Reconfirm take the needs hash of the summary on screen and refuse when a new
@@ -44,6 +44,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // Audit action and kind of the rows this service writes (internal/auditlog
@@ -143,14 +144,24 @@ type Config struct {
 	// fills it lives in cmd/culibox (one adapter for web and runner).
 	Project func(name string) (needs.Project, error)
 	Now     func() time.Time // nil = time.Now
+	// Signer says how an app signs in to a connection now; nil = ProjectSigner
+	// over Project.
+	Signer Signer
+	// AppRole is the role made for app that t, a premade_role target of its record,
+	// names, while that may be used. The error says why it may not (one of
+	// internal/unattended). nil = there are none.
+	AppRole func(t permission.Target, app string) (*broker.UnattendedRole, error)
 }
 
 // Service is the instance lifecycle. It is safe for concurrent use; every
-// operation takes one lock, so two clicks cannot interleave.
+// operation but those of writes.go takes one lock, so two clicks cannot
+// interleave.
 type Service struct {
 	cfg Config
 	mu  sync.Mutex
 	cat *catalog.Catalog
+
+	writes writeCore // has a lock of its own
 }
 
 // New returns a Service.
@@ -158,7 +169,10 @@ func New(cfg Config) *Service {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Service{cfg: cfg, cat: cfg.Catalog}
+	if cfg.Signer == nil {
+		cfg.Signer = ProjectSigner(cfg.Project)
+	}
+	return &Service{cfg: cfg, cat: cfg.Catalog, writes: newWriteCore()}
 }
 
 // Catalog returns the catalog the service reads now (SetCatalog replaces it).
@@ -701,22 +715,37 @@ func (s *Service) Enable(project, app string, picks map[string]string, params ma
 	return s.EnableAcked(project, app, picks, nil, params, shownNeedsHash, actor)
 }
 
-// EnableAcked turns app on in project, or on again when it was turned off (the
-// same instance, with its data and history). acked are the full-access ticks
-// (PreviewAcked) and shownNeedsHash the NeedsHash of the Preview the person
-// confirmed with them: a new resolution that gives another hash is refused
-// with ErrNeedsChanged. The ticks and that hash are what it stores. A new
-// instance starts in trial (E5); one turned on again keeps its approval only
-// while the hash is the approved one. The audit row is written first; if that
-// fails nothing changes.
+// EnableAcked is EnableTerm for 90 days, for a caller that has no digest of the
+// power on screen: the live one is taken. A person's press has one (EnableTerm).
 func (s *Service) EnableAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) (store.Instance, error) {
+	_, pw, err := s.PreviewPower(project, app, picks, acked)
+	sh := Shown{NeedsHash: shownNeedsHash}
+	if err == nil { // EnableTerm says what is wrong, in its own order
+		sh.PowerDigest = pw.Digest()
+	}
+	return s.EnableTerm(project, app, picks, acked, params, sh, permission.Term90Days, actor)
+}
+
+// EnableTerm turns app on in project, or on again when it was turned off (the
+// same instance, with its data and history). acked are the full-access ticks
+// and shown what the person confirmed with them (PreviewPower): a new
+// resolution that gives another hash or another power is refused with
+// ErrNeedsChanged. The ticks and that hash are what it stores. A new instance
+// starts in trial (E5). One turned on again goes on without a trial only when
+// its approval was for exactly this and was ended or stopped; the new approval
+// then lasts term from now. Anything else is a new trial, whose approval will
+// last term. The audit rows are written first; if one fails nothing changes.
+func (s *Service) EnableTerm(project, app string, picks, acked map[string]string, params map[string]any, shown Shown, term permission.Term, actor string) (store.Instance, error) {
+	if err := checkTerm(term); err != nil {
+		return store.Instance{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
 		return store.Instance{}, err
 	}
-	if err := r.bind(shownNeedsHash); err != nil {
+	if err := r.bind(shown.NeedsHash); err != nil {
 		return store.Instance{}, err
 	}
 	if r.existing != nil && r.existing.Enabled {
@@ -734,28 +763,46 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 	if err != nil {
 		return store.Instance{}, err
 	}
-	if err := s.record(ActionEnable, project, app, actor, needsDetail(r.app.Version, r.res)); err != nil {
-		return store.Instance{}, fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	pw, _, err := s.power(r, project, app)
+	if err != nil {
+		return store.Instance{}, err
 	}
+	if !sameText(shown.PowerDigest, pw.Digest()) {
+		return store.Instance{}, ErrNeedsChanged
+	}
+	now := s.cfg.Now()
 	if r.existing != nil {
-		id := r.existing.ID
-		// A fresh confirm of the current summary answers a waiting reconfirm.
-		// One write: the new confirm and the switch land together or not at all.
-		c.ClearPaused = PausedNeedReconfirm
-		on := true
-		c.Enabled = &on
-		// An approval of another hash does not cover this confirm: it is
-		// cleared, so a later return to that hash cannot bring it back (F3 fix
-		// round 2). Under the same hash it holds as it is.
-		if a := r.existing.ApprovedHash; a != "" && a != c.NeedsHash {
-			if err := s.cfg.Store.ClearApproval(id); err != nil {
-				return store.Instance{}, err
-			}
-		}
-		if err := s.cfg.Store.SetConfirmed(id, c); err != nil {
+		in := *r.existing
+		latest, err := s.latest(in.ID)
+		if err != nil {
 			return store.Instance{}, err
 		}
-		return s.cfg.Store.GetInstance(id)
+		again := turnOnKeeps(in, latest, r, pw)
+		var req permission.Request
+		if again {
+			req, err = s.newApproval(in, c.NeedsHash, pw, term, latest.TrialRun, actor, approvedHere, now)
+		} else {
+			req, err = s.newTrial(in, c.NeedsHash, pw, term)
+		}
+		if err != nil {
+			return store.Instance{}, err
+		}
+		if err := s.record(ActionEnable, project, app, actor, needsDetail(r.app.Version, r.res)); err != nil {
+			return store.Instance{}, fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+		}
+		if err := s.grant(in, req, actor, "turned on again"); err != nil {
+			return store.Instance{}, err
+		}
+		// A fresh confirm of the current summary answers a waiting reconfirm.
+		// One write: the new confirm, its record and the switch land together or
+		// not at all.
+		c.ClearPaused = PausedNeedReconfirm
+		on := true
+		c.Enabled, c.Request, c.OldRequest = &on, &req, permission.Void
+		if err := s.cfg.Store.SetConfirmed(in.ID, c); err != nil {
+			return store.Instance{}, err
+		}
+		return s.cfg.Store.GetInstance(in.ID)
 	}
 	id, err := newID()
 	if err != nil {
@@ -765,9 +812,19 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		ID: id, Project: project, App: app, Version: c.Version, Enabled: true,
 		ConfirmedNeeds: c.ConfirmedNeeds, NeedsHash: c.NeedsHash, Params: c.Params, Picks: c.Picks,
 		SourcesOn: c.SourcesOn, Acks: c.Acks, ScheduleHHMM: scheduleHHMM(r.app.Manifest.Schedule.Default),
-		CreatedAt: s.cfg.Now(),
+		CreatedAt: now,
 	}
-	if err := s.cfg.Store.InsertInstance(in); err != nil {
+	req, err := s.newTrial(in, c.NeedsHash, pw, term)
+	if err != nil {
+		return store.Instance{}, err
+	}
+	if err := s.record(ActionEnable, project, app, actor, needsDetail(r.app.Version, r.res)); err != nil {
+		return store.Instance{}, fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	}
+	if err := s.grant(in, req, actor, ""); err != nil {
+		return store.Instance{}, err
+	}
+	if err := s.cfg.Store.InsertInstanceRequest(in, req); err != nil {
 		return store.Instance{}, err
 	}
 	// A project delete between the project check above and this insert saw no
@@ -780,7 +837,7 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 		// written. The row comes once the delete is done, so the log does not
 		// end at app_enable and never claims a delete that failed (Delete
 		// writes nothing after a failed delete either).
-		if derr := s.cfg.Store.DeleteInstance(id, ""); derr != nil {
+		if derr := s.deleteInstance(id, ""); derr != nil {
 			return store.Instance{}, fmt.Errorf("apps: the project was deleted while the app was turned on, and its new instance could not be removed: %w", derr)
 		}
 		if aerr := s.record(ActionDelete, project, app, systemActor, "project deleted while turning on"); aerr != nil {
@@ -796,9 +853,11 @@ func (s *Service) EnableAcked(project, app string, picks map[string]string, acke
 	return s.cfg.Store.GetInstance(id)
 }
 
-// Disable turns the instance off. Its data, runs and settings stay; Enable turns
-// it on again where it stopped. An instance that is already off is left alone
-// and nothing is written.
+// Disable turns the instance off and stops its approval and the changes it asked
+// for at once. Its data, runs and settings stay; Enable turns it on again where it stopped. An instance that
+// is already off, with no live record, is left alone and nothing is written. It
+// only takes power away, so it holds when its audit row cannot be written; the
+// answer is then ErrOffNotRecorded.
 func (s *Service) Disable(project, app, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -806,13 +865,21 @@ func (s *Service) Disable(project, app, actor string) error {
 	if err != nil {
 		return err
 	}
-	if !in.Enabled {
+	latest, lerr := s.latest(in.ID)
+	if !in.Enabled && lerr == nil && !isLive(latest) {
 		return nil
 	}
-	if err := s.record(ActionDisable, project, app, actor, "v"+in.Version); err != nil {
-		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
+	if err := s.cfg.Store.SetEnabled(in.ID, false); err != nil {
+		return err
 	}
-	return s.cfg.Store.SetEnabled(in.ID, false)
+	detail := "v" + in.Version
+	if isLive(latest) {
+		detail += " · stopped request " + latest.ID
+	}
+	if err := errors.Join(s.record(ActionDisable, project, app, actor, detail), s.tellWrites()); err != nil {
+		return fmt.Errorf("%w: %w", ErrOffNotRecorded, err)
+	}
+	return nil
 }
 
 // Reconfirm is ReconfirmAcked with no full-access tick.
@@ -929,16 +996,95 @@ func projectSideSame(live *needs.Resolution, liveSame bool, next *needs.Resoluti
 	return true
 }
 
-// ReconfirmAcked confirms what the instance asks for now. The instance must
-// be waiting for it (ReconfirmWaits: paused need_reconfirm, or drifted); acked
-// are the full-access ticks and shownNeedsHash binds the confirm to the
-// PreviewAcked the person saw with them. params carries the answer to a
-// setting the new version added and the instance has no value for (nil when
-// there is none). The approval moves to the new hash only when the app asks
-// for no more than was confirmed (needs.Grows) and the project side is what
-// was confirmed (projectSideSame); anything else clears it, so the instance
-// is in trial again.
+// turnOnKeeps says whether turning in on again for r, which may do pw, goes on
+// with its approval: it was approved for exactly this, and that approval ended
+// or was stopped.
+func turnOnKeeps(in store.Instance, latest *permission.Request, r *resolved, pw permission.Power) bool {
+	if !approvedNow(in) || in.ApprovedHash != r.res.NeedsHash || !isClosed(latest) || !sameTrial(in, latest) || grows(in, r.app) {
+		return false
+	}
+	ok, _ := covers(latest, pw)
+	return ok
+}
+
+// confirmFate is what a confirm does to the approval: carry keeps it, and the
+// rest is why not.
+type confirmFate struct {
+	carry bool
+	grew  bool // the app asks for more
+	same  bool // the project gives what was confirmed
+	over  bool // nothing else changed, but the approval is not in force
+	// unread names what could not be read of what was confirmed: then nothing
+	// proves the project side is the same, and the audit says so (not
+	// "project changed").
+	unread string
+}
+
+// confirmFateOf is the one rule of ReconfirmShown and KeepsApproval.
+func confirmFateOf(in store.Instance, latest *permission.Request, r *resolved, pw permission.Power, now time.Time) confirmFate {
+	f := confirmFate{grew: grows(in, r.app)}
+	var live *needs.Resolution
+	if old, err := ConfirmedManifest(in); err != nil {
+		f.unread = "its confirmed needs could not be read"
+	} else if live, f.same, err = LiveNeeds(old, r.p, in); err != nil {
+		live, f.same, f.unread = nil, false, "its stored choices could not be read"
+	}
+	f.carry = f.unread == "" && !f.grew && projectSideSame(live, f.same, r.res)
+	if ok, _ := covers(latest, pw); !ok {
+		f.carry = false
+	}
+	f.over = f.carry && (!in.Enabled || !held(in, latest, now)) // turning on makes the record of an app that is off
+	f.carry = f.carry && !f.over
+	return f
+}
+
+// KeepsApproval says whether the press these choices are previewed for goes on
+// with the approval the app has: turning it on again, or, for an app that is on,
+// confirming it. False: a new trial. It only reads.
+func (s *Service) KeepsApproval(project, app string, picks, acked map[string]string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, err := s.resolve(project, app, picks, acked)
+	if err != nil || r.existing == nil {
+		return false, err
+	}
+	pw, _, err := s.power(r, project, app)
+	if err != nil {
+		return false, err
+	}
+	latest, err := s.latest(r.existing.ID)
+	if err != nil {
+		return false, err
+	}
+	if !r.existing.Enabled {
+		return turnOnKeeps(*r.existing, latest, r, pw), nil
+	}
+	return confirmFateOf(*r.existing, latest, r, pw, s.cfg.Now()).carry, nil
+}
+
+// ReconfirmAcked is ReconfirmShown for a caller that has no digest of the power
+// on screen: the live one is taken.
 func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, acked map[string]string, params map[string]any, shownNeedsHash, actor string) error {
+	_, pw, err := s.PreviewPower(project, app, picks, acked)
+	sh := Shown{NeedsHash: shownNeedsHash}
+	if err == nil { // ReconfirmShown says what is wrong, in its own order
+		sh.PowerDigest = pw.Digest()
+	}
+	return s.ReconfirmShown(project, app, picks, acked, params, sh, actor)
+}
+
+// ReconfirmShown confirms what the instance asks for now. The instance must
+// be waiting for it (ReconfirmWaits: paused need_reconfirm, or drifted); acked
+// are the full-access ticks and shown binds the confirm to the PreviewPower the
+// person saw with them. params carries the answer to a setting the new version
+// added and the instance has no value for (nil when there is none). The
+// approval moves to a new record with the same start and end only when it is
+// held, the app asks for no more than was confirmed (needs.Grows), the project
+// side is what was confirmed (projectSideSame) and the record covers it, so who
+// it signs in as is the same too. Anything else is a new trial, for the term
+// the person chose last. An app that is off gets no record: turning it on makes
+// one.
+func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]string, params map[string]any, shown Shown, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	in, err := s.find(project, app)
@@ -958,7 +1104,7 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	if err != nil {
 		return err
 	}
-	if err := r.bind(shownNeedsHash); err != nil {
+	if err := r.bind(shown.NeedsHash); err != nil {
 		return err
 	}
 	pj, err := resolveParams(r.app.Manifest, in.Params, params)
@@ -969,25 +1115,26 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	if err != nil {
 		return err
 	}
-	c.ClearPaused = PausedNeedReconfirm
-	grew := grows(in, r.app)
-	var live *needs.Resolution
-	same := false
-	// unread names what could not be read of what was confirmed: then nothing
-	// proves the project side is the same, and the audit says so (not
-	// "project changed").
-	unread := ""
-	if old, err := ConfirmedManifest(in); err != nil {
-		unread = "its confirmed needs could not be read"
-	} else if live, same, err = LiveNeeds(old, r.p, in); err != nil {
-		live, same, unread = nil, false, "its stored choices could not be read"
+	pw, _, err := s.power(r, project, app)
+	if err != nil {
+		return err
 	}
-	carry := unread == "" && !grew && projectSideSame(live, same, r.res)
-	c.CarryApproval = carry
+	if !sameText(shown.PowerDigest, pw.Digest()) {
+		return ErrNeedsChanged
+	}
+	latest, err := s.latest(in.ID)
+	if err != nil {
+		return err
+	}
+	now := s.cfg.Now()
+	c.ClearPaused = PausedNeedReconfirm
+	f := confirmFateOf(in, latest, r, pw, now)
+	carry := f.carry
+	c.CarryApproval, c.OldRequest = carry, permission.Void
 	what := "v" + in.Version + " to v" + r.app.Version
 	if in.Version == r.app.Version {
 		what = "v" + in.Version + " confirmed again"
-		if !same && unread == "" {
+		if !f.same && f.unread == "" {
 			what = "project changed"
 		}
 	}
@@ -1001,10 +1148,12 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 		switch {
 		case carry:
 			detail = "approval kept · " + detail
-		case unread != "":
-			detail = "back to trial: " + unread + " · " + detail
-		case grew:
+		case f.unread != "":
+			detail = "back to trial: " + f.unread + " · " + detail
+		case f.grew:
 			detail = "back to trial: it asks for more · " + detail
+		case f.over:
+			detail = "back to trial: the approval was over · " + detail
 		default:
 			detail = "back to trial: what it uses changed · " + detail
 		}
@@ -1012,15 +1161,29 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 	if err := s.record(ActionReconfirm, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was changed: %w", err)
 	}
-	// Clearing the approval only tightens, so it goes first: if the confirm
-	// cannot be stored after it, the instance is in trial at its old needs.
-	// An older approval is cleared too, so it cannot come back.
-	if in.ApprovedHash != "" && (!carry || !approved) {
-		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+	if in.Enabled {
+		var req permission.Request
+		if carry {
+			req, err = s.newApproval(in, c.NeedsHash, pw, latest.Term, latest.TrialRun, actor, approvedHere, now)
+			req.StartsAt, req.EndsAt = latest.StartsAt, latest.EndsAt
+		} else {
+			req, err = s.newTrial(in, c.NeedsHash, pw, termOf(latest))
+		}
+		if err != nil {
 			return err
 		}
+		if err := s.grant(in, req, actor, "confirmed again"); err != nil {
+			return err
+		}
+		c.Request = &req
 	}
-	return s.cfg.Store.SetConfirmed(in.ID, c)
+	if err := s.cfg.Store.SetConfirmed(in.ID, c); err != nil {
+		return err
+	}
+	if err := s.tellWrites(); err != nil {
+		return fmt.Errorf("apps: the app is confirmed, but an audit row could not be written: %w", err)
+	}
+	return nil
 }
 
 // RaiseCeiling raises the paid-API ceiling of this month to twice what the app
@@ -1278,16 +1441,48 @@ func (s *Service) Delete(project, app, factsToken, actor string) error {
 		return err
 	}
 	detail := fmt.Sprintf("%d runs, %d reports, state %d bytes", f.Runs, f.Reports, f.StateBytes)
+	// The records go with the app: rows they still need come first, and this one
+	// speaks for the requests that are open.
+	if err := s.tellWrites(); err != nil {
+		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
+	}
+	reqs, err := s.cfg.Store.ListRequests(in.ID, 0)
+	if err != nil && len(reqs) == 0 { // else it is about damaged ones, which are listed too
+		return err
+	}
+	open := 0
+	for _, r := range reqs {
+		if r.Mode == permission.SingleUse && (r.State == permission.Waiting || r.State == permission.Approved) {
+			open++
+		}
+	}
+	if open > 0 {
+		detail += fmt.Sprintf(", %d open requests for a change", open)
+	}
 	if err := s.record(ActionDelete, project, app, actor, detail); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was deleted: %w", err)
 	}
-	if err := s.cfg.Store.DeleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
+	if err := s.deleteInstance(in.ID, s.cfg.Now().Format("2006-01")); err != nil {
 		return err
 	}
 	if err := removeInstanceDir(dir); err != nil {
 		return fmt.Errorf("apps: the app was deleted but its folder could not be fully removed: %w", err)
 	}
 	return nil
+}
+
+// deleteInstance is the store's DeleteInstance, once more after the audit rows
+// of requests for a change that were closed or used meanwhile: a no takes no
+// lock of the service.
+func (s *Service) deleteInstance(id, month string) error {
+	err := s.cfg.Store.DeleteInstance(id, month)
+	if !errors.Is(err, store.ErrRowDue) {
+		return err
+	}
+	if err := s.tellWrites(); err != nil {
+		return fmt.Errorf("apps: the audit row of a request could not be written, so the app was not deleted: %w", err)
+	}
+	return s.cfg.Store.DeleteInstance(id, month)
 }
 
 // removeInstanceDir removes an instance folder with its store marker
@@ -1414,20 +1609,25 @@ func (s *Service) OnCatalogLoad() error {
 			errs = append(errs, fmt.Errorf("%s/%s: %w", in.Project, in.App, err))
 		}
 	}
+	errs = append(errs, s.tellWrites())
 	return errors.Join(errs...)
 }
 
 func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
+	latest, err := s.latest(in.ID)
+	if err != nil {
+		return err
+	}
 	old, _ := ConfirmedManifest(in)
 	// What was confirmed cannot be read: nothing proves the new version asks for
 	// no more, so it waits for a confirm.
 	if grows(in, app) {
-		return s.pauseLocked(in, "needs to be confirmed again: v"+app.Version+" asks for more", app.Version)
+		return s.pauseLocked(in, latest, "needs to be confirmed again: v"+app.Version+" asks for more", "v"+app.Version+" asks for more")
 	}
 	// A new setting without a default and without an answer cannot run: it waits.
 	params, perr := resolveParams(app.Manifest, in.Params, nil)
 	if perr != nil {
-		return s.pauseLocked(in, "needs a new setting answered: v"+app.Version, "")
+		return s.pauseLocked(in, latest, "needs a new setting answered: v"+app.Version, "")
 	}
 	p, err := s.project(in.Project)
 	if err != nil {
@@ -1460,11 +1660,33 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		return err
 	}
 	if confirmed.NeedsHash != in.NeedsHash || turnsOnUnconfirmed(free, on) {
-		return s.pauseLocked(in, ReasonProjectChanged, "")
+		// Another account is another approval; the same or less keeps it for the
+		// confirm to judge.
+		void := ""
+		if latest != nil && !damaged(latest) {
+			if pw, err := PowerOf(old, confirmed, s.cfg.Signer, in.Project, in.App, &latest.Power); err == nil {
+				if ok, why := covers(latest, pw); !ok {
+					void = why
+				}
+			}
+		}
+		return s.pauseLocked(in, latest, ReasonProjectChanged, void)
 	}
 	res, err := needs.ResolveConfirmedAcked(app.Manifest, p, picks, on, acks)
 	if err != nil {
 		return err
+	}
+	pw, err := PowerOf(app.Manifest, res, s.cfg.Signer, in.Project, in.App, prevPower(latest))
+	if err != nil {
+		log.Printf("apps: %s/%s: %v", in.Project, in.App, err)
+		return s.pauseLocked(in, latest, signingWords(err), "")
+	}
+	// The hash does not see who the app signs in as, nor how that is narrowed. An
+	// update never takes a change of them in, also when it ends an earlier wait.
+	if latest != nil && !damaged(latest) {
+		if ok, why := covers(latest, pw); !ok {
+			return s.pauseLocked(in, latest, ReasonSigningChanged, why)
+		}
 	}
 	picksJSON, onJSON := picksAndOn(res)
 	b, err := json.Marshal(app.Manifest)
@@ -1476,19 +1698,55 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		detail = "back to v" + app.Version + ", the version that was confirmed"
 	}
 	carry := readable && projectSideSame(confirmed, confirmed.NeedsHash == in.NeedsHash, res)
-	approved := in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash
-	if approved && !carry {
+	now := s.cfg.Now()
+	if latest != nil && latest.State == permission.Approved && errors.Is(latest.Usable(false, now), permission.ErrEnded) {
+		if err := s.closeRequest(in, *latest, permission.Ended, "", now); err != nil {
+			return err
+		}
+		latest.State = permission.Ended
+	}
+	c := store.Confirmed{
+		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
+		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
+	}
+	// It asks for nothing new and the project side is what was confirmed
+	// (checked above; projectSideSame is the shared rule): the approval moves to
+	// the new hash (plan §8 A3), and a held record with it, keeping its end. One
+	// that ended or was stopped is left as it is. In every other case an app that
+	// is on gets a record in trial for what it asks now.
+	var trial *permission.Request
+	switch {
+	case carry && held(in, latest, now):
+		c.CarryApproval, c.MoveReads = true, &pw
+	case carry && isClosed(latest) && approvedNow(in) && sameTrial(in, latest):
+		c.CarryApproval = true
+	case isLive(latest) && latest.State == permission.Trial && latest.NeedsHash == res.NeedsHash:
+		// Back at what its trial is for.
+	default:
+		c.OldRequest = permission.Void
+		if in.Enabled {
+			r, err := s.newTrial(in, res.NeedsHash, pw, termOf(latest))
+			if err != nil {
+				return err
+			}
+			trial, c.Request = &r, &r
+		}
+	}
+	if in.ApprovedHash != "" && in.ApprovedHash == in.NeedsHash && !c.CarryApproval {
 		why := "what it uses changed"
-		if !readable {
+		switch {
+		case !readable:
 			why = "its stored choices could not be read"
+		case carry:
+			why = "its approval was not in force"
 		}
 		detail = "back to trial: " + why + " · " + detail
 	}
 	if err := s.record(ActionUpgrade, in.Project, in.App, systemActor, detail); err != nil {
 		return fmt.Errorf("the audit row could not be written, so nothing was changed: %w", err)
 	}
-	if approved && !carry {
-		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
+	if trial != nil {
+		if err := s.grant(in, *trial, systemActor, "the app was updated to v"+app.Version); err != nil {
 			return err
 		}
 	}
@@ -1509,50 +1767,47 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		}
 		clear = PausedMigrationFailed
 	}
-	return s.cfg.Store.SetConfirmed(in.ID, store.Confirmed{
-		Version: app.Version, ConfirmedNeeds: string(b), NeedsHash: res.NeedsHash,
-		Params: params, Picks: picksJSON, SourcesOn: onJSON, Acks: acksJSON(res),
-		ClearPaused: clear,
-		// It asks for nothing new and the project side is what was confirmed
-		// (checked above; projectSideSame is the shared rule): the approval
-		// moves to the new hash (plan §8 A3). One cleared stays cleared.
-		CarryApproval: carry,
-	})
+	c.ClearPaused = clear
+	return s.cfg.Store.SetConfirmed(in.ID, c)
 }
 
 // pauseLocked pauses the instance for a confirm (need_reconfirm), with an
-// app_paused audit row. A growth (grownTo is the new version, which asks for
-// more; "" for none) also sends it back to trial: the approval is cleared in
-// the same write (plan §8 A3), so a later shrink back cannot reopen it. A
-// pause only tightens, so it holds even when its audit row cannot be written;
-// that error is returned. Already waiting: nothing but, on growth, the
-// approval cleared, with its own app_paused row.
-func (s *Service) pauseLocked(in store.Instance, reason, grownTo string) error {
-	growth := grownTo != ""
+// app_paused audit row. void is why its approval is no longer for what it asks
+// ("" when the approval stays, for the confirm to judge): the record is then
+// void and the approval cleared in the same write (plan §8 A3), so a later
+// shrink back cannot reopen it, with a row of its own. A pause only tightens, so
+// it holds even when a row cannot be written; that error is returned. Already
+// waiting: nothing but, with void, the approval taken. latest is its newest
+// record.
+func (s *Service) pauseLocked(in store.Instance, latest *permission.Request, reason, void string) error {
+	var aerr error
 	if in.Paused == PausedNeedReconfirm {
 		// Already waiting; the Preview shows the latest version.
-		if !growth || in.ApprovedHash == "" {
+		if void == "" || (in.ApprovedHash == "" && !isLive(latest)) {
 			return nil
 		}
-		aerr := s.record(ActionPaused, in.Project, in.App, systemActor, "approval cleared: v"+grownTo+" asks for more")
+		if in.ApprovedHash != "" {
+			aerr = s.record(ActionPaused, in.Project, in.App, systemActor, "approval cleared: "+void)
+		}
 		if err := s.cfg.Store.ClearApproval(in.ID); err != nil {
 			return err
 		}
-		if aerr != nil {
-			return fmt.Errorf("the approval was cleared, but the audit row could not be written: %w", aerr)
+	} else {
+		aerr = s.record(ActionPaused, in.Project, in.App, systemActor, reason)
+		set := s.cfg.Store.SetPaused
+		if void != "" {
+			set = s.cfg.Store.SetPausedClearingApproval
 		}
-		return nil
+		if err := set(in.ID, PausedNeedReconfirm, reason); err != nil {
+			return err
+		}
 	}
-	aerr := s.record(ActionPaused, in.Project, in.App, systemActor, reason)
-	set := s.cfg.Store.SetPaused
-	if growth {
-		set = s.cfg.Store.SetPausedClearingApproval
+	if void != "" && isLive(latest) {
+		aerr = errors.Join(aerr, s.recordRequest(ActionPermissionVoid, in, *latest, systemActor, void))
 	}
-	if err := set(in.ID, PausedNeedReconfirm, reason); err != nil {
-		return err
-	}
+	aerr = errors.Join(aerr, s.tellWrites())
 	if aerr != nil {
-		return fmt.Errorf("the app was paused, but the audit row could not be written: %w", aerr)
+		return fmt.Errorf("the app waits for a confirm, but the audit row could not be written: %w", aerr)
 	}
 	return nil
 }

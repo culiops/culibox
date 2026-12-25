@@ -28,6 +28,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
 )
 
 // StepBox is what a code step needs of internal/apps/stepbox. *stepbox.Runner
@@ -135,6 +136,9 @@ type CodeStep struct {
 	// connection(s) its sources resolved to and their declared actions. None
 	// = no broker principal, no AWS credentials.
 	AWS []StepAWS
+	// Approval is what the run was claimed under: the broker checks every
+	// credential of the step against it.
+	Approval broker.StepApproval
 }
 
 // CodeResult is how one code step ended.
@@ -157,6 +161,9 @@ type CodeResult struct {
 	// Tunnels is the step principal's allowed tunnels per host, read from the
 	// egress audit after its box was removed (D16); nil when it had none.
 	Tunnels map[string]int
+	// NotLimited: the box got a credential that was not limited to the step's
+	// actions.
+	NotLimited bool
 }
 
 // Run runs one code step and records it. The error is for what the caller must
@@ -220,6 +227,14 @@ func (e *CodeExecutor) Run(ctx context.Context, cs CodeStep) (CodeResult, error)
 		row.State = store.StateSucceeded
 	}
 	row.PaidRequests, row.EndedAt = paid, e.now()
+	// Until here the row said what the step may get, for a CuliBox that stops
+	// meanwhile; now it says what it got.
+	row.NotNarrowed = res.NotLimited
+	// From the broker's own error: the reason beside it can hold any text of the app.
+	var ne *broker.NarrowingError
+	if errors.As(res.Outcome.Err, &ne) {
+		row.NoLimit = store.NoLimit{Connection: ne.Connection, Code: ne.Code, Lost: ne.Lost}
+	}
 	res.Uncounted = ledgerErr != nil
 	if err := e.store.UpdateStep(row); err != nil && ledgerErr == nil {
 		ledgerErr = err
@@ -476,7 +491,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
 		Broker: ba, Timeout: timeout})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
-	signedOut := e.closeBroker(brokerID)
+	signedOut, notAllowed, notLimited := e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
@@ -508,7 +523,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	default:
 		o = ClassifyCode(res.ExitCode, false, cs.Step.Files, out)
 	}
-	result := CodeResult{Outcome: o, Stdout: res.Stdout, Tunnels: tunnels}
+	result := CodeResult{Outcome: o, Stdout: res.Stdout, Tunnels: tunnels, NotLimited: notLimited}
 
 	var ledgerErr error
 	if res.NeverStarted {
@@ -523,9 +538,9 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		result.Paid, result.Outcome, ledgerErr = e.settlePaid(cs, now, srcs, out, result.Outcome)
 		// A step CuliBox itself stopped (res.Stopped, or the run's context
 		// cancelled) is not a refused answer (R19): it keeps its own class even
-		// with a connection signed out.
+		// with a connection signed out, or a credential the approval refused.
 		if ledgerErr == nil && !res.Stopped && ctx.Err() == nil {
-			result.Outcome = signedOutOutcome(result.Outcome, signedOut)
+			result.Outcome = signedOutOutcome(refusedOutcome(result.Outcome, notAllowed, cs.Approval.Ends), signedOut)
 		}
 	}
 	if ledgerErr != nil {

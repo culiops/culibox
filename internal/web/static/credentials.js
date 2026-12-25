@@ -1324,6 +1324,11 @@ function credCard(entry, title, sub, body, extra) {
   return art;
 }
 
+// credUnattended: the line of an AWS connection whose apps can run, or do run, without a sign-in (unattended.js); null for none.
+function credUnattended(entry) {
+  return entry.kind === "aws" && typeof unattRowNode === "function" ? unattRowNode(entry.name) : null;
+}
+
 function credAWSCard(e) {
   const verdict = baseText(e.base);
   const direct = e.mode === "sso_direct";
@@ -1380,6 +1385,8 @@ function credAWSCard(e) {
     const panel = credUsePanel(e);
     if (panel) body.push(panel);
   }
+  const alone = credUnattended(e);
+  if (alone) body.push(alone);
   return credCard(e, e.name, e.label, body, { danger: e.status === "ok" && (full || verdict.cls === "bad"), chip: si });
 }
 
@@ -1651,6 +1658,8 @@ function credTable(g) {
     if (sso) credEntryExtra(tb).appendChild(sso);
     const use = credUsePanel(r.entry);
     if (use) credEntryExtra(tb).appendChild(use);
+    const alone = credUnattended(r.entry);
+    if (alone) credEntryExtra(tb).appendChild(alone);
     table.appendChild(tb);
   }
   return table;
@@ -2154,6 +2163,12 @@ function credPaint(host, view) {
     if (g.key === "values" && !hasTokens) nodes.push(credTokensEmpty());
     nodes.push(credSection(g));
   }
+  // The setups that no connection shows stand after the AWS connections, or first when there is no such connection left.
+  const alone = typeof unattSetupsNode === "function" ? unattSetupsNode() : null;
+  if (alone) {
+    const aws = nodes.findIndex((n) => n.dataset && n.dataset.group === "aws");
+    nodes.splice(aws < 0 ? 1 + credBanners(view).length : aws + 1, 0, alone);
+  }
   const held = simple ? credHeldFocus(host) : null;
   host.replaceChildren(...nodes);
   if (held) credRestoreFocus(host, held);
@@ -2347,6 +2362,7 @@ async function loadCredentials() {
     done();
   }
   renderCredentials(view);
+  if (typeof unattLoadCreds === "function") unattLoadCreds(view.aws);
   // Every mutation ends in a reload, so this is the one place the profile form's
   // pickers learn that an entry was added, changed or deleted.
   if (typeof refreshCredLists === "function") refreshCredLists(view);

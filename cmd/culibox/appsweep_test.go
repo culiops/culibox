@@ -39,7 +39,7 @@ func TestSweepAppStepsKeepsRunningRuns(t *testing.T) {
 	d, _, _ := appsTestDeps(t)
 	eng := startApps(d)
 	defer func() { eng.Begin(); eng.Wait(5 * time.Second) }()
-	in := approveFixture(t, eng.Store, enableFixture(t, eng.Svc))
+	in := approveFixture(t, eng, enableFixture(t, eng.Svc))
 	now := time.Now()
 	for _, r := range []store.Run{
 		{ID: "00000000000000a1", InstanceID: in.ID, Trigger: "now", State: store.StateRunning, AppVersion: "1.0.0", NeedsHash: in.NeedsHash, CreatedAt: now, StartedAt: now},

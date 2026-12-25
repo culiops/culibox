@@ -38,6 +38,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // Triggers of the runs the scheduler asks for (runs.trigger).
@@ -143,6 +144,18 @@ type Config struct {
 	Live func(store.Instance) apps.Live
 	// Gate is asked before a slot runs and before a Run now. nil: always open.
 	Gate Gate
+	// Tick is called before each look at the instances, so once at the start and
+	// then at least once a minute (apps.Service.Tick: approvals whose end came).
+	// BeforeTrial is called before a Run trial is judged, and may pause the
+	// instance (apps.Service.BeforeTrial: the project changed since the confirm).
+	// Neither is called with the scheduler's lock held. nil: nothing is done.
+	Tick        func(now time.Time) error
+	BeforeTrial func(store.Instance) error
+	// OwnRole says why the role made for the app that its record p names cannot be
+	// used now, "" when it can or there is none (apps.Service.OwnRoleTrouble). It is
+	// asked before a Run now or a Run trial, not with the scheduler's lock held: it
+	// reads the setup. nil: not asked, and the run says it.
+	OwnRole func(app string, p permission.Power) string
 	// Clock nil = the real clock. Location nil = time.Local, the host's zone
 	// (D7). The store must count "today" on the same clock (store.SetClock).
 	Clock    Clock
@@ -191,8 +204,13 @@ type Scheduler struct {
 	queue   []*job               // waiting for a free place, oldest first
 	active  int                  // runs started and not returned
 	signIns map[string]signInRec // by instance, what the sign-in pre-check did for its next slot
-	started bool                 // Start was called
-	stopped bool
+	// notStarted is, by instance, the last run that was taken and then could not start;
+	// asking for another one clears it.
+	notStarted map[string]NotStart
+	// renewFailed is, by source profile, the end of the token a press could not renew (SignInNow).
+	renewFailed map[string]time.Time
+	started     bool // Start was called
+	stopped     bool
 
 	loopWG sync.WaitGroup
 	runWG  sync.WaitGroup
@@ -222,7 +240,8 @@ func New(cfg Config) *Scheduler {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{cfg: cfg, loc: loc, ctx: ctx, cancel: cancel,
-		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{}}
+		last: map[string]time.Time{}, pending: map[string]*job{}, signIns: map[string]signInRec{},
+		renewFailed: map[string]time.Time{}, notStarted: map[string]NotStart{}}
 }
 
 // ---- slots ----
@@ -375,6 +394,7 @@ func (s *Scheduler) tick() time.Time {
 	for id := range s.last {
 		if !seen[id] {
 			delete(s.last, id) // deleted instance
+			delete(s.notStarted, id)
 		}
 	}
 	return next
@@ -588,6 +608,7 @@ func (s *Scheduler) insertSkipped(in store.Instance, trigger string, slot time.T
 
 // enqueue adds j and starts what fits; s.mu held.
 func (s *Scheduler) enqueue(j *job) {
+	delete(s.notStarted, j.instanceID)
 	s.pending[j.instanceID] = j
 	s.queue = append(s.queue, j)
 	s.dispatch()
@@ -654,6 +675,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		if stopping {
 			why = "CuliBox stopped before the run started"
 		}
+		s.noteNotStarted(j, in, err)
 		s.lostManual(in, j.trigger, why)
 		return
 	}
@@ -664,6 +686,7 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		return
 	}
 	if j.trigger != TriggerSchedule {
+		s.noteNotStarted(j, in, err)
 		return // a catch_up's slot already has its row
 	}
 	switch {
@@ -676,12 +699,47 @@ func (s *Scheduler) refusedByRunner(j *job, err error) {
 		s.skipped(in, one(j.slot), class, reason)
 	case errors.Is(err, store.ErrNotRunnable):
 		s.quiet(in, j.slot) // turned off since
-	case errors.Is(err, store.ErrNotApproved):
-		s.quiet(in, j.slot) // back in trial since: the closed gate's quiet slot (E5)
+	case notApproved(err):
+		s.quiet(in, j.slot) // back in trial since, or it ended: the closed gate's quiet slot (E5)
 	default:
 		// ErrNoApp, ErrVersion, the store failing: the slot ends with no run.
+		s.noteNotStarted(j, in, err)
 		s.skipped(in, one(j.slot), store.ClassSkippedMissed, "missed: the run could not start: "+notStartedWords(in, err))
 	}
+}
+
+// NotStart is a run that was taken and then could not start. Text says why, for the
+// app's card: a known reason, or reasonUnknown. The server log has the error.
+type NotStart struct {
+	At      time.Time
+	Slot    time.Time // of a scheduled run or its catch-up, else zero
+	Trigger string
+	Text    string
+}
+
+// reasonUnknown stands for an error that is not in a person's words, and may name a path.
+const reasonUnknown = "CuliBox hit an error before the run began. Its server log says which one"
+
+// noteNotStarted keeps why j could not start, for the card. Not a reason that the card
+// says by itself while it lasts: it would come back once the app is on again. s.mu held.
+func (s *Scheduler) noteNotStarted(j *job, in store.Instance, err error) {
+	if s.stopped && errors.Is(err, context.Canceled) || errors.Is(err, store.ErrBusy) || errors.Is(err, store.ErrNotRunnable) || notApproved(err) {
+		return
+	}
+	why := knownWords(in, err)
+	if why == "" {
+		why = reasonUnknown
+	}
+	s.notStarted[j.instanceID] = NotStart{At: s.cfg.Clock.Now(), Slot: j.slot, Trigger: j.trigger, Text: why}
+}
+
+// NotStarted is the last run of the instance that could not start, when none was asked
+// for since. It is known only as long as CuliBox runs: no row of the store says it.
+func (s *Scheduler) NotStarted(instanceID string) (NotStart, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n, ok := s.notStarted[instanceID]
+	return n, ok
 }
 
 // ---- Run now ----
@@ -710,13 +768,38 @@ func manualWords(trigger string) string {
 // errors, which are not the person's words.
 var internalPrefixes = strings.NewReplacer("apps store: ", "", "runner: ", "")
 
+// notApproved says whether the claim was refused because no approval lets the
+// run start now.
+func notApproved(err error) bool {
+	for _, e := range []error{store.ErrNotApproved, store.ErrNoRequest, permission.ErrTrialOnly, permission.ErrNotApproved,
+		permission.ErrEnded, permission.ErrNotYet} {
+		if errors.Is(err, e) {
+			return true
+		}
+	}
+	return false
+}
+
 // notStartedWords is why the runner refused an accepted Run now or Run trial
 // before its claim, in the words an up-front refusal (manualRun's refuse)
 // uses for the same reason; in is the instance as read after the refusal.
 // Another error keeps its text without the internal prefixes (slice E review
-// m7); the log has the error as it was.
+// m7); the log has the error as it was. For rows only: the card says less
+// (noteNotStarted).
 func notStartedWords(in store.Instance, err error) string {
+	if why := knownWords(in, err); why != "" {
+		return why
+	}
+	return internalPrefixes.Replace(err.Error())
+}
+
+// knownWords is why a run could not start, in a person's words, "" for an error that
+// has none.
+func knownWords(in store.Instance, err error) string {
+	var unready *runner.Unready
 	switch {
+	case errors.As(err, &unready):
+		return unready.Words
 	case errors.Is(err, store.ErrNotRunnable) && !in.Enabled:
 		return "this app is turned off in this project"
 	case errors.Is(err, store.ErrNotRunnable) && in.Paused != "":
@@ -724,8 +807,10 @@ func notStartedWords(in store.Instance, err error) string {
 		return "this app is " + why
 	case errors.Is(err, store.ErrNotRunnable):
 		return "this app was turned off or paused before the run started"
-	case errors.Is(err, store.ErrNotApproved):
-		return apps.ReasonWaitingApproval
+	case notApproved(err):
+		var why *apps.Refusal
+		errors.As(apps.Refused(err, time.Time{}), &why)
+		return why.Words
 	case errors.Is(err, store.ErrAlreadyApproved):
 		return reasonApproved
 	case errors.Is(err, store.ErrBusy):
@@ -737,7 +822,7 @@ func notStartedWords(in store.Instance, err error) string {
 	case errors.Is(err, runner.ErrVMOff):
 		return reasonVMOff
 	}
-	return internalPrefixes.Replace(err.Error())
+	return ""
 }
 
 // lostManual writes the second row of an accepted Run now or Run trial that
@@ -756,7 +841,9 @@ const reasonApproved = "this app's trial is already approved: use Run now, or le
 // It is refused up front, with an audited app_run_now row, when the
 // instance is turned off, paused, closed by the gate (in trial: "Waiting for
 // your trial and approval"), already running, or has used its allowance for
-// the host's day (Run now and Run trial share it). A started Run now is
+// the host's day (Run now and Run trial share it), and with *SignInNeeded when an
+// AWS connection it uses is signed out (SignInNow). Neither that nor an own role that
+// cannot be used (Config.OwnRole) counts as one of the day's runs. A started Run now is
 // audited first; when that row cannot be written nothing starts.
 // store.ErrNotFound for an unknown instance.
 func (s *Scheduler) RunNow(instanceID, actor string) error {
@@ -777,22 +864,70 @@ func (s *Scheduler) RunTrial(instanceID, actor string) error {
 }
 
 func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
-	// The gate's live half reads the host's AWS files: before the lock.
+	// Live reads the host's AWS files, and a renew asks AWS: outside the lock.
 	in, err := s.cfg.Store.GetInstance(instanceID)
 	if err != nil {
 		return err
 	}
-	lv := s.cfg.Live(in)
+	if trigger == TriggerTrial && s.cfg.BeforeTrial != nil {
+		if err := s.cfg.BeforeTrial(in); err != nil {
+			log.Printf("apps: %s/%s: comparing the project with the confirm before a trial: %v", in.Project, in.App, err)
+		}
+	}
+	lv, noRole := s.liveManual(in)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if in, err = s.cfg.Store.GetInstance(instanceID); err != nil {
+	in, _, err = s.mayRunManual(instanceID, actor, trigger, lv, noRole)
+	s.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	refuse := func(reason string) error {
-		if err := s.audit(in, manualAction(trigger), actor, "refused: "+reason); err != nil {
-			log.Printf("apps: %s of %s/%s refused (%s); the audit row could not be written: %v", manualWords(trigger), in.Project, in.App, reason, err)
-		}
-		return &Refused{Reason: reason}
+	// Only now, so that AWS is asked nothing, and nobody signs in, for a run that
+	// is refused all the same. A renew can take a while: judge again after it.
+	need, signedOut := s.SignInNow(s.ctx, in.ID)
+	lv, noRole = s.liveManual(in)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	in, n, err := s.mayRunManual(instanceID, actor, trigger, lv, noRole)
+	if err != nil {
+		return err
+	}
+	if signedOut {
+		_ = s.refuseManual(in, trigger, actor, need.Text)
+		return &SignInNeeded{need}
+	}
+	if err := s.audit(in, manualAction(trigger), actor, fmt.Sprintf("started · %d of %d today", n+1, s.cfg.RunNowPerDay)); err != nil {
+		return fmt.Errorf("apps: the audit row could not be written, so the run was not started: %w", err)
+	}
+	s.enqueue(&job{instanceID: in.ID, trigger: trigger})
+	return nil
+}
+
+// liveManual is what a Run now or Run trial is judged by, read without s.mu: the live
+// half, and why an own role that its record names cannot be used (Config.OwnRole).
+func (s *Scheduler) liveManual(in store.Instance) (lv apps.Live, noRole string) {
+	if lv = s.cfg.Live(in); s.cfg.OwnRole != nil && lv.Request != nil {
+		noRole = s.cfg.OwnRole(in.App, lv.Request.Power)
+	}
+	return lv, noRole
+}
+
+// refuseManual writes the row of a refused Run now or Run trial; s.mu held.
+func (s *Scheduler) refuseManual(in store.Instance, trigger, actor, reason string) error {
+	if err := s.audit(in, manualAction(trigger), actor, "refused: "+reason); err != nil {
+		log.Printf("apps: %s of %s/%s refused (%s); the audit row could not be written: %v", manualWords(trigger), in.Project, in.App, reason, err)
+	}
+	return &Refused{Reason: reason}
+}
+
+// mayRunManual is every check of a Run now or Run trial but the sign-in, on the
+// instance as it is now and what liveManual read for it: nil when it may start, with
+// the runs already asked for today. A refusal has its audit row. s.mu held.
+func (s *Scheduler) mayRunManual(instanceID, actor, trigger string, lv apps.Live, noRole string) (in store.Instance, today int, err error) {
+	if in, err = s.cfg.Store.GetInstance(instanceID); err != nil {
+		return in, 0, err
+	}
+	refuse := func(reason string) (store.Instance, int, error) {
+		return in, 0, s.refuseManual(in, trigger, actor, reason)
 	}
 	if s.stopped {
 		return refuse("CuliBox is stopping")
@@ -810,6 +945,8 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 		return refuse(lv.Hold) // not runnable at all, trial or not (an unread account)
 	case trigger == TriggerTrial && open:
 		return refuse(reasonApproved)
+	case trigger == TriggerTrial && lv.Request != nil && lv.Request.State != permission.Trial:
+		return refuse(why) // it ended or was stopped: another trial is not the way on
 	case trigger != TriggerTrial && !open:
 		return refuse(why)
 	}
@@ -821,20 +958,18 @@ func (s *Scheduler) manualRun(instanceID, actor, trigger string) error {
 	}
 	n, err := s.manualToday(in.ID)
 	if err != nil {
-		return err
+		return in, 0, err
 	}
-	limit := s.cfg.RunNowPerDay
-	if n >= limit {
+	if limit := s.cfg.RunNowPerDay; n >= limit {
 		if trigger == TriggerTrial {
 			return refuse(fmt.Sprintf("a trial run counts toward the Run now limit of %d runs a day, and today's are used", limit))
 		}
 		return refuse(fmt.Sprintf("Run now is limited to %d runs a day, and today's are used; the schedule still runs", limit))
 	}
-	if err := s.audit(in, manualAction(trigger), actor, fmt.Sprintf("started · %d of %d today", n+1, limit)); err != nil {
-		return fmt.Errorf("apps: the audit row could not be written, so the run was not started: %w", err)
+	if noRole != "" { // the run would end at its first step, and be one of today's
+		return refuse(noRole)
 	}
-	s.enqueue(&job{instanceID: in.ID, trigger: trigger})
-	return nil
+	return in, n, nil
 }
 
 // manualToday is how many runs a person asked for today (host day): Run now
@@ -889,9 +1024,26 @@ func (s *Scheduler) Start() {
 	}
 }
 
+// minute is Config.Tick. The same error every minute is logged once.
+func (s *Scheduler) minute(said *string) {
+	if s.cfg.Tick == nil || s.ctx.Err() != nil {
+		return
+	}
+	now := ""
+	if err := s.cfg.Tick(s.cfg.Clock.Now()); err != nil {
+		now = err.Error()
+	}
+	if now != "" && now != *said {
+		log.Printf("apps: schedule: the approvals: %s", now)
+	}
+	*said = now
+}
+
 func (s *Scheduler) loop() {
 	defer s.loopWG.Done()
+	said := ""
 	for {
+		s.minute(&said)
 		next := s.tick()
 		now := s.cfg.Clock.Now()
 		wait := pollMax

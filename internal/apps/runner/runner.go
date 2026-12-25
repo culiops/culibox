@@ -19,6 +19,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/permission"
 )
 
 // RunStore is what a run needs of the apps store. *store.Store is the real one.
@@ -40,7 +42,11 @@ type RunStore interface {
 	// run's feedback snapshot).
 	FeedbackFor(instanceID string, limit int) ([]store.Feedback, error)
 	GetInstance(id string) (store.Instance, error)
-	InsertRun(store.Run) error
+	// ClaimRun is the claim: the id of the approval record that lets the run
+	// start. ClaimRefusal is its answer about the approval, asked ahead.
+	ClaimRun(store.Run) (requestID string, err error)
+	ClaimRefusal(store.Instance, store.Run) error
+	GetRequest(id string) (permission.Request, error)
 	UpdateRun(store.Run) error
 	GetRun(id string) (store.Run, error)
 	SetPausedIfClear(id, paused, reason string) (bool, error)
@@ -86,6 +92,12 @@ type Config struct {
 	// stopped by hand, and is refused with ErrVMOff (F5). Its error refuses
 	// the run with no row. nil: nothing to ready.
 	Ready func(ctx context.Context, in store.Instance, trigger string) error
+	// BeforeStep says whether a step may start under the approval the run was
+	// claimed under, and pauses the app when the way it signs in is not what was
+	// approved (apps.Service.BeforeStep). It is asked before every attempt of
+	// every step, the migration included; its error refuses the step. nil: every
+	// step is refused.
+	BeforeStep func(a broker.StepApproval) error
 }
 
 var (
@@ -107,6 +119,16 @@ var ErrNoApp = errors.New("runner: the app is not in the catalog")
 // starts the VM: the person pressed the button.
 var ErrVMOff = errors.New("box VM is off")
 
+// Unready is a run that cannot start on this computer now; no run is claimed. Words
+// say why and what to do, for the app's card. Err is for errors.Is.
+type Unready struct {
+	Words string
+	Err   error
+}
+
+func (u *Unready) Error() string { return u.Words }
+func (u *Unready) Unwrap() error { return u.Err }
+
 // systemActor is the actor of the audit rows CuliBox writes itself; auditKind
 // is the kind of an app's rows (as internal/apps writes them).
 const (
@@ -115,13 +137,19 @@ const (
 )
 
 // Runner runs an instance's runs. One run per instance at a time is the
-// store's claim (InsertRun); the steps of a run run one after the other, so
+// store's claim (ClaimRun); the steps of a run run one after the other, so
 // the state calls of one instance never overlap.
 type Runner struct {
-	cfg   Config
-	code  *CodeExecutor
-	agent *AgentExecutor
+	cfg        Config
+	code       *CodeExecutor
+	agent      *AgentExecutor
+	askTimeout time.Duration // per question to BeforeStep; New sets askTimeout, tests shrink it
 }
+
+// askTimeout bounds one question to BeforeStep. It reads the project, with the
+// host's AWS files, and can write a pause: each write waits up to 5 s for the
+// store, and another change of an app goes first.
+const askTimeout = 30 * time.Second
 
 // New returns a Runner.
 func New(cfg Config) *Runner {
@@ -130,7 +158,7 @@ func New(cfg Config) *Runner {
 	}
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	code.broker = cfg.Broker
-	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth)}
+	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth), askTimeout: askTimeout}
 }
 
 // PrepareOpen readies an Open session over a copy of an agent step's kept
@@ -184,11 +212,20 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 	}
 	// The claim, before anything else: a crash from here on leaves a running
 	// row that blocks the next run until the boot sweep ends it (§8 layer 6).
-	if err := r.cfg.Store.InsertRun(row); err != nil {
+	requestID, err := r.cfg.Store.ClaimRun(row)
+	if err != nil {
 		return store.Run{}, err
 	}
+	// What the claim was let through by, for the whole run: every step and every
+	// credential is judged by this record, never by one that came since.
+	approval := broker.StepApproval{RequestID: requestID, NeedsHash: hash, Trial: req.Trigger == store.TriggerTrial}
+	// A copy of its end, which can only end a step earlier: the record itself is
+	// asked each time, so one that cannot be read here refuses there.
+	if q, err := r.cfg.Store.GetRequest(requestID); err == nil {
+		approval.Ends = q.EndsAt
+	}
 	x := &run{
-		r: r, ctx: ctx, in: in, app: app, row: row, instDir: instDir,
+		r: r, ctx: ctx, in: in, app: app, row: row, instDir: instDir, approval: approval,
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
@@ -241,8 +278,8 @@ func (r *Runner) trialHash(in store.Instance, app *catalog.App) string {
 }
 
 // ready asks Config.Ready for a run that would start. A run the claim
-// refuses (turned off, paused, not approved for hash, or a trial of an
-// approved hash) or whose steps are all refused (the project is gone) does
+// refuses (turned off, paused, no approval that lets it run now for hash, or a
+// trial of an approved hash) or whose steps are all refused (the project is gone) does
 // not ready the box layer: on macOS that would start the box VM for nothing.
 // It returns the claim's approval refusal itself, with no row. The store has
 // the last word at the claim either way.
@@ -250,7 +287,7 @@ func (r *Runner) ready(ctx context.Context, in store.Instance, trigger, hash str
 	if !in.Enabled || in.Paused != "" {
 		return nil
 	}
-	if err := store.ApprovalRefusal(trigger, hash, in.ApprovedHash, in.NeedsHash); err != nil {
+	if err := r.cfg.Store.ClaimRefusal(in, store.Run{InstanceID: in.ID, Trigger: trigger, State: store.StateRunning, NeedsHash: hash}); err != nil {
 		return err
 	}
 	if r.cfg.Ready == nil {
@@ -287,6 +324,8 @@ type run struct {
 	app     *catalog.App
 	row     store.Run
 	instDir string
+	// approval is the approval record the run was claimed under.
+	approval broker.StepApproval
 
 	ends     map[string]stepEnd
 	attempts map[string]int        // by step id, the last attempt number used
@@ -398,7 +437,11 @@ func (x *run) migrate() (ok bool, err error) {
 		return true, x.r.cfg.Store.SetStateVersion(x.in.ID, x.app.Version)
 	}
 	x.ends[st.ID] = stepEnd{state: store.StateFailed, class: o.Class, reason: o.Reason}
-	x.fail(st.ID, o.Class, "the state migration failed: "+o.Reason)
+	why := "the state migration failed: " + o.Reason
+	if no := (*ApprovalError)(nil); errors.As(o.Err, &no) {
+		why = o.Reason // it did not run
+	}
+	x.fail(st.ID, o.Class, why)
 	// Only a migration that ran and failed pauses the instance: a refused box
 	// layer or CuliBox stopping is not the app's migration failing.
 	if o.Class != ClassNeedUnmet && x.ctx.Err() == nil {
@@ -482,8 +525,70 @@ func (x *run) endCode(st manifest.Step, o Outcome) {
 	x.fail(st.ID, o.Class, o.Reason)
 }
 
+// mayStart asks, before an attempt of a step, whether the approval the run was
+// claimed under still lets it start (Config.BeforeStep). When not, the attempt is
+// recorded as refused and o says why; nothing was started for it.
+func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
+	no := x.askApproval()
+	switch {
+	case no == nil:
+		return Outcome{}, true, nil
+	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
+		o = Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}
+	default:
+		o = approvalError(no, x.approval.Ends).outcome()
+	}
+	if st.Kind == "agent" && x.attempts[st.ID] > 0 {
+		// The answer before this attempt was refused, and none takes its place.
+		x.setAsideAnswer(st)
+	}
+	log.Printf("apps: run %s: step %s was not started: %v", x.row.ID, st.ID, o.Err)
+	return o, false, x.record(st, store.StateFailed, o.Class, o.Reason)
+}
+
+// askApproval is the question of mayStart. No answer is a refusal: BeforeStep
+// panicked, or did not return before askTimeout or the end of the run's context.
+func (x *run) askApproval() error {
+	if x.r.cfg.BeforeStep == nil {
+		return errNothingToAsk
+	}
+	got := make(chan error, 1) // buffered: a late answer ends its goroutine and is dropped
+	go func() {
+		err := errAskFailed // what stays when BeforeStep does not return
+		defer func() {
+			if p := recover(); p != nil {
+				log.Printf("apps: run %s: asking about the approval panicked: %v\n%s", x.row.ID, p, debug.Stack())
+			}
+			got <- err
+		}()
+		err = x.r.cfg.BeforeStep(x.approval)
+	}()
+	late := time.NewTimer(x.r.askTimeout)
+	defer late.Stop()
+	select {
+	case err := <-got:
+		return err
+	case <-late.C:
+		return errAskTimeout
+	case <-x.ctx.Done():
+		return errAskClosing
+	}
+}
+
+// Why there is no answer about the approval. None of them says anything about
+// the approval itself.
+var (
+	errNothingToAsk = errors.New("there is nothing to check the approval with")
+	errAskFailed    = errors.New("checking the approval failed")
+	errAskTimeout   = errors.New("checking the approval took too long")
+	errAskClosing   = errors.New("CuliBox is shutting down, so the approval was not checked")
+)
+
 // runCode runs one attempt of a code step with the run's paid state.
 func (x *run) runCode(st manifest.Step) (CodeResult, error) {
+	if o, ok, err := x.mayStart(st); !ok {
+		return CodeResult{Outcome: o}, err
+	}
 	x.attempts[st.ID]++
 	soFar := make(map[string]int, len(x.paid))
 	for k, v := range x.paid {
@@ -492,7 +597,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
 		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
-		Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment,
+		Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment, Approval: x.approval,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -566,18 +671,27 @@ func (x *run) stopped(step string) error {
 func (x *run) checkFailed(step, reason string) {
 	for _, st := range x.app.Manifest.Steps {
 		if st.ID == step && st.Kind == "agent" {
-			as := AgentStep{Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[step]}
-			if err := setAsideRefused(x.instDir, as); err != nil {
-				log.Printf("apps: run %s: setting aside the refused answer of %s: %v", x.row.ID, step, err)
-			}
+			x.setAsideAnswer(st)
 		}
 	}
 	x.ends[step] = stepEnd{state: store.StateFailed, class: ClassCheckFailed, reason: reason}
 	x.fail(step, ClassCheckFailed, reason)
 }
 
+// setAsideAnswer moves the refused answer of an agent step's last attempt into
+// the folder of that attempt.
+func (x *run) setAsideAnswer(st manifest.Step) {
+	as := AgentStep{Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID]}
+	if err := setAsideRefused(x.instDir, as); err != nil {
+		log.Printf("apps: run %s: setting aside the refused answer of %s: %v", x.row.ID, st.ID, err)
+	}
+}
+
 // runAgent runs one attempt of an agent step.
 func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
+	if o, ok, err := x.mayStart(st); !ok {
+		return o, err
+	}
 	x.attempts[st.ID]++
 	if _, seen := x.prompts[st.ID]; !seen {
 		if b, err := readAppFile(x.app.Files(), st.Prompt, maxPromptBytes); err == nil {

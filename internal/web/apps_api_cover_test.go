@@ -23,10 +23,7 @@ import (
 func (g *appsRig) approved() store.Instance {
 	g.t.Helper()
 	in := g.enable("proj")
-	good := g.trialRun(in, store.StateSucceeded, "ok", nil)
-	if w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+good.ID+`","needs_hash":"`+in.NeedsHash+`"}`); w.Code != 200 {
-		g.t.Fatalf("approve: %d %s", w.Code, w.Body)
-	}
+	g.approve(in)
 	return in
 }
 
@@ -39,9 +36,8 @@ func TestAppsCardSignIn(t *testing.T) {
 	if c := g.card("proj"); c.SignIn != nil {
 		t.Fatalf("sign-in without a check: %+v", c.SignIn)
 	}
-	project := g.e.Project
 	sch := schedule.New(schedule.Config{Store: g.st, Runner: &appsRunner{}, App: g.e.Svc.Catalog().Get, Audit: g.rec,
-		Live: apps.LiveApproval(project), Gate: apps.ApprovalDecision, Resume: g.e.Svc.ResumeIfNewMonth,
+		Live: g.e.Svc.Live, Gate: apps.ApprovalDecision, Resume: g.e.Svc.ResumeIfNewMonth,
 		SignInLead: 8 * 24 * time.Hour, // the fixture runs weekly: its next slot is always within it
 		SignInConns: func(store.Instance) ([]config.AWSConnection, error) {
 			return []config.AWSConnection{{Name: "prod", AWSBinding: config.AWSBinding{SourceProfile: "host-prod"}}}, nil
@@ -57,12 +53,12 @@ func TestAppsCardSignIn(t *testing.T) {
 		c.SignIn.Slot == "" {
 		t.Fatalf("sign-in %+v", c.SignIn)
 	}
-	// Paused: no run is coming, so no sign-in line.
+	// Paused: no slot is coming, but what follows the pause needs the sign-in too.
 	in, _ := g.st.FindInstance("proj", "fixture")
 	if err := g.st.SetPaused(in.ID, apps.PausedNeedReconfirm, ""); err != nil {
 		t.Fatal(err)
 	}
-	if c := g.card("proj"); c.SignIn != nil {
+	if c := g.card("proj"); c.SignIn == nil || c.SignIn.Slot != "" {
 		t.Fatalf("sign-in while paused: %+v", c.SignIn)
 	}
 }
@@ -157,7 +153,7 @@ func TestAppsApproveOnlyTheNewestTrial(t *testing.T) {
 	if c := g.card("proj"); c.State != "trial" || c.ApproveRun != "" {
 		t.Fatalf("card %+v", c)
 	}
-	w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+old.ID+`","needs_hash":"`+in.NeedsHash+`"}`)
+	w := g.call("POST", "/api/projects/proj/apps/fixture/approve", `{"run":"`+old.ID+`","power_digest":"`+g.card("proj").Approval.PowerDigest+`","needs_hash":"`+in.NeedsHash+`"}`)
 	if code, msg := errCode(t, w); w.Code != 409 || code != "trial_outdated" || msg != apps.ErrTrialNotNewest.Error() {
 		t.Fatalf("approve an older trial: %d %s", w.Code, w.Body)
 	}

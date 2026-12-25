@@ -186,6 +186,31 @@ func TestDescribeMasksTokenShapedFreeText(t *testing.T) {
 	}
 }
 
+// A credential of an app's own role says that nobody signed in for it, and names the
+// certificate, which is what CloudTrail calls the session. No other row says so.
+func TestDescribeUnattended(t *testing.T) {
+	s := newSeeder(t)
+	const serial = "4a0b0c0d0e0f00112233445566778899"
+	for i, r := range []broker.Row{
+		{RoleARN: "arn:aws:iam::123456789012:role/agentbox-app-fixture-0a0a0a0a-01020304", Outcome: broker.OutcomeMinted, SourceIdentity: serial, Mode: broker.ModeUnattended},
+		{RoleARN: "arn:aws:iam::123456789012:role/agentbox-app-fixture-0a0a0a0a-01020304", Outcome: broker.OutcomeDeniedApproval, Mode: broker.ModeUnattended},
+		{RoleARN: "arn:aws:iam::123456789012:role/reader", Outcome: broker.OutcomeMinted, SourceIdentity: "agentbox-s1"},
+	} {
+		r.Time, r.SessionID, r.AccountID, r.Entry = time.Unix(int64(1_800_000_001+i), 0), "s1", "123456789012", "main"
+		if err := s.b.Record(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.open().Query(Query{From: 1_800_000_000, To: 1_800_000_010, Limit: 10})
+	if err != nil || len(p.Events) != 3 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	const what = "aws main · role agentbox-app-fixture-0a0a0a0a-01020304 · without a sign-in"
+	if p.Events[2].What != what+" · certificate "+serial || p.Events[1].What != what || p.Events[0].What != "aws main · role reader" {
+		t.Fatalf("events %+v", p.Events)
+	}
+}
+
 // An sso_direct row says so; a refused one counts as refused.
 func TestDescribeSSODirect(t *testing.T) {
 	s := newSeeder(t)
@@ -1099,6 +1124,18 @@ func TestDescribeAppRows(t *testing.T) {
 		{"app_run_now", "infra-prod/cost-watch", "refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs", "Run now of app cost-watch in project infra-prod · refused: Run now is limited to 3 runs a day, and today's are used; the schedule still runs"},
 		{"app_sign_in_needed", "infra-prod/cost-watch", "Sign in before Monday 07:00 (AWS connection sbx)", "Sign-in needed for app cost-watch in project infra-prod · Sign in before Monday 07:00 (AWS connection sbx)"},
 		{"app_approved", "infra-prod/cost-watch", "trial run 0123456789abcdef · needs 9eb26ab97851", "Approved the trial of app cost-watch in project infra-prod · trial run 0123456789abcdef · needs 9eb26ab97851"},
+		{"app_permission_asked", "infra-prod/cost-watch", "request 0123456789abcdef · 90 days from the approval", "Asked for the approval of app cost-watch in project infra-prod · request 0123456789abcdef · 90 days from the approval"},
+		{"app_permission_renewed", "infra-prod/cost-watch", "request 0123456789abcdef · until 24 Mar 2027", "Renewed the approval of app cost-watch in project infra-prod · request 0123456789abcdef · until 24 Mar 2027"},
+		{"app_permission_ended", "infra-prod/cost-watch", "request 0123456789abcdef · until 24 Mar 2027", "The approval ended for app cost-watch in project infra-prod · request 0123456789abcdef · until 24 Mar 2027"},
+		{"app_permission_void", "infra-prod/cost-watch", "request 0123456789abcdef", "The approval no longer holds for app cost-watch in project infra-prod · request 0123456789abcdef"},
+		{"app_permission_narrowed", "infra-prod/cost-watch", "request 0123456789abcdef", "AWS limits the sign-in to the reads of app cost-watch in project infra-prod · request 0123456789abcdef"},
+		{"app_write_asked", "infra-prod/cost-watch", "request 0123456789abcdef · commit c1", "Asked to make a change with app cost-watch in project infra-prod · request 0123456789abcdef · commit c1"},
+		{"app_write_approved", "infra-prod/cost-watch", "request 0123456789abcdef · commit c1", "Approved a change of app cost-watch in project infra-prod · request 0123456789abcdef · commit c1"},
+		{"app_write_refused", "infra-prod/cost-watch", "request 0123456789abcdef · a no in culibox", "Said no to a change of app cost-watch in project infra-prod · request 0123456789abcdef · a no in culibox"},
+		{"app_write_used", "infra-prod/cost-watch", "request 0123456789abcdef · commit c1", "Started an approved change of app cost-watch in project infra-prod · request 0123456789abcdef · commit c1"},
+		{"app_write_void", "infra-prod/cost-watch", "request 0123456789abcdef · the app was turned off", "Took back an open change of app cost-watch in project infra-prod · request 0123456789abcdef · the app was turned off"},
+		{"app_write_ended", "infra-prod/cost-watch", "request 0123456789abcdef", "The approval ended for a change of app cost-watch in project infra-prod · request 0123456789abcdef"},
+		{"app_permission_not_narrowed", "infra-prod/cost-watch", "request 0123456789abcdef", "Accepted that AWS does not limit the sign-in to the reads of app cost-watch in project infra-prod · request 0123456789abcdef"},
 		{"app_run_trial", "infra-prod/cost-watch", "started · 1 of 3 today", "Run trial of app cost-watch in project infra-prod · started · 1 of 3 today"},
 		{"app_paid_uncounted", "infra-prod/cost-watch", "paused already (budget_ceiling)", "Paid requests not counted for app cost-watch in project infra-prod · paused already (budget_ceiling)"},
 		{"app_schedule", "infra-prod/cost-watch", "07:00 to 08:30", "Changed the run time of app cost-watch in project infra-prod · 07:00 to 08:30"},
@@ -1190,6 +1227,24 @@ func TestDescribeCloneDiscardBoxBranch(t *testing.T) {
 		ev := describe(rawRow{src: srcCred, a: c.action, b: "clone", c: "proj", d: "web", e: c.detail})
 		if ev.What != c.want || ev.Kind != KindSettings || ev.Actor != "you" {
 			t.Errorf("%s: What = %q kind %q actor %q, want %q", c.name, ev.What, ev.Kind, ev.Actor, c.want)
+		}
+	}
+}
+
+func TestDescribeUnattendedRows(t *testing.T) {
+	for action, want := range map[string]string{
+		"unattended_start":     "Set up running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_test":      "Tried an app's role without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on":        "Turned on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_on_undone": "Did not turn on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_off":       "Turned off running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_broken":    "Stopped running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_mended":    "Started again running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+		"unattended_recovered": "Cleared up after a stop while turning on running apps without a sign-in on connection sandbox · setup 0a1b2c3d",
+	} {
+		got := describe(rawRow{src: srcCred, a: action, b: "unattended", c: "sandbox", d: "web", e: "setup 0a1b2c3d"})
+		if got.What != want || got.Kind != KindSettings {
+			t.Errorf("%s:\n got %q (%s)\nwant %q", action, got.What, got.Kind, want)
 		}
 	}
 }

@@ -54,7 +54,8 @@ func sideEffect(rule, why string, actions ...string) VerbEntry {
 // lowercased pattern. It covers every non-read pattern in the AWS managed
 // policies ReadOnlyAccess (v190) and ViewOnlyAccess (v47); a pattern missing
 // from it refuses. Side-effect actions are the pattern's expansion in the AWS
-// service reference (2026-10-30).
+// service reference (2026-10-30). A benign row also gives its actions to apps
+// (AppRead), with nothing else behind it.
 var NonStandard = lowerKeys(map[string]VerbEntry{
 	"access-analyzer:ValidatePolicy":                            benign("checks a policy document and returns findings"),
 	"agent-registry:InvokeRegistryMcp":                          sideEffect(ruleUnknown, "invokes a registry's MCP server, new service with no documented limits", "agent-registry:InvokeRegistryMcp"),
