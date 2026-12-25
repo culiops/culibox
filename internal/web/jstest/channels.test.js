@@ -63,7 +63,7 @@ function page(first, over) {
   Object.assign(box, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["channelsmodel.js", "channels.js"]) vm.runInContext(read(f), ctx);
+  for (const f of ["svgicon.js", "channelsmodel.js", "channels.js"]) vm.runInContext(read(f), ctx);
   const all = (sel) => root.querySelectorAll(sel);
   const ctl = (key) => all("[data-chan]").find((e) => e.dataset.chan === key);
   return {
