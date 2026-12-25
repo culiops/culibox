@@ -379,6 +379,11 @@ func TestRemoteAnswerTextIsOnePasteAndOneEnter(t *testing.T) {
 		if !a.m.RemoteArrived("s1", w.Prompt, receipt) {
 			t.Fatal("not seen in the conversation")
 		}
+		// As a longer paste is recorded.
+		a.write(append(a.lines[:2:2], rtSay("u2", "p2", "\n\n<pasted_content id=\"f09d\">\nfile it,\n    then go on\n</pasted_content id=\"f09d\">\n"))...)
+		if !a.m.RemoteArrived("s1", w.Prompt, receipt) {
+			t.Fatal("a marked paste is not seen in the conversation")
+		}
 	}
 }
 
