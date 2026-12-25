@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,11 +116,23 @@ func TestBoxedAnswerWritesOwnPTY(t *testing.T) {
 		s.status = statusLive
 		pipes[id] = pipeTo(t, s)
 	}
-	if err := m.Answer("s1", "yes", hexSHA(s1Ask)); err != nil {
-		t.Fatalf("Answer: %v", err)
+	// A yes is refused, and nothing offers one: the box wrote the command it is for.
+	if err := m.Answer("s1", "yes", hexSHA(s1Ask)); !errors.Is(err, ErrBoxedYes) {
+		t.Fatalf("Answer(yes): %v, want ErrBoxedYes", err)
 	}
-	if got := written(t, pipes["s1"]); got != "1" {
-		t.Errorf("s1 PTY got %q want exactly %q", got, "1")
+	for _, i := range m.List() {
+		if i.Need != "ask" || i.AskFull != "" {
+			t.Errorf("List %s need=%q ask_full=%q, want an ask without the full command", i.ID, i.Need, i.AskFull)
+		}
+	}
+	if got := written(t, pipes["s1"]); got != "" {
+		t.Errorf("s1 PTY got %q after a refused yes", got)
+	}
+	if err := m.Answer("s1", "no", hexSHA(s1Ask)); err != nil {
+		t.Fatalf("Answer(no): %v", err)
+	}
+	if got := written(t, pipes["s1"]); got != "\x1b" {
+		t.Errorf("s1 PTY got %q want exactly one Esc", got)
 	}
 	if got := written(t, pipes["s2"]); got != "" {
 		t.Errorf("s2 PTY got %q, want nothing", got)

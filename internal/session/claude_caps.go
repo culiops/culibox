@@ -21,3 +21,19 @@ func resumesConversation(bin string) bool { return isClaudeBin(bin) }
 // keepsTranscript reports whether the agent writes a transcript that CuliBox
 // can find by the conversation's id, so a start can tell whether it is there.
 func keepsTranscript(bin string) bool { return isClaudeBin(bin) }
+
+// saysItWaits reports whether the agent shows CuliBox that it waits for its
+// person, for what, and its last words (remote.go).
+func saysItWaits(bin string) bool { return isClaudeBin(bin) }
+
+// takesPastedText reports whether text pasted at the agent's prompt, then one
+// Enter, is a message to it.
+func takesPastedText(bin string) bool { return isClaudeBin(bin) }
+
+// closesPrompt reports whether one Esc closes the agent's question or
+// permission prompt without a yes.
+func closesPrompt(bin string) bool { return isClaudeBin(bin) }
+
+// allowsOnce reports whether the agent's permission prompt takes one key for
+// "yes, this once" (answerKey).
+func allowsOnce(bin string) bool { return isClaudeBin(bin) }

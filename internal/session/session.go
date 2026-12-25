@@ -1424,9 +1424,12 @@ type Session struct {
 	// answerMu while mu or the Manager's mu is already held.
 	answerMu sync.Mutex
 	// lastAnswered is the pending-prompt identity Answer last wrote a key
-	// for (zero value = none yet). Guarded by answerMu; only Answer touches
+	// for (zero value = none yet). Guarded by answerMu; only answerPrompt touches
 	// it.
 	lastAnswered answerState
+	// remoteActed is the last prompt RemoteAnswer sent a key for ("" = none yet).
+	// Guarded by answerMu, which SendMessage and RemoteAnswer hold too.
+	remoteActed string
 
 	// escMu guards lastEscAt, shared by Interrupt (agent Esc) and
 	// Answer("no") so the two paths debounce each other's Esc — see
@@ -2275,6 +2278,10 @@ type Manager struct {
 	// that ordering fragile.
 	peekMu    sync.Mutex
 	peekCache map[string]peekEntry
+
+	// remoteMu guards remoteCache, like peekMu its cache (remoteTailOf).
+	remoteMu    sync.Mutex
+	remoteCache map[string]remoteCached
 
 	// usageMu guards usageWide, UsageFor's cache of the widened (multi-MB)
 	// transcript read, one entry per session, dropped by peekForget. Separate
@@ -5043,7 +5050,7 @@ func (m *Manager) List() []Info {
 		out[i].ReplyReady = &ready
 		out[i].Activity, out[i].ActivitySource = regActivity(out[i].Activity, q.act, reg, q.silent)
 		out[i].Activity, out[i].Need, out[i].Ask = needOf(out[i].Activity, out[i].Claude, p, ok, blocked)
-		if out[i].Need == "ask" && out[i].Replyable && blocked && ok {
+		if out[i].Need == "ask" && out[i].Replyable && blocked && ok && out[i].Box == "" { // boxed: ErrBoxedYes
 			out[i].AskFull = p.AskFull
 		}
 		if brk != nil && (out[i].AWS != nil || len(out[i].AWSConnections) > 0) {

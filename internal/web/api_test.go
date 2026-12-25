@@ -1199,6 +1199,7 @@ func TestAnswerEndpoint(t *testing.T) {
 		{session.ErrNotLive, http.StatusConflict},
 		{session.ErrNotBlocked, http.StatusConflict},
 		{session.ErrPromptChanged, http.StatusConflict},
+		{session.ErrBoxedYes, http.StatusConflict},
 		{session.ErrTooSoon, http.StatusTooManyRequests},
 		{errors.New("write: broken pipe"), http.StatusGone},
 	}
