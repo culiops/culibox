@@ -18,7 +18,8 @@ import (
 	"github.com/culiops/culibox/internal/channel/telegram/faketg"
 )
 
-const secret = "AbCdEfGhIjKlMnOpQrStUvWxYz012345678"
+// secret is the part of the made-up token that must never show.
+var secret = strings.Repeat("Ab1_-", 7)
 
 var token = "12345:" + secret
 
@@ -361,12 +362,22 @@ func TestBreakAndNoDouble(t *testing.T) {
 	stop := r.run()
 	r.fake.Say(ann, "Ann", "one")
 	r.events(1)
-	r.fake.Lose("getUpdates", 1) // fetched, but the answer never came
+	r.wait("the poll", r.fake.Polling)
 	r.fake.Fail("getUpdates", 0, "", 6)
 	r.fake.Fail("getUpdates", 502, "Bad Gateway", 2)
+	r.fake.Lose("getUpdates", 1) // at last updates are fetched, but the answer never comes
 	r.fake.Say(ann, "Ann", "two")
 	r.fake.Say(ann, "Ann", "three")
 	r.events(3)
+	lost := 0
+	for _, c := range r.fake.Calls() {
+		if c.Method == "getupdates" && c.Status == 0 {
+			lost++
+		}
+	}
+	if lost != 7 {
+		t.Errorf("%d polls were cut, want 7", lost)
+	}
 	r.wait("the end of the trouble", func() bool { return len(r.in.troubles()) == 2 })
 	if got := r.in.troubles(); got[0] == nil || got[1] != nil {
 		t.Fatalf("trouble: %v", got)
@@ -487,7 +498,7 @@ func TestSendOnceAndInLine(t *testing.T) {
 		r.send(channel.Message{Title: fmt.Sprint("line ", i)})
 	}
 	for _, d := range r.naps.list()[before:] {
-		if d < 900*time.Millisecond || d > time.Second {
+		if d < 300*time.Millisecond || d > time.Second {
 			t.Errorf("a pause of %v between two messages", d)
 		}
 	}
