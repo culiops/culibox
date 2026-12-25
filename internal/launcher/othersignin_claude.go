@@ -206,7 +206,9 @@ func settingsSignIn(env map[string]string, dir, cwd string, args []string) Other
 	if dir = cmp.Or(dir, env[claudeConfigDir]); dir == "" && home != "" {
 		dir = filepath.Join(home, ".claude")
 	}
-	if dir != "" {
+	if dir != "" && !filepath.IsAbs(dir) { // another one for the check, asked from home, than for the session
+		found = append(found, OtherSignIn{Kind: OtherUnknown, Where: "a folder that is not a full path (" + claudeConfigDir + ")"})
+	} else if dir != "" {
 		for _, f := range []string{"settings.json", ".claude.json", ".config.json"} {
 			mine(filepath.Join(dir, f))
 		}
@@ -221,12 +223,49 @@ func settingsSignIn(env map[string]string, dir, cwd string, args []string) Other
 // agent in a new worktree, which has the committed settings and not the ones here.
 var worktreeLetter = regexp.MustCompile(`^-[A-Za-z]*w`)
 
+// throughProc reports whether path, with the links on its way, goes through /proc or
+// /dev/fd: the agent finds itself there, and this process something else.
+func throughProc(path string) bool {
+	at, rest := "/", strings.Split(path, "/")
+	for links := 0; len(rest) > 0; {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, name)
+		if next == "/proc" || next == "/dev/fd" {
+			return true
+		}
+		to, err := os.Readlink(next)
+		if err != nil { // no link, or nothing
+			at = next
+			continue
+		}
+		if links++; links > 255 { // nobody follows that many
+			return false
+		}
+		if filepath.IsAbs(to) {
+			at = "/"
+		}
+		rest = append(strings.Split(to, "/"), rest...)
+	}
+	return false
+}
+
 // settingsFile is settingsWords of a file. One that is there and cannot be read, or
 // is too large, may say anything. So may what is no file, and it is not opened: a pipe
 // would take from the agent what it says, a terminal never ends. A path that leads
 // nowhere, or that this user may not read, says nothing to the agent either.
 func settingsFile(path, where string) OtherSignIn {
 	unknown := OtherSignIn{Kind: OtherUnknown, Where: where}
+	if throughProc(path) {
+		return unknown
+	}
 	st, err := os.Stat(path)
 	switch null, nullErr := os.Stat(os.DevNull); {
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ELOOP):
@@ -256,10 +295,10 @@ func settingsFile(path, where string) OtherSignIn {
 	return settingsWords(b, where)
 }
 
-// routeSettings are the settings beside env that can change where a session's
-// requests go or what goes with them: headers from a program, and a gateway to sign
-// in at. Their names are the agent's (2.1.354); what each does was not measured.
-var routeSettings = []string{"customHeadersHelper", "forceLoginGatewayUrl", "inferenceIdpOidc"}
+// routeSettings are the settings beside env that name a gateway to sign in at. The
+// names are the agent's (2.1.354); what each does was not measured. Not among them:
+// customHeadersHelper, whose headers cannot be the ones that say where to or who.
+var routeSettings = []string{"forceLoginGatewayUrl", "inferenceIdpOidc"}
 
 // settingsWords is what one settings document says, by the names in it. One that is
 // not valid JSON here may say anything: the agent leaves most of those out, but takes
@@ -303,46 +342,81 @@ func settingsWords(b []byte, where string) OtherSignIn {
 }
 
 // A project on the login shell gets what that shell's files export, and only a run
-// of the shell can say what that is: the check prints the names, then goes to the home
-// folder ($1) and becomes the agent. The files can have printed too, without ending the line, so an empty one
-// goes first. The last line says that all names are there. A switch that is off
-// (switchedOff) is not named.
+// of the shell can say what that is. The check prints the names, then goes to the home
+// folder ($4) and becomes `auth status`. The files can have printed too, without
+// ending the line, so an empty one goes first. The last line says that all names are
+// there. A switch that is off (switchedOff) is not named. Whatever leads the agent to
+// other settings and another login than this machine's own ones is named when it is not
+// what the shell was given: the home folder ($1), Claude's folder ($2), the folder it
+// started in ($3).
+//
+// A session that got the token goes through the guard first, for its shell can do more
+// than the check's: it has a terminal, where startup files may ask something. The
+// guard drops the token when there is a name now that the check did not have ($4), or
+// one of those folders is another one, and says so. It drops it too when it cannot
+// look.
 const (
-	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/)) print "` + shellNameMark + `" k; print "` + shellNameMark + `" }'; cd -- "$1" || exit; shift; exec "$@"`
-	shellNameMark    = "culibox-env "
-	shellFiles       = "your login shell's startup files"
+	shellNameTest = `(ENVIRON[k] != "" && k != "CLAUDE_CONFIG_DIR" && (k ~ /^(ANTHROPIC|CLAUDE|AWS_BEARER_TOKEN)_/ || k ~ /^(USE_LOCAL_OAUTH|USE_STAGING_OAUTH|AGENT_PROXY_AUTH_TOKEN)$/) && !(k ~ /^CLAUDE_CODE_USE_/ && tolower(ENVIRON[k]) ~ /^[ \t]*(0|false|no|off)[ \t]*$/))`
+	shellMoved    = `(ENVIRON["HOME"] "" != ARGV[1] "") ? "HOME" : (ENVIRON["CLAUDE_CONFIG_DIR"] "" != ARGV[2] "") ? "CLAUDE_CONFIG_DIR" : (ARGV[4] "" != ARGV[3] "") ? "PWD" : ""`
+
+	shellNamesScript = `awk 'BEGIN { print ""; for (k in ENVIRON) if ` + shellNameTest + ` print "` + shellNameMark + `" k; moved = ` + shellMoved + `; if (moved != "") print "` + shellNameMark + `" moved; print "` + shellNameMark + `" }' "$1" "$2" "$3" "$(pwd -P)"; cd -- "$4" || exit; shift 4; exec "$@"`
+	shellGuardScript = `awk 'BEGIN { n = split(ARGV[5], known, " "); for (i = 1; i <= n; i++) seen[known[i]] = 1; new = ` + shellMoved + `; for (k in ENVIRON) if (!(k in seen) && ` + shellNameTest + `) new = k; if (new == "") exit 0; if (new !~ /^[A-Za-z0-9_]+$/) new = "a variable"; printf "CuliBox: your login shell set %s here, so this session does not get the token you saved.\n", new > "/dev/stderr"; exit 1 }' "$1" "$2" "$3" "$(pwd -P)" "$4" || unset ` + account.TokenEnv + `; shift 4; exec "$@"`
+
+	shellNameMark = "culibox-env "
+	shellFiles    = "your login shell's startup files"
 )
 
-// statusCommand is `auth status` for cfg as loginArgv takes it.
-func statusCommand(cfg config.AgentConfig, home string) []string {
+// shellFolders are the folders a login shell with env that starts in cwd was given, as
+// the scripts take them.
+func shellFolders(env map[string]string, cwd string) []string {
+	if real, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = real
+	}
+	return []string{env["HOME"], env[claudeConfigDir], cwd}
+}
+
+// statusCommand is `auth status` for cfg as loginArgv takes it, to start in from.
+func statusCommand(cfg config.AgentConfig, env map[string]string, from, home string) []string {
 	cmd := []string{cfg.Bin, "auth", "status", "--json"}
 	if cfg.BasePolicy() == config.BaseLogin {
-		cmd = append([]string{"/bin/sh", "-c", shellNamesScript, "sh", home}, cmd...)
+		sh := append([]string{"/bin/sh", "-c", shellNamesScript, "sh"}, shellFolders(env, from)...)
+		cmd = append(append(sh, home), cmd...)
 	}
 	return cmd
 }
 
-// shellSignIn reads the names a login shell's check printed. was is the env the
-// shell was given: what is in it is no word of the shell's files. dir is
-// loginAnswer.dir: without it a CLAUDE_CONFIG_DIR there leaves open which settings
-// the agent has.
-func shellSignIn(out []byte, was map[string]string, dir string) OtherSignIn {
+// shellGuard is what goes before the command of a session with env in cwd that got the
+// token: names are the ones the check had.
+func shellGuard(names []string, env map[string]string, cwd string) []string {
+	sh := append([]string{"/bin/sh", "-c", shellGuardScript, "sh"}, shellFolders(env, cwd)...)
+	return append(sh, strings.Join(append([]string{account.TokenEnv}, names...), " "))
+}
+
+// shellNames reads what a login shell's check printed: the names, and what they say.
+// was is the env the shell was given: what is in it is no word of the shell's files. A
+// shell that goes to another folder leaves open which settings and login the agent has.
+func shellNames(out []byte, was map[string]string) (names []string, other OtherSignIn) {
 	var found []OtherSignIn
 	whole := false
 	for line := range strings.Lines(string(out)) {
 		name, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), shellNameMark)
 		switch {
 		case !ok:
+			continue
 		case name == "":
 			whole = true
-		case name == claudeConfigDir && dir == "":
+			continue
+		case name == "HOME", name == claudeConfigDir, name == "PWD":
 			found = append(found, OtherSignIn{OtherUnknown, name, shellFiles})
 		case was[name] == "":
 			found = append(found, otherVariable(name, shellFiles))
+		}
+		if plainName.MatchString(name) {
+			names = append(names, name)
 		}
 	}
 	if !whole {
 		found = append(found, OtherSignIn{Kind: OtherUnknown, Where: shellFiles})
 	}
-	return firstOther(found...)
+	return names, firstOther(found...)
 }

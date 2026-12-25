@@ -53,16 +53,15 @@ const (
 	loginStatusMax = 64 << 10
 
 	// loginReuseTTL is how old an answer a session start may use, from when its
-	// check began: a Host session with bindings is built twice in one spawn, and
-	// a retry right after a slow check gets that check's answer. Never older:
-	// the person can have signed in again since.
+	// check began: a retry right after a slow check gets that check's answer. Never
+	// older: the person can have signed in again since.
 	loginReuseTTL = 10 * time.Second
 	loginReuseMax = 32
 )
 
 var ( // a test lowers them
 	// loginStatusTimeout is how long a session start waits for the check,
-	// counted from when the check began: a start that builds twice waits once.
+	// counted from when the check began.
 	loginStatusTimeout = 3 * time.Second
 	// loginShellTimeout is the same for a project on the login shell, whose startup
 	// files make every check of it as slow: only its answer says what they set, so a
@@ -79,14 +78,20 @@ func HasLoginStatus(bin string) bool { return IsClaudeBin(bin) }
 
 // loginAnswer is what one check said: the word, a mark of the sign-in it was about
 // ("" without a word), the folder the agent keeps its settings in ("" when it does
-// not say), and whether that sign-in is another one than the login, or goes to
-// another address, as far as the check can tell (SignIn.Other).
+// not say), whether that sign-in is another one than the login, or goes to another
+// address, as far as the check can tell (SignIn.Other), and the variables of the
+// agent's that a login shell had (shellNames).
 type loginAnswer struct {
 	login HostLogin // usable, ended or unknown
 	mark  string
 	dir   string
 	other OtherSignIn
+	names []string
 }
+
+// LoginCheck keeps what the check of this machine's login said, or that it said
+// nothing, for all the builds of one spawn (SpawnSpec.LoginCheck).
+type LoginCheck struct{ said *loginAnswer }
 
 // given is the answer of a check in scope once the sign-ins in aside are set
 // aside (account.Personal.LoginAside). A check cannot tell a refused sign-in from
@@ -153,28 +158,33 @@ func loginMark(answer map[string]any) string {
 // session gets it only when its own sign-in has ended or was set aside, and is
 // never refused; nor when its settings, read for its folder cwd and arguments
 // args, give it another sign-in or can send the token to another address.
-// The login is asked first, so a usable one costs no store read.
-func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Resolved, boxed bool, cwd string, args []string, env map[string]string, names *SpawnEnvNames) error {
+// The login is asked first, so a usable one costs no store read. guard is what a
+// session on the login shell that got the token goes through before its command
+// (shellGuard), nil for any other.
+func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Resolved, boxed bool, spec SpawnSpec, args []string, env map[string]string, names *SpawnEnvNames) (guard []string, err error) {
 	if acct.TokenSecret == "" || hasCredential(env) {
-		return nil
+		return nil, nil
 	}
 	if !boxed {
-		in, dir, other := l.spawnLogin(cfg, env, cwd, acct.LoginAside)
-		if in != HostLoginEnded && in != HostLoginAside {
-			return nil
+		a := l.spawnLogin(cfg, env, spec, acct.LoginAside)
+		if a.login != HostLoginEnded && a.login != HostLoginAside {
+			return nil, nil
 		}
-		if o := firstOther(settingsSignIn(env, dir, cwd, args), other); o.Kind != "" {
+		if o := firstOther(settingsSignIn(env, a.dir, spec.Cwd, args), a.other); o.Kind != "" {
 			log.Printf("launcher: the default account's token is not given to this Host session: its Claude settings can sign it in, or send it, elsewhere (%s, %s in %s)", o.Kind, cmp.Or(o.Name, "?"), cmp.Or(o.Where, "?"))
-			return nil
+			return nil, nil
+		}
+		if cfg.BasePolicy() == config.BaseLogin {
+			guard = shellGuard(a.names, env, spec.Cwd)
 		}
 	}
 	v, ok, err := l.resolveAccountToken(acct.Account)
 	switch {
 	case err != nil && boxed:
 		if locked := storeLocked(acct.TokenSecret, err); locked != nil {
-			return locked
+			return nil, locked
 		}
-		return fmt.Errorf("launcher: account %q: resolving token secret %s: %w", acct.Name, acct.TokenSecret, err)
+		return nil, fmt.Errorf("launcher: account %q: resolving token secret %s: %w", acct.Name, acct.TokenSecret, err)
 	case err != nil:
 		log.Printf("launcher: the default account's token could not be read, so this Host session starts without it: %v", err)
 	case !ok || v == "":
@@ -182,8 +192,9 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 	default:
 		env[account.TokenEnv] = v
 		names.AccountToken = true
+		return guard, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // claudeConfigDir names the folder Claude Code keeps its sign-in in; without it
@@ -256,19 +267,25 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string,
 	if dir = home; cwd != "" && cfg.BasePolicy() == config.BaseLogin {
 		dir = cwd
 	}
-	argv, err = l.argv(cfg, statusCommand(cfg, home), env["PATH"], false)
+	argv, err = l.argv(cfg, statusCommand(cfg, env, dir, home), env["PATH"], false)
 	return argv, dir, err
 }
 
-// spawnLogin is the check for a spawn in cwd: the answer of the same command and env
-// from a few seconds ago, else that of a run, for which it waits
-// loginStatusTimeout or loginShellTimeout at most. aside is the default account's LoginAside. dir is
-// loginAnswer.dir, other SignIn.Other as far as the check can tell: without an
-// answer nobody knows what a login shell's files set.
-func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string, cwd string, aside map[string]string) (in HostLogin, dir string, other OtherSignIn) {
-	argv, from, err := l.loginArgv(cfg, env, cwd)
+// spawnLogin is the check for the spawn spec: what an earlier build of it was told,
+// else the answer of the same command and env from a few seconds ago, else that of a
+// run, for which it waits loginStatusTimeout or loginShellTimeout at most. Its login
+// is given for aside, the default account's LoginAside. Without an answer nobody
+// knows what a login shell's files set.
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string, spec SpawnSpec, aside map[string]string) (a loginAnswer) {
+	if c := spec.LoginCheck; c != nil {
+		if c.said != nil {
+			return *c.said
+		}
+		defer func() { c.said = &a }()
+	}
+	argv, from, err := l.loginArgv(cfg, env, spec.Cwd)
 	if err != nil {
-		return HostLoginUnknown, "", OtherSignIn{}
+		return loginAnswer{login: HostLoginUnknown}
 	}
 	env = maps.Clone(env) // the check can outlast this start, which goes on to change its own
 	envs := envSlice(env)
@@ -277,7 +294,7 @@ func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string
 	if cfg.BasePolicy() == config.BaseLogin {
 		patience = loginShellTimeout
 	}
-	a := l.recent.ask(loginKey(argv, envs, from), patience, func() loginAnswer {
+	a = l.recent.ask(loginKey(argv, envs, from), patience, func() loginAnswer {
 		a := l.hostLogin(cfg, argv, env, from)
 		l.noteSignIn(scope, aside[scope], a)
 		return a
@@ -285,7 +302,8 @@ func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string
 	if a.login == HostLoginUnknown && cfg.BasePolicy() == config.BaseLogin {
 		a.other = OtherSignIn{Kind: OtherUnknown, Where: shellFiles}
 	}
-	return a.given(scope, aside), a.dir, a.other
+	a.login = a.given(scope, aside)
+	return a
 }
 
 // noteSignIn drops the mark was (as read before the check that said a) once a
@@ -345,7 +363,8 @@ func (l *AgentLauncher) hostLogin(cfg config.AgentConfig, argv []string, env map
 	}
 	a := parseHostLogin(out.buf.Bytes())
 	if a.login != HostLoginUnknown && cfg.BasePolicy() == config.BaseLogin {
-		a.other = firstOther(shellSignIn(out.buf.Bytes(), env, a.dir), a.other)
+		names, other := shellNames(out.buf.Bytes(), env)
+		a.names, a.other = names, firstOther(other, a.other)
 	}
 	return a
 }
@@ -376,7 +395,7 @@ func parseHostLogin(out []byte) loginAnswer {
 		if in, ok := m["loggedIn"].(bool); ok {
 			dir, _ := m["configDirectory"].(string)
 			if in {
-				return loginAnswer{HostLoginUsable, loginMark(m), dir, signInMethod(m)}
+				return loginAnswer{login: HostLoginUsable, mark: loginMark(m), dir: dir, other: signInMethod(m)}
 			}
 			return loginAnswer{login: HostLoginEnded, dir: dir}
 		}

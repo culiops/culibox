@@ -45,6 +45,9 @@ type SpawnSpec struct {
 	// passes it when the program takes one and nothing in its arguments picks a
 	// conversation (ConversationIDFlags); else it leaves it out, never refusing.
 	ConversationID string
+	// LoginCheck keeps the check of this machine's login for the builds of one
+	// spawn. The session layer gives each spawn a new one; nil: each build asks.
+	LoginCheck *LoginCheck
 	// Account overrides the profile's agent account; "" = the profile's (default
 	// when that is unset too). Resolved by AccountFor, never trusted as a path.
 	Account string
@@ -1234,8 +1237,14 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	// finished env, once nothing else can refuse the spawn. A Host session in a
 	// config folder of its own never gets it; a box has no such folder.
 	if acct.IsDefault && HasLoginStatus(cfg.Bin) && (boxed || !ownConfigDir(cfg, base, env)) {
-		if err := l.addDefaultToken(cfg, acct, boxed, spec.Cwd, cmd[1:], env, names); err != nil {
+		guard, err := l.addDefaultToken(cfg, acct, boxed, spec, cmd[1:], env, names)
+		if err != nil {
 			return nil, nil, err
+		}
+		if guard != nil {
+			if argv, err = l.argv(cfg, append(guard, cmd...), env["PATH"], boxed); err != nil {
+				return nil, nil, err
+			}
 		}
 		names.OwnLogin = !boxed && !hasCredential(env)
 	}

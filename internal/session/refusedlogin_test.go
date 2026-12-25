@@ -103,6 +103,8 @@ type signInLauncher struct {
 	hook  func() // runs while the agent is asked
 	reads int    // of the saved token
 	specs []launcher.SpawnSpec
+
+	checks []*launcher.LoginCheck // of each build
 }
 
 // signIn puts another sign-in on the machine.
@@ -133,6 +135,7 @@ func (l *signInLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error
 }
 
 func (l *signInLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string, launcher.SpawnEnvNames, error) {
+	l.checks = append(l.checks, spec.LoginCheck)
 	if l.buildErr != nil {
 		return nil, nil, l.names, l.buildErr
 	}
@@ -684,12 +687,27 @@ func TestRefusedSignInIsAskedPerRefusal(t *testing.T) {
 	}
 }
 
+// The builds of one spawn share a check of the login, two spawns do not.
+func TestSpawnHasACheckOfItsOwn(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.l.checks; len(c) != 2 || c[0] == nil || c[1] == nil || c[0] == c[1] {
+		t.Fatalf("checks %v", c)
+	}
+}
+
 // CuliBox restarts while the card shows, and the person logs in again elsewhere: the
 // button still knows which login was refused, and leaves the new one alone.
 func TestRefusedSignInOutlivesCuliBox(t *testing.T) {
 	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
 	r.card(t, r.s.ID, "saved")
 	was := sidecarEntry(t, r.path, r.s.ID).RefusedSignIn
+	for i := 0; was == nil && i < 500; i++ { // the card is there a moment before the record
+		time.Sleep(10 * time.Millisecond)
+		was = sidecarEntry(t, r.path, r.s.ID).RefusedSignIn
+	}
 	if was == nil || was.Login != launcher.HostLoginUsable || was.Mark != "old" {
 		t.Fatalf("recorded %+v", was)
 	}
@@ -721,6 +739,7 @@ func TestRefusedSignInWithoutAnAnswerIsNotRecorded(t *testing.T) {
 	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
 	r.l.signIn(launcher.SignIn{Login: launcher.HostLoginUnknown})
 	r.card(t, r.s.ID, "unknown")
+	r.m.saveRefusedSignIn(r.s) // as the question does once it is answered, a moment later
 	if md := sidecarEntry(t, r.path, r.s.ID); md.RefusedSignIn != nil {
 		t.Fatalf("recorded %+v", md.RefusedSignIn)
 	}

@@ -3537,6 +3537,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if spec.Resume == "" {
 		spec.ConversationID = launcher.NewConversationID()
 	}
+	spec.LoginCheck = &launcher.LoginCheck{}
 	argv, env, envNames, err := m.build(spec)
 	if err == nil && plan.Unseen && runtime != config.RuntimeBox && noTranscript(agentConfigDir(env, spec.Cwd), spec.Resume) {
 		// Nobody wrote in it, and the agent would refuse to resume it.
