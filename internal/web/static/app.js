@@ -3343,7 +3343,7 @@ function stripOpenButton(s) {
   b.type = "button";
   b.className = "btn btn-sm";
   b.textContent = "Open terminal";
-  b.onclick = () => { closeDrawerFor(s.id); openTerminal(s.id, s.name); };
+  b.onclick = () => { closeDrawerFor(s.id); openTerminal(s.id, s.name, { agent: true }); };
   return b;
 }
 
@@ -3541,7 +3541,7 @@ function renderNeedsBody(s, opts) {
     open.type = "button";
     open.className = c.ask ? "btn pri" : "btn";
     open.textContent = c.ask ? "Open to answer" : "Open";
-    open.onclick = () => openTerminal(s.id, s.name);
+    open.onclick = () => openTerminal(s.id, s.name, { agent: true });
     acts.appendChild(open);
   }
   if (!phone || acts.children.length) body.appendChild(acts);
@@ -4269,7 +4269,7 @@ function notifyOpen(note) {
   if (note.sid) {
     // The title of a cause note can be "CuliBox": the tab is named after the session.
     const sess = (lastSessions || []).find((s) => s.id === note.sid);
-    openTerminal(note.sid, (sess && sess.name) || note.sid);
+    openTerminal(note.sid, (sess && sess.name) || note.sid, { agent: true });
   } else if (document.documentElement.classList.contains("sidebar-hidden")) {
     toggleSidebar(); // a batch has no one session: show the list
   }
@@ -9313,7 +9313,7 @@ function runSessionAction(action, s) {
     // openTerminal is the existing open-or-focus chokepoint (tabs.js) and
     // already flips the mobile screen to "terminal" itself when active, so
     // there is nothing left to duplicate here.
-    "open-terminal": () => openTerminal(s.id, name),
+    "open-terminal": () => openTerminal(s.id, name, { agent: true }),
     interrupt: () => interruptSession(s.id),
     "replies-on": () => setRepliesFromMenu(s.id, true),
     "replies-off": () => setRepliesFromMenu(s.id, false),
@@ -10565,7 +10565,7 @@ bindShortcut("session.jump", (e, ctx) => {
 // out-of-range digit is: it must not fall through to the browser's own binding.
 function goNextNeedsYou() {
   const s = nextNeedsYou(lastSessions, selectedSessionId());
-  if (s) openTerminal(s.id, s.name);
+  if (s) openTerminal(s.id, s.name, { agent: true });
   return true;
 }
 

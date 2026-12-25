@@ -32,6 +32,7 @@ function boot(ls, opts) {
     drawerAside: () => { if (!files.open) return null; files.open = false; return { sid: files.sid, pinned: false }; },
     drawerBack: (f) => { files.back.push(f); if (f) files.open = true; },
     positionDrawer() {},
+    drawerState: { get open() { return files.open ? "files" : null; } },
   }, { before: BEFORE });
   // As the real TerminalTab: shown means fitted and given the keyboard. Counted, so a hidden half that is refitted is seen.
   p.run("TerminalTab.prototype.fit = function () { this.fits = (this.fits || 0) + 1; };"
@@ -222,12 +223,114 @@ test("opening a session in another pane ends the maximize, a half's and a pane's
     assert.strictEqual(c.el.isConnected, true);
     assert.deepStrictEqual(w.seen(), [true, true], start);
     assert.strictEqual(w.files.open, true, start);
-    w.open("a");
-    if (start === "pane") w.toggleMax(); else w.toggle(start);
+    w.open("a"); // back: it fills the screen as it did
+    assert.deepStrictEqual([w.maxed() === c, w.half(), w.files.open], [true, start === "pane" ? null : start, false], start);
+    assert.strictEqual(w.run("focusedTerminal()").id, start === "shell" ? "as1" : "a");
     w.open("b"); // and one that is open already
     assert.strictEqual(w.maxed(), null, start);
     assert.strictEqual(w.tab("b").el.isConnected, true);
+    w.open("a");
+    if (start === "pane") w.toggleMax(); else w.toggle(start);
+    assert.deepStrictEqual([w.maxed(), w.files.open], [null, true], "one press ends it, and Files is back");
+    w.open("b");
+    w.open("a");
+    assert.strictEqual(w.maxed(), null, "ended by hand: it stays ended");
   }
+});
+
+test("two panes: each one that filled the screen does again when its session is opened; a press in a pane on screen never does that", () => {
+  const w = boot(null, { rows: [BS1] });
+  w.open("b");
+  const b = w.cell();
+  w.toggle("shell");
+  w.open("a"); // a new pane
+  const a = w.cell();
+  w.toggleMax();
+  w.toggle("agent");
+  for (let i = 0; i < 2; i++) {
+    w.open("b");
+    assert.deepStrictEqual([w.maxed() === b, w.half()], [true, "shell"]);
+    w.open("a");
+    assert.deepStrictEqual([w.maxed() === a, w.half()], [true, "agent"]);
+  }
+  w.toggle("agent");
+  assert.deepStrictEqual([w.maxed() === a, w.half()], [true, null], "its own pane was maximized before the half");
+  w.toggleMax();
+  w.open("b");
+  w.open("a"); // both panes on screen again, b's shell remembered
+  w.p.ctx.__c = b;
+  w.run("setFocusedCell(__c)"); // the mouse in b's pane
+  assert.strictEqual(w.maxed(), null);
+  w.open("a");
+  w.open("b");
+  assert.strictEqual(w.maxed(), null, "the press settled it: the pane is as it was seen then");
+});
+
+test("two panes: called to act on the agent, the shell that filled the screen does not cover it", () => {
+  const w = opened();
+  w.toggle("shell");
+  w.open("b");
+  w.open("a", { agent: true });
+  assert.deepStrictEqual([w.maxed(), ...w.seen(), w.run("focusedTerminal()").id], [null, true, true, "a"]);
+  w.toggle("shell");
+  w.open("b");
+  w.p.ctx.__c = w.run("terminalTabFor('a')") && w.run("cells[0]");
+  w.run('__c.removeShell("as1")');
+  w.open("a");
+  assert.deepStrictEqual([w.maxed(), w.tab("a").el.isConnected], [null, true], "its shell is gone: nothing half to bring back");
+});
+
+test("Activity and Access: a session comes back on the view it was left on, in one pane and in two", () => {
+  for (const cap of [1, 4]) for (const kind of ["activity", "access"]) {
+    const w = boot(null, { rows: [BS1], cap });
+    w.open("b");
+    w.open("a");
+    const v = () => { const c = w.cell(); return [c.view, !!(c._viewHost && c._viewHost.isConnected), c.view === "terminal" ? "" : c._viewHost.dataset.view]; };
+    w.cell().setView(kind);
+    w.open("b");
+    assert.strictEqual(w.cell().view, "terminal", "b has its own");
+    w.open("a");
+    assert.deepStrictEqual(v(), [kind, true, kind], cap + " " + kind);
+    assert.strictEqual(w.run("document.activeElement") === w.cell()._viewHost, true, "the keys go to the view, not to the agent under it");
+    w.open("a");
+    assert.strictEqual(w.cell().view, "terminal", "opened while it is in front: its terminal");
+    w.cell().setView(kind);
+    w.open("b");
+    w.open("a", { agent: true });
+    assert.strictEqual(w.cell().view, "terminal", "its terminal, by name");
+    w.open("b");
+    w.open("a");
+    assert.strictEqual(w.cell().view, "terminal");
+  }
+});
+
+test("one pane: a view over a maximized agent comes back with it, and closing the tab in front does not hand its view to the next", () => {
+  const w = stacked();
+  w.cell().setView("activity");
+  w.toggle("agent");
+  w.open("b");
+  assert.deepStrictEqual([w.half(), w.cell().view], [null, "terminal"]);
+  w.open("a");
+  assert.deepStrictEqual([w.half(), w.cell().view, w.cell()._viewHost.isConnected], ["agent", "activity", true]);
+  w.open("b");
+  w.cell().setView("access");
+  w.run('closeTerminal("b")');
+  assert.deepStrictEqual([w.half(), w.cell().view], ["agent", "activity"], "a's own");
+  w.open("b");
+  assert.strictEqual(w.cell().view, "terminal", "b was closed: it starts anew");
+});
+
+test("fewer panes: a session folded behind another keeps its half and its view", () => {
+  const w = boot(null, { rows: [BS1] });
+  w.open("b");
+  w.open("a");
+  w.cell().setView("activity");
+  w.toggle("agent");
+  w.run("applyCap(1)");
+  assert.deepStrictEqual([w.maxed(), w.run("cells.length")], [null, 1]);
+  w.open("b");
+  w.open("a");
+  assert.deepStrictEqual([w.half(), w.cell().view], ["agent", "activity"]);
 });
 
 test("hiding, closing or moving out the last docked shell ends the half's maximize", () => {
@@ -277,6 +380,152 @@ test("the tab in front ends while a half fills the pane: the next one comes whol
     assert.deepStrictEqual([w.maxed(), w.half()], [null, null], half + " " + end);
     assert.deepStrictEqual([w.tab("b").el.isConnected, w.tab("bs1").el.isConnected], [true, true]);
   }
+});
+
+// Two sessions stacked in one pane, each with a shell: a is in front.
+const stacked = (o) => { const w = boot(o && o.ls, Object.assign({ rows: [BS1], cap: 1 }, o)); w.open("b"); w.open("a"); return w; };
+const seenB = (w) => [w.tab("b").el.isConnected, w.tab("bs1").el.isConnected];
+
+test("one pane: a session left with one half maximized comes back that way, and the other session is as it was", () => {
+  for (const half of ["agent", "shell"]) {
+    const w = stacked({ files: true });
+    w.toggle(half);
+    const fits = [w.tab("a").fits, w.tab("as1").fits];
+    w.open("b");
+    assert.deepStrictEqual([w.maxed(), w.half(), ...seenB(w)], [null, null, true, true], "b has both its halves");
+    assert.strictEqual(w.files.open, true, "and Files, which only a's maximize had put aside");
+    w.open("a");
+    assert.strictEqual(w.half(), half);
+    assert.deepStrictEqual(w.seen(), [half === "agent", half === "shell"]);
+    assert.strictEqual(w.files.open, false);
+    assert.strictEqual(w.run("focusedTerminal()").id, half === "agent" ? "a" : "as1");
+    assert.strictEqual(w.p.st.focused.at(-1), half === "agent" ? "a" : "as1");
+    const hidden = half === "agent" ? "as1" : "a";
+    assert.strictEqual(w.tab(hidden).fits, fits[half === "agent" ? 1 : 0], "the hidden half is not refitted on the way");
+    w.strip().onclick({ stopPropagation() {} });
+    assert.deepStrictEqual([w.maxed(), ...w.seen(), w.files.open], [null, true, true, true], "Show both, as ever");
+    w.open("b");
+    w.open("a");
+    assert.strictEqual(w.half(), null, "and that is kept too");
+  }
+});
+
+test("one pane: each session keeps its own half, through any number of jumps and through a click on its tab", () => {
+  const w = stacked();
+  w.toggle("shell");
+  w.open("b");
+  w.toggle("agent");
+  for (let i = 0; i < 3; i++) {
+    w.open("a");
+    assert.deepStrictEqual([w.half(), ...w.seen()], ["shell", false, true]);
+    w.cell().activate(w.tab("b"));
+    assert.deepStrictEqual([w.half(), ...seenB(w)], ["agent", true, false]);
+  }
+});
+
+test("one pane: a pane maximized before its half is that again after the jump, and Restore still goes one step at a time", () => {
+  const w = stacked({ files: true });
+  w.toggleMax();
+  w.toggle("agent");
+  w.open("b");
+  assert.deepStrictEqual([w.maxed() === w.cell(), w.half(), w.files.open], [true, null, false]);
+  w.open("a");
+  assert.strictEqual(w.half(), "agent");
+  w.toggle("agent");
+  assert.deepStrictEqual([w.maxed() === w.cell(), w.half(), w.files.open], [true, null, false]);
+  w.toggleMax();
+  assert.deepStrictEqual([w.maxed(), w.files.open], [null, true]);
+});
+
+test("one pane: Files opened beside the half stays beside it after a jump", () => {
+  const w = stacked();
+  w.toggle("agent");
+  w.files.open = true;
+  w.run("maxFilesTaken()");
+  w.open("b");
+  w.open("a");
+  assert.deepStrictEqual([w.half(), w.files.open], ["agent", true]);
+  w.toggle("agent");
+  assert.strictEqual(w.files.open, true, "and is no business of Restore");
+});
+
+test("one pane: closing the tab in front brings the next session back as it was left; a closed session forgets its half", () => {
+  const w = stacked();
+  w.toggle("shell");
+  w.open("b");
+  w.run('closeTerminal("b")');
+  assert.deepStrictEqual([w.half(), ...w.seen()], ["shell", false, true]);
+  assert.strictEqual(w.p.st.focused.at(-1), "as1");
+  w.open("b");
+  w.run('closeTerminal("a")'); // from behind b
+  w.open("a");
+  assert.deepStrictEqual([w.half(), ...w.seen()], [null, true, true]);
+  w.open("b");
+  w.open("a");
+  assert.strictEqual(w.half(), null);
+});
+
+test("one pane: what was asked for by name is on screen: the shell's row, the agent itself, a view, a pane of its own", () => {
+  const left = (half, o) => { const w = stacked(o); w.toggle(half); w.open("b"); return w; };
+  let w = left("agent");
+  w.open("as1");
+  assert.deepStrictEqual([w.half(), ...w.seen(), w.run("focusedTerminal()").id], [null, true, true, "as1"]);
+  w = left("shell");
+  w.open("as1");
+  assert.deepStrictEqual([w.half(), w.run("focusedTerminal()").id], ["shell", "as1"], "it is what fills the pane");
+  w = left("shell");
+  w.open("a", { agent: true });
+  assert.deepStrictEqual([w.half(), ...w.seen(), w.run("focusedTerminal()").id], [null, true, true, "a"]);
+  w = left("agent");
+  w.open("a", { agent: true });
+  assert.strictEqual(w.half(), "agent", "it is on screen: nothing to end");
+  w = left("shell");
+  w.run('openPaneView("a", "activity")');
+  assert.deepStrictEqual([w.half(), w.cell().view], [null, "activity"]);
+  w = left("shell");
+  w.run("cap = 2");
+  w.open("a", { newPane: true });
+  assert.deepStrictEqual([w.maxed(), w.p.grid.children.length, ...w.seen()], [null, 2, true, true]);
+});
+
+test("the shell ended while its session was behind: the agent comes whole, and a later shell does not find an old half", () => {
+  const w = stacked();
+  w.toggle("shell");
+  w.open("b");
+  w.cell().removeShell("as1");
+  w.open("a");
+  assert.deepStrictEqual([w.maxed(), w.half(), w.tab("a").el.isConnected], [null, null, true]);
+  w.p.ctx.lastSessions = w.p.ctx.lastSessions.concat([{ id: "as2", name: "as2", parent_id: "a", activity: "idle", need: "" }]);
+  w.run('dockShellBesideParent({ id: "as2", name: "as2", parent_id: "a" })');
+  w.open("b");
+  w.open("a");
+  assert.strictEqual(w.half(), null);
+});
+
+test("a reload while another session is in front keeps the half of the one behind", () => {
+  const ls = storage();
+  const w = stacked({ ls });
+  w.toggle("shell");
+  w.open("b");
+  w.flush();
+  const x = boot(ls, { rows: [BS1], cap: 1 });
+  assert.deepStrictEqual([x.maxed(), ...seenB(x)], [null, true, true]);
+  x.open("a");
+  assert.deepStrictEqual([x.half(), ...x.seen()], ["shell", false, true]);
+});
+
+test("a jump on the phone neither draws a half nor loses it", () => {
+  const w = stacked();
+  w.toggle("shell");
+  w.open("b");
+  w.p.phone("terminal");
+  w.open("a");
+  assert.deepStrictEqual([w.half(), w.tab("a").el.isConnected], [null, true]);
+  w.open("b");
+  w.p.width(1280);
+  w.run("renderGrid()");
+  w.open("a");
+  assert.strictEqual(w.half(), "shell");
 });
 
 test("Activity or Access toggled while the agent's half is hidden opens it, even one that was open there", () => {

@@ -54,7 +54,7 @@ let cap = 4; // max windows before opens stack as tabs (the 1/2/4 buttons set it
 const PANE_LIMIT_MSG = "Pane limit reached.";
 let maximized = null;
 // What is remembered of the maximized cell: which half fills it and what Restore brings back (halfmax.js has the shape).
-// Only maxStart, maxEnd, maxClear, maxRestore and the two Files calls beside them write it, always with `maximized`.
+// Only maxStart, maxEnd, maxClear, maxRestore, halfBack, maxReturn and the two Files calls beside them write it, always with `maximized`.
 let maxInfo = null;
 // Below this width a pane's desktop header keeps dot + name + one chip (D9): the
 // meta `haiku-4.5 · ctx 35% · $3.12` (F14) needs the room the tabs and Files take.
@@ -290,24 +290,36 @@ class Cell {
     scheduleSaveLayout();
   }
 
-  activate(tab) {
-    // Another tab of the pane, or the agent while its shell fills the pane: what was asked for must be on screen.
-    if (this.activeTab === tab ? halfOf(this) === "shell" : halfOf(this)) maxEnd();
+  // activate brings a tab of this pane to the front. Coming back to a session shows it as it was left: its view (Activity, Access) and
+  // the half that filled the pane (halfBack). Asking for the one that is in front already asks for its terminal.
+  // opts.agent: the agent's terminal must be on screen, however it was left (openTerminal).
+  // opts.back: the tab was in front, of a pane that had not the focus: this comes back to it too.
+  activate(tab, opts) {
+    const agent = !!(opts && opts.agent);
+    const back = this.activeTab !== tab || !!(opts && opts.back);
+    if (this.activeTab !== tab) {
+      if (this.activeTab) this.activeTab._view = this.view;
+      halfPark(this);
+    } else if (halfOf(this) === "shell") maxEnd(); // the agent while its shell fills the pane: what was asked for must be on screen
     if (tab && tab.kind === "terminal") this._lastTerm = tab; // see cellTerminal
     this._dockFocus = false; // showing a pane tab is asking for it, not the dock
-    // ...and not a view over it: the row's open, the strip's Open terminal and
-    // the Terminal tab all land here. openPaneView sets its view after this.
+    // The strip's Open terminal and the Terminal tab land here too: no view over what they ask for. openPaneView sets its view after this.
     const viewWas = this.view;
-    this.view = "terminal";
     if (this.activeTab === tab) {
-      if (viewWas !== "terminal") this.renderBar();
-      this.renderBody(); tab.onShow?.();
+      if (agent || !back) this.view = "terminal";
+      if (viewWas !== this.view) this.renderBar();
+      this.renderBody();
+      this._focusShown();
     } else {
       if (this.activeTab) this.activeTab.onHide?.();
       this.activeTab = tab;
-      this.renderBar();
-      this.renderBody();
-      tab.onShow?.();
+      this.view = agent ? "terminal" : viewLeft(tab);
+      if (halfBack(this, agent)) maxPaint(this);
+      else {
+        this.renderBar();
+        this.renderBody();
+      }
+      this._focusShown();
     }
     if (this === focusedCell) { syncFocusedTree(); renderSteerRail(); } // tree and rail follow the focused tab
     if (typeof syncSelectedRow === "function") syncSelectedRow();
@@ -320,6 +332,7 @@ class Cell {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
     const half = this.activeTab === tab && !!halfOf(this);
+    halfForget(tab);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     tab.dispose?.();
@@ -330,8 +343,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
-      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
-      if (this.activeTab) this.activeTab.onShow?.();
+      this._nextFront(half);
     }
     this.renderBar();
     this.renderBody();
@@ -348,6 +360,16 @@ class Cell {
     if (typeof drawerTabClosed === "function") drawerTabClosed(tab.id);
   }
 
+  // _nextFront: the tab in front is gone and its neighbour has taken its place (activeTab), as its own session was left. `half`: one
+  // half of the one that is gone filled the pane, which ends with it.
+  _nextFront(half) {
+    this.view = viewLeft(this.activeTab);
+    if (half && maxInfo && maxInfo.half) maxEnd();
+    if (halfBack(this)) maxPaint(this);
+    else this.renderBody();
+    this._focusShown();
+  }
+
   // detachTab takes a tab OUT of this cell without ending it: same bookkeeping
   // as closeTab, minus tab.dispose(). Moving a terminal tab between panes must
   // NOT dispose it — dispose tears down the socket, and a session admits one
@@ -358,6 +380,7 @@ class Cell {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
     const half = this.activeTab === tab && !!halfOf(this);
+    halfForget(tab);
     this.tabs.splice(i, 1);
     if (this._lastTerm === tab) this._lastTerm = null;
     // Same rule as closeTab: the parent gone, its shells' views go. A caller that
@@ -366,8 +389,7 @@ class Cell {
     if (this.tabs.length === 0 && cells.length > 1) { removeCell(this); return; } // reflow: drop the emptied window
     if (this.activeTab === tab) {
       this.activeTab = this.tabs[Math.min(i, this.tabs.length - 1)] || null;
-      if (half && maxInfo && maxInfo.half) maxEnd(); // the half that filled the pane was this tab's: the next one comes whole
-      if (this.activeTab) this.activeTab.onShow?.();
+      this._nextFront(half);
     }
     this.renderBar();
     this.renderBody();
@@ -1395,7 +1417,7 @@ class Cell {
           e.stopPropagation();
           // Terminal means "show me the agent": its tab, and no drawer or view over it.
           if (typeof closeDrawerFor === "function") closeDrawerFor(sid);
-          if (this.activeTab !== term) this.activate(term);
+          if (this.activeTab !== term) this.activate(term, { agent: true });
           else this.setView("terminal");
         };
       } else if (def.id === "files") {
@@ -1912,7 +1934,9 @@ function setFocusedCell(cell) {
   if (focusedCell === cell) return;
   setFocusedCellRaw(cell);
   // Another pane than the maximized one (a session opened there, from anywhere): it could not be seen, so the maximize ends.
-  if (cell && maximized && maximized !== cell) maxEnd(true);
+  // Its pane keeps what filled the screen, for openTerminal to bring back; a press in a pane that is on screen leaves it as it is seen.
+  if (cell && maximized && maximized !== cell) { maxPark(maximized); maxEnd(true); }
+  if (cell) cell._maxLeft = null;
   // Only the focus ring changes, so only the ring is touched. renderBar() here
   // rebuilt every bar, including the button under the pointer, and this runs
   // from the cell's mousedown, so mouseup landed on a fresh node and the click
@@ -2017,7 +2041,7 @@ function openPaneView(sid, kind) {
   setFocusedCell(cell);
   // Another of the pane's terminals in front: bring this one up first (activate
   // returns the pane to Terminal, so the view is set after it).
-  if (t && cellTerminal(cell) !== t) cell.activate(t);
+  if (t && cellTerminal(cell) !== t) cell.activate(t, { agent: true });
   cell.setView(kind);
   return true;
 }
@@ -2187,6 +2211,71 @@ function maxPaint(cell) {
   if (typeof syncSelectedRow === "function") syncSelectedRow(); // the row follows the terminal that has the keys
 }
 
+// viewLeft: the view a tab's session was left on (Cell.view, kept on the tab while another one is in front). Page-local, as a view is.
+function viewLeft(tab) {
+  const v = tab && tab._view;
+  if (v) tab._view = "";
+  return v && tab.kind === "terminal" ? v : "terminal";
+}
+
+// halfPark: `cell` is about to show another tab. If one half of the pane fills it, its session keeps which one (keptHalf) for its return,
+// and the pane goes back to what it was before that half was maximized.
+function halfPark(cell) {
+  if (halfKeep(cell)) maxEnd();
+}
+
+function halfKeep(cell) {
+  const half = halfOf(cell);
+  if (!half) return false;
+  const sid = cell.activeTab.id;
+  shellDockPut(sid, keptHalf(shellDockOf(sid), half, typeof drawerState !== "undefined" && !!drawerState.open));
+  return true;
+}
+
+// halfBack: the session now in front of `cell` fills the pane with the half it was left with. True when it does: the caller draws
+// (maxPaint) and gives the keyboard. What was kept is used once, also when it no longer fits: its shell ended meanwhile, or `agent` is
+// asked for and the shell would hide it. The phone draws no halves and leaves it for the desktop; so does a pane that is not focused.
+function halfBack(cell, agent) {
+  const t = cell.activeTab;
+  const sid = t && t.kind === "terminal" ? t.id : null;
+  const st = shellDockOf(sid);
+  if (!st || !st.half || cell !== focusedCell || (typeof mobileActive === "function" && mobileActive(window.innerWidth))) return false;
+  shellDockPut(sid, keptHalf(st, null));
+  if (!cell._dockShell() || (agent && st.half === "shell")) return false;
+  const pane = maximized === cell ? { files: (maxInfo && maxInfo.files) || null } : null;
+  maxInfo = { half: st.half, files: st.halfFiles ? null : drawerAside(), pane };
+  maximized = cell;
+  cell._dockFocus = st.half === "shell";
+  scheduleSaveLayout();
+  return true;
+}
+
+// maxPark: `cell` fills the screen, as a whole or with a half, and a session in another pane was opened. Page-local.
+function maxPark(cell) {
+  if (currentMaximized() !== cell) return; // a phone draws no maximize
+  const i = maxInfo || {};
+  cell._maxLeft = { tab: cell.activeTab, half: halfOf(cell), pane: !!i.pane, beside: typeof drawerState !== "undefined" && !!drawerState.open };
+}
+
+// maxReturn: the session that filled the screen when another pane's was opened is opened again: it fills it again. `agent`: halfBack's.
+function maxReturn(cell, left, agent) {
+  if (left.tab !== cell.activeTab || currentMaximized() === cell || (typeof mobileActive === "function" && mobileActive(window.innerWidth))) return;
+  if (left.half && (!cell._dockShell() || (agent && left.half === "shell"))) return;
+  const files = left.beside ? null : drawerAside();
+  maxInfo = left.half ? { half: left.half, files: left.pane ? null : files, pane: left.pane ? { files } : null } : { half: null, files, pane: null };
+  maximized = cell;
+  if (left.half) cell._dockFocus = left.half === "shell";
+  maxPaint(cell);
+  cell._focusShown();
+  scheduleSaveLayout();
+}
+
+// halfForget: a tab closed, or on its way to another pane, comes back whole.
+function halfForget(tab) {
+  const st = tab.kind === "terminal" ? shellDockOf(tab.id) : null;
+  if (st && st.half) shellDockPut(tab.id, keptHalf(st, null));
+}
+
 // maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane.
 function maxRestore(cell, info) {
   maximized = cell;
@@ -2315,6 +2404,8 @@ function applyCap(n) {
   while (cells.length > cap) {
     const extra = cells.pop();
     const keep = cells[cells.length - 1];
+    halfKeep(extra); // its session goes behind keep's, as after a jump
+    if (extra.activeTab) extra.activeTab._view = extra.view;
     for (const t of extra.tabs) { t.onUpdate = () => keep.renderBar(); keep.tabs.push(t); }
     extra._moveShellsTo(keep, null); // docked shells fold in with their parents, sockets intact
     if (!keep.activeTab && keep.tabs.length) keep.activeTab = keep.tabs[0];
@@ -2344,6 +2435,8 @@ function applyCap(n) {
 // it stacks as a tab in the focused cell. (openFile always tabs into the focused
 // cell: files never create a window.)
 //
+// opts.agent means "the agent must be on screen": a call to act on it (a notification, the attention chip, a saved prompt). Any other
+// way back to a session shows it as it was left: the half or the pane that filled the screen, and Activity or Access.
 // opts.newPane means "give this session a pane of its own". A session already on
 // screen is MOVED into a fresh window, tab and socket intact — never opened a
 // second time. Two tabs for one session cannot both live: the server admits one
@@ -2394,7 +2487,11 @@ function openTerminal(id, name, opts) {
         if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");
         return;
       }
-      setFocusedCell(c); c.activate(t);
+      const left = c._maxLeft; // read before the focus moves there, which forgets it
+      const back = focusedCell !== c;
+      setFocusedCell(c);
+      c.activate(t, { agent: opts.agent, back });
+      if (left) maxReturn(c, left, opts.agent);
       if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");
       return;
     }
