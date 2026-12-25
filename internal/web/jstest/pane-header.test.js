@@ -319,14 +319,23 @@ test("paintDrawerTabs sets aria-pressed on the Files control and nothing else, t
 
 test("the ask strip's Open terminal is a small secondary button, as drawn", () => {
   const calls = [];
-  const ctx = vm.createContext({ document: { createElement: el }, closeDrawerFor: (id) => calls.push("close:" + id), openTerminal: (id, n) => calls.push("open:" + id + ":" + n) });
+  const ctx = vm.createContext({ document: { createElement: el }, closeDrawerFor: (id) => calls.push("close:" + id), openTerminal: (id, n, o) => calls.push("open:" + id + ":" + n + ":" + !!(o && o.agent)) });
   vm.runInContext("globalThis.f = " + fnSrc(APP_SRC, "stripOpenButton"), ctx);
   const b = ctx.f({ id: "s1", name: "agent-box" });
   assert.strictEqual(b.className, "btn btn-sm");
   assert.strictEqual(b.textContent, "Open terminal");
   assert.strictEqual(b.type, "button");
   b.onclick();
-  assert.deepStrictEqual(calls, ["close:s1", "open:s1:agent-box"]);
+  assert.deepStrictEqual(calls, ["close:s1", "open:s1:agent-box:true"], "the agent that asks, not what was left in front of it");
+});
+
+test("the header's Terminal, pressed on a pane that shows a file, brings the agent, not what was left in front of it", () => {
+  const h = header();
+  const file = { kind: "viewer", path: "/work/b.md", name: "b.md" };
+  const got = [];
+  Object.assign(h.cell, { activeTab: file, activate: (t, o) => got.push([t.id, !!(o && o.agent)]) });
+  h.byClass("ph-tab")[0].onclick({ stopPropagation() {} });
+  assert.deepStrictEqual(got, [["s1", true]]);
 });
 
 test("+ Shell is the kit's ghost button, not a bespoke one, and keeps its hooks", () => {

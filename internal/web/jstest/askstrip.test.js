@@ -65,6 +65,7 @@ class Node {
   byClass(c) { return this.all((n) => n.cls.has(c)); }
   buttons() { return this.all((n) => n.tag === "button"); }
   focus() {}
+  addEventListener(type, fn) { this["on" + type] = fn; }
 }
 
 // A fake clock, so the 300 ms pending delay and the 2 s "Sent" line can be stepped.
@@ -424,11 +425,75 @@ test("F65: a session that left the list takes its leftover line with it", () => 
   assert.match(fnSrc(read("app.js"), "refreshSessionsRun"), /pruneReplyFlash\(\);/);
 });
 
+test("a card's Open and Open to answer ask for the agent, not for what was left in front of it", () => {
+  for (const [s, word] of [[ASK, "Open to answer"], [TURN, "Open"]]) {
+    const p = page();
+    const opened = [];
+    p.box.openTerminal = (id, name, o) => opened.push([id, !!(o && o.agent)]);
+    p.box.renderNeedsBody(s, {}).buttons().find((b) => b.textContent === word).onclick();
+    assert.deepStrictEqual(opened, [[s.id, true]], word);
+  }
+});
+
+test("the rail's reply: what was being typed is there when it is drawn again, and gone once sent; a refused one stays", async () => {
+  const p = page();
+  const el = new Node("div");
+  el.replaceChildren = (...kids) => { el.children = []; el.append(...kids); };
+  p.box.document.getElementById = (id) => (id === "steer-msg" ? el : null);
+  p.box.offerEnableReplies = peek.offerEnableReplies;
+  vm.runInContext(fnSrc(read("steerrail.js"), "railTitle") + "\n" + fnSrc(read("steerrail.js"), "renderMsgSection"), p.box);
+  const kept = () => vm.runInContext("replyDrafts", p.box).get("s1");
+  const draw = () => { p.box.renderMsgSection(TURN); return el.all((n) => n.tag === "input")[0]; };
+  let input = draw();
+  input.value = "half a rep";
+  input.oninput();
+  input = draw();
+  assert.strictEqual(input.value, "half a rep");
+  for (const [status, left] of [[409, "half a rep"], [204, undefined]]) {
+    p.box.fetchImpl = async () => ({ status });
+    await el.buttons().find((b) => b.textContent === "send").onclick();
+    assert.deepStrictEqual([kept(), input.value], [left, left || ""], String(status));
+  }
+  assert.strictEqual(draw().value, "");
+});
+
+test("the phone's reply sheet: what was being typed is there when it is opened again, also a refused one; gone once sent", async () => {
+  const p = page();
+  let sheet = null;
+  const area = () => sheet.all((n) => n.tag === "textarea")[0];
+  Object.assign(p.box, {
+    openSheet: (build) => { sheet = new Node("div"); build(sheet); }, closeSheet: () => { sheet = null; }, encodeURIComponent,
+    sessionDot: () => ({ cls: "dot" }), tierBadge: () => null, acctBadgeEl: () => null, awsBadgeEl: () => null, boxRuntime: "", sessionsLoaded: true,
+    sheetGateInput: () => ({ replyable: true, activity: "waiting", pending: false, need: "turn", reply_ready: true }), peekState: () => ({ text: "", kind: "text" }),
+  });
+  p.box.document.getElementById = () => null;
+  vm.runInContext("var lastPeek = null, repaintReplySheet = null;\n" + fnSrc(read("app.js"), "openReplySheet"), p.box);
+  p.box.openReplySheet(TURN);
+  area().value = "half a rep";
+  area().oninput();
+  p.box.openReplySheet(TURN); // closed, and opened again
+  assert.strictEqual(area().value, "half a rep");
+  const send = async (status) => {
+    p.box.fetchImpl = async () => ({ status, json: async () => ({}) });
+    sheet.buttons().find((b) => /^Send/.test(b.textContent) && b.cls.has("pri")).onclick();
+    await new Promise((r) => setImmediate(r));
+  };
+  await send(409);
+  assert.ok(sheet, "a refused one keeps the sheet open");
+  assert.strictEqual(area().value, "half a rep");
+  p.box.openReplySheet(TURN);
+  assert.strictEqual(area().value, "half a rep");
+  await send(204);
+  assert.strictEqual(sheet, null);
+  p.box.openReplySheet(TURN);
+  assert.strictEqual(area().value, "");
+});
+
 test("what a session was left with goes when the list no longer names it: never while it is stopped or ended, nor for an empty list", () => {
   const p = page();
   const said = [];
   Object.assign(p.box, { dockLeftPrune: (l) => said.push(["dock", ...l]), ftLeftPrune: (l) => said.push(["tree", ...l]), dkcTopsPrune: (l) => said.push(["changes", ...l]) });
-  vm.runInContext(fnSrc(read("app.js"), "pruneKept"), p.box);
+  vm.runInContext("var keptNew = new Set();\n" + fnSrc(read("app.js"), "pruneKept"), p.box);
   for (const id of ["s1", "stopped", "ended", "gone"]) {
     const { input } = composer(p, { ...TURN, id });
     input.value = "for " + id;
