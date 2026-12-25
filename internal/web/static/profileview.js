@@ -164,10 +164,10 @@ function pfvUnavailable(reason, refused, next) {
   };
 }
 
-// pfvDaemonRefuses: the daemon reason (/api/meta box_daemon_reason) is one of the two the box layer's Prepare refuses every
+// pfvDaemonRefuses: the daemon reason (/api/meta box_daemon_reason) is one the box layer's Prepare refuses every
 // boxed session for. Any other (the doctor pointer) is not refused there: the spawn's own docker calls may still work.
 function pfvDaemonRefuses(daemon) {
-  return /^(Docker is not running|no permission to use Docker)$/.test(pfvText(daemon));
+  return /^(Docker is not running|no permission to use Docker|Docker Desktop is not supported on Linux)$/.test(pfvText(daemon));
 }
 
 // pfvRefusedWithoutBox: a session of this profile is refused when there is no box layer. It asks for box: the stored profile's
@@ -221,10 +221,10 @@ function pfvAgentModeRows(view, doc, defs, bin) {
 
 const PFV_HOST_LOGIN = "Signs in on Host with your Claude login (~/.claude).";
 
-// pfvHostToken: once this machine's Claude login has ended, a Host session on default runs on default's box token, unless the
+// pfvHostToken: once this machine's Claude login has ended or was refused (acctHostLoginGone), a Host session on default runs on default's box token, unless the
 // project has a Claude secret or folder of its own. "token" | "locked" (store locked), or "" when Host uses the login. acct is default's list entry.
 function pfvHostToken(view, acct) {
-  if (!acct || acct.host_login !== "ended" || pfvDep("hostLoginIsOwn", "./boxlogin.js")(view)) return "";
+  if (!acct || !pfvDep("acctHostLoginGone", "./accounts.js")(acct) || pfvDep("hostLoginIsOwn", "./boxlogin.js")(view)) return "";
   return pfvDep("boxLoginDefaultToken", "./boxlogin.js")([acct]);
 }
 
@@ -247,8 +247,9 @@ function pfvAgentLogin(acct, host, accounts, boxLogin, view) {
     const tail = pfvAccountLoginTail(a.login_state);
     return { line: "Signs in with the " + acct + " account" + tail, tokenAction: false };
   }
-  const token = pfvHostToken(view, (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === "default"));
-  const onToken = "the box token" + (token === "locked" ? " once the store is unlocked" : "") + ": your Claude login (~/.claude) has ended.";
+  const mine = (Array.isArray(accounts) ? accounts : []).find((x) => !!x && x.name === "default");
+  const token = pfvHostToken(view, mine);
+  const onToken = "the box token" + (token === "locked" ? " once the store is unlocked" : "") + ": your Claude login (~/.claude) " + (token ? pfvDep("acctHostLoginGone", "./accounts.js")(mine) : "") + ".";
   if (host) return { line: token ? "Signs in with " + onToken : "Signs in with the default Claude login (~/.claude)", tokenAction: false };
   const onHost = token ? "Signs in on Host with " + onToken : PFV_HOST_LOGIN;
   const bl = boxLogin && typeof boxLogin === "object" ? boxLogin : {};

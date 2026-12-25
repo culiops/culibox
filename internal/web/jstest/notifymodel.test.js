@@ -89,6 +89,24 @@ test("store locked with 1 session reads in the singular", () => {
   assert.equal(run([sess("a")], [s]).notes[0].body, "Secret store locked: 1 session can't fetch credentials");
 });
 
+test("a refused login: one note for the machine, whichever sessions it stops", () => {
+  const mk = (id, saved_token) => sess(id, { activity: "waiting", need: "login", attention: "block", saved_token });
+  const one = run([sess("a")], [mk("a", "saved")]).notes;
+  assert.deepEqual(one.map((n) => [n.tag, n.title, n.body]), [["ab:login", "n-a", "Claude login expired"]]);
+  const two = run([sess("a"), sess("b")], [mk("a", "saved"), mk("b", "refused")]).notes;
+  assert.deepEqual(two.map((n) => [n.tag, n.title, n.body]), [["ab:login", "CuliBox", "Claude login expired · 2 sessions"]]);
+  assert.equal(run([sess("a")], [mk("a", "refused")]).notes[0].body, "The saved Claude token was refused");
+  assert.equal(m.isAskTag("ab:login"), false);
+  assert.deepEqual(m.attnChipModel([mk("a", "saved")], new Set(), "").rest, " needs a Claude login");
+  // Not known yet, or not the login at all: nothing is said about the login.
+  for (const [saved_token, over] of [["checking"], ["unknown"], ["other"], ["saved", { login_refused: "none" }], ["saved", { login_refused: "refused" }]]) {
+    const s = { ...mk("a", saved_token), ...over };
+    assert.equal(m.notifyBodyFor({ kind: "login", sessions: [s] }), "Claude could not sign in", saved_token);
+    assert.equal(m.notifyBodyFor({ kind: "login", sessions: [mk("b", "saved"), s] }), "Claude could not sign in \u00b7 2 sessions", saved_token);
+  }
+  assert.equal(m.attnChipModel([mk("a", "other")], new Set(), "").rest, " could not sign in to Claude");
+});
+
 test("store note is not repeated when more sessions join", () => {
   const mk = (id) => sess(id, { activity: "waiting", need: "store_locked", attention: "block" });
   const first = run([sess("a"), sess("b")], [mk("a")]);

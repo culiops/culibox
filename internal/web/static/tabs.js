@@ -1839,7 +1839,7 @@ function buildNeedStrip(s, model, onSize, opts) {
   let rich = false;
   if (model) {
     const c = cardContent(s);
-    rich = !!(c.sso || c.unlock);
+    rich = !!(c.sso || c.unlock || c.login);
     if (rich) strip.classList.add("rich");
     if (cardExpanded.has(s.id)) strip.classList.add("open");
     // A finished turn is neutral (F21-B), with or without a background task
@@ -1865,13 +1865,13 @@ function buildNeedStrip(s, model, onSize, opts) {
 }
 
 // phoneStripWanted: whether the phone keeps a strip for session `s` whose need model is `model` (screen-budget design §2
-// A2, §5b). False exactly for a turn (not an ask) whose strip would carry nothing to press: not a sign-in or unlock form
+// A2, §5b). False exactly for a turn (not an ask) whose strip would carry nothing to press: not a sign-in, login or unlock form
 // (.rich), no kept sign-in line (`ssoDone`, ssoDoneShown), and no `Reply…` (replies on, `repliesOn === true`, and a
 // claude session; replies not heard yet count as off). Pure: no DOM. A null model is not a turn: true.
 function phoneStripWanted(s, model, repliesOn, ssoDone) {
   if (!model || !s || ssoDone) return true;
   const c = cardContent(s);
-  if (c.ask || c.sso || c.unlock) return true;
+  if (c.ask || c.sso || c.unlock || c.login) return true;
   return repliesOn === true && !!s.claude;
 }
 

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"log"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/session"
@@ -50,6 +52,24 @@ func (a spawnAudit) RecordHostLogin(r session.HostLoginRecord) error {
 		Action: broker.CredHostLogin, Kind: "session", Name: r.Profile, Actor: r.Actor,
 		Detail: spawnEnvID(r.SessionID) + " · account " + r.Account,
 	})
+}
+
+// RecordLoginAside writes login_set_aside: "<session id> · account default".
+func (a spawnAudit) RecordLoginAside(r session.LoginAsideRecord) error {
+	return a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredLoginSetAside, Kind: "session", Name: r.Profile, Actor: r.Actor,
+		Detail: spawnEnvID(r.SessionID) + " · account " + account.Default,
+	})
+}
+
+// LoginAsideOver writes login_taken_back when a check of the launcher finds that the
+// person signed in again. The login is in use by then, so an error is only logged.
+func (a spawnAudit) LoginAsideOver() {
+	if err := a.rec.RecordCred(broker.CredEvent{
+		Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: "culibox", Detail: broker.LoginBackNewLogin,
+	}); err != nil {
+		log.Printf("login_taken_back audit: %v", err)
+	}
 }
 
 // RecordResume writes session_resume: "<session id> · <conversation id> · <place>".

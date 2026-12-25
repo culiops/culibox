@@ -419,8 +419,12 @@ test("no PTY write path was added: sendText and sendKey are called only where th
     return out.sort();
   };
   // sendText: app.js: the phone's snippet row (continue, yes, no, /) and its key bar's symbols, typed on the Terminal screen at
-  // the terminal in front, and meant to answer a session that is asking; upload.js: insertTextAtPrompt's one call.
-  assert.deepStrictEqual(callers(/\.sendText\(/g), ["app.js:2", "upload.js:1"]);
+  // the terminal in front, and meant to answer a session that is asking; upload.js: insertTextAtPrompt's one call; claudelogin.js:
+  // Log in's own words, "/login", in a session whose login was refused: insertDecision refuses that need, so it asks insertVisible.
+  assert.deepStrictEqual(callers(/\.sendText\(/g), ["app.js:2", "claudelogin.js:1", "upload.js:1"]);
+  const login = code(fnText("claudelogin.js", "claudeTypeLogin"));
+  assert.ok(login.indexOf("insertVisible(") > 0 && login.indexOf("insertVisible(") < login.indexOf(".sendText("));
+  assert.doesNotMatch(login, /await|setTimeout|\.then\(/);
   // sendKey sends raw bytes, Enter included: only the phone's key bar and its ^C snippet (app.js onSnip, onKeybarKey,
   // onKeybarMoreKey), where tapping the key IS the user pressing it. A new caller needs this list changed on purpose.
   assert.deepStrictEqual(callers(/\.sendKey\(/g), ["app.js:3"]);

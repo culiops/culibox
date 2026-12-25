@@ -373,3 +373,24 @@ func TestPlanAccountLink(t *testing.T) {
 		t.Fatalf("no claude agent: nothing linked, nothing added: %s %v %v %v", o, l, s, err)
 	}
 }
+
+func TestPlanInitWriteHostOnly(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                            RuntimeHost,
+		`{"bind_addr":"127.0.0.1:1"}`: RuntimeHost,
+		`{"bind_addr":"127.0.0.1:1","default_runtime":"box"}`:  RuntimeBox,
+		`{"bind_addr":"127.0.0.1:1","default_runtime":"host"}`: RuntimeHost,
+	} {
+		var existing []byte
+		if in != "" {
+			existing = []byte(in)
+		}
+		out, _, err := PlanInitWrite(existing, InitEdit{DefaultCwd: "/w", HostOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c, err := parseConfig(out); err != nil || c.DefaultRuntime != want {
+			t.Errorf("%q: %q, %v; want %q", in, c.DefaultRuntime, err, want)
+		}
+	}
+}

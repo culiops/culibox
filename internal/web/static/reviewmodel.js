@@ -152,7 +152,7 @@ function notesPendingByPath(list) {
 // commands. It is not `replyable` (the per-session remote-reply opt-in) and not "is Claude", and it comes first because waiting,
 // answering or reconnecting will not change it. Ruling R13:
 // need "turn" passes, as in insertGate (editorref.js): a Claude session that finished its turn is {activity: "waiting", need: "turn"}
-// (internal/session/peek.go), and that open prompt is where the review message belongs; need "ask", "sso", "store_locked", any other
+// (internal/session/peek.go), and that open prompt is where the review message belongs; need "ask", "sso", "store_locked", "login", any other
 // need, and a waiting session with no need are refused. A session that is neither idle, working nor waiting (done, crashed, exited)
 // has no terminal to paste into and reads "Not connected". Only a strict `true` from xterm passes, so a program that never asked
 // for bracketed paste gets no block typed at it. This is the agent-state half; the visibility half (insertDecision) is the bar's.

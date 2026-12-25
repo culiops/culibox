@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -56,6 +57,11 @@ type Peek struct {
 	// full command must not reach a client that cannot act on it (List ships
 	// it as Info.AskFull under those gates instead).
 	AskFull string `json:"-"`
+	// LoginRefused: the last thing in the conversation is the agent's own record
+	// that it could not sign in, written in this run, and this is how
+	// (loginExpired, loginRefused, loginNone, loginKey). "" when it is not, also once a
+	// message or a slash command came after it (the person signed in again).
+	LoginRefused string `json:"-"`
 
 	// askID and the askSrc* fields identify the exact pending-prompt READ
 	// AskFull came from. Never serialised, never exposed outside this
@@ -85,7 +91,10 @@ type peekRec struct {
 	// pending tool_use written by a PRIOR run, before Restart's --resume
 	// reused this same transcript file.
 	Timestamp string `json:"timestamp"`
-	Message   struct {
+	Type      string `json:"type"`
+	Subtype   string `json:"subtype"`
+	refusedLogin
+	Message struct {
 		Role string `json:"role"`
 		// ID is the API message id shared by every record one assistant
 		// message was split across on write (parallel tool_use calls each
@@ -95,6 +104,63 @@ type peekRec struct {
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+}
+
+// How a sign-in did not work: Peek.LoginRefused and Info.LoginRefused.
+const (
+	loginExpired = "expired"
+	loginRefused = "refused" // the account's, not its age: revoked, or not allowed any more
+	loginNone    = "none"    // there is none
+	loginKey     = "key"     // it was an API key
+)
+
+// refusedLogin is how Claude Code marks the assistant record it writes when it could
+// not sign in. The fields are the record's own; its words are for the person and
+// change. Measured on 2.1.354, in the terminal and with -p:
+//
+//	the API answered 401              authentication_failed, 401
+//	it answered 403                   authentication_failed, 403: a revoked login, or
+//	                                  a model or feature the account does not have
+//	it refused an API key             authentication_failed, 401, "Invalid API key ..."
+//	the login could not be renewed    authentication_failed, null
+//	there is no login                 authentication_failed, null, "Not logged in ..."
+//	the service was not reached       server_error, null
+type refusedLogin struct {
+	IsAPIError bool   `json:"isApiErrorMessage"`
+	Error      string `json:"error"`
+	Status     int    `json:"apiErrorStatus"` // 0 for null
+}
+
+// how is the record as one of the words above, "" for any other record. words is
+// its text. It tells apart what the fields do not: no login and a refused key are
+// called an ended login without it, and a 403 counts when it speaks of the login.
+func (r refusedLogin) how(words string) string {
+	switch {
+	case !r.IsAPIError || r.Error != "authentication_failed":
+		return ""
+	case r.Status == http.StatusForbidden:
+		if !aboutLogin.MatchString(words) {
+			return ""
+		}
+		return loginRefused
+	case strings.HasPrefix(words, "Invalid API key"):
+		return loginKey
+	case r.Status == 0 && strings.HasPrefix(words, "Not logged in"):
+		return loginNone
+	}
+	return loginExpired
+}
+
+var aboutLogin = regexp.MustCompile(`(?i)oauth|revoked|log ?in\b`)
+
+// before reports whether the record says it was written before t. One without a
+// readable time, and a zero t (no session behind the tail), are not.
+func (r peekRec) before(t time.Time) bool {
+	if t.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, r.Timestamp)
+	return err == nil && at.Before(t)
 }
 
 type contentBlock struct {
@@ -215,7 +281,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 	//       is computed, and the final check requires the one unresolved id to
 	//       equal it.
 	var runID, tailToolID string
-	var runOK, boundaryFound, failed, tailStale bool
+	var runOK, boundaryFound, failed, tailStale, acted bool
 	runToolIDs := map[string]bool{}
 	resolvedIDs := map[string]bool{}
 	var askFull string
@@ -235,6 +301,9 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		// Bookkeeping records (cost-state, last-prompt, ai-title, …) carry no
 		// message. They are not "the last record" for pending purposes.
 		if rec.Message.Role == "" {
+			// A slash command and what it said. Older versions write it as a user
+			// message.
+			acted = acted || rec.Type == "system" && rec.Subtype == "local_command"
 			continue
 		}
 		bs := contentBlocks(rec.Message.Content)
@@ -257,6 +326,13 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		// forward scan needed.
 		if !sawLast {
 			sawLast = true
+			if rec.Message.Role == "assistant" && !acted && !rec.before(created) {
+				words := ""
+				if len(bs) > 0 {
+					words = bs[0].Text
+				}
+				p.LoginRefused = rec.how(words)
+			}
 			if rec.Message.Role == "assistant" && len(bs) > 0 && bs[len(bs)-1].Type == "tool_use" {
 				last := bs[len(bs)-1]
 				p.Pending = true
@@ -270,11 +346,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 				// for every parsePeekTail caller (no real Session behind it),
 				// so this is a no-op there; a record with no parsable
 				// timestamp is left unfiltered, matching pre-fix behaviour.
-				if !created.IsZero() {
-					if ts, err := time.Parse(time.RFC3339, rec.Timestamp); err == nil && ts.Before(created) {
-						tailStale = true
-					}
-				}
+				tailStale = rec.before(created)
 				if rec.Message.ID != "" {
 					runID = rec.Message.ID
 					runOK = true

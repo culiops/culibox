@@ -31,12 +31,14 @@ function fnSrc(src, name) {
 }
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
+// needsYou, tabNeedWhy and needLabel were hashed again when need "login" came (a refused Claude login, claudelogin.js): one more need
+// each, and the same answer for every session without it.
 const FROZEN = {
   "attention.js": {
-    needsYou: "9c01907cc8cb2241c18a06432f44b844ed177ada528bae765e2f0e1cbca2eec2",
+    needsYou: "27bcaca75d0faf1b44683cf2f046f58a8662e4bdf008577b707ed5a27113d257",
     needsTransitions: "5cbf722b99affdf2f2a7d63f7f76aeb7a26256011c269ac14826e6ce5d33d98a",
-    tabNeedWhy: "cecd6821867f348c8013c08d4d3b0645cccb3b749cfb641694f9a805feefb6a8",
-    needLabel: "39698945a56878555e268996944a096560b44c6a408e42d4a18a41e765d37e7e",
+    tabNeedWhy: "e64fe492a4f83426ed97af0a58e886497688e1b85c7770335a164fff88773269",
+    needLabel: "48437fc967f28a54a31199ef8ac16c774c7278f91b30c7e36d684cc39bbbdf5b",
     // The activity dot every surface reads.
     sessionDot: "f67996244553319b86b27621bde878ace24d722c848bb7ea576562bc5a0e258c",
   },
@@ -48,7 +50,7 @@ const FROZEN = {
 for (const [file, fns] of Object.entries(FROZEN)) {
   const src = read(file);
   for (const [name, want] of Object.entries(fns)) {
-    test("frozen: " + file + " " + name + " is byte-identical to main 2458a2c", () => {
+    test("frozen: " + file + " " + name + " is byte-identical to the version recorded here", () => {
       assert.strictEqual(sha(fnSrc(src, name)), want,
         name + " changed: Plan 7 must not change it (other surfaces, the phone pip and nav badge, read it)");
     });

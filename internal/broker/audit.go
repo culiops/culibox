@@ -404,6 +404,14 @@ const (
 	CredHostBindingsAck = "host_bindings_ack"
 	// CredHostLogin records a login session on this machine, on Host (#427).
 	CredHostLogin = "host_login"
+	// CredLoginSetAside records that the person set this machine's own sign-in,
+	// which its service refused, aside for the token saved on the default account
+	// (kind "session"); CredLoginTakenBack that it is used again (kind "account"):
+	// they said so (no Detail), or one of the two Details below.
+	CredLoginSetAside  = "login_set_aside"
+	CredLoginTakenBack = "login_taken_back"
+	LoginBackNewLogin  = "new login"     // the person signed in again, found by a check
+	LoginBackNoToken   = "token removed" // nothing is left to stand in for it
 	// CredSessionEndNotHome records the end of a clone session while work was
 	// not home (#427). Best-effort: it never blocks the end.
 	CredSessionEndNotHome = "session_end_not_home"

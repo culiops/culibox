@@ -205,8 +205,9 @@ context and never edits `~/.ssh/config`.
   (see [What `culibox init` does](#what-culibox-init-does), step 6). To do it by hand, or to
   change the token later, paste a `claude setup-token` token on the `default`
   row in Settings → Agent accounts; it needs no `secret_sources` entry.
-  A Host session takes this token only when your own login has ended; that
-  check is not yet verified on macOS.
+  A Host session takes this token only when your own login has ended, or when
+  Claude refused it and you chose **Use the saved token** on the session's card.
+  Neither check is verified on macOS yet.
 - Requirements: macOS 13+, Apple Silicon (Intel Macs untested), colima 0.10.2+.
   colima 0.8.1 through 0.10.1 add their own cache folder to the VM, which the
   box VM folder check refuses, so every boxed spawn would be refused. `init`

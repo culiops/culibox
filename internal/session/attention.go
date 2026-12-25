@@ -17,7 +17,7 @@ package session
 // being wrong is one extra amber row rather than a hidden prompt (inferred, not
 // measured).
 //
-// Need "ask", "sso" and "store_locked" all mean something is waiting on the
+// Need "ask", "sso", "store_locked" and "login" all mean something is waiting on the
 // operator, so they are "block"; Need "turn" is "done". A Need this function
 // does not know falls through to the Activity rule, so a future need is never
 // silently dropped.
@@ -29,7 +29,7 @@ func attentionOf(in Info) string {
 		return "background"
 	}
 	switch in.Need {
-	case "ask", "sso", "store_locked":
+	case "ask", "sso", "store_locked", "login":
 		return "block"
 	case "turn":
 		return "done"

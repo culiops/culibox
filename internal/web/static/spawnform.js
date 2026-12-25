@@ -851,6 +851,8 @@ function spawnFailedLine(message) {
 // (kind "restart_serve", which has no control: the line itself is the step, spawnRestartRefusalLine).
 // The seccomp section of docs/STORE.md, on the same repo and branch as the other doc links (credentials.js AWS_AGENT_ROLE_DOC).
 const SPAWN_SECCOMP_DOC = "https://github.com/culiops/culibox/blob/main/docs/STORE.md#dockers-seccomp-profile";
+// What to do when Docker is Docker Desktop on Linux or WSL.
+const SPAWN_DOCKER_ENGINE_DOC = "https://github.com/culiops/culibox/blob/main/docs/INSTALL.md#docker-desktop-and-wsl";
 const SPAWN_NEXT_MAX_SESSIONS = 20;
 
 function spawnNextSessions(next) {
@@ -877,6 +879,7 @@ function spawnNextControl(body) {
     case "retry": return { label: "Try again", act: "retry" };
     case "setup_image": return { label: "Set up box…", act: "setup_image" };
     case "vm_folders": return { label: "Open VM folders", act: "vm_folders" };
+    case "docker_engine_doc": return { label: "How to install Docker Engine", act: "link", href: SPAWN_DOCKER_ENGINE_DOC };
     case "seccomp_doc": return { label: "How to turn it back on", act: "link", href: SPAWN_SECCOMP_DOC };
     case "copy": return typeof next.command === "string" && next.command.trim() !== "" ? { label: "Copy", act: "copy", command: next.command } : null;
     case "report": return { label: "Report it…", act: "report" };
@@ -1020,7 +1023,7 @@ function spawnProgressText(seconds, runtime, resume) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, spawnVMWords, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
+    spawnRefusedLocked, spawnRefusedUnavailable, spawnRefusedBoxUnavailable, spawnRefusedNamesInput, spawnInputRefusalLine, SPAWN_KEPT_CODES, spawnRefusedFailed, spawnFailedLine, spawnNextControl, spawnNextKind, spawnRestartRefusalLine, spawnEndConfirm, spawnNextRun, SPAWN_SECCOMP_DOC, SPAWN_DOCKER_ENGINE_DOC, SPAWN_BOX_OWNED_LINE, spawnRefusedNotShared, spawnRefusedNeedsCopy, spawnRefusedRestarting, spawnNotSharedLine, spawnVMWords, vmShareFilter, spawnShareMode, spawnVMFilterFor, spawnLatest,
     SPAWN_NOT_SHARED_TAIL, SPAWN_VM_SEES_HELP, BYPASS_OPTION_KEY, isClaudeBinName, promptFieldVisible, repliesFieldVisible, bypassWarningShown,
     runtimeSegChoices, spawnPayload, spawnPrefill, isSubmitHotkey, spawnProgressText, spawnSubmitLabel,
     SPAWN_SHARE_DRAFT_KEY, SPAWN_SHARE_DRAFT_TTL_MS, SPAWN_SHARE_DONE_NOTE, spawnShareDraftBuild, spawnShareDraftParse, spawnShareDraftPrefill, spawnShareNote,

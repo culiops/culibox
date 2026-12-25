@@ -156,6 +156,8 @@ func seccompResults(ck, goos string, seccomp func() (bool, error)) []Result {
 	case errors.Is(err, exec.ErrNotFound):
 		// No docker CLI: no boxes either, so there is nothing to gate (the
 		// boxed tier row already reports the missing docker).
+	case errors.Is(err, box.ErrDockerDesktop):
+		// The same: boxes cannot start there at all, and the boxed tier row says so.
 	case err != nil:
 		return []Result{{Warn, ck, "could not tell whether Docker seccomp is on (" + err.Error() + ")"}}
 	case !on:

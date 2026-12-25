@@ -209,6 +209,8 @@ func TestBoxTierLinuxDaemonClasses(t *testing.T) {
 			"docker found, but Docker is not running: boxed sessions cannot start. Start the Docker service (for example `sudo systemctl start docker`)."},
 		{"not permitted", fmt.Errorf("%w: docker info: exit status 1", box.ErrDockerDenied), []string{"no permission to use Docker", "docker group"},
 			"docker found, but no permission to use Docker: boxed sessions cannot start. Add your user to the docker group, then sign in again."},
+		{"docker desktop", box.ErrDockerDesktop, []string{"Docker Desktop", "Docker Engine", "WSL"},
+			"docker found, but Docker Desktop is not supported on Linux: boxed sessions cannot start. Install Docker Engine on this Linux system. On WSL, first turn off Docker Desktop's WSL integration for it."},
 		{"other", errors.New("docker info: exit status 1: error getting credentials"), []string{"did not answer", "docker info"}, ""},
 	} {
 		rs := boxTierResults("linux", boxFacts{DaemonErr: tc.err, Stopped: []string{"ab-box-2"}}, tokenOK)
@@ -232,7 +234,7 @@ func TestBoxTierLinuxDaemonClasses(t *testing.T) {
 		}
 	}
 	// The sentence of the page is the first words of the row, so the two agree.
-	for _, err := range []error{box.ErrDockerNotRunning, box.ErrDockerDenied} {
+	for _, err := range []error{box.ErrDockerNotRunning, box.ErrDockerDenied, box.ErrDockerDesktop} {
 		if d := detail(boxTierResults("linux", boxFacts{DaemonErr: err}, tokenOK)); !strings.Contains(d, box.DaemonReason(err)) {
 			t.Errorf("doctor and the page word %v differently:\n%s", err, d)
 		}

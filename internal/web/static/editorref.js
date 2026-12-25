@@ -20,7 +20,7 @@ function rangeRef(rel, a, b) {
 // choice or a sign-in would put the text where an answer is expected, so a session
 // that waits on the user for anything but a finished turn is refused.
 //   ok       idle or working, with no need; or need "turn".
-//   refused  need "ask", "sso", "store_locked" or any other non-empty need; activity
+//   refused  need "ask", "sso", "store_locked", "login" or any other non-empty need; activity
 //            "waiting" with no need; an exited session; no session.
 // need "turn" passes on purpose (ruling R1): a Claude session that finished its turn
 // is {activity: "waiting", need: "turn"} (internal/session/peek.go), and that is the

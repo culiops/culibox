@@ -3,6 +3,7 @@ package account
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -823,5 +824,52 @@ func TestPersonalWritesTakeTurns(t *testing.T) {
 	}
 	if p := ReadPersonal(data); p.Result.Chats != 49 {
 		t.Fatalf("%+v", p)
+	}
+}
+
+func TestLoginAside(t *testing.T) {
+	s, data := newStore(t)
+	if _, err := s.SetDefaultToken(ownID); err != nil {
+		t.Fatal(err)
+	}
+	set := func(s *Store, scope, mark string) {
+		t.Helper()
+		if err := s.SetLoginAside(scope, mark); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(s, "a", "m1")
+	before, err := s.Resolve(Default)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set(s, "b", "m2")
+	if len(before.LoginAside) != 1 {
+		t.Fatalf("an answer given before changed: %v", before.LoginAside)
+	}
+	s2 := reopen(t, s, data)
+	r, err := s2.Resolve(Default)
+	if err != nil || !maps.Equal(r.LoginAside, map[string]string{"a": "m1", "b": "m2"}) || r.TokenSecret != ownID {
+		t.Fatalf("reopened: %+v, %v", r, err)
+	}
+	// Another sign-in was seen, but the person set that one aside meanwhile.
+	if dropped, err := s2.DropLoginAside("a", "m0"); err != nil || dropped || s2.Personal().LoginAside["a"] != "m1" {
+		t.Fatalf("dropped another mark: %+v, %v", s2.Personal(), err)
+	}
+	if dropped, err := s2.DropLoginAside("a", "m1"); err != nil || !dropped || !maps.Equal(s2.Personal().LoginAside, map[string]string{"b": "m2"}) {
+		t.Fatalf("dropped: %+v, %v", s2.Personal(), err)
+	}
+	if err := s2.ClearLoginAside(); err != nil || len(s2.Personal().LoginAside) != 0 || s2.Personal().TokenSecret != ownID {
+		t.Fatalf("taken back: %+v, %v", s2.Personal(), err)
+	}
+	// Without the token nothing stands in for the sign-in.
+	set(s2, "a", "m2")
+	if r, err := s2.SetDefaultToken(""); err != nil || len(r.LoginAside) != 0 {
+		t.Fatalf("no token: %+v, %v", r, err)
+	}
+	// It was removed while the person pressed the button: a token saved later must
+	// not take over from the login without another press.
+	if err := s2.SetLoginAside("a", "m2"); !errors.Is(err, ErrNoToken) || len(s2.Personal().LoginAside) != 0 {
+		t.Fatalf("set aside for no token: %v, %+v", err, s2.Personal())
 	}
 }

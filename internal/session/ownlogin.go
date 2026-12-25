@@ -150,6 +150,7 @@ type SessionEndRecord struct {
 
 // SpawnAudit writes the audit rows of a spawn: host_bindings_ack, host_login,
 // host_own_login, spawn_env and session_resume. All five are called before the process starts;
+// login_set_aside is written before the sign-in changes (UseSavedToken);
 // an error refuses the spawn, except a spawn_env row of env names only
 // (auditSpawnEnv). RecordSessionEndNotHome is called by Kill from its own goroutine
 // and is best-effort: an error is logged and the end never waits on it.
@@ -159,6 +160,7 @@ type SpawnAudit interface {
 	RecordHostOwnLogin(HostOwnLoginRecord) error
 	RecordSpawnEnv(SpawnEnvRecord) error
 	RecordResume(ResumeRecord) error
+	RecordLoginAside(LoginAsideRecord) error
 	RecordSessionEndNotHome(SessionEndRecord) error
 }
 

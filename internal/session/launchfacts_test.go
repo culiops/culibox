@@ -672,6 +672,7 @@ func TestLaunchFactsCoverSpawnSpec(t *testing.T) {
 		"Name":           "words for people",
 		"NameAuto":       "words for people",
 		"ConversationID": "names the new conversation",
+		"LoginCheck":     "keeps an answer from one build of the spawn to the next",
 		"Cwd":            "a conversation goes on in its own folder",
 		"Prompt":         "what the person says",
 		"Resume":         "says which conversation it is",
@@ -699,7 +700,10 @@ func TestLaunchFactsCoverAccount(t *testing.T) {
 	coverFields(t, []func() factsRig{box, host}, func(r *factsRig) *account.Resolved { return &r.work }, map[string]func(*factsRig){
 		"Account":   inherit,
 		"IsDefault": func(r *factsRig) { r.work.IsDefault = true }, // Host: the user's own settings are what it runs with
-	}, map[string]string{"ConfigDir": "where the account is kept; never in a record"})
+	}, map[string]string{
+		"ConfigDir":  "where the account is kept; never in a record",
+		"LoginAside": "which of the person's sign-ins to the agent's own service it uses, as TokenSecret",
+	})
 }
 
 // And for the definition of an option that is on.
@@ -971,6 +975,9 @@ func bump(t *testing.T, v reflect.Value) {
 		if v.Type() == reflect.TypeFor[time.Time]() {
 			v.Set(reflect.ValueOf(time.Unix(1, 0)))
 			return
+		}
+		if v.Type() == reflect.TypeFor[launcher.LoginCheck]() {
+			return // only a pointer to it is there: that it is set is the change
 		}
 		t.Fatalf("no field of %s to change", v.Type())
 	default:

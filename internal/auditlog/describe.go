@@ -795,6 +795,8 @@ const (
 	vmFoldersAppliedAction  = "vm_folders_applied"
 	hostBindingsAckAction   = "host_bindings_ack"
 	hostLoginAction         = "host_login"
+	loginSetAsideAction     = "login_set_aside"
+	loginTakenBackAction    = "login_taken_back"
 	sessionEndNotHomeAction = "session_end_not_home"
 	sessionResumeAction     = "session_resume"
 	linkKind                = "link"
@@ -818,11 +820,15 @@ func answerParts(r rawRow) []Part {
 			return hostAckParts(r)
 		case hostLoginAction:
 			return hostLoginParts(r)
+		case loginSetAsideAction:
+			return loginSetAsideParts(r)
 		case sessionEndNotHomeAction:
 			return sessionEndParts(r)
 		case sessionResumeAction:
 			return sessionResumeParts(r)
 		}
+	case r.b == accountKind && r.a == loginTakenBackAction:
+		return loginTakenBackParts(r)
 	case r.b == linkKind:
 		switch r.a {
 		case linkAnswerAction:
@@ -830,6 +836,21 @@ func answerParts(r rawRow) []Part {
 		case linkAnswerCutAction:
 			return linkAnswerCutParts(r)
 		}
+	}
+	return nil
+}
+
+// loginTakenBackParts: "Went back to this machine's own login for Host sessions",
+// and why when nobody pressed the button (broker.LoginBack*).
+func loginTakenBackParts(r rawRow) []Part {
+	const back = "Went back to this machine's own login for Host sessions"
+	switch r.e {
+	case "":
+		return []Part{txt(back)}
+	case "new login":
+		return []Part{txt(back + ": a new login was found")}
+	case "token removed":
+		return []Part{txt(back + ": the saved token was removed")}
 	}
 	return nil
 }
@@ -976,6 +997,16 @@ func hostLoginParts(r rawRow) []Part {
 		return nil
 	}
 	return []Part{txt("Logged in on this machine for account "), ident(acct), txt(" (session "), ident(id), txt(")")}
+}
+
+// loginSetAsideParts: "Set this machine's own login aside for the saved token
+// (session <id>)", from "<id> · account <name>".
+func loginSetAsideParts(r rawRow) []Part {
+	id, _, ok := sessionIDAndRest(r.e)
+	if !ok {
+		return nil
+	}
+	return []Part{txt("Set this machine's own login aside for the saved token (session "), ident(id), txt(")")}
 }
 
 // sessionEndParts: "Ended <id> with 1 branch not home, 3 files not

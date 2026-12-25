@@ -68,7 +68,7 @@ function nmSSOSources(s) {
 }
 
 // causeKeys: the notification keys a session contributes, which are also the tags: ab:<sid>:block,
-// ab:sso:<source> (one per sign-in source), ab:store (one per instance), ab:<sid>:done.
+// ab:sso:<source> (one per sign-in source), ab:store and ab:login (one per instance), ab:<sid>:done.
 function causeKeys(s) {
   // A session stopped while CuliBox was off is not a cause: no finished turn, no ask, no chime. Its record still
   // says activity "done", and nothing else about it is live.
@@ -82,6 +82,7 @@ function causeKeys(s) {
   for (const x of src) keys.push("ab:sso:" + x);
   if (s.need === "sso" && !src.length) keys.push("ab:sso:" + s.id);
   if (s.need === "store_locked") keys.push("ab:store");
+  if (s.need === "login") keys.push("ab:login"); // one login for every session of this machine
   if (!keys.length) keys.push("ab:" + s.id + ":block");
   return keys;
 }
@@ -90,8 +91,21 @@ function nmPlural(n, one, many) {
   return n + " " + (n === 1 ? one : many);
 }
 
+// nmIsLogin: the login of this machine is known to be what was refused (claudelogin.js lists the words of saved_token).
+function nmIsLogin(s) {
+  return s.saved_token === "saved" || s.saved_token === "locked" || s.saved_token === "none";
+}
+
+// nmLoginText: what a refused login is called, for the sessions it stops: the saved token only when every one of them ran on it, the login
+// when it is known of all the others. The note is often sent before that is known.
+function nmLoginText(ss) {
+  if (ss.length && ss.every((s) => s.saved_token === "refused")) return "The saved Claude token was refused";
+  const expired = (s) => s.saved_token === "refused" || nmIsLogin(s) && (s.login_refused || "expired") === "expired";
+  return ss.every(expired) ? "Claude login expired" : "Claude could not sign in";
+}
+
 // notifyBodyFor: the fixed OS body for a cause.
-//   cause { kind: "ask"|"wait"|"sso"|"store"|"done"|"end", sessions: [session], crashed? }
+//   cause { kind: "ask"|"wait"|"sso"|"store"|"login"|"done"|"end", sessions: [session], crashed? }
 function notifyBodyFor(cause, prefs) {
   const ss = cause.sessions || [];
   const s = ss[0] || {};
@@ -99,6 +113,7 @@ function notifyBodyFor(cause, prefs) {
     case "ask": return "Wants to run " + askTool(s.ask);
     case "sso": return ss.length > 1 ? "AWS sign-in expired · " + ss.length + " sessions" : "AWS sign-in expired";
     case "store": return "Secret store locked: " + nmPlural(ss.length, "session", "sessions") + " can't fetch credentials";
+    case "login": return nmLoginText(ss) + (ss.length > 1 ? " · " + ss.length + " sessions" : "");
     case "done": {
       if (prefs && prefs.message) {
         const t = nmDep("plainSummary")(s.summary);
@@ -113,6 +128,7 @@ function notifyBodyFor(cause, prefs) {
 
 function nmCauseKind(key, s) {
   if (key === "ab:store") return "store";
+  if (key === "ab:login") return "login";
   if (key.indexOf("ab:sso:") === 0) return "sso";
   if (/:done$/.test(key)) return "done";
   return s.need === "ask" ? "ask" : "wait";
@@ -128,7 +144,7 @@ function nmInSet(c, id) {
 }
 
 // isAskTag: a session's own blocked tag, ab:<sid>:block (the sid may hold colons, as a shell's does).
-// The shared causes (ab:sso:<source>, ab:store), the done ones and the end ones never match.
+// The shared causes (ab:sso:<source>, ab:store, ab:login), the done ones and the end ones never match.
 function isAskTag(tag) {
   return typeof tag === "string" && /^ab:.+:block$/.test(tag) && tag.indexOf("ab:sso:") !== 0;
 }
@@ -221,7 +237,7 @@ function notifyStep(prev, sessions, ctx) {
   if (prefs.block) {
     for (const cz of fresh) {
       if (cz.kind === "done") continue;
-      const title = cz.kind === "store" || (cz.kind === "sso" && cz.sessions.length > 1) ? "CuliBox" : cz.sessions[0].name || cz.sessions[0].id;
+      const title = cz.kind === "store" || ((cz.kind === "sso" || cz.kind === "login") && cz.sessions.length > 1) ? "CuliBox" : cz.sessions[0].name || cz.sessions[0].id;
       notes.push({
         title,
         body: notifyBodyFor(cz, prefs),
@@ -284,7 +300,7 @@ function nmWindowOpen(s, now) {
 
 // blockedCauses: the distinct blocked causes in a session list, in the order the list is given (the
 // sidebar's order, for the chip): one per asking or waiting session, one per AWS sign-in source, one for the
-// secret store. Done and exited sessions contribute none. Shared by the tab title (its count) and the
+// secret store, one for this machine's refused Claude login. Done and exited sessions contribute none. Shared by the tab title (its count) and the
 // attention chip, so the two agree, with two exceptions: a generic "wait" cause counts in the title but gets no
 // chip (R13: it has no designed copy), and nested shells are not in the chip's sidebar-ordered list. Each cause: { key, kind, sessions, pty }.
 function blockedCauses(sessions) {
@@ -466,6 +482,10 @@ function nmChipText(c) {
         ? { name: "", rest: "AWS sign-in expired \u00b7 " + c.sessions.length + " sessions" }
         : { name, rest: " needs AWS sign-in" };
     case "store": return { name: "", rest: "Secret store locked \u00b7 " + nmPlural(c.sessions.length, "session", "sessions") };
+    case "login":
+      return c.sessions.length > 1
+        ? { name: "", rest: nmLoginText(c.sessions) + " \u00b7 " + c.sessions.length + " sessions" }
+        : { name, rest: nmIsLogin(s) ? " needs a Claude login" : " could not sign in to Claude" };
     default: return null; // no designed copy (a generic wait, R13): no chip
   }
 }
@@ -474,7 +494,7 @@ function nmOffScreen(c, visibleIds) {
   return !c.sessions.some((s) => nmInSet(visibleIds, s.id));
 }
 
-// Only a cause with chip copy is eligible (ask, SSO, store); a generic wait (R13) is neither named, counted in +N,
+// Only a cause with chip copy is eligible (ask, SSO, store, login); a generic wait (R13) is neither named, counted in +N,
 // nor part of the dismiss key, so starting one never brings back a closed chip.
 function nmChipCauses(ordered) {
   return blockedCauses(ordered).filter((c) => nmChipText(c) !== null);

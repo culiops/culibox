@@ -526,7 +526,7 @@ test("a box layer whose daemon cannot be used says why, on a box profile and qui
   const host = byId(pfvReadView(hostIn({ boxRuntime: "runc", boxDaemonReason: reason })), "folder");
   assert.deepStrictEqual(host.lines, ["/home/you/runbooks", "New session opens on: Host", "Boxes can't start right now: Docker is not running."]);
   assert.ok(!host.tone, "a host profile does not need a box: muted, never red");
-  // An unclassified failure is not refused at spawn (only the two named ones are): the consequence is softer.
+  // An unclassified failure is not refused at spawn (only the named ones are): the consequence is softer.
   const other = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "run `culibox doctor` for details" })), "folder");
   assert.deepStrictEqual(other.lines.slice(2), ["Boxes can't start right now: run `culibox doctor` for details.", "Sessions of this project may fail to start."]);
   const denied = byId(pfvReadView(awsIn({ boxRuntime: "runc", boxDaemonReason: "no permission to use Docker" })), "folder");
@@ -729,6 +729,7 @@ test("Agent block: Host runs on the box token once this machine's login has ende
   assert.strictEqual(line({}, { account: "default", state: "locked" }, { login_state: "token_locked", host_login: "ended" }), LOCKED + " In a box: its setup-token, once the store is unlocked.");
   assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "ended" }), ENDED);
   assert.strictEqual(line({}, { account: "work", state: "token" }, { login_state: "token", host_login: "ended" }), ENDED + " In a box: the work account's setup-token, your last pick in New session.");
+  assert.strictEqual(line({}, { account: "", state: "" }, { login_state: "token", host_login: "aside" }), "Signs in on Host with the box token: your Claude login (~/.claude) was refused.");
   // Not the box token: the login still works, there is no token, or the project's own secret wins.
   for (const host_login of ["usable", "unknown", undefined]) assert.ok(line({}, token, { login_state: "token", host_login }).startsWith(OWN), String(host_login));
   assert.ok(line({}, { account: "default", state: "none" }, { login_state: "none", host_login: "ended" }).startsWith(OWN));

@@ -60,7 +60,9 @@ func TestSpawnAuditNewRows(t *testing.T) {
 	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "web", Branches: 2, Uncommitted: 3}))
 	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "cli", Branches: 1, Uncommitted: 40, UncommittedCut: true}))
 	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "web", Uncommitted: 1}))
+	must(a.RecordLoginAside(session.LoginAsideRecord{SessionID: "claude-2", Profile: "claude", Actor: "web"}))
 	must(a.RecordResume(session.ResumeRecord{SessionID: "w-9", Profile: "w", Actor: "web", Place: "host:my account", AgentSessionID: "aaaa-1"}))
+	a.LoginAsideOver()
 	want := []broker.CredEvent{
 		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-3 · keeps: AWS,GitHub · drops: context paths"},
 		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "bearer", Detail: `work-4 · drops: context paths,"x" option`},
@@ -69,7 +71,9 @@ func TestSpawnAuditNewRows(t *testing.T) {
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 2 branches not home, 3 files not committed"},
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "cli", Detail: "w-9 · 1 branch not home, 40+ files not committed"},
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 0 branches not home, 1 file not committed"},
+		{Action: "login_set_aside", Kind: "session", Name: "claude", Actor: "web", Detail: "claude-2 · account default"},
 		{Action: "session_resume", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · aaaa-1 · host:my%20account"},
+		{Action: "login_taken_back", Kind: "account", Name: "default", Actor: "culibox", Detail: "new login"},
 	}
 	if len(c.got) != len(want) {
 		t.Fatalf("rows = %+v", c.got)
@@ -82,7 +86,8 @@ func TestSpawnAuditNewRows(t *testing.T) {
 	boom := errors.New("audit down")
 	bad := spawnAudit{rec: &captureCred{err: boom}}
 	if bad.RecordHostAck(session.HostAckRecord{}) != boom || bad.RecordHostLogin(session.HostLoginRecord{}) != boom ||
-		bad.RecordSessionEndNotHome(session.SessionEndRecord{}) != boom || bad.RecordResume(session.ResumeRecord{}) != boom {
+		bad.RecordSessionEndNotHome(session.SessionEndRecord{}) != boom || bad.RecordResume(session.ResumeRecord{}) != boom ||
+		bad.RecordLoginAside(session.LoginAsideRecord{}) != boom {
 		t.Fatal("a recorder error must come back as it is")
 	}
 }

@@ -881,6 +881,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	})
 	mgr.SetHandback(hb)
 	mgr.SetSpawnAudit(spawnAudit{rec: storeAudit})
+	lnch.SetLoginAsideOver(spawnAudit{rec: storeAudit}.LoginAsideOver)
 	// The kinds this machine has its own login for, read from the daemon user's
 	// own files (presence only), cached 60 s. One cache serves the Host start's
 	// default (D8, #414) and /api/meta, so both see the same answer.

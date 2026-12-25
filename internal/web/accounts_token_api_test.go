@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credfile"
 	"github.com/culiops/culibox/internal/launcher"
@@ -550,4 +551,89 @@ func TestDefaultTokenConcurrentPutDelete(t *testing.T) {
 			t.Fatalf("round %d: pointer %q, value present: %v", round, p, v != "")
 		}
 	}
+}
+
+func TestUseOwnLoginAgain(t *testing.T) {
+	s, _, _ := acctServer(t)
+	rec := &credRows{}
+	s.CredAudit = rec
+	post := func() int { return doJSON(t, s.handleAccount, "POST", "/api/accounts/default/use-own-login", "").Code }
+	if code := post(); code != 204 || len(rec.got) != 0 {
+		t.Fatalf("nothing set aside: %d, rows %+v", code, rec.got)
+	}
+	if _, err := s.Accounts.SetDefaultToken(account.TokenID(account.Default)); err != nil {
+		t.Fatal(err)
+	}
+	s.HostLogin = func(context.Context) (launcher.HostLogin, bool) { return launcher.HostLoginUsable, false }
+	setAside := func() bool {
+		var got []accountView
+		if err := json.Unmarshal(doJSON(t, s.handleAccounts, "GET", "/api/accounts", "").Body.Bytes(), &got); err != nil || len(got) == 0 {
+			t.Fatalf("%v, %+v", err, got)
+		}
+		return got[0].HostLoginSetAside
+	}
+	if setAside() {
+		t.Fatal("listed as set aside before it was")
+	}
+	if err := s.Accounts.SetLoginAside("how", "m"); err != nil {
+		t.Fatal(err)
+	}
+	if !setAside() {
+		t.Fatal("not listed as set aside")
+	}
+	rec.err = errors.New("audit down")
+	if code := post(); code != 503 || s.Accounts.Personal().LoginAside["how"] != "m" {
+		t.Fatalf("no audit: %d, marks %v", code, s.Accounts.Personal().LoginAside)
+	}
+	rec.err = nil
+	if code := post(); code != 204 || len(s.Accounts.Personal().LoginAside) != 0 || s.Accounts.Personal().TokenSecret == "" {
+		t.Fatalf("%d, %+v", code, s.Accounts.Personal())
+	}
+	if len(rec.got) != 1 || rec.got[0].Action != "login_taken_back" || rec.got[0].Kind != "account" || rec.got[0].Name != "default" {
+		t.Fatalf("rows %+v", rec.got)
+	}
+	if code := doJSON(t, s.handleAccount, "GET", "/api/accounts/default/use-own-login", "").Code; code != 405 {
+		t.Fatalf("GET: %d", code)
+	}
+}
+
+// Removing the token ends "set aside" too, and that is recorded; a removal that
+// was refused leaves both as they were.
+func TestDefaultTokenRemoveEndsLoginAside(t *testing.T) {
+	f := newDefTokenFixture(t, config.Config{})
+	rec := &credRows{}
+	f.s.CredAudit = rec
+	f.put(defTokenValue)
+	if err := f.s.Accounts.SetLoginAside("how", "m"); err != nil {
+		t.Fatal(err)
+	}
+	f.claim(staticTokenOn(account.TokenID(account.Default)))
+	if code := f.req(http.MethodDelete, "").Code; code == 204 || f.s.Accounts.Personal().LoginAside["how"] != "m" || len(rec.got) != 0 {
+		t.Fatalf("refused: %d, marks %v, rows %+v", code, f.s.Accounts.Personal().LoginAside, rec.got)
+	}
+	f.claim(config.Config{})
+	if code := f.req(http.MethodDelete, "").Code; code != 204 || len(f.s.Accounts.Personal().LoginAside) != 0 {
+		t.Fatalf("%d, marks %v", code, f.s.Accounts.Personal().LoginAside)
+	}
+	if want := (broker.CredEvent{Action: "login_taken_back", Kind: "account", Name: "default", Actor: "web", Detail: "token removed"}); len(rec.got) != 1 || rec.got[0] != want {
+		t.Fatalf("rows %+v, want %+v", rec.got, want)
+	}
+	f.put(defTokenValue)
+	if f.req(http.MethodDelete, ""); len(rec.got) != 1 {
+		t.Fatalf("nothing was set aside, rows %+v", rec.got)
+	}
+}
+
+// credRows keeps the audit rows, or refuses them.
+type credRows struct {
+	got []broker.CredEvent
+	err error
+}
+
+func (c *credRows) RecordCred(e broker.CredEvent) error {
+	if c.err != nil {
+		return c.err
+	}
+	c.got = append(c.got, e)
+	return nil
 }

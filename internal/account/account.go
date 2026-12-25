@@ -136,6 +136,8 @@ type Resolved struct {
 	Account
 	ConfigDir string `json:"-"`
 	IsDefault bool   `json:"-"`
+	// LoginAside is Personal.LoginAside, on the default account only.
+	LoginAside map[string]string `json:"-"`
 }
 
 // DefaultResolved is the implicit default account rooted at dir (~/.claude),

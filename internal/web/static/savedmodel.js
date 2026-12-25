@@ -90,9 +90,14 @@ function svName(row) {
   return row.name || row.id || "The session";
 }
 
+// A sign-in, a locked store and a refused login are not questions in the terminal: the row says what to do.
+function svAway(row) {
+  return row.need === "sso" || row.need === "store_locked" || row.need === "login";
+}
+
 // "" when the session waits on nobody, else the sentence that says who must act first. `need` is absent when there is none.
 function svNeedWhy(row) {
-  if (row.need === "sso" || row.need === "store_locked") return svName(row) + " needs you first; see its row";
+  if (svAway(row)) return svName(row) + " needs you first; see its row";
   if (row.need || row.activity === "waiting") return svName(row) + " is waiting on you; answer it first";
   return "";
 }
@@ -104,8 +109,7 @@ function svPromptGate(row, term) {
   if (!svRuns(row)) return no(SV_GONE);
   const g = svDep("agentPromptGate")(row, term);
   if (!g.ok) {
-    // A sign-in or a locked store is not a question in the terminal: the row says what to do.
-    const away = row.agent_prompt === true && !g.busy && (row.need === "sso" || row.need === "store_locked");
+    const away = row.agent_prompt === true && !g.busy && svAway(row);
     return no(away ? svNeedWhy(row) : g.why);
   }
   return svConnected(row, term) ? { ok: true, why: "" } : no(SV_OFF);

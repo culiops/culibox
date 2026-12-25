@@ -70,9 +70,9 @@ test("gate: says nothing before /api/meta answers, with no profile, or with boxe
   assert.deepStrictEqual(spawnBoxGate(), none);
 });
 
-test("gate, layer present but its daemon unusable (#154): the boxed tier is blocked for the two named reasons only", () => {
+test("gate, layer present but its daemon unusable (#154): the boxed tier is blocked for the named reasons only", () => {
   const live = { metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", profile: boxProfile };
-  for (const r of ["Docker is not running", "no permission to use Docker"]) {
+  for (const r of ["Docker is not running", "no permission to use Docker", "Docker Desktop is not supported on Linux"]) {
     const g = spawnBoxGate({ ...live, boxDaemonReason: r, tier: "box" });
     assert.deepStrictEqual([g.show, g.blocked, g.tone, g.noLayer], [true, true, "error", false], r);
     assert.strictEqual(g.line, "Boxes can't start right now: " + r + ".");
@@ -480,9 +480,9 @@ test("next step: every Docker sentence uses it when the server sends one, and to
   // no "undefined", no double space, anywhere
   for (const s of [g.text, old.text, spawnBoxRefusalLine({ ...NONE, message: "x" })]) assert.ok(!/undefined|  /.test(s), s);
 });
-test("the four short reasons are still matched word for word (batch B contract 4)", () => {
+test("the short reasons are still matched word for word (batch B contract 4)", () => {
   for (const r of ["Docker is not installed", "colima is not installed"]) assert.match(spawnBoxGate({ ...NONE, boxUnavailableReason: r, profile: boxProfile, tier: "" }).line, new RegExp(r));
-  for (const r of ["Docker is not running", "no permission to use Docker"]) assert.strictEqual(spawnBoxGate({ metaLoaded: true, boxRuntime: "runc", boxDaemonReason: r, profile: boxProfile, tier: "box" }).blocked, true, r);
+  for (const r of ["Docker is not running", "no permission to use Docker", "Docker Desktop is not supported on Linux"]) assert.strictEqual(spawnBoxGate({ metaLoaded: true, boxRuntime: "runc", boxDaemonReason: r, profile: boxProfile, tier: "box" }).blocked, true, r);
 });
 test("syncSpawnGate draws the install link when the gate has one, as a link that opens a new tab", () => {
   const { ctx, nobox } = dialog({ boxNextStep: NEXT, boxInstallUrl: URL });

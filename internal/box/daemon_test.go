@@ -110,6 +110,7 @@ func TestDaemonReasonSentences(t *testing.T) {
 		{nil, ""},
 		{errors.Join(ErrDockerNotRunning, errors.New(raw)), "Docker is not running"},
 		{errors.Join(ErrDockerDenied, errors.New(raw)), "no permission to use Docker"},
+		{errors.Join(ErrDockerDesktop, errors.New(raw)), "Docker Desktop is not supported on Linux"},
 		{errors.New(raw), "run `culibox doctor` for details"},
 	} {
 		got := DaemonReason(tc.err)
@@ -133,6 +134,7 @@ func TestDaemonFixSentences(t *testing.T) {
 		{nil, ""},
 		{errors.Join(ErrDockerNotRunning, raw), "Start the Docker service (for example `sudo systemctl start docker`)."},
 		{errors.Join(ErrDockerDenied, raw), "Add your user to the docker group, then sign in again."},
+		{errors.Join(ErrDockerDesktop, raw), "Install Docker Engine on this Linux system. On WSL, first turn off Docker Desktop's WSL integration for it."},
 		{raw, ""},
 		{context.DeadlineExceeded, ""},
 	} {
@@ -168,5 +170,66 @@ func TestNewBoundsTheRuntimeProbe(t *testing.T) {
 	}
 	if !c.bounded || c.left > ProbeTimeout {
 		t.Fatalf("the runtime probe at boot must carry a deadline of at most %v (bounded=%v, left=%v)", ProbeTimeout, c.bounded, c.left)
+	}
+}
+
+// A daemon that answers and says it is Docker Desktop cannot run boxes (#119), so the probe says that instead of
+// letting a later check fail for a reason that hides it. The first case is what Docker Desktop on WSL2 printed on a
+// real machine (2026-12-25).
+func TestDockerDesktopIsRefusedByName(t *testing.T) {
+	for _, tc := range []struct {
+		name, os, host string
+		opts           string
+		desktop        bool
+	}{
+		{"WSL2", "Docker Desktop (containerized)", "docker-desktop", `["name=seccomp,profile=unconfined","name=cgroupns"]`, true},
+		{"by its host name alone", "Alpine Linux", "docker-desktop", `["name=seccomp,profile=unconfined"]`, true},
+		{"an Engine", "Ubuntu 24.04.1 LTS", "devbox", `["name=apparmor","name=seccomp,profile=builtin"]`, false},
+		{"an Engine on a machine named after it", "Ubuntu 24.04.1 LTS", "my-docker-desktop-box", `["name=seccomp,profile=builtin"]`, false},
+	} {
+		c := CLIClient{Bin: infoDocker(t, tc.os, tc.host, tc.opts)}
+		if err := c.Ping(context.Background()); errors.Is(err, ErrDockerDesktop) != tc.desktop || (err != nil) != tc.desktop {
+			t.Errorf("%s: Ping = %v", tc.name, err)
+		}
+		on, err := c.SeccompActive(context.Background())
+		if errors.Is(err, ErrDockerDesktop) != tc.desktop || (err != nil) != tc.desktop || on == tc.desktop {
+			t.Errorf("%s: SeccompActive = %v, %v", tc.name, on, err)
+		}
+	}
+	// An Engine with seccomp off is not Docker Desktop: that refusal stays its own.
+	on, err := CLIClient{Bin: infoDocker(t, "Ubuntu 24.04.1 LTS", "devbox", `["name=seccomp,profile=unconfined"]`)}.SeccompActive(context.Background())
+	if on || err != nil {
+		t.Errorf("an Engine with seccomp off: %v, %v", on, err)
+	}
+}
+
+// infoDocker is a docker whose `info` fills in the format it is given, as the real one does.
+func infoDocker(t *testing.T, os_, host, opts string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "docker")
+	script := "#!/bin/sh\n[ \"$1\" = info ] || exit 9\nprintf '%s\\n' \"$3\" | sed -e 's|{{.ServerVersion}}|29.1.0|' " +
+		"-e 's|{{.OperatingSystem}}|" + os_ + "|' -e 's|{{.Name}}|" + host + "|' -e 's|{{json .SecurityOptions}}|" + opts + "|'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// One refusal for each class a boxed spawn is refused for, and none for the rest.
+func TestDaemonRefusal(t *testing.T) {
+	for _, base := range []error{ErrDockerNotRunning, ErrDockerDenied, ErrDockerDesktop} {
+		err := DaemonRefusal(errors.Join(base, errors.New("dial unix /var/run/docker.sock")))
+		if !errors.Is(err, ErrBoxUnavailable) || err.Error() != "containment unavailable: "+DaemonReason(base)+". "+DaemonFix(base) {
+			t.Errorf("%v: refusal %v", base, err)
+		}
+		n, _, ok := NextOf(err)
+		if desktop := base == ErrDockerDesktop; ok != desktop || (desktop && n != NextDockerEngineDoc) {
+			t.Errorf("%v: next step %q, %v", base, n, ok)
+		}
+	}
+	for _, err := range []error{nil, errors.New("error getting credentials"), context.DeadlineExceeded} {
+		if got := DaemonRefusal(err); got != nil {
+			t.Errorf("%v: refused: %v", err, got)
+		}
 	}
 }

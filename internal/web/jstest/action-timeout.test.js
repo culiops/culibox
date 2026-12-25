@@ -353,7 +353,7 @@ test("api: without timeoutMs nothing changes (no signal, no timer); with it the 
 
 test("the actions are wired to their bounds", () => {
   assert.match(fnSrc("killSession"), /method: "DELETE", timeoutMs: ACTION_TIMEOUT_MS/);
-  assert.match(fnSrc("restartSessionRun"), /postSessionAction\(s\.id, "restart", ACTION_SLOW_TIMEOUT_MS\)/);
+  assert.match(fnSrc("restartSessionRun"), /action = "restart"[\s\S]*postSessionAction\(s\.id, action, ACTION_SLOW_TIMEOUT_MS\)/);
   assert.match(fnSrc("spawnShellRun"), /"\/shell", \{ method: "POST", timeoutMs: ACTION_SLOW_TIMEOUT_MS \}/);
   assert.match(fnSrc("postSessionAction"), /ms = ACTION_TIMEOUT_MS/);
   const html = read("index.html");

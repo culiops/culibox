@@ -14,6 +14,7 @@ import (
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/launcher"
 )
 
 // sessionMeta is the metadata abduco cannot recover on its own. The agent name
@@ -89,6 +90,12 @@ type sessionMeta struct {
 	// AccountToken says the box runs on that account's token, so the quota it
 	// reports is the token's. Records from before lack it and read false.
 	AccountToken bool `json:"account_token,omitempty"`
+	// HostSignIn is Session.hostSignIn. Records from before lack it: a refused
+	// sign-in of theirs shows in the terminal only.
+	HostSignIn string `json:"host_sign_in,omitempty"`
+	// RefusedSignIn is Session.refused's answer while there is one: digests and
+	// names only.
+	RefusedSignIn *launcher.SignIn `json:"refused_sign_in,omitempty"`
 	// ConfigDir is that account's config dir, recorded only for a host-tier
 	// session under a non-default account (usage and peek read transcripts
 	// from it). Stored rather than recomputed so it survives the account
@@ -373,6 +380,20 @@ func (sc *sidecar) setTranscriptKey(id, key string) {
 		return
 	}
 	md.TranscriptKey = key
+	sc.m[id] = md
+	_ = sc.flushLocked()
+}
+
+// setRefusedSignIn records which sign-in the session was refused with, nil once that
+// is over. No-op if the id is absent.
+func (sc *sidecar) setRefusedSignIn(id string, in *launcher.SignIn) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	md, ok := sc.m[id]
+	if !ok {
+		return
+	}
+	md.RefusedSignIn = in
 	sc.m[id] = md
 	_ = sc.flushLocked()
 }

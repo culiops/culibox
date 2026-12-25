@@ -125,6 +125,31 @@ test("a login check still running: the row shows the last answer, asks again and
   assert.equal(p.calls.filter((c) => c === "GET /api/accounts").length, 3);
 });
 
+test("Use my login again: it comes and goes with the answer about the login, and one press takes the login back", async () => {
+  const ASIDE = "Host: box token (your login was refused)";
+  const p = page({ server: { accounts: [{ ...PLAIN, host_login_checking: true }] } });
+  await p.box.loadAccounts();
+  const own = () => all(p.row("default"), "button").filter((b) => b.textContent === "Use my login again");
+  assert.equal(own().length, 0);
+  p.srv.accounts = [{ ...PLAIN, host_login: "aside", host_login_checking: true }];
+  await p.fire();
+  await p.fire();
+  assert.equal(hostWords(p), ASIDE);
+  assert.equal(own().length, 1, "drawn once, however often the list is read");
+  p.srv.fail["POST /api/accounts/default/use-own-login"] = "CuliBox could not record this change";
+  await own()[0].onclick();
+  assert.equal(p.els["acct-err"].textContent, "Could not change the login: CuliBox could not record this change");
+  assert.equal(own()[0].disabled, false);
+  assert.equal(hostWords(p), ASIDE);
+  p.srv.fail = {};
+  p.srv.accounts = [{ ...PLAIN, host_login: "usable" }];
+  await own()[0].onclick();
+  assert.equal(p.calls.filter((c) => c === "POST /api/accounts/default/use-own-login").length, 2);
+  assert.equal(hostWords(p), USABLE);
+  assert.equal(own().length, 0);
+  assert.equal(p.els["acct-note"].textContent, "New Host sessions sign in with your Claude login again.");
+});
+
 test("a check that never gives an answer is asked about 8 times, and again only when the page is read anew", async () => {
   const p = page({ server: { accounts: [{ ...PLAIN, host_login: "unknown", host_login_checking: true }] } });
   await p.box.loadAccounts();

@@ -2547,10 +2547,12 @@ async function restartNeedsCopy(s, refusal) {
   }
 }
 
-async function restartSessionRun(s) {
+// restartSessionRun: action is "restart", or "use-saved-token" (claudelogin.js) for a session that still runs: the server ends it first,
+// and its refusals are sentences. Answers the new session, undefined when there is none.
+async function restartSessionRun(s, action = "restart") {
   endedMark(endedByMe, s.id, Date.now()); // the old session leaves on purpose
   let res;
-  try { res = await postSessionAction(s.id, "restart", ACTION_SLOW_TIMEOUT_MS); }
+  try { res = await postSessionAction(s.id, action, ACTION_SLOW_TIMEOUT_MS); }
   catch (e) { endedByMe.delete(s.id); throw e; }
   if (res.timedOut) {
     // No answer: the restart may still happen, and the next poll shows it. Nothing here claims it did not, so the
@@ -2574,7 +2576,7 @@ async function restartSessionRun(s) {
     // Keychain failed: its message names the fix, and there is nothing to type.
     // Desk (#397): not ready (desk_not_ready) or its guides could not be made (desk_guides): the server's sentence says which.
     // conversation_open, conversation_busy: an agent is on its conversation already; agent_left: one may still be.
-    const named = (res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || code === "agent_left" || dkRestartNamed(res.status, code)) && msg;
+    const named = (action !== "restart" || res.status === 400 || res.status === 423 || spawnRefusedUnavailable(res.status, code) || code.startsWith("conversation_") || code === "agent_left" || dkRestartNamed(res.status, code)) && msg;
     // A box refusal is said in the page's plain words (the same line the dialog shows); boxNextStep is the server's next step, when there is one.
     const shown = spawnRefusedBoxUnavailable(res.status, code) ? spawnBoxRefusalLine({ message: msg, metaLoaded, boxRuntime, boxUnavailableReason, boxDaemonReason, boxNextStep }) : msg;
     const toastOpts = { error: true };
@@ -2616,6 +2618,7 @@ async function restartSessionRun(s) {
   if (note) showToast(note);
   // A line the server wants said once at start (Desk's guides could not be refreshed), as a fresh spawn says it (spawnSession).
   if (ns.start_notice) showToast(ns.start_notice, { warn: true });
+  return ns;
 }
 
 // setRepliesFromMenu flips the reply opt-in from the menu or the palette.
@@ -3385,6 +3388,7 @@ function renderNeedsBody(s, opts) {
     }
     return sb;
   }
+  if (c.login) return renderClaudeLoginBody(s, { phone }); // claudelogin.js
   const body = document.createElement("div");
   body.className = "nbody";
   const phoneReply = () => {

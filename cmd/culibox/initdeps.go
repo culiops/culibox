@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -115,7 +116,15 @@ func initDepsStep(u *initUI, cfg config.Config, d initDeps) bool {
 		// Linux: the Docker daemon is on this machine, so ask it now. macOS skips
 		// this: its daemon is the box VM, which step 7 sets up and starts.
 		if !darwin {
-			if err := d.dockerPing(cfg); err != nil {
+			err := d.dockerPing(cfg)
+			if why, steps := initNoBoxes(cfg, d, err); why != "" {
+				if !initHostOnly(u, why, steps) {
+					return false
+				}
+				u.done()
+				return true
+			}
+			if err != nil {
 				if fix := box.DaemonFix(err); fix != "" {
 					u.stopped(box.DaemonReason(err) + ". " + fix + "\nthen run culibox init again")
 					return false
@@ -154,6 +163,62 @@ func initDepsStep(u *initUI, cfg config.Config, d initDeps) bool {
 		return false
 	}
 	u.done()
+	return true
+}
+
+// seccompOffReason is why boxes do not start on a Docker with no seccomp profile
+// (docs/STORE.md, Docker's seccomp profile).
+const seccompOffReason = "Docker's seccomp profile is off, so a box could read the key of CuliBox's store"
+
+// initNoBoxes is why the Docker that is installed cannot run boxes whatever the
+// user starts or restarts, and what to do about it, one line a step. pingErr is
+// what the daemon probe answered. "" when it can, or when Docker did not say: box
+// setup (step 7) is loud about that.
+func initNoBoxes(cfg config.Config, d initDeps, pingErr error) (why string, steps []string) {
+	if errors.Is(pingErr, box.ErrDockerDesktop) {
+		engine := []string{
+			"Install Docker Engine in this Linux system: " + dockerEngineDoc,
+			"Let your user use it: sudo usermod -aG docker \"$USER\"",
+		}
+		if d.getenv("WSL_DISTRO_NAME") != "" {
+			steps = append(steps, "In Docker Desktop, open Settings, Resources, WSL integration, and turn it off for this distribution.")
+			steps = append(steps, engine...)
+			return box.ReasonDockerDesktop, append(steps, "In PowerShell, run: wsl --shutdown. Then open this distribution again.")
+		}
+		steps = append(steps, "Quit Docker Desktop, then run: docker context use default")
+		steps = append(steps, engine...)
+		return box.ReasonDockerDesktop, append(steps, "Sign out and in again.")
+	}
+	if pingErr != nil {
+		return "", nil
+	}
+	if on, err := d.dockerSeccomp(cfg); err != nil || on {
+		return "", nil
+	}
+	return seccompOffReason, []string{
+		"Remove \"seccomp-profile\": \"unconfined\" from /etc/docker/daemon.json, or --seccomp-profile=unconfined from the Docker daemon's start line.",
+		"Restart Docker: sudo systemctl restart docker",
+	}
+}
+
+// initHostOnly says why boxes cannot start here and how to fix it, then asks
+// whether to go on without them. false = stopped, to fix it first (the default).
+func initHostOnly(u *initUI, why string, steps []string) bool {
+	effect := "Boxes cannot start here."
+	if why == seccompOffReason { // launcher.SeccompGate
+		effect = "CuliBox starts no box here once it has a store, and saving your Claude token makes one."
+	}
+	u.say("%s. %s", why, effect)
+	u.say("To fix it:")
+	for i, s := range steps {
+		u.say("  %d. %s", i+1, s)
+	}
+	u.say("Without boxes, sessions start on this machine and are not contained.")
+	if !u.ask("Go on without boxes for now?", false) {
+		u.stopped("do the steps above, then run culibox init again")
+		return false
+	}
+	u.noBoxes = why
 	return true
 }
 

@@ -45,6 +45,9 @@ type SpawnSpec struct {
 	// passes it when the program takes one and nothing in its arguments picks a
 	// conversation (ConversationIDFlags); else it leaves it out, never refusing.
 	ConversationID string
+	// LoginCheck keeps the check of this machine's login for the builds of one
+	// spawn. The session layer gives each spawn a new one; nil: each build asks.
+	LoginCheck *LoginCheck
 	// Account overrides the profile's agent account; "" = the profile's (default
 	// when that is unset too). Resolved by AccountFor, never trusted as a path.
 	Account string
@@ -151,6 +154,9 @@ type Builder interface {
 type SpawnEnvNames struct {
 	Env, Secrets []string
 	AccountToken bool
+	// OwnLogin: a Host start on the default account, whose agent signs in with
+	// this machine's own sign-in: no credential was put in its env.
+	OwnLogin bool
 }
 
 // NamedBuilder is a Builder that also says, for that very Build, the
@@ -297,6 +303,8 @@ type AgentLauncher struct {
 	login loginCache
 	// recent is the spawns' last login checks.
 	recent recentLogins
+	// asideOver is told that a sign-in set aside is used again (SetLoginAsideOver).
+	asideOver func()
 }
 
 // SecretResolver resolves a declared secret name to its value. secrets.New's
@@ -781,6 +789,9 @@ func SeccompGate(probe func() (bool, error), storeExists func() bool) func() err
 			return nil
 		}
 		on, err := probe()
+		if errors.Is(err, box.ErrDockerDesktop) {
+			return box.DaemonRefusal(err) // the real cause, not the seccomp it reports off
+		}
 		if err != nil {
 			log.Printf("seccomp: could not read docker's security options (%v); boxed spawn refused", err)
 			return box.ErrSeccompOff
@@ -1226,9 +1237,16 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	// finished env, once nothing else can refuse the spawn. A Host session in a
 	// config folder of its own never gets it; a box has no such folder.
 	if acct.IsDefault && HasLoginStatus(cfg.Bin) && (boxed || !ownConfigDir(cfg, base, env)) {
-		if err := l.addDefaultToken(cfg, acct, boxed, env, names); err != nil {
+		guard, err := l.addDefaultToken(cfg, acct, boxed, spec, cmd[1:], env, names)
+		if err != nil {
 			return nil, nil, err
 		}
+		if guard != nil {
+			if argv, err = l.argv(cfg, append(guard, cmd...), env["PATH"], boxed); err != nil {
+				return nil, nil, err
+			}
+		}
+		names.OwnLogin = !boxed && !hasCredential(env)
 	}
 	return argv, envSlice(env), nil
 }

@@ -206,6 +206,10 @@ func TestCheckStoreSeccompOffFailsOnLinuxOnly(t *testing.T) {
 		t.Fatalf("docker missing must be silent:\n%s", dump(got))
 	}
 	// Docker unreachable: unknown is not a failure doctor can name, but is not silent either.
+	// Docker Desktop runs no boxes, and the boxed tier row says why: no seccomp remedy that leads nowhere.
+	if got := checkStore(storeConfig(), st, nil, noEnv, "linux", seccomp(false, box.ErrDockerDesktop)); find(got, Warn, "seccomp") || find(got, Fail, "seccomp") {
+		t.Fatalf("docker desktop:\n%s", dump(got))
+	}
 	if got := checkStore(storeConfig(), st, nil, noEnv, "linux", seccomp(false, errors.New("no docker"))); !find(got, Warn, "seccomp") {
 		t.Fatalf("seccomp unknown:\n%s", dump(got))
 	}

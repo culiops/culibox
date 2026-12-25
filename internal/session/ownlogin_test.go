@@ -39,6 +39,8 @@ type fakeSpawnAudit struct {
 	loginErr error
 	ends     []SessionEndRecord
 	endErr   error
+	asides   []LoginAsideRecord
+	asideErr error
 	resumes  []ResumeRecord
 	resErr   error
 	onResume func()
@@ -94,6 +96,16 @@ func (f *fakeSpawnAudit) RecordResume(r ResumeRecord) error {
 		return f.resErr
 	}
 	f.resumes = append(f.resumes, r)
+	return nil
+}
+
+func (f *fakeSpawnAudit) RecordLoginAside(r LoginAsideRecord) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.asideErr != nil {
+		return f.asideErr
+	}
+	f.asides = append(f.asides, r)
 	return nil
 }
 

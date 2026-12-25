@@ -123,7 +123,12 @@ func claudeCfg(bin string) config.AgentConfig {
 
 func buildEnv(t *testing.T, l *AgentLauncher, tier string) (map[string]string, SpawnEnvNames) {
 	t.Helper()
-	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: tier, Cwd: t.TempDir()})
+	return buildEnvIn(t, l, tier, t.TempDir())
+}
+
+func buildEnvIn(t *testing.T, l *AgentLauncher, tier, cwd string) (map[string]string, SpawnEnvNames) {
+	t.Helper()
+	_, env, names, err := l.BuildNamed(SpawnSpec{Agent: "c", Runtime: tier, Cwd: cwd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,9 +264,9 @@ func TestBuildHostDefaultHangingCheck(t *testing.T) {
 // check may run.
 func loginTimes(t *testing.T, wait, limit time.Duration) {
 	t.Helper()
-	w, l := loginStatusTimeout, loginCheckLimit
-	loginStatusTimeout, loginCheckLimit = wait, limit
-	t.Cleanup(func() { loginStatusTimeout, loginCheckLimit = w, l })
+	w, s, l := loginStatusTimeout, loginShellTimeout, loginCheckLimit
+	loginStatusTimeout, loginShellTimeout, loginCheckLimit = wait, wait, limit
+	t.Cleanup(func() { loginStatusTimeout, loginShellTimeout, loginCheckLimit = w, s, l })
 }
 
 // endChecks makes a test that leaves a check behind wait for it before loginTimes
@@ -345,11 +350,11 @@ func TestBuildHostDefaultUnknownIsNotKept(t *testing.T) {
 // the wall counts too: the other one can stand still while the machine sleeps.
 func TestSpawnLoginAnswerAge(t *testing.T) {
 	r := &recentLogins{}
-	key := loginKey([]string{"claude"}, nil)
+	key := loginKey([]string{"claude"}, nil, "")
 	ask := func(answer HostLogin) (HostLogin, bool) {
 		ran := false
-		got := r.ask(key, func() HostLogin { ran = true; return answer })
-		return got, ran
+		got := r.ask(key, loginStatusTimeout, func() loginAnswer { ran = true; return loginAnswer{login: answer} })
+		return got.login, ran
 	}
 	age := func(by time.Duration) {
 		r.mu.Lock()
@@ -366,7 +371,7 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 		t.Fatalf("inside the window: %q, ran %v", got, ran)
 	}
 	for _, by := range []time.Duration{loginReuseTTL, time.Hour, -time.Minute} { // the last: the clock was set back
-		r.put(key, HostLoginEnded, time.Now())
+		r.put(key, loginAnswer{login: HostLoginEnded}, time.Now())
 		age(by)
 		if got, ran := ask(HostLoginUsable); got != HostLoginUsable || !ran {
 			t.Fatalf("%v old: %q, ran %v; want a new check", by, got, ran)
@@ -375,12 +380,12 @@ func TestSpawnLoginAnswerAge(t *testing.T) {
 
 	// A check that took longer than the window has no usable answer at all.
 	r = &recentLogins{}
-	got := r.ask(key, func() HostLogin {
+	got := r.ask(key, loginStatusTimeout, func() loginAnswer {
 		r.mu.Lock()
 		r.running[key].at = time.Now().Add(-loginReuseTTL)
 		r.mu.Unlock()
-		return HostLoginEnded
-	})
+		return loginAnswer{login: HostLoginEnded}
+	}).login
 	if got != HostLoginUnknown || len(r.answers) != 0 {
 		t.Fatalf("an answer from before the window: %q, kept %d", got, len(r.answers))
 	}
@@ -519,6 +524,12 @@ func TestBuildHostDefaultWhichNamesStopTheToken(t *testing.T) {
 		"CLAUDE_CODE_RATE_LIMIT_TIER": true,
 		"ANTHROPIC_API_KEY":           false, "ANTHROPIC_BASE_URL": false,
 		"CLAUDE_CODE_USE_BEDROCK": false, "AWS_BEARER_TOKEN_BEDROCK": false,
+		// One more model to pick, and how the agent connects: none of them says where.
+		"ANTHROPIC_CUSTOM_MODEL_OPTION": true, "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME": true,
+		"ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION": true, "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": true,
+		"CLAUDE_CODE_CERT_STORE": true, "CLAUDE_CODE_CLIENT_CERT": true, "CLAUDE_CODE_CLIENT_KEY": true,
+		"CLAUDE_CODE_CUSTOM_HEADERS_HELPER_TTL_MS": true, "CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS": true,
+		"ANTHROPIC_CUSTOM_HEADERS": false, "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE": false,
 	} {
 		t.Run(name, func(t *testing.T) {
 			hostEnv(t)
@@ -571,13 +582,13 @@ func TestBuildHostDefaultReusesTheCheck(t *testing.T) {
 func TestRecentLoginsStaysSmall(t *testing.T) {
 	var r recentLogins
 	for i := range 5 * loginReuseMax {
-		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}), HostLoginEnded, time.Now())
+		r.put(loginKey([]string{"claude"}, []string{"N=" + strconv.Itoa(i)}, ""), loginAnswer{login: HostLoginEnded}, time.Now())
 		if len(r.answers) > loginReuseMax {
 			t.Fatalf("%d answers kept, want at most %d", len(r.answers), loginReuseMax)
 		}
 	}
 	// The argv and the env cannot be shifted into each other.
-	if loginKey([]string{"a", "b"}, nil) == loginKey([]string{"a"}, []string{"b"}) {
+	if loginKey([]string{"a", "b"}, nil, "") == loginKey([]string{"a"}, []string{"b"}, "") {
 		t.Fatal("argv and env share a key")
 	}
 }
@@ -897,5 +908,351 @@ func TestHeadlessDefaultProjectCredential(t *testing.T) {
 				t.Fatalf("read %d times; default's token must not be read", chain.count()+store.count())
 			}
 		})
+	}
+}
+
+// asideAccounts is an account store whose default holds the box token and that
+// keeps the mark of a sign-in set aside.
+type asideAccounts struct {
+	personalAccounts
+	mu      sync.Mutex
+	marks   map[string]string
+	noToken bool
+	err     error
+	// onResolve runs when the store is asked in the way that takes its lock.
+	onResolve func()
+}
+
+// Personal is the store's answer that takes no lock.
+func (a *asideAccounts) Personal() account.Personal {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	p := account.Personal{TokenSecret: account.TokenID(account.Default), LoginAside: maps.Clone(a.marks)}
+	if a.noToken {
+		p.TokenSecret = ""
+	}
+	return p
+}
+
+func (a *asideAccounts) Resolve(n string) (account.Resolved, error) {
+	if a.onResolve != nil {
+		a.onResolve()
+	}
+	r, err := a.personalAccounts.Resolve(n)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r.IsDefault {
+		r.LoginAside = maps.Clone(a.marks)
+		if a.noToken {
+			r.TokenSecret = ""
+		}
+	}
+	return r, err
+}
+
+func (a *asideAccounts) change(f func(map[string]string)) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.err != nil {
+		return a.err
+	}
+	if a.marks == nil {
+		a.marks = map[string]string{}
+	}
+	f(a.marks)
+	return nil
+}
+
+func (a *asideAccounts) SetLoginAside(scope, mark string) error {
+	return a.change(func(m map[string]string) { m[scope] = mark })
+}
+
+func (a *asideAccounts) DropLoginAside(scope, mark string) (dropped bool, err error) {
+	err = a.change(func(m map[string]string) {
+		if m[scope] == mark {
+			delete(m, scope)
+			dropped = true
+		}
+	})
+	return dropped, err
+}
+
+func (a *asideAccounts) now() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.marks)
+}
+
+// What `auth status` says of a sign-in whose access token expired and that
+// nothing can renew (Claude Code 2.1.354): the same words as for a working one.
+const expiredLogin = `{"loggedIn": true, "authMethod": "claude.ai", "email": "a@example.com", "orgId": "o1", "configDirectory": "/h/.claude", "loginExpiresAt": null}`
+
+// asideLauncher is a launcher whose claude answers what $D/answer holds.
+func asideLauncher(t *testing.T, cfg func(*config.AgentConfig)) (*AgentLauncher, *asideAccounts, func(answer string)) {
+	t.Helper()
+	home := hostEnv(t)
+	f := newFake(t, "claude", `cat "$D/answer"`)
+	say := func(answer string) {
+		t.Helper()
+		answer = strings.Replace(answer, "/h/.claude", filepath.Join(home, ".claude"), 1) // as the real one says it
+		if err := os.WriteFile(filepath.Join(f.dir, "answer"), []byte(answer), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say(expiredLogin)
+	c := claudeCfg(f.bin)
+	if cfg != nil {
+		cfg(&c)
+	}
+	l, accts := asideOf(c)
+	return l, accts, say
+}
+
+func asideOf(cfgs ...config.AgentConfig) (*AgentLauncher, *asideAccounts) {
+	l := New(cfgs, fakeResolver{}, nil)
+	accts := &asideAccounts{}
+	l.SetAccounts(accts)
+	l.SetAccountTokenStore(savedToken())
+	return l, accts
+}
+
+// forget drops the checks kept for a few seconds and a minute.
+func forget(l *AgentLauncher) {
+	l.recent.forget()
+	l.login.mu.Lock()
+	l.login.at = time.Time{}
+	l.login.mu.Unlock()
+}
+
+// The sign-in is refused, the person takes the saved token: this start and the
+// later ones get it, until another sign-in is there.
+func TestLoginSetAsideGivesTheToken(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	ctx := context.Background()
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || names.AccountToken || !names.OwnLogin {
+		t.Fatalf("before: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
+		t.Fatalf("before: %q", got)
+	}
+	setAside(t, l, "c")
+	for scope, mark := range accts.now() {
+		if len(mark) != 64 || len(scope) != 64 || strings.Contains(scope+mark, "example") {
+			t.Fatalf("mark %q of %q: want digests", mark, scope)
+		}
+	}
+	// At once: the answers kept from before do not stand in the way.
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken || names.OwnLogin {
+		t.Fatalf("set aside: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginAside {
+		t.Fatalf("set aside: %q", got)
+	}
+	// A check that does not answer changes nothing about what the person chose.
+	forget(l)
+	say("no")
+	if _, names := buildEnv(t, l, config.RuntimeHost); !names.AccountToken {
+		t.Fatalf("no answer: names %+v", names)
+	}
+	// The person signs in again, with the same account.
+	forget(l)
+	say(strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1))
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != "" || !names.OwnLogin {
+		t.Fatalf("a new sign-in is not used: names %+v", names)
+	}
+	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
+		t.Fatalf("a new sign-in: %q", got)
+	}
+	// From here on nothing is set aside, also for a check that does not answer.
+	if m := accts.now(); len(m) != 0 {
+		t.Fatalf("after a new sign-in: %v", m)
+	}
+	forget(l)
+	say("no")
+	if _, names := buildEnv(t, l, config.RuntimeHost); !names.OwnLogin {
+		t.Fatalf("a new sign-in, then no answer: names %+v", names)
+	}
+}
+
+// setAside is what "Use the saved token" does in a session of agent.
+func setAside(t *testing.T, l *AgentLauncher, agent string) {
+	t.Helper()
+	if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: agent})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The Settings page sees the new sign-in first.
+func TestDefaultHostLoginDropsTheMark(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	setAside(t, l, "c")
+	say(strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1))
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || len(accts.now()) != 0 {
+		t.Fatalf("%q, marks %v", got, accts.now())
+	}
+}
+
+// Setting it aside takes longer than a start waits: that start has the token all
+// the same.
+func TestLoginSetAsideWithASlowCheck(t *testing.T) {
+	hostEnv(t)
+	loginTimes(t, 100*time.Millisecond, 20*time.Second)
+	f := newFake(t, "claude", `sleep 0.6; echo '`+expiredLogin+`'`)
+	l, _ := asideOf(claudeCfg(f.bin))
+	endChecks(t, l)
+	setAside(t, l, "c")
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Fatalf("names %+v", names)
+	}
+}
+
+// Two projects that run two programs, or read two folders, have two sign-ins: one
+// is set aside, by the project whose session was refused, and the other is not.
+func TestLoginSetAsideIsTheProjectsOwn(t *testing.T) {
+	hostEnv(t)
+	say := func(name, dir string) config.AgentConfig {
+		c := claudeCfg(newFake(t, name, `echo '`+strings.Replace(expiredLogin, "/h/.claude", dir, 1)+`'`).bin)
+		return c
+	}
+	first, second, plain := say("claude", "/h/.claude"), say("claude", "/x"), config.AgentConfig{}
+	second.Name = "second"
+	plain = first
+	plain.Name, plain.Env = "plain", map[string]string{"NOTHING": "to do with it"}
+	l, accts := asideOf(first, second, plain)
+	token := func(agent string) bool {
+		_, _, names, err := l.BuildNamed(SpawnSpec{Agent: agent, Runtime: config.RuntimeHost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names.AccountToken
+	}
+	setAside(t, l, "second")
+	if !token("second") || token("c") {
+		t.Fatalf("set aside for the second: %v, first %v", token("second"), token("c"))
+	}
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable {
+		t.Fatalf("the default account's row: %q", got)
+	}
+	setAside(t, l, "c")
+	if !token("c") || !token("second") || !token("plain") || len(accts.now()) != 2 {
+		t.Fatalf("both: first %v, second %v, one that asks as the first does %v; marks %v", token("c"), token("second"), token("plain"), accts.now())
+	}
+}
+
+// The login is what was refused: a start that reaches the same one in another way,
+// from a terminal with another PATH or through the login shell, does not get it.
+func TestLoginSetAsideWhateverTheWayToIt(t *testing.T) {
+	l, _, say := asideLauncher(t, nil)
+	setAside(t, l, "c")
+	t.Setenv("PATH", t.TempDir()+":"+os.Getenv("PATH")) // CuliBox was started again elsewhere
+	for _, answer := range []string{expiredLogin, "no"} {
+		forget(l)
+		say(answer)
+		if _, names := buildEnv(t, l, config.RuntimeHost); !names.AccountToken {
+			t.Fatalf("another PATH, answer %q: names %+v", answer, names)
+		}
+		if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginAside {
+			t.Fatalf("another PATH, answer %q: %q", answer, got)
+		}
+	}
+
+	hostEnv(t)
+	clean := claudeCfg(newFake(t, "claude", `echo '`+expiredLogin+`'`).bin)
+	other := clean
+	other.Name, other.Base = "other", config.BaseClean
+	if clean.BasePolicy() == other.BasePolicy() {
+		other.Base = config.BaseLogin
+	}
+	l, accts := asideOf(clean, other)
+	setAside(t, l, "c")
+	if _, _, names, err := l.BuildNamed(SpawnSpec{Agent: "other", Runtime: config.RuntimeHost}); err != nil || !names.AccountToken || len(accts.now()) != 1 {
+		t.Fatalf("another base: names %+v, %v, marks %v", names, err, accts.now())
+	}
+}
+
+func TestLoginMark(t *testing.T) {
+	base := parseHostLogin([]byte(expiredLogin))
+	if base.login != HostLoginUsable || base.mark == "" {
+		t.Fatalf("%+v", base)
+	}
+	for name, tc := range map[string]struct {
+		answer string
+		same   bool
+	}{
+		"the plan was read later": {strings.Replace(expiredLogin, `"orgId"`, `"subscriptionType": "max", "orgId"`, 1), true},
+		"another expiry":          {strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1), false},
+		"another person":          {strings.Replace(expiredLogin, "a@", "b@", 1), false},
+		"another organisation":    {strings.Replace(expiredLogin, "o1", "o2", 1), false},
+		"another method":          {strings.Replace(expiredLogin, "claude.ai", "console", 1), false},
+		"another folder":          {strings.Replace(expiredLogin, "/h/.claude", "/x", 1), false},
+	} {
+		if got := parseHostLogin([]byte(tc.answer)); (got.mark == base.mark) != tc.same {
+			t.Errorf("%s: same mark %v, want %v", name, got.mark == base.mark, tc.same)
+		}
+	}
+}
+
+func TestSetLoginAsideNeedsAnAnswer(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	for _, answer := range []string{"no", `{"loggedIn": false}`} { // an ended one needs nothing: the token stands in as it is
+		say(answer)
+		if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: "c"})); !errors.Is(err, ErrLoginUnknown) || len(accts.now()) != 0 {
+			t.Fatalf("%s: %v, marks %v", answer, err, accts.now())
+		}
+	}
+	if in := l.SignIn(SpawnSpec{Agent: "nobody"}); in.Login != HostLoginUnknown {
+		t.Fatalf("no such agent: %+v", in)
+	}
+	say(expiredLogin)
+	accts.err = errors.New("disk full")
+	if err := l.SetLoginAside(l.SignIn(SpawnSpec{Agent: "c"})); !errors.Is(err, accts.err) {
+		t.Fatal(err)
+	}
+}
+
+func TestSavedToken(t *testing.T) {
+	l, accts, _ := asideLauncher(t, nil)
+	store := savedToken()
+	l.SetAccountTokenStore(store)
+	if err := l.SavedToken(); err != nil {
+		t.Fatal(err)
+	}
+	store.err = credref.ErrLocked
+	if err := l.SavedToken(); !errors.Is(err, ErrStoreLocked) {
+		t.Fatalf("locked: %v", err)
+	}
+	store.err, store.vals = nil, nil
+	if err := l.SavedToken(); !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("nothing stored: %v", err)
+	}
+	accts.noToken = true
+	if err := l.SavedToken(); !errors.Is(err, ErrAccountNoToken) {
+		t.Fatalf("no token: %v", err)
+	}
+	if err := New(nil, fakeResolver{}, nil).SavedToken(); err == nil {
+		t.Fatal("no account store")
+	}
+}
+
+// OwnLogin is only for a session whose 401 is this machine's sign-in's.
+func TestBuildSaysWhichLoginTheSessionUses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  func(*config.AgentConfig)
+		tier string
+		want bool
+	}{
+		"host":              {nil, config.RuntimeHost, true},
+		"box":               {nil, config.RuntimeBox, false},
+		"own key":           {func(c *config.AgentConfig) { c.Env = map[string]string{"ANTHROPIC_API_KEY": "k"} }, config.RuntimeHost, false},
+		"own config folder": {func(c *config.AgentConfig) { c.Env = map[string]string{"CLAUDE_CONFIG_DIR": "/x"} }, config.RuntimeHost, false},
+	} {
+		l, accts, _ := asideLauncher(t, tc.cfg)
+		if _, names := buildEnv(t, l, tc.tier); names.OwnLogin != tc.want {
+			t.Errorf("%s: OwnLogin %v, want %v", name, names.OwnLogin, tc.want)
+		}
+		accts.noToken = true // with no token saved it is still this machine's sign-in
+		if _, names := buildEnv(t, l, tc.tier); names.OwnLogin != tc.want {
+			t.Errorf("%s, no token: OwnLogin %v, want %v", name, names.OwnLogin, tc.want)
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
@@ -30,13 +31,18 @@ type accountView struct {
 	// secret_sources env or file source, or the account has none (#388).
 	TokenSavedAt *time.Time `json:"token_saved_at,omitempty"`
 	ConfigDir    string     `json:"config_dir"` // ~-relative for display
-	// HostLogin is usable | ended | unknown: whether this machine's own sign-in
-	// works. Only on GET, and only for the default account with a token, which
-	// stands in on Host when that sign-in has ended.
+	// HostLogin is usable | ended | aside | elsewhere | unknown: whether this machine's
+	// own sign-in works. Only on GET, and only for the default account with a token,
+	// which stands in on Host when that sign-in has ended or was set aside; not when
+	// the person's Claude settings sign in, or send it, elsewhere.
 	HostLogin launcher.HostLogin `json:"host_login,omitempty"`
 	// HostLoginChecking: a check is still running, so HostLogin is the last answer
 	// there was. Asking again soon gives the new one.
 	HostLoginChecking bool `json:"host_login_checking,omitempty"`
+	// HostLoginSetAside: use-own-login has something to take back. With HostLogin
+	// usable it is the sign-in of projects that have another one (another program or
+	// folder).
+	HostLoginSetAside bool `json:"host_login_set_aside,omitempty"`
 	// Combine is offer | separate on the claude-box account that can be combined
 	// into default (account.Store.CombineOffer). AKA are the other names that
 	// mean this account: claude-box on a combined default.
@@ -104,6 +110,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			if a.IsDefault && a.TokenSecret != "" && s.HostLogin != nil {
 				ctx, cancel := context.WithTimeout(r.Context(), hostLoginWait)
 				v.HostLogin, v.HostLoginChecking = s.HostLogin(ctx)
+				v.HostLoginSetAside = len(s.Accounts.Personal().LoginAside) > 0 // after the check, which can drop one
 				cancel()
 			}
 			out = append(out, v)
@@ -137,6 +144,9 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case name == account.Default+"/token":
 		s.handleDefaultToken(w, r)
+		return
+	case name == account.Default+"/use-own-login":
+		s.handleUseOwnLogin(w, r)
 		return
 	case name == account.BoxAccount+"/combine":
 		s.handleCombineAnswer(w, r, true)
@@ -267,6 +277,36 @@ func (s *Server) putDefaultAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.accountView(res))
 }
 
+// handleUseOwnLogin is POST /api/accounts/default/use-own-login: Host sessions of
+// the default account sign in with this machine's own login again, after the person
+// set it aside for the token (session.Manager.UseSavedToken). A new login does that
+// by itself (launcher.loginMark), except one the agent describes in the very words
+// of the old one. Audited before the change, or refused.
+func (s *Server) handleUseOwnLogin(w http.ResponseWriter, r *http.Request) {
+	if !checkMutationGuard(w, r) {
+		return
+	}
+	if len(s.Accounts.Personal().LoginAside) > 0 {
+		if s.CredAudit == nil {
+			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
+			return
+		}
+		if err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: spawnActor(r)}); err != nil {
+			log.Printf("accounts: login_taken_back audit: %v", err)
+			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
+			return
+		}
+		if err := s.Accounts.ClearLoginAside(); err != nil {
+			log.Printf("accounts: own login: %v", err)
+			writeErr(w, http.StatusInternalServerError, "could not save the default account")
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+const useOwnLoginNoAudit = "CuliBox could not record this change, so nothing was changed; retry shortly"
+
 // handleDefaultToken is PUT and DELETE /api/accounts/default/token: the token
 // the default account signs boxes in with. A named account's token is a stored
 // value the account names; default's also needs its pointer set, so the two are
@@ -285,7 +325,7 @@ func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
-		s.removeDefaultToken(w)
+		s.removeDefaultToken(w, spawnActor(r))
 		return
 	}
 	value, done, ok := readStoreValue(w, r)
@@ -318,11 +358,13 @@ func (s *Server) handleDefaultToken(w http.ResponseWriter, r *http.Request) {
 
 // removeDefaultToken clears default's pointer, then removes the value: the
 // removal is refused while anything reads the value, default included. When it
-// fails the pointer comes back.
-func (s *Server) removeDefaultToken(w http.ResponseWriter) {
+// fails the pointer comes back, and the login that was set aside for the token
+// with it. Else that login is used again, which is recorded once it is so.
+func (s *Server) removeDefaultToken(w http.ResponseWriter, actor string) {
 	s.defaultTokenMu.Lock()
 	defer s.defaultTokenMu.Unlock()
-	id := s.Accounts.Personal().TokenSecret
+	was := s.Accounts.Personal()
+	id := was.TokenSecret
 	if id == "" {
 		writeCredErr(w, secretstore.ErrNoSuchValue)
 		return
@@ -340,9 +382,19 @@ func (s *Server) removeDefaultToken(w http.ResponseWriter) {
 			writeErr(w, http.StatusInternalServerError, "the token is still in the store, but the default account no longer uses it; save it again")
 			return
 		}
+		for scope, mark := range was.LoginAside {
+			if back := s.Accounts.SetLoginAside(scope, mark); back != nil {
+				log.Printf("accounts: the login that was set aside is used again: %v", back)
+			}
+		}
 		writeCredErr(w, err)
 		return
 	}
 	s.defaultTokenChanged()
+	if len(was.LoginAside) > 0 && s.CredAudit != nil {
+		if err := s.CredAudit.RecordCred(broker.CredEvent{Action: broker.CredLoginTakenBack, Kind: "account", Name: account.Default, Actor: actor, Detail: broker.LoginBackNoToken}); err != nil {
+			log.Printf("accounts: login_taken_back audit: %v", err)
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

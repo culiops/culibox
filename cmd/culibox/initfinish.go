@@ -551,12 +551,20 @@ func sameFolder(a, b string) bool {
 // (creating login.token when absent, as serve would). It exits 0 when no
 // doctor row failed, and also when every failed row is an AWS connection or
 // binding row and the login was prepared: those are listed under "needs
-// attention" with their fix, since CuliBox itself is ready (#366). Any other
-// FAIL, or a login that cannot be prepared, stops with exit 1 and offers
+// attention" with their fix, since CuliBox itself is ready (#366). Once the user
+// went on without boxes in step 1, the seccomp row does not count: only boxes need
+// it. Any other FAIL, or a login that cannot be prepared, stops with exit 1 and offers
 // nothing.
 func initFinishStep(u *initUI, cfg config.Config, src config.Source, cfgFiles []string, dataDir string, d initDeps) int {
 	u.begin("doctor and login URL")
 	rc, failed := d.doctor(cfg, src, cfgFiles, u.out)
+	if u.noBoxes != "" && slices.ContainsFunc(failed, seccompRow) {
+		failed = slices.DeleteFunc(slices.Clone(failed), seccompRow)
+		if len(failed) == 0 {
+			rc = 0
+		}
+		u.say("the FAIL line about Docker seccomp is about boxes only; sessions on Host start")
+	}
 	login, err := auth.ResolveLogin(cfg, dataDir)
 	loginReady := err == nil
 	exitsZero := loginReady && (rc == 0 || onlyCredentialRows(failed))
@@ -719,6 +727,9 @@ func initForwardLine(bindAddr string) string {
 func credentialRow(check string) bool {
 	return strings.HasPrefix(check, "aws-connection ") || strings.HasPrefix(check, "aws-binding ")
 }
+
+// seccompRow is doctor's FAIL for a Docker with no seccomp profile.
+func seccompRow(r doctor.Result) bool { return r.Detail == box.SeccompOffText }
 
 // onlyCredentialRows is true when there is at least one failed row and every
 // one is a credential row. An empty list is not "all credential rows".

@@ -1816,6 +1816,11 @@
     .acct-token { display: flex; gap: 1ch; align-items: center; flex-wrap: wrap; margin-top: 8px; }
     .acct-token input.fld { flex: 1 1 24ch; min-width: 0; width: auto; box-sizing: border-box; }
     .acct-token .acct-token-state, .acct-token .hint { flex: 1 1 auto; min-width: 0; margin: 0; }
+    /* Which login Host uses: a word of the token line, and a line of its own with the button that takes a refused login back. */
+    .acct-host { display: contents; }
+    .acct-host:has(> .acct-own) { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 1ch; }
+    .acct-host > .acct-own { flex: none; }
+    .acct-token .acct-host:has(> .acct-own) > .acct-token-state { flex: 0 1 auto; }
     /* The shared "paste a setup-token for boxes" component (boxlogin.js) mounted in a token line: it takes the whole line, and its
        error reads as the Credentials errors do (their rule above is scoped to those views). */
     .acct-token > .boxlogin { flex: 1 1 100%; min-width: 0; }

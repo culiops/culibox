@@ -485,9 +485,10 @@ func TestHandleMetaBoxNextStep(t *testing.T) {
 		t.Errorf("a layer exists: next step published (%v) or asked (%v)", ok, asked)
 	}
 	for reason, want := range map[string]string{
-		"Docker is not running":            "Start the Docker service (for example `sudo systemctl start docker`).",
-		"no permission to use Docker":      "Add your user to the docker group, then sign in again.",
-		"run `culibox doctor` for details": "",
+		"Docker is not running":                    "Start the Docker service (for example `sudo systemctl start docker`).",
+		"no permission to use Docker":              "Add your user to the docker group, then sign in again.",
+		"Docker Desktop is not supported on Linux": "Install Docker Engine on this Linux system. On WSL, first turn off Docker Desktop's WSL integration for it.",
+		"run `culibox doctor` for details":         "",
 	} {
 		got = metaGet(t, &Server{AllowedHosts: h, API: &API{}, BoxRuntime: fixedRuntime("runc"), BoxDaemonReason: func() string { return reason }})
 		v, ok := got["box_next_step"]

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -54,12 +55,18 @@ type Personal struct {
 	Version int `json:"version"`
 	// TokenSecret is the store id of default's token: TokenID(Default), or
 	// TokenID(BoxAccount) once combined. "" is no token.
-	TokenSecret  string        `json:"token_secret,omitempty"`
-	Combined     bool          `json:"combined,omitempty"`
-	CombinedAt   time.Time     `json:"combined_at,omitzero"`
-	KeptSeparate bool          `json:"kept_separate,omitempty"`
-	Done         bool          `json:"done,omitempty"`
-	Result       CombineResult `json:"result"`
+	TokenSecret string `json:"token_secret,omitempty"`
+	// LoginAside marks the machine's own sign-in the person set aside for the
+	// token, after the agent's service refused it: a digest of what the agent
+	// says about that sign-in, never a credential. Another sign-in has another
+	// mark, so it is used again. The key is where a project's agent looks for it
+	// (launcher.SignIn.Scope): another program or folder can have another one.
+	LoginAside   map[string]string `json:"login_aside,omitempty"`
+	Combined     bool              `json:"combined,omitempty"`
+	CombinedAt   time.Time         `json:"combined_at,omitzero"`
+	KeptSeparate bool              `json:"kept_separate,omitempty"`
+	Done         bool              `json:"done,omitempty"`
+	Result       CombineResult     `json:"result"`
 }
 
 // Canonical is the account name stands for: default for "", and for BoxAccount
@@ -74,6 +81,7 @@ func (p Personal) Canonical(name string) string {
 func (p Personal) clone() Personal {
 	p.Result.Taken = slices.Clone(p.Result.Taken)
 	p.Result.KeptAside = slices.Clone(p.Result.KeptAside)
+	p.LoginAside = maps.Clone(p.LoginAside)
 	return p
 }
 
@@ -202,10 +210,65 @@ func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	}
 	p := s.personalNow()
 	p.TokenSecret = id
+	if id == "" {
+		p.LoginAside = nil // nothing is left to stand in for it
+	}
 	if err := s.writePersonalLocked(p); err != nil {
 		return Resolved{}, err
 	}
 	return s.defaultLocked(), nil
+}
+
+// ErrNoToken: the default account has no token, so nothing can stand in for a login.
+var ErrNoToken = errors.New("account: the default account has no token")
+
+// SetLoginAside records mark in Personal.LoginAside, for the token there is now:
+// ErrNoToken without one, or a token saved later would take over unasked.
+func (s *Store) SetLoginAside(scope, mark string) error {
+	none := false
+	err := s.changeLoginAside(func(m map[string]string) {
+		if none = s.personalNow().TokenSecret == ""; !none {
+			m[scope] = mark
+		}
+	})
+	if err == nil && none {
+		return ErrNoToken
+	}
+	return err
+}
+
+// DropLoginAside takes mark out again when scope still has it: another sign-in is
+// there now. dropped is whether it did.
+func (s *Store) DropLoginAside(scope, mark string) (dropped bool, err error) {
+	err = s.changeLoginAside(func(m map[string]string) {
+		if m[scope] == mark {
+			delete(m, scope)
+			dropped = true
+		}
+	})
+	return dropped && err == nil, err
+}
+
+// ClearLoginAside uses the machine's own sign-in again, everywhere.
+func (s *Store) ClearLoginAside() error {
+	return s.changeLoginAside(func(m map[string]string) { clear(m) })
+}
+
+func (s *Store) changeLoginAside(change func(map[string]string)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.takePersonal()()
+	p := s.personalNow()
+	m := maps.Clone(p.LoginAside) // what personalNow returns is shared
+	if m == nil {
+		m = map[string]string{}
+	}
+	change(m)
+	if maps.Equal(m, p.LoginAside) {
+		return nil
+	}
+	p.LoginAside = m
+	return s.writePersonalLocked(p)
 }
 
 // initShapedLocked is the claude-box account as init made it: a Claude account

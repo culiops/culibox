@@ -249,7 +249,7 @@ function spawnBoxRefusalLine(o) {
     return u.line + " " + u.consequence;
   }
   const daemon = typeof x.boxDaemonReason === "string" ? x.boxDaemonReason.trim() : "";
-  // Only for the two reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
+  // Only for the reasons the layer refuses for: the doctor pointer is vaguer than the server's own sentence, which is kept.
   if (x.metaLoaded === true && x.boxRuntime && daemon && spawnDep("pfvDaemonRefuses", "./profileview.js")(daemon)) {
     const step = typeof x.boxNextStep === "string" ? x.boxNextStep.trim() : "";
     return "Boxes can't start right now: " + daemon + "." + (step ? " " + step : "");
@@ -1053,7 +1053,7 @@ function spawnAcctHint(o) {
     if (!inBox) {
       // Unlocking changes nothing for a project with a Claude secret or folder of its own.
       const own = spawnDep("hostLoginIsOwn", "./boxlogin.js")(p);
-      return p.box_claude_credential && !own && mine.host_login === "ended" ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
+      return p.box_claude_credential && !own && spawnDep("acctHostLoginGone", "./accounts.js")(mine) ? { kind: "locked", text: SPAWN_ACCT_HOST_LOCKED } : null;
     }
   }
   if (!inBox) {

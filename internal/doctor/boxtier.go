@@ -472,7 +472,7 @@ func daemonRow(err error) string {
 	const lead = "docker found, but "
 	const effect = ": boxed sessions cannot start"
 	switch {
-	case errors.Is(err, box.ErrDockerNotRunning), errors.Is(err, box.ErrDockerDenied):
+	case box.DaemonFix(err) != "":
 		return lead + box.DaemonReason(err) + effect + ". " + box.DaemonFix(err)
 	}
 	msg, _, _ := strings.Cut(err.Error(), "\n")

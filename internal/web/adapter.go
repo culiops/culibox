@@ -95,6 +95,16 @@ func (a ManagerService) Restart(id, actor string) (session.Info, error) {
 	return s.Info(), nil
 }
 
+func (a ManagerService) UseSavedToken(id, actor string) (session.Info, error) {
+	s, signedIn, err := a.M.UseSavedToken(id, actor)
+	if err != nil {
+		return session.Info{}, err
+	}
+	info := s.Info()
+	info.SignedIn = signedIn
+	return info, nil
+}
+
 func (a ManagerService) ReopenStopped(actor string) (int, error) { return a.M.ReopenStopped(actor) }
 
 func (a ManagerService) ReopenState() session.ReopenStatus { return a.M.ReopenState() }
