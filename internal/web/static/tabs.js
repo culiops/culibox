@@ -209,7 +209,7 @@ class Cell {
     // Which half of the pane the press landed in, the dock or the rest: see
     // focusedShell. Before setFocusedCell, so a focus move already sees it.
     this.el.addEventListener("mousedown", (e) => this._noteDockFocus(e.target), true);
-    this.el.addEventListener("mousedown", () => setFocusedCell(this), true);
+    this.el.addEventListener("mousedown", () => this._press(), true);
     // Desktop header narrow rule (D9): below NARROW_PANE_PX the header keeps
     // one chip. A ResizeObserver, not a media query: a pane narrows with the
     // layout (1/2/4, sidebar, window) and only the cell knows its own width.
@@ -283,6 +283,14 @@ class Cell {
     });
     this.renderBar();
     this.renderBody();
+  }
+
+  // _press: a press in this pane, which is on screen, gives it the keyboard. The Files dock follows it, but not in Full mode: that
+  // would cover what was pressed.
+  _press() {
+    const t = cellTerminal(this);
+    if (t && typeof dockFullForget === "function") dockFullForget(t.id);
+    setFocusedCell(this);
   }
 
   addTab(tab) {
@@ -2311,6 +2319,12 @@ function maxLeftTake(cell) {
   return left;
 }
 
+// maxLeftKeep: the half in `left` waits for its session (halfBack), when that one is still a tab of `cell`.
+function maxLeftKeep(cell, left) {
+  if (!left || !left.half || !cell.tabs.includes(left.tab)) return;
+  shellDockPut(left.tab.id, keptHalf(shellDockOf(left.tab.id), left.half, left.beside));
+}
+
 // maxAlone: a pane went away, and with it perhaps the focus, to a pane whose half filled the screen before that one was opened. The only
 // pane left shows that half again; beside others it stays as it is seen now.
 function maxAlone() {
@@ -2320,9 +2334,7 @@ function maxAlone() {
 
 // maxReturn: the session that filled the screen when another pane's was opened is opened again: it fills it again. `agent`: halfBack's.
 function maxReturn(cell, left, agent) {
-  if (left.half && left.tab !== cell.activeTab && cell.tabs.includes(left.tab)) { // another tab of its pane was opened: the half waits for its session (halfBack)
-    shellDockPut(left.tab.id, keptHalf(shellDockOf(left.tab.id), left.half, left.beside));
-  }
+  if (left.tab !== cell.activeTab) maxLeftKeep(cell, left); // another tab of its pane was opened
   if (left.tab !== cell.activeTab || currentMaximized() === cell || (typeof mobileActive === "function" && mobileActive(window.innerWidth))) return;
   if (left.half && (!cell._dockShell() || (agent && left.half === "shell"))) return;
   const files = left.beside ? null : drawerAside();
@@ -2468,7 +2480,7 @@ function applyCap(n) {
   while (cells.length > cap) {
     const extra = cells.pop();
     const keep = cells[cells.length - 1];
-    halfKeep(extra); // its session goes behind keep's, as after a jump
+    if (!halfKeep(extra)) maxLeftKeep(extra, maxLeftTake(extra)); // its session goes behind keep's, as after a jump
     viewPark(extra);
     for (const t of extra.tabs) { t.onUpdate = () => keep.renderBar(); keep.tabs.push(t); }
     extra._moveShellsTo(keep, null); // docked shells fold in with their parents, sockets intact

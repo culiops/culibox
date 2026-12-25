@@ -1003,7 +1003,7 @@ function paintDrawerMax(on, forced) {
   if (was && !on && typeof seenLooked === "function") seenLooked(); // the panes are on screen again (rowseen.js)
 }
 
-// dockFullForget: session `sid` is opened to act on its agent (tabs.js openTerminal): Full does not come back over it.
+// dockFullForget: session `sid` is opened to act on its agent, or its pane is pressed (tabs.js): Full does not come back over it.
 function dockFullForget(sid) { if (dockFullLeft === sid) dockFullLeft = null; }
 
 // setDrawerMax: Full / Exit full and Esc. The dock changes geometry (over the panes, or beside them), so it is laid out again at once.

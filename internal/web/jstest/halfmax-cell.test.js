@@ -349,6 +349,33 @@ test("a call for the agent itself tells the Files dock, before it moves, not to 
   assert.deepStrictEqual(said, [["a", "b"]]);
 });
 
+test("a press in a pane on screen tells it too: the terminal pressed is the one to type in", () => {
+  const w = opened();
+  const a = w.cell();
+  const said = [];
+  w.p.ctx.dockFullForget = (sid) => said.push([sid, w.run("focusedTerminal()").id]);
+  w.open("b");
+  w.cell()._press();
+  assert.deepStrictEqual(said, [["b", "b"]]);
+  a._press();
+  assert.deepStrictEqual(said[1], ["a", "b"], "before the focus moves, which is what brings Full back");
+  assert.strictEqual(w.run("focusedTerminal()").id, "a");
+});
+
+test("one pane picked while a half waits in a pane that goes away: the session has it still", () => {
+  for (const half of ["agent", "shell"]) {
+    const w = boot();
+    w.open("b");
+    w.open("a"); // the second pane
+    w.toggle(half);
+    w.open("b");
+    w.run("applyCap(1)");
+    assert.ok(!w.maxed(), "b is in front");
+    w.open("a");
+    assert.strictEqual(w.half(), half);
+  }
+});
+
 test("Activity and Access: a session comes back on the view it was left on, in one pane and in two", () => {
   for (const cap of [1, 4]) for (const kind of ["activity", "access"]) {
     const w = boot(null, { rows: [BS1], cap });
