@@ -29,6 +29,7 @@ const (
 type api struct {
 	client *http.Client
 	url    func(method string) string
+	most   int64 // maxBody; less in a test
 }
 
 func newAPI(opt Options, token string) *api {
@@ -45,7 +46,7 @@ func newAPI(opt Options, token string) *api {
 	// A redirect would carry the address, token and all, to another host in the
 	// Referer header.
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &api{client: &c, url: func(method string) string { return base + "/bot" + token + "/" + method }}
+	return &api{client: &c, url: func(method string) string { return base + "/bot" + token + "/" + method }, most: maxBody}
 }
 
 // transport is Go's own, with HTTP/1.1 only: there a call that runs out of time
@@ -110,11 +111,11 @@ func (a *api) call(ctx context.Context, method string, timeout time.Duration, in
 		return netError(ctx, method, err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, a.most+1))
 	if err != nil {
 		return netError(ctx, method, err)
 	}
-	if len(data) > maxBody {
+	if int64(len(data)) > a.most {
 		return &callError{method: method, what: "the answer is too large", kind: kindLarge, update: firstUpdate(data)}
 	}
 	var ans struct {
