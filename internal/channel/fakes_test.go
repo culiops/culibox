@@ -112,9 +112,11 @@ type fakeChan struct {
 	mu     sync.Mutex
 	in     Inbox
 	sent   []*fakeMsg
-	fail   error // every call that sends
-	lost   bool  // a message arrives, but the answer to the call does not
-	noDrop error // the next Drop
+	fail   error         // every call that sends
+	lost   bool          // a message arrives, but the answer to the call does not
+	noDrop error         // the next Drop
+	at     chan struct{} // with hold: a Send has begun
+	hold   chan struct{} // a Send waits for this
 	tried  int
 	drops  int
 	opened int
@@ -136,9 +138,19 @@ func textOf(m Message) string {
 	return strings.Join(parts, "\n")
 }
 
-func (f *fakeChan) Send(_ context.Context, _ string, m Message) (Sent, error) {
+func (f *fakeChan) Send(ctx context.Context, _ string, m Message) (Sent, error) {
+	f.mu.Lock()
+	at, hold := f.at, f.hold
+	f.mu.Unlock()
+	if hold != nil {
+		at <- struct{}{}
+		<-hold
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Sent{}, unsent{err}
+	}
 	f.tried++
 	if f.fail != nil {
 		return Sent{}, f.fail
@@ -151,9 +163,12 @@ func (f *fakeChan) Send(_ context.Context, _ string, m Message) (Sent, error) {
 	return Sent{ID: msg.id, Text: msg.text}, nil
 }
 
-func (f *fakeChan) Edit(_ context.Context, _, id string, m Message) (Sent, error) {
+func (f *fakeChan) Edit(ctx context.Context, _, id string, m Message) (Sent, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Sent{}, unsent{err}
+	}
 	if f.fail != nil {
 		return Sent{}, f.fail
 	}
@@ -199,6 +214,14 @@ func (f *fakeChan) Run(ctx context.Context, in Inbox) error {
 	f.started <- struct{}{}
 	<-ctx.Done()
 	return nil
+}
+
+// slow makes the next Sends wait; the first one tells when it has begun.
+func (f *fakeChan) slow() (at, hold chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at, f.hold = make(chan struct{}, 32), make(chan struct{})
+	return f.at, f.hold
 }
 
 func (f *fakeChan) count() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.sent) }

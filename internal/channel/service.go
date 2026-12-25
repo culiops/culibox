@@ -28,6 +28,7 @@ type Service struct {
 	d      Deps
 	db     *store
 	here   presence
+	gone   forgotten
 	ctx    context.Context
 	cancel context.CancelFunc
 	jobs   sync.WaitGroup // sends and deliveries
@@ -127,6 +128,9 @@ func (s *Service) Stop() {
 		s.cancel()
 		s.runs.Wait()
 		s.jobs.Wait()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.forgetNow()
 		s.db.close()
 	})
 }
@@ -222,14 +226,14 @@ func (s *Service) channelView(d Driver) ChannelView {
 	default:
 		v.State = StateOn
 	}
-	if v.Levels, err = s.db.levels(d.Name); err != nil {
+	if v.Levels, err = s.levels(d.Name); err != nil {
 		return fail(err)
 	}
 	// The sources are asked only when there is something to compare.
 	if rt := (rights{levels: v.Levels}); rt.anyOn() {
 		v.Lowered = rt.lowered(s.snap())
 	}
-	sw, err := s.db.switches(d.Name)
+	sw, err := s.switches(d.Name)
 	if err != nil {
 		return fail(err)
 	}
@@ -345,7 +349,7 @@ func (s *Service) Test(ctx context.Context, channel string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.send(ctx, r.person.Chat, Message{Line: sayTest, Buttons: c.open(r.address, "/")})
+	_, err = c.send(ctx, r, Message{Line: sayTest, Buttons: c.open(r.address, "/")}, may{paused: true})
 	return err
 }
 
@@ -371,7 +375,11 @@ func (s *Service) pause(r channelRow, actor string) error {
 		return nil
 	}
 	_ = s.audit(AuditPaused, r.name, actor, "")
-	return s.db.setPaused(r.name, true)
+	err := s.db.setPaused(r.name, true)
+	if c := s.conns[r.name]; c != nil && c.hush != nil {
+		c.hush()
+	}
+	return err
 }
 
 // Resume starts a paused channel again. What was sent in between is not used.
@@ -420,7 +428,7 @@ func (s *Service) Disconnect(channel, actor string) error {
 			s.bg(func(ctx context.Context) {
 				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
-				_, _ = c.send(ctx, r.person.Chat, Message{Line: sayBye}) // best try
+				_, _ = c.send(ctx, r, Message{Line: sayBye}, may{ended: true}) // best try
 			})
 		}
 	}
@@ -441,7 +449,8 @@ func (s *Service) SetLevels(channel string, levels map[string]Level, actor strin
 	if _, err := s.connected(channel); err != nil {
 		return err
 	}
-	have, err := s.db.levels(channel)
+	s.forgetNow() // a new project of the same name starts with nothing
+	have, err := s.levels(channel)
 	if err != nil {
 		return err
 	}
@@ -507,7 +516,8 @@ func (s *Service) SetSwitch(channel, project, app string, on bool, actor string)
 	if on && (p == nil || !slices.ContainsFunc(p.Apps, func(a App) bool { return a.Name == app })) {
 		return ErrBadProject
 	}
-	sw, err := s.db.switches(channel)
+	s.forgetNow()
+	sw, err := s.switches(channel)
 	if err != nil {
 		return err
 	}

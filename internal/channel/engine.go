@@ -75,7 +75,7 @@ type rights struct {
 }
 
 func (s *Service) rights(r channelRow) (rights, error) {
-	l, err := s.db.levels(r.name)
+	l, err := s.levels(r.name)
 	return rights{levels: l, hostOK: r.hostOK}, err
 }
 
@@ -152,6 +152,7 @@ func (s *Service) tick() {
 	}
 	now := s.d.Now()
 	s.lookAtStore()
+	s.forgetNow()
 	s.countStrangers(now)
 	if now.Sub(s.purged) >= 24*time.Hour {
 		s.purged = now
@@ -186,7 +187,7 @@ func (s *Service) look(now time.Time) error {
 		if !ok || r.person.ID == "" || r.paused {
 			continue
 		}
-		lv, err := s.db.levels(name)
+		lv, err := s.levels(name)
 		if err != nil {
 			return err
 		}
@@ -268,7 +269,7 @@ func (s *Service) plan(c *conn, sn snapshot, now time.Time, away bool) error {
 	if err != nil {
 		return err
 	}
-	sw, err := s.db.switches(r.name)
+	sw, err := s.switches(r.name)
 	if err != nil {
 		return err
 	}
@@ -308,7 +309,7 @@ func (s *Service) plan(c *conn, sn snapshot, now time.Time, away bool) error {
 }
 
 // due reports whether a channel has to be told about an entry now.
-func (s *Service) due(c *conn, r channelRow, rt rights, sw map[string]map[string]time.Time, sn snapshot, e seen, now time.Time, away bool) (bool, error) {
+func (s *Service) due(c *conn, r channelRow, rt rights, sw switches, sn snapshot, e seen, now time.Time, away bool) (bool, error) {
 	age := now.Sub(e.Since)
 	switch {
 	case e.Kind == KindWorking, age >= freshFor, !rt.of(sn, e).AtLeast(LevelName):
@@ -355,7 +356,13 @@ type sending struct {
 	replyTo string // as an answer to this message
 }
 
-var errNotNow = errors.New("nothing can be sent now")
+// errNotNow: a pause, a lock or a lower level. Nothing left the machine.
+var errNotNow error = notNow{}
+
+type notNow struct{}
+
+func (notNow) Error() string { return "nothing can be sent now" }
+func (notNow) Unsent() bool  { return true }
 
 // ready reads what a send needs, at the moment of the send: a pause, a lock or
 // a lowered level since the plan counts. s.mu is held.
@@ -423,13 +430,15 @@ func (s *Service) sendItem(ctx context.Context, c *conn, sn snapshot, e seen, ho
 
 	m := d.message()
 	m.ReplyTo = how.replyTo
-	sent, err := c.send(ctx, r.person.Chat, m)
+	sent, err := c.send(ctx, r, m, may{about: &e})
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil && mayRetry(err) {
 		delete(c.told, it.id)
-		c.failed(it.id, now)
+		if !errors.Is(err, errNotNow) {
+			c.failed(it.id, now)
+		}
 		return err
 	}
 	delete(c.retry, it.id)
@@ -462,6 +471,11 @@ func (s *Service) record(r channelRow, d draft, key string, sent Sent, mode stri
 	if err != nil {
 		s.d.Logf("channels: a message to %s was sent but not recorded: %v", r.name, err)
 	}
+}
+
+// recordStatus keeps a message that shows nothing to answer. s.mu is held.
+func (s *Service) recordStatus(r channelRow, key string, sent Sent) {
+	s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, ref: key, kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
 }
 
 func (s *Service) tally(channel, what string) {
@@ -540,7 +554,7 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 	}
 	s.mu.Unlock()
 
-	sent, err := c.send(ctx, r.person.Chat, m)
+	sent, err := c.send(ctx, r, m, may{})
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -548,7 +562,9 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 		for _, it := range items {
 			delete(c.told, it.id)
 		}
-		c.failed(trySummary, now)
+		if !errors.Is(err, errNotNow) {
+			c.failed(trySummary, now)
+		}
 		return err
 	}
 	c.left = true
@@ -655,10 +671,13 @@ func (s *Service) dressOne(ctx context.Context, c *conn, sn snapshot, m message)
 		}
 		buttons = d.buttons()
 	}
-	err = c.setButtons(ctx, r.person.Chat, m.id, buttons)
+	err = c.setButtons(ctx, r, m.id, buttons)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if errors.Is(err, errNotNow) {
+		return false
+	}
 	key := "dress:" + m.id
 	if err != nil {
 		if c.failed(key, now); c.retry[key].n < 5 {

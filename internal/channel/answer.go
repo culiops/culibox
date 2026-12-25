@@ -146,11 +146,11 @@ func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can
 	a.e = e5
 	// 4. The level is still Read and answer.
 	rt, err := s.rights(r)
-	if l, _ := rt.shared(sn, a.e); err != nil || !l.AtLeast(LevelAnswer) {
+	if err != nil {
 		return a, &no{"level", sayAnswersOff}
 	}
-	if !rt.of(sn, a.e).AtLeast(LevelAnswer) {
-		return a, &no{"host", sayHostOff}
+	if n := rt.mayAnswer(sn, a.e); n != nil {
+		return a, n
 	}
 	// 5. The source says the same prompt still waits, and takes such an answer.
 	if !waits {
@@ -160,6 +160,37 @@ func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can
 		return a, &no{"cannot", sayGone}
 	}
 	return a, nil
+}
+
+// mayAnswer is step 4: Read and answer, and for Host its confirmation.
+func (rt rights) mayAnswer(sn snapshot, e seen) *no {
+	if l, _ := rt.shared(sn, e); !l.AtLeast(LevelAnswer) {
+		return &no{"level", sayAnswersOff}
+	}
+	if !rt.of(sn, e).AtLeast(LevelAnswer) {
+		return &no{"host", sayHostOff}
+	}
+	return nil
+}
+
+// still asks again, right before an answer is delivered, what may have changed
+// while it waited for its turn. s.mu is held.
+func (s *Service) still(c *conn, a asked) *no {
+	s.lookAtStore()
+	r, ok, err := s.db.channel(c.drv.Name)
+	if err != nil || !ok || r.paused || r.drop || s.conns[c.drv.Name] != c || r.person.ID != a.r.person.ID {
+		return &no{"paused", sayPaused}
+	}
+	sn := s.snap()
+	e, waits := sn.waiting(a.item.source, a.item.ref, a.item.prompt)
+	if !waits {
+		return &no{"gone", sayGone}
+	}
+	rt, err := s.rights(r)
+	if err != nil {
+		return &no{"level", sayAnswersOff}
+	}
+	return rt.mayAnswer(sn, e)
 }
 
 // finish is steps 6 and 7: the item is marked first, in one step of the
@@ -201,20 +232,23 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	sending := make(chan string, 1)
 	if a.item.kind == KindQuestion && c.ch.Caps().Edit {
 		go func() {
-			sent, _ := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply})
+			sent, _ := c.sentence(ctx, a.r, Message{Line: saySending, ReplyTo: reply})
 			sending <- sent.ID
 		}()
 	} else {
 		sending <- ""
 	}
-	say, opened := s.hand(ctx, c, a, ans, turn)
+	say, n, opened := s.hand(ctx, c, a, ans, turn)
 	progress := <-sending
 	s.mu.Lock()
-	what := "answered"
-	if opened {
-		what = "refused"
+	if n != nil {
+		// The answer has its row already; without this one the log would say
+		// that it was delivered.
+		_ = s.audit(AuditRefused, a.r.name, a.r.actor(), n.why+" "+a.item.ref)
+		s.tally(a.r.name, "refused")
+	} else {
+		s.tally(a.r.name, "answered")
 	}
-	s.tally(a.r.name, what)
 	if !opened {
 		delete(s.own, a.item.id)
 	}
@@ -223,84 +257,88 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	if !strings.HasPrefix(say, "✓") {
 		m.Buttons = c.open(a.r.address, a.e.Path)
 	}
-	live := s.conns[c.drv.Name] == c
 	s.mu.Unlock()
-	if !live {
-		return
-	}
+	ctx, cancel := outlive(ctx, 3*time.Second)
+	defer cancel()
 	if progress != "" {
-		if _, err := c.edit(ctx, a.r.person.Chat, progress, m); err == nil {
+		if _, err := c.edit(ctx, a.r, progress, m, may{paused: true}); err == nil {
 			return
 		}
 	}
-	_, _ = c.send(ctx, a.r.person.Chat, m)
+	_, _ = c.sentence(ctx, a.r, m)
+}
+
+// outlive is ctx, but it goes on for d after ctx ends: when CuliBox stops, the
+// last word about an answer still leaves.
+func outlive(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	out, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(d, cancel) })
+	return out, func() { stop(); cancel() }
 }
 
 // hand is step 7, then a look whether the agent got it. It returns the sentence
-// for the person, and whether the item is open again because nothing was touched.
-func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
-	receipt, say, opened := s.give(ctx, c, a, ans, turn)
-	if say != "" {
-		return say, opened
+// for the person, why it was not delivered if so, and whether the item is open
+// again because nothing was touched.
+func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, n *no, opened bool) {
+	receipt, n, opened := s.give(ctx, c, a, ans, turn)
+	if n != nil {
+		return n.say, n, opened
 	}
 	for i := 0; !a.e.src.Arrived(a.item.ref, a.item.prompt, receipt); i++ {
 		if i == seenWithin || !s.sleep(ctx, time.Second) {
-			return sayNotSeen, false
+			return sayNotSeen, nil, false
 		}
 	}
-	return "✓ Sent to " + a.e.name(), false
+	return "✓ Sent to " + a.e.name(), nil, false
 }
 
-// hears reports whether answers of this connection still count. s.mu is held.
-func (s *Service) hears(c *conn) bool {
-	r, ok, err := s.db.channel(c.drv.Name)
-	return err == nil && ok && !r.paused && !r.drop && s.conns[c.drv.Name] == c
-}
-
-// give delivers one answer, one at a time for each ref. say is "" when the
-// source took it.
-func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt, say string, opened bool) {
+// give delivers one answer, one at a time for each ref. n is nil when the source
+// took it.
+func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt string, n *no, opened bool) {
 	turn.Lock()
 	defer turn.Unlock()
-	undo := func(say string) (string, string, bool) {
+	undo := func(n *no) (string, *no, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.reopen(a)
-		return "", say, true
+		return "", n, true
 	}
-	// It may have waited for another answer to this session. A pause, a lock or
-	// a disconnect since then counts.
 	s.mu.Lock()
-	heard := s.hears(c)
+	n = s.still(c, a)
+	heard := c.heard()
 	s.mu.Unlock()
-	if !heard {
-		return undo(sayPaused)
+	if n != nil {
+		return undo(n)
 	}
+	// A pause also ends a delivery that waits for the session.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(heard, cancel)()
 	src, ref, prompt := a.e.src, a.item.ref, a.item.prompt
 	if a.item.kind != KindFinished {
 		// What waits must say exactly what the answered message said.
 		now, err := src.Read(ref, prompt)
 		if err != nil || contentHash(now) != a.msg.content {
-			return undo(sayGone)
+			return undo(&no{"changed", sayGone})
 		}
 		if ans.Verdict == VerdictAllow {
 			ans.Command = now.Command
 		}
 	}
 	receipt, err := src.Answer(ctx, ref, prompt, ans)
-	var no *Refusal
+	var refusal *Refusal
 	switch {
 	case errors.Is(err, ErrGone):
-		return undo(sayGone)
-	case errors.As(err, &no) && !no.Touched:
-		return undo(no.Reason)
-	case no != nil:
-		return "", no.Reason, false
+		return undo(&no{"gone", sayGone})
+	case errors.As(err, &refusal) && !refusal.Touched:
+		return undo(&no{"source", refusal.Reason})
+	case refusal != nil:
+		return "", &no{"source_touched", refusal.Reason}, false
 	case err != nil:
 		s.d.Logf("channels: an answer for %s was not delivered (%T)", a.e.key(), err)
-		return "", sayNotSeen, false
+		return "", &no{"source_failed", sayNotSeen}, false
 	}
-	return receipt, "", false
+	return receipt, nil, false
 }
 
 // refuse says no: beside the tap, or as a reply to the person's message.
@@ -442,7 +480,7 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 	m.ReplyTo = e.OwnID
 	held := heldText{text: e.Text, own: e.OwnID, at: s.d.Now()}
 	s.bg(func(ctx context.Context) {
-		sent, err := c.send(ctx, r.person.Chat, m)
+		sent, err := c.send(ctx, r, m, may{})
 		if err != nil {
 			return
 		}
@@ -604,7 +642,7 @@ func (s *Service) choose(c *conn, e Event, a asked, op, rest string) string {
 	case opAgain:
 		return s.startOver(c, e, a, "")
 	case opSend:
-		if p.Step < n || rest != p.stamp() {
+		if p.Step < n || rest != p.stamp(s.own[a.item.id]) {
 			return s.redraw(c, a, sayLookAgain)
 		}
 		return s.finish(c, e, a, Answer{Picks: s.picks(a.item)}, "choice")
@@ -616,7 +654,7 @@ func (s *Service) choose(c *conn, e Event, a asked, op, rest string) string {
 	now := p.Picks[p.Step]
 	if op == opNext {
 		switch {
-		case arg != p.stamp():
+		case arg != p.stamp(s.own[a.item.id]):
 			return s.redraw(c, a, sayLookAgain)
 		case len(now.Options) == 0:
 			return sayChooseOne
@@ -747,9 +785,9 @@ func (s *Service) redraw(c *conn, a asked, toast string) string {
 		}
 		var sent Sent
 		if d.caps.Edit {
-			sent, err = c.edit(ctx, a.r.person.Chat, a.msg.id, d.message())
+			sent, err = c.edit(ctx, a.r, a.msg.id, d.message(), may{about: &a.e})
 		} else {
-			sent, err = c.send(ctx, a.r.person.Chat, d.message())
+			sent, err = c.send(ctx, a.r, d.message(), may{about: &a.e})
 		}
 		if err != nil {
 			return
@@ -833,13 +871,13 @@ func (s *Service) sendWorking(ctx context.Context, c *conn, sn snapshot, e seen,
 	}
 	m := d.message()
 	m.ReplyTo = replyTo
-	sent, err := c.send(ctx, r.person.Chat, m)
+	sent, err := c.send(ctx, r, m, may{about: &e})
 	if err != nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, ref: e.key(), kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
+	s.recordStatus(r, e.key(), sent)
 }
 
 // showAll sends the whole text of a message that was cut. Its parts can be
@@ -869,13 +907,13 @@ func (s *Service) showAll(c *conn, r channelRow, e Event, it item) string {
 			s.mu.Unlock()
 		}
 		if err != nil {
-			_, _ = c.send(ctx, r.person.Chat, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)})
+			_, _ = c.sentence(ctx, r, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)})
 			return
 		}
 		all := parts(d.body(), d.budget(), moreParts)
 		for i, part := range all {
 			m := Message{Title: titleOf(o.Entry), Line: fmt.Sprintf("Part %d of %d", i+1, len(all)), Quote: part, ReplyTo: e.ID}
-			sent, err := c.send(ctx, r.person.Chat, m)
+			sent, err := c.send(ctx, r, m, may{about: &o})
 			if err != nil {
 				return
 			}
@@ -927,13 +965,13 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 	m.ReplyTo = e.OwnID
 	m.Buttons = append(m.Buttons, c.open(r.address, "/")...)
 	s.bg(func(ctx context.Context) {
-		sent, err := c.send(ctx, r.person.Chat, m)
+		sent, err := c.send(ctx, r, m, may{})
 		if err != nil {
 			return
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.report("record a message", s.db.addMessage(message{channel: r.name, id: sent.ID, kind: msgStatus, print: hashOf(sent.Text), sentAt: s.d.Now(), buttons: modeNone}))
+		s.recordStatus(r, "", sent)
 		c.lists = append(c.lists, statusList{sent.ID, refs})
 		if len(c.lists) > listsMax {
 			c.lists = c.lists[1:]
