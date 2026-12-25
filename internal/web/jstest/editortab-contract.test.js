@@ -1938,6 +1938,28 @@ test("left and back: a deleted file read in Changes is still open", async () => 
   const next = await again(p, tab);
   assert.deepEqual(gone, [], "a restored tab of a gone file closes; one left on what was deleted does not");
   assert.ok(next.gone && next.diff);
+  assert.equal((await again(p, next)).leave().gone, true, "however many times");
+  // Read in Code, there is nothing of it to come back to: it closes, as a restored tab of a gone file does.
+  next.showChanges(false);
+  await p.settle();
+  await again(p, next);
+  assert.equal(gone.length, 1);
+});
+
+test("left and back: a file that is there again after it was deleted is not remembered as deleted", async () => {
+  const p = page();
+  const gone = [];
+  p.ctx.closeTabEverywhere = (t) => gone.push(t);
+  p.st.git.on = true;
+  p.st.git.answer = { state: "ok", content: "package old\n" };
+  p.setShown(true);
+  p.setRead({ ok: false, status: 404, data: { error: "not found" } });
+  const tab = await p.open("/p/a.go", { view: "changes" });
+  await p.settle();
+  p.setRead({ ok: true, status: 200, data: { kind: "text", content: "package a\n", version: "v1" } });
+  const next = await again(p, tab);
+  assert.ok(next.model, "written again meanwhile");
+  assert.equal(next.leave().gone, false);
 });
 
 test("left and back: a markdown file is on Source or Preview as it was, each at its own place", async () => {

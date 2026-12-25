@@ -676,7 +676,7 @@ class EditorTab {
       changes: this.pendingChanges || !!(dg && (dg.resume || dg.want)) || editorImageOn(this),
       diffTop: dg ? dg.diffTop : null,
       diffPos: dg ? dg.diffPos : null,
-      gone: this.gone || this.goneLeft,
+      gone: this.gone || (!this.model && this.goneLeft), // not read again yet: still what the one before it said
       inner: this.inner ? this.inner.leave() : this.innerLeft,
     };
   }
@@ -690,7 +690,7 @@ class EditorTab {
       this.pendingChanges = true;
       Object.assign(editorDiffOf(this), { diffTop: left.diffTop, diffPos: left.diffPos });
     }
-    this.goneLeft = left.gone === true;
+    this.goneLeft = left.gone === true && left.changes === true;
     if (this.goneLeft) this.restored = false; // a deleted file read in Changes: not a tab to close because its file is gone
     this.innerLeft = left.inner;
   }

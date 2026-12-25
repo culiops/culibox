@@ -109,7 +109,7 @@ test("tabs.js applyCap acts on the answer of closePage", async () => {
   const t = world([["tabs.js", "applyCap"]], {
     cap: 1, cells: [], focusedCell: null, maximized: null,
     document: { querySelectorAll: () => [] },
-    setFocusedCellRaw() {}, ensureFirstCell() {}, renderGrid: () => laid.push(1), refreshSessions() {}, scheduleSaveLayout() {}, syncFocusedTree() {}, renderSteerRail() {},
+    setFocusedCellRaw() {}, ensureFirstCell() {}, maxAlone() {}, renderGrid: () => laid.push(1), refreshSessions() {}, scheduleSaveLayout() {}, syncFocusedTree() {}, renderSteerRail() {},
   });
   await scenarios(t, () => t.box.applyCap(2), () => laid.length);
   assert.strictEqual(t.box.cap, 2);

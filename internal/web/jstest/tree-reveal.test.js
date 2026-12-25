@@ -441,6 +441,25 @@ test("left and back while the dock was closed: the place is put back once the tr
   assert.strictEqual(el(p).scrollTop, 10, "once the user scrolls, the place is theirs");
 });
 
+test("left and back while the dock was closed: a session whose tree was never seen starts at its top, not at another one's place", async () => {
+  const p = tree();
+  p.run("var ros = []; class ResizeObserver { constructor(cb) { this.cb = cb; ros.push(this); } observe() {} } ftTreeEl.ev = {}; ftTreeEl.addEventListener = function (t, fn) { (this.ev[t] = this.ev[t] || []).push(fn); }; ftTreeSetup(ftTreeEl);");
+  const fire = (t) => { for (const fn of el(p).ev[t] || []) fn({ target: el(p) }); };
+  el(p).clientHeight = 400;
+  await follow(p, FS, "/w", "sess:A");
+  el(p).scrollTop = 120;
+  fire("scroll");
+  el(p).clientHeight = 0; el(p).scrollTop = 0;
+  await follow(p, FS, "/v", "sess:B");
+  await follow(p, FS, "/w", "sess:A");
+  await follow(p, FS, "/v", "sess:B");
+  el(p).clientHeight = 400;
+  p.run("ros[0].cb()");
+  assert.strictEqual(el(p).scrollTop, 0);
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(el(p).scrollTop, 120, "and the other one's is still its own");
+});
+
 test("a refresh of the same root keeps the place, folders still listing included", async () => {
   const p = tree(["/w/a"]);
   el(p).clientHeight = 400;

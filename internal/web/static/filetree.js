@@ -703,6 +703,7 @@ async function ftLoadRoot(opts) {
     if (ftDrawnRoot !== null && ftDrawnRoot !== root) {
       ftTreeEl.replaceChildren();
       ftDrawnRoot = null;
+      ftTop = 0; // a closed dock's tree sends no scroll
     }
     const back = opts && opts.back;
     if (back) ftBack = { root, top: back.top, file: back.file };
