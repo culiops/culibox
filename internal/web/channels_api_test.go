@@ -226,7 +226,8 @@ func TestChannelsAPIErrors(t *testing.T) {
 		{"connect", context.DeadlineExceeded, 502, "unreachable"},
 		{"test", callErr{}, 502, "unreachable"},
 		{"test", channel.ErrTaken, 409, "failed"},
-		{"pause", &net.OpError{Op: "dial", Err: errors.New("x")}, 500, "failed"},
+		{"pair", channel.ErrUnreachable, 502, "unreachable"},
+		{"pause", errors.New("the audit log is full"), 500, "failed"},
 		{"connect", secret, 500, "failed"},
 	} {
 		w := channelsDo(&Server{Channels: &fakeChannels{err: c.err}}, "POST", "/api/channels/telegram/"+c.act, `{"token":" `+testBotToken+` "}`, "http://"+host, credCookie)

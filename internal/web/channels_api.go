@@ -210,7 +210,7 @@ func writeChannelErr(w http.ResponseWriter, name, act, token string, err error) 
 		}
 	}
 	log.Printf("channel %q: %q: %s", name, act, withoutToken(err.Error(), token))
-	if (act == "connect" || act == "test") && unreachable(err) {
+	if unreachable(err) {
 		writeErrCode(w, http.StatusBadGateway, "The chat service cannot be reached, or did not take it. Check this machine's network and try again. The CuliBox log has the reason.", "unreachable")
 		return
 	}
@@ -231,7 +231,7 @@ func withoutToken(text, token string) string {
 func unreachable(err error) bool {
 	var call interface{ Unsent() bool }
 	var n net.Error
-	return errors.As(err, &call) || errors.As(err, &n)
+	return errors.Is(err, channel.ErrUnreachable) || errors.As(err, &call) || errors.As(err, &n)
 }
 
 // qrRows is text as a QR code, one string of "0" and "1" for each row; empty
