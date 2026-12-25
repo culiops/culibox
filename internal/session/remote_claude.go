@@ -87,19 +87,38 @@ func claudeEnds(text string) string {
 // screen is redrawn cell by cell, so a cell that keeps its character is not in the
 // output, and one stretch has to do. Measured on 2.1.358 with and without a
 // placeholder, over a draft, in shell mode, with 1 to 12 lines and 900
-// characters: always there. A question takes the text as an answer of its own, and
-// so can a permission prompt (its "tab to amend"); both say how to leave them.
+// characters: always there. It is no proof alone: a question takes the text as an
+// answer of its own, and so can a permission prompt (claudeShowsPrompt).
 func claudeShowsPaste(output []byte, text string) bool {
 	out, want := string(drawn(string(output))), drawn(text)
-	if strings.Contains(strings.ToLower(out), "esctocancel") && !strings.Contains(strings.ToLower(string(want)), "esctocancel") {
-		return false
-	}
 	if strings.Contains(out, "[Pastedtext#") {
 		return true
 	}
 	n := min(len(want), 12)
 	for i := 0; n > 0 && i+n <= len(want); i++ {
 		if strings.Contains(out, string(want[i:i+n])) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudePromptEnd is how every prompt that waits for a choice ends, as drawn.
+const claudePromptEnd = "esctocancel"
+
+// claudeShowsPrompt reports whether text or the terminal's output holds
+// claudePromptEnd, also with up to three characters left out: those that stood in
+// their places before are not drawn again.
+func claudeShowsPrompt(output string) bool {
+	out := []rune(strings.ToLower(string(drawn(output))))
+	for i := range out {
+		n := 0
+		for _, r := range claudePromptEnd {
+			if i+n < len(out) && out[i+n] == r {
+				n++
+			}
+		}
+		if n >= len(claudePromptEnd)-3 {
 			return true
 		}
 	}

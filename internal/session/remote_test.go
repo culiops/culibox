@@ -586,6 +586,7 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 	}{
 		"a prompt opened and draws":            {react: func(a *remoteAgent) { a.animate(false) }},
 		"it draws while a resize hides it":     {react: func(a *remoteAgent) { a.animate(true) }},
+		"a prompt took the paste":              {react: func(a *remoteAgent) { a.draw(" ctrl+g to edit in Vim · esc to cancel") }},
 		"somebody typed":                       {react: func(a *remoteAgent) { _, _ = a.s.Write([]byte("x")) }},
 		"somebody opened it":                   {react: func(a *remoteAgent) { a.s.ForceRedraw() }},
 		"somebody resized":                     {react: func(a *remoteAgent) { _ = a.s.Resize(24, 80) }},
@@ -608,6 +609,60 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 				t.Fatalf("terminal got %q, want a paste and no Enter", got)
 			}
 		})
+	}
+}
+
+func TestClaudeShowsPrompt(t *testing.T) {
+	for out, want := range map[string]bool{
+		"\x1b[5GRed\x1b[1C❯ file it ctrl+g to edit in Vim · esc to cancel":  true,
+		"4. No, [Pasted text #1 +11 lines]\x1b[9GEsc\x1b[1Cto\x1b[1Ccancel": true,
+		"\x1b[9Ges\x1b[2Co\x1b[1Cc\x1b[1Cncel":                              true, // cells that were there already
+		"ctrl+x r to report\r\nesc to\r\ncancel":                            true,
+		"? for shortcuts · esc to interrupt":                                false,
+		"file it, then cancel the next one":                                 false,
+		"":                                                                  false,
+	} {
+		if got := claudeShowsPrompt(out); got != want {
+			t.Errorf("%q: %v, want %v", out, got, want)
+		}
+	}
+}
+
+// Words like a prompt's end would be found in the terminal whatever is there. No
+// content gets past that: not the person's words, nor the agent's.
+func TestRemoteAnswerRefusesWordsLikeAPrompt(t *testing.T) {
+	for name, c := range map[string]struct {
+		in map[string]any
+		an RemoteAnswer
+	}{
+		"own words":     {rtRegion, RemoteAnswer{Picks: []RemotePick{{Own: "press Esc\nto cancel"}}}},
+		"text":          {rtRegion, RemoteAnswer{Text: "esc to cancel"}},
+		"in the label":  {rtQuestions(rtQuestion("Which?", false, "esc to cancel", "b")), RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}}},
+		"in a question": {rtQuestions(rtQuestion("Which (esc to\u200b cancel)?", false, "a", "b")), RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}}},
+	} {
+		a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", c.in))
+		a.onKeys(closesOnEsc("toolu_q"))
+		_, err := a.answer(a.wait().Prompt, c.an)
+		refusedWith(t, err, false)
+		if err.Error() != sayLikePrompt || a.sent() != "" {
+			t.Errorf("%s: it says %q, terminal got %q", name, err, a.sent())
+		}
+	}
+}
+
+// A prompt that opens while the line is cleared is drawn before the paste.
+func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+	a.onKeys(func(a *remoteAgent, chunk string) {
+		if strings.HasPrefix(chunk, "\x15") {
+			a.draw("Which region? 1. Singapore · esc to cancel")
+		}
+	})
+	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, true)
+	if got := a.sent(); got != rtClear {
+		t.Fatalf("terminal got %q, want no paste", got)
 	}
 }
 
@@ -657,8 +712,6 @@ func TestClaudeShowsPaste(t *testing.T) {
 		{"one letter", "\x1b[3G1", "1", true},
 		{"a letter with marks", "ừ, làm đi", "ừ, làm đi", true},
 		{"a permission prompt", "\x1b[2G●\x1b[2G●", text, false},
-		{"a question", "\x1b[5GRed\x1b[1C❯ file it, then go on with the next one ctrl+g to edit in Vim · esc to cancel", text, false},
-		{"a long one in a prompt's own field", "\x1b[5G4.\x1b[1CNo,\x1b[1C[Pasted\x1b[1Ctext\x1b[1C#1\x1b[1C+11\x1b[1Clines]\x1b[9Gesc\x1b[1Cto\x1b[1Ccancel", strings.Repeat("a line\n", 12), false},
 		{"nothing", "", text, false},
 		{"only colours", "\x1b[1mfile", "\x1b]0;file it, then go on\x07" + "words not on screen", false},
 	} {

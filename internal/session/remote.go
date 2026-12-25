@@ -121,6 +121,7 @@ const (
 	sayEmpty        = "There is nothing to send."
 	sayTooLong      = "That is too long to send: at most 8,000 characters."
 	sayControl      = "The text holds control characters, so it was not sent."
+	sayLikePrompt   = "The answer or its question holds the words \"esc to cancel\", which CuliBox looks for in the terminal, so it was not sent. Open CuliBox to answer."
 	sayBusy         = "The session is not at its prompt right now, so nothing was sent. Try again in a moment."
 	sayTerminalOnly = "This can only be answered in CuliBox."
 	sayBadPick      = "The answer does not fit the question, so nothing was sent."
@@ -196,6 +197,7 @@ type remoteLook struct {
 	peek   Peek
 	tail   remoteTail
 	call   *remoteCall // the one pending call; nil when there is none, or it is not certain which
+	end    int64       // of the terminal's output, before anything else was read
 	still  bool        // the terminal is silent (remoteQuiet)
 	ready  bool        // and SendMessage's guard would type now
 }
@@ -257,10 +259,10 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 	p, havePeek, reg := m.peekAndReg(s.ID)
 	t, l, ok := m.remoteTailOf(s.ID)
 	quiet, silent := s.quietActivity()
-	unmoved, _, _ := s.terminalNow()
+	unmoved, _, end := s.terminalNow()
 	act, _ := regActivity(info.Activity, quiet, reg, silent)
 	act, need, _ := needOf(act, true, p, havePeek, reg == regStatusWaiting)
-	lk := remoteLook{reg: reg, path: l.path, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(l.path), ".jsonl")}
+	lk := remoteLook{reg: reg, path: l.path, end: end, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(l.path), ".jsonl")}
 	if len(t.calls) == 1 && t.whole && t.calls[0].toolID != "" {
 		lk.call = &t.calls[0]
 	}
@@ -502,6 +504,8 @@ func remoteMessage(text string) (string, error) {
 		return "", refuse(sayTooLong)
 	case !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }):
 		return "", refuse(sayControl)
+	case claudeShowsPrompt(text): // an agent's question can hold it too
+		return "", refuse(sayLikePrompt)
 	case claudeRunsAsCommand(text):
 		return "", refuse(sayRunsCommand)
 	}
@@ -681,7 +685,8 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 // remoteType clears the prompt, pastes text and presses Enter. at is the reading
 // the guard passed on. An Enter at a permission prompt can say yes, so it needs
 // the terminal's own word that the text stands at the agent's prompt: it shows
-// the paste, and then is silent, which a permission prompt is not. Nothing may
+// the paste and, since that reading, no other prompt, and then it is silent, which
+// a permission prompt is not. Nothing may
 // have changed since the guard, and nobody may have typed or resized since the
 // first key. From here on the terminal is touched; moved is what is said when
 // nothing was pasted.
@@ -690,13 +695,15 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 		now := m.remoteLookAt(s)
 		return now.conv == at.conv && now.reg == at.reg && now.tail.turn == at.tail.turn && len(now.tail.calls) == 0 && !now.peek.Pending
 	}
+	// A prompt that opened since the guard's reading, the first key included.
+	prompted := func() bool { return claudeShowsPrompt(string(s.printedSince(at.end))) }
 	_, inputs, _ := s.terminalNow()
 	if s.remoteWrite(claudeClear) != nil {
 		return "", tooLate(sayWriteFailed)
 	}
 	time.Sleep(remoteClearGap)
 	_, _, from := s.terminalNow()
-	if !same() {
+	if !same() || prompted() {
 		return "", tooLate(moved)
 	}
 	if s.remoteWrite(claudePaste(text)) != nil {
@@ -705,7 +712,7 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 	pasted := time.Now()
 	for {
 		time.Sleep(min(remotePoll, remoteStill))
-		shown := remoteShows(s.printedSince(from), text)
+		shown := remoteShows(s.printedSince(from), text) && !prompted()
 		unchanged := same()
 		silent, sent, _ := s.terminalNow() // last: nothing else is asked before the Enter
 		still := silent >= remoteStill
