@@ -89,6 +89,8 @@ type conn struct {
 	queue sync.Mutex // held while the place in the queue moves
 	drops int        // how often the queue was thrown away
 
+	single int // so many updates more are asked for one at a time; only Run has it
+
 	mu      sync.Mutex
 	lines   map[int64]*line
 	badHost string // a button with an address there was refused
@@ -396,7 +398,13 @@ func (c *conn) Drop(ctx context.Context) error {
 	}
 	// The manual: with a negative offset all updates before it are forgotten.
 	if err := c.api.call(ctx, "getUpdates", c.pace.call, getUpdates{Offset: -1, Limit: 1, Allowed: asked}, &last); err != nil {
-		return err
+		id := oversized(err)
+		if id == 0 {
+			return err
+		}
+		last = append(last[:0], struct {
+			ID int64 `json:"update_id"`
+		}{id})
 	}
 	c.drops++
 	if len(last) == 0 {
@@ -453,7 +461,19 @@ func (c *conn) Run(ctx context.Context, in channel.Inbox) error {
 	}
 }
 
-// round fetches updates once and hands them over. It says how many came.
+// oversized is the update that alone makes an answer too large, or 0.
+func oversized(err error) int64 {
+	var e *callError
+	if errors.As(err, &e) && e.kind == kindLarge {
+		return e.update
+	}
+	return 0
+}
+
+// round fetches updates once and hands them over. It says how many came. When
+// they are too large together they are fetched one by one, and one that is too
+// large alone is passed over: else a stranger's messages could block the queue
+// for the 24 hours the service keeps them.
 func (c *conn) round(ctx context.Context, in channel.Inbox, poll time.Duration) (int, error) {
 	c.queue.Lock()
 	drops := c.drops
@@ -464,8 +484,23 @@ func (c *conn) round(ctx context.Context, in channel.Inbox, poll time.Duration) 
 	}
 	var raw []json.RawMessage
 	q := getUpdates{Offset: offset, Limit: batch, Timeout: int(poll / time.Second), Allowed: asked}
+	if c.single > 0 {
+		q.Limit = 1
+	}
 	if err := c.api.call(ctx, "getUpdates", poll+c.pace.slack, q, &raw); err != nil {
+		var e *callError
+		switch id := oversized(err); {
+		case errors.As(err, &e) && e.kind == kindLarge && q.Limit > 1:
+			c.single = batch
+			return c.round(ctx, in, poll)
+		case id > 0:
+			_, err = c.move(drops, id+1)
+			return 1, err
+		}
 		return 0, err
+	}
+	if c.single--; c.single < 0 || len(raw) == 0 {
+		c.single = 0
 	}
 	for _, r := range raw {
 		if ctx.Err() != nil {
@@ -499,6 +534,7 @@ func (c *conn) move(drops int, to int64) (bool, error) {
 
 type user struct {
 	ID       int64  `json:"id"`
+	IsBot    bool   `json:"is_bot"`
 	First    string `json:"first_name"`
 	Last     string `json:"last_name"`
 	Username string `json:"username"`
@@ -515,10 +551,13 @@ type message struct {
 	Text     *string  `json:"text"`
 	ReplyTo  *message `json:"reply_to_message"`
 	Business string   `json:"business_connection_id"`
+	// Words of somebody else that the person passed on.
+	Forward json.RawMessage `json:"forward_origin"`
+	ViaBot  *user           `json:"via_bot"`
 }
 
 // hand gives one update to the inbox. One that cannot be read is left out: it
-// would come again for ever.
+// would come again for ever. So is what another bot does: a bot is no person.
 func (c *conn) hand(ctx context.Context, in channel.Inbox, raw json.RawMessage) {
 	var u struct {
 		Message json.RawMessage `json:"message"`
@@ -532,7 +571,10 @@ func (c *conn) hand(ctx context.Context, in channel.Inbox, raw json.RawMessage) 
 	if json.Unmarshal(raw, &u) != nil {
 		return
 	}
-	if t := u.Tap; t != nil && t.From != nil {
+	if t := u.Tap; t != nil {
+		if t.From == nil || t.From.IsBot {
+			return
+		}
 		e := channel.Event{Kind: channel.EventTap, Data: t.Data}
 		e.From, e.Private = sender(t.From, t.Message)
 		show(&e, t.Message)
@@ -543,7 +585,7 @@ func (c *conn) hand(ctx context.Context, in channel.Inbox, raw json.RawMessage) 
 		return
 	}
 	var m message
-	if u.Message == nil || json.Unmarshal(u.Message, &m) != nil || m.From == nil {
+	if u.Message == nil || json.Unmarshal(u.Message, &m) != nil || m.From == nil || m.From.IsBot {
 		return
 	}
 	if e, ok := c.event(&m, u.Message); ok {
@@ -569,6 +611,9 @@ func (c *conn) event(m *message, raw json.RawMessage) (channel.Event, bool) {
 			}
 		}
 		return e, false
+	}
+	if m.Forward != nil || m.ViaBot != nil {
+		return e, true // not words of their own: never an answer or a command
 	}
 	e.Text = *m.Text
 	if name, arg, ok := c.command(e.Text); ok {
