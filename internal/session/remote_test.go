@@ -73,10 +73,14 @@ type remoteAgent struct {
 	react func(a *remoteAgent, chunk string)
 	blind bool // the terminal does not show what is pasted
 	lines []string
+	paint func(a *remoteAgent) // how it draws its screen again when it is resized
 }
 
 func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *remoteAgent {
 	t.Helper()
+	seeWait := remoteSeeWait
+	remoteSeeWait = 300 * time.Millisecond
+	t.Cleanup(func() { remoteSeeWait = seeWait })
 	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
 	remoteReadyWait, remoteCloseWait, remotePoll = 150*time.Millisecond, 400*time.Millisecond, 5*time.Millisecond
 	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
@@ -99,6 +103,7 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	a.s.status = statusLive
 	a.s.lastActivityAt = time.Now().Add(-30 * time.Second) // silent, but not so long that "busy" is stale
 	a.s.rb = newRing(64 << 10)
+	a.s.rows, a.s.cols = 40, 120
 	r := pipeTo(t, a.s)
 	go func() {
 		buf := make([]byte, 64<<10)
@@ -124,7 +129,47 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	}()
 	a.write(lines...)
 	a.status(status)
+	a.paint = func(a *remoteAgent) { a.draw(rtDialog("", "make build")) }
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	go func() { // its terminal tells it of a resize
+		for drawn := 0; ; {
+			select {
+			case <-done:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+			a.s.sizeMu.Lock()
+			seq := int(a.s.redrawSeq)
+			a.s.sizeMu.Unlock()
+			if seq != drawn {
+				drawn = seq
+				a.paint(a)
+			}
+		}
+	}()
 	return a
+}
+
+// rtDialog is Claude Code's prompt for a command as it draws it on a new screen,
+// one row for each of rows.
+func rtDialog(warning string, rows ...string) string {
+	const next = "\r\x1b[B"
+	dashes := next + "\x1b[38;5;239m" + strings.Repeat("╌", 120) + "\x1b[m"
+	out := "\x1b[?1000h\x1b]8;;\x07\x1b[2J\x1b[H\x1b[1mAn agent" + next + " \x1b[1mBash command" + next + " \x1b[0;38;5;248mwhat it is for" + dashes
+	for _, r := range rows {
+		out += "\r\x1b[B "
+		if len(rows) > 1 {
+			out += "\x1b[2m│ \x1b[4G\x1b[m"
+		}
+		out += strings.ReplaceAll(r, " ", "\x1b[1C")
+	}
+	out += dashes
+	if warning != "" {
+		out += next + " " + warning
+	}
+	return out + next + " Do you want to proceed?" + next + " \x1b[38;5;153m❯ \x1b[4G\x1b[38;5;248m1. \x1b[38;5;153mYes" + next +
+		"   2. \x1b[mNo\x1b[30H \x1b[38;5;248mtab to amend · \x1b[17Gesc to cancel\x1b[m\x1b[34;2H\x1b[18H \x1b[16B\x1b[18H\x1b[38;5;248m●\x1b[m\x1b[34;2H"
 }
 
 // write replaces the conversation, add appends to it.
@@ -137,10 +182,16 @@ func (a *remoteAgent) write(lines ...string) {
 }
 func (a *remoteAgent) add(lines ...string) { a.write(append(slices.Clone(a.lines), lines...)...) }
 
-func (a *remoteAgent) status(st string) {
+func (a *remoteAgent) status(st string) { a.statusFor(st, "") }
+
+// statusFor is status with Claude Code's word for what it waits for.
+func (a *remoteAgent) statusFor(st, word string) {
 	p, body := filepath.Join(a.home, ".claude", "sessions", "101.json"), regJSON(101, "aaaa-1", "5000", st)
 	if a.boxed {
 		p, body = boxRegPath(a.home, 39), regBoxJSON(39, "aaaa-1", locCwd, st)
+	}
+	if word != "" {
+		body = strings.Replace(body, "{", fmt.Sprintf(`{"waitingFor":%q,`, word), 1)
 	}
 	// Whole or not at all, as a reader may be at it.
 	if err := os.WriteFile(p+".new", []byte(body), 0o600); err != nil {
@@ -295,6 +346,37 @@ func TestRemoteWaitsSaysWhatWaitsAndWhatCanBeAnswered(t *testing.T) {
 	}
 }
 
+// The live status' own word for what it waits for decides over the conversation.
+func TestRemoteWaitsReadsWhatItWaitsFor(t *testing.T) {
+	bash := []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "ls"})}
+	question := []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion)}
+	none := []string{rtSay("u1", "p1", "go"), rtText("a1", "Done.")}
+	for _, c := range []struct {
+		name, word string
+		lines      []string
+		kind       RemoteKind
+		acts       bool
+	}{
+		{"a command", "permission prompt", bash, RemoteKindPermission, true},
+		{"a question", "input needed", question, RemoteKindQuestion, true},
+		{"a prompt of another agent's", "permission prompt", none, RemoteKindPermission, false},
+		{"a menu", "dialog open", none, "", false},
+		{"a menu while a command runs", "dialog open", bash, "", false},
+		{"a word it does not know", "something new", bash, "", false},
+		{"a question that the conversation does not show", "input needed", bash, RemoteKindPermission, false},
+		{"a prompt over a question", "permission prompt", question, RemoteKindQuestion, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newRemoteAgent(t, false, "waiting", c.lines...)
+			a.statusFor("waiting", c.word)
+			w := a.wait()
+			if acts := w.Text || w.Choose || w.Deny || w.Allow; w.Kind != c.kind || acts != c.acts {
+				t.Fatalf("kind %q, can be answered %v, want %q %v", w.Kind, acts, c.kind, c.acts)
+			}
+		})
+	}
+}
+
 // A sign-in or a locked store that also stands in the way covers neither the
 // kind nor the answer.
 func TestRemoteWaitsKeepsTheKindUnderANeed(t *testing.T) {
@@ -387,6 +469,42 @@ func TestRemoteAnswerTextIsOnePasteAndOneEnter(t *testing.T) {
 	}
 }
 
+// An Enter behind a \ is a line break: the message would stay at the prompt.
+func TestRemoteAnswerTextEndsInABackslash(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	receipt, err := a.answer(p, RemoteAnswer{Text: "look in C:\\ \n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.sent(); got != rtPaste("look in C:\\ ")+"\r" {
+		t.Fatalf("terminal got %q", got)
+	}
+	a.add(rtSay("u2", "p2", "look in C:\\"))
+	if !a.m.RemoteArrived("s1", p, receipt) {
+		t.Fatal("not seen in the conversation")
+	}
+}
+
+// Some keyboards send a letter and its marks apart. Claude Code draws and stores
+// them as one, and only what it shows is sent.
+func TestRemoteAnswerTextIsComposed(t *testing.T) {
+	apart, one := "u\u031b\u0300, la\u0300m \u0111i", "\u1eeb, l\u00e0m \u0111i"
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	receipt, err := a.answer(p, RemoteAnswer{Text: apart})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.sent(); got != rtPaste(one)+"\r" {
+		t.Fatalf("terminal got %q", got)
+	}
+	a.add(rtSay("u2", "p2", one))
+	if !a.m.RemoteArrived("s1", p, receipt) || receiptOf(apart) != receipt {
+		t.Fatal("not seen in the conversation")
+	}
+}
+
 // The same words before the prompt are an older message, not this answer.
 func TestRemoteArrivedLooksAfterThePrompt(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "yes"), rtText("a1", "Sure?"))
@@ -468,7 +586,9 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 	}{
 		"a prompt opened and draws":            {react: func(a *remoteAgent) { a.animate(false) }},
 		"it draws while a resize hides it":     {react: func(a *remoteAgent) { a.animate(true) }},
+		"a prompt took the paste":              {react: func(a *remoteAgent) { a.draw(" ctrl+g to edit in Vim · esc to cancel") }},
 		"somebody typed":                       {react: func(a *remoteAgent) { _, _ = a.s.Write([]byte("x")) }},
+		"somebody opened it":                   {react: func(a *remoteAgent) { a.s.ForceRedraw() }},
 		"somebody resized":                     {react: func(a *remoteAgent) { _ = a.s.Resize(24, 80) }},
 		"the terminal does not show the paste": {blind: true},
 		"the box says another turn began":      {react: func(a *remoteAgent) { a.add(rtSay("u9", "p9", "more"), rtText("a9", "x")) }},
@@ -489,6 +609,76 @@ func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
 				t.Fatalf("terminal got %q, want a paste and no Enter", got)
 			}
 		})
+	}
+}
+
+func TestClaudeShowsPrompt(t *testing.T) {
+	for out, want := range map[string]bool{
+		"\x1b[5GRed\x1b[1C❯ file it ctrl+g to edit in Vim · esc to cancel":  true,
+		"4. No, [Pasted text #1 +11 lines]\x1b[9GEsc\x1b[1Cto\x1b[1Ccancel": true,
+		"\x1b[9Ges\x1b[2Co\x1b[1Cc\x1b[1Cncel":                              true, // cells that were there already
+		"ctrl+x r to report\r\nesc to\r\ncancel":                            true,
+		"? for shortcuts · esc to interrupt":                                false,
+		"file it, then cancel the next one":                                 false,
+		"":                                                                  false,
+	} {
+		if got := claudeShowsPrompt(out); got != want {
+			t.Errorf("%q: %v, want %v", out, got, want)
+		}
+	}
+}
+
+// Words like a prompt's end would be found in the terminal whatever is there. No
+// content gets past that: not the person's words, nor the agent's.
+func TestRemoteAnswerRefusesWordsLikeAPrompt(t *testing.T) {
+	for name, c := range map[string]struct {
+		in map[string]any
+		an RemoteAnswer
+	}{
+		"own words":     {rtRegion, RemoteAnswer{Picks: []RemotePick{{Own: "press Esc\nto cancel"}}}},
+		"text":          {rtRegion, RemoteAnswer{Text: "esc to cancel"}},
+		"in the label":  {rtQuestions(rtQuestion("Which?", false, "esc to cancel", "b")), RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}}},
+		"in a question": {rtQuestions(rtQuestion("Which (esc to\u200b cancel)?", false, "a", "b")), RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}}},
+	} {
+		a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", c.in))
+		a.onKeys(closesOnEsc("toolu_q"))
+		_, err := a.answer(a.wait().Prompt, c.an)
+		refusedWith(t, err, false)
+		if err.Error() != sayLikePrompt || a.sent() != "" {
+			t.Errorf("%s: it says %q, terminal got %q", name, err, a.sent())
+		}
+	}
+}
+
+// A prompt that opens while the line is cleared is drawn before the paste.
+func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	remoteClearGap = 100 * time.Millisecond // newRemoteAgent puts it back
+	a.onKeys(func(a *remoteAgent, chunk string) {
+		if strings.HasPrefix(chunk, "\x15") {
+			a.draw("Which region? 1. Singapore · esc to cancel")
+		}
+	})
+	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, true)
+	if got := a.sent(); got != rtClear {
+		t.Fatalf("terminal got %q, want no paste", got)
+	}
+}
+
+// What is drawn while the paste is looked for is not covered by the silence before.
+func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	defer func() { remoteShows = claudeShowsPaste }()
+	remoteShows = func(out []byte, text string) bool {
+		ok := claudeShowsPaste(out, text)
+		a.draw("\x1b[1m●")
+		return ok
+	}
+	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, true)
+	if got := a.sent(); got != rtPaste("go on") {
+		t.Fatalf("terminal got %q, want a paste and no Enter", got)
 	}
 }
 
@@ -522,7 +712,6 @@ func TestClaudeShowsPaste(t *testing.T) {
 		{"one letter", "\x1b[3G1", "1", true},
 		{"a letter with marks", "ừ, làm đi", "ừ, làm đi", true},
 		{"a permission prompt", "\x1b[2G●\x1b[2G●", text, false},
-		{"a question", "\x1b[5GRed\x1b[1C❯ file it, then go on with the next one ctrl+g to edit in Vim · esc to cancel", text, false},
 		{"nothing", "", text, false},
 		{"only colours", "\x1b[1mfile", "\x1b]0;file it, then go on\x07" + "words not on screen", false},
 	} {
@@ -565,14 +754,58 @@ func TestRemoteAnswerPicksAreTextAfterTheQuestionIsClosed(t *testing.T) {
 	}
 }
 
+// A status line that draws itself every second never lets a paste in. The question
+// stays open then: closed, its answer would be lost.
+func TestRemoteAnswerKeepsTheQuestionOfARestlessTerminal(t *testing.T) {
+	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
+	p := a.wait().Prompt
+	a.animate(true)
+	time.Sleep(20 * time.Millisecond)
+	_, err := a.answer(p, RemoteAnswer{Picks: []RemotePick{{Options: []int{0}}}})
+	refusedWith(t, err, false)
+	if err.Error() != sayNeverStill {
+		t.Fatalf("it says %q", err)
+	}
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+	if w := a.wait(); !w.Text || !w.Choose {
+		t.Fatal("withheld before it is known")
+	}
+	defer func(d time.Duration) { remoteRestless = d }(remoteRestless)
+	remoteRestless = time.Millisecond
+	a.s.mu.Lock()
+	a.s.stillAt = time.Now().Add(-time.Second)
+	a.s.mu.Unlock()
+	if w := a.wait(); w.Text || w.Choose || w.Kind != RemoteKindQuestion {
+		t.Fatalf("offered on a terminal that never is still: %+v", w)
+	}
+}
+
+func TestRemoteAnswerTextNamesARestlessTerminal(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	a.animate(true)
+	time.Sleep(20 * time.Millisecond)
+	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, false)
+	if err.Error() != sayNeverStill || a.sent() != "" {
+		t.Fatalf("it says %q, terminal got %q", err, a.sent())
+	}
+}
+
 func TestRemoteAnswerRefusesPicksThatDoNotFit(t *testing.T) {
 	a := newRemoteAgent(t, true, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_q", "AskUserQuestion", rtRegion))
 	p := a.wait().Prompt
 	for _, picks := range [][]RemotePick{
 		{{Options: []int{2}}}, {{Options: []int{-1}}}, {{Options: []int{0, 1}}}, {{}}, {{Options: []int{0}, Own: "x"}}, {{Options: []int{0}}, {Options: []int{0}}},
-		{{Own: strings.Repeat("a", remoteTextMax)}}, {{Own: "a\x1bb"}},
+		{{Own: strings.Repeat("a", remoteTextMax)}}, {{Own: "a\x1bb"}}, {{Own: " \n"}}, {{Own: "\u200b\u2060 "}}, {{Options: []int{0}, Own: "\u200b"}},
 	} {
 		_, err := a.answer(p, RemoteAnswer{Picks: picks})
+		refusedWith(t, err, false)
+	}
+	for _, text := range []string{" \n", "\u200b", "\u2800 \u00a0"} {
+		_, err := a.answer(p, RemoteAnswer{Text: text})
 		refusedWith(t, err, false)
 	}
 	if got := a.sent(); got != "" {
@@ -688,6 +921,151 @@ func (a *remoteAgent) helper(name, body string) string {
 		a.t.Error(err)
 	}
 	return p
+}
+
+// A hook can change a command after the conversation has it: the terminal alone
+// says what the key allows.
+func TestRemoteAllowAsksTheTerminal(t *testing.T) {
+	for name, c := range map[string]struct {
+		paint func(a *remoteAgent)
+		say   string // "" when it is allowed
+	}{
+		"it shows the command": {func(a *remoteAgent) { a.draw(rtDialog("", "make build")) }, ""},
+		"drawn in two parts": {func(a *remoteAgent) {
+			d := rtDialog("", "make build")
+			a.draw(d[:200])
+			time.Sleep(20 * time.Millisecond)
+			a.draw(d[200:])
+		}, ""},
+		"it shows another":          {func(a *remoteAgent) { a.draw(rtDialog("", "make clean")) }, sayNotSeen},
+		"it shows a longer one":     {func(a *remoteAgent) { a.draw(rtDialog("", "sudo make build")) }, sayNotSeen},
+		"it shows more behind":      {func(a *remoteAgent) { a.draw(rtDialog("", "make build", "rm -rf build")) }, sayNotSeen},
+		"it warns":                  {func(a *remoteAgent) { a.draw(rtDialog("This runs a command of its own", "make build")) }, sayWarned},
+		"it draws nothing":          {func(*remoteAgent) {}, sayNotSeen},
+		"it went on to another one": {func(a *remoteAgent) { a.draw(rtDialog("", "make build") + "\x1b[5;2H\x1b[Kmake clean") }, sayNotSeen},
+		"somebody typed":            {func(a *remoteAgent) { _ = a.s.Resize(40, 120); a.draw(rtDialog("", "make build")) }, sayNotSeen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "make build"}))
+			a.paint = c.paint
+			_, err := a.answer(a.wait().Prompt, RemoteAnswer{Verdict: RemoteAllow, Command: "make build"})
+			if c.say == "" {
+				if err != nil || a.sent() != "1" {
+					t.Fatalf("err %v, terminal got %q", err, a.sent())
+				}
+				return
+			}
+			refusedWith(t, err, false)
+			if err.Error() != c.say || a.sent() != "" {
+				t.Fatalf("it says %q, terminal got %q", err, a.sent())
+			}
+		})
+	}
+}
+
+// The live status and the conversation are read after everything that takes time.
+func TestRemoteAllowReadsThePromptLast(t *testing.T) {
+	a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "make build"}))
+	a.paint = func(a *remoteAgent) {
+		a.add(rtResult("u2", "p1", "toolu_b"), rtCall("a2", "toolu_c", "Bash", map[string]any{"command": "make build"}))
+		a.draw(rtDialog("", "make build"))
+	}
+	if _, err := a.answer(a.wait().Prompt, RemoteAnswer{Verdict: RemoteAllow, Command: "make build"}); !errors.Is(err, ErrRemoteGone) || a.sent() != "" {
+		t.Fatalf("err %v, terminal got %q", err, a.sent())
+	}
+}
+
+func TestClaudeAsksFor(t *testing.T) {
+	long := "touch " + strings.Repeat("a", 60) + " " + strings.Repeat("b", 60) + " c"
+	for _, c := range []struct {
+		name, command string
+		rows          []string
+		want          bool
+	}{
+		{"one row", `git commit -m "a  b"`, []string{`git commit -m "a  b"`}, true},
+		{"other spaces", `git commit -m "a b"`, []string{`git commit -m "a  b"`}, false},
+		{"lines", "for f in a b; do\n\ttouch $f\n\ndone", []string{"for f in a b; do", "    touch $f", "", "done"}, true},
+		{"lines joined", "make a\nmake b", []string{"make a make b"}, false},
+		{"a line cut in two", "echo a rm b", []string{"echo a", "rm b"}, false},
+		{"wrapped at a space", long, []string{"touch " + strings.Repeat("a", 60), " " + strings.Repeat("b", 60) + " c"}, true},
+		{"wrapped in a word", "echo " + strings.Repeat("x", 150), []string{"echo " + strings.Repeat("x", 110), strings.Repeat("x", 40)}, true},
+		{"marks and wide letters", "touch te\u0323\u0302p 日本語", []string{"touch tệp 日本語"}, true},
+		{"the end is missing", "make a\nmake b", []string{"make a", ""}, false},
+		{"part of a word", "git push", []string{"rtk git push"}, false},
+		{"nothing", "make a", nil, false},
+	} {
+		rows, ok := screenAfter([]byte(rtDialog("", c.rows...)), 40, 120)
+		if !ok {
+			t.Fatalf("%s: the screen is lost", c.name)
+		}
+		if got, warned := claudeAsksFor(rows, 120, c.command); got != c.want || warned {
+			t.Errorf("%s: %v (warned %v), want %v\n%s", c.name, got, warned, c.want, strings.Join(rows, "\n"))
+		}
+	}
+	// On a screen it does not fit on, the top of the prompt is missing.
+	if rows, _ := screenAfter([]byte(rtDialog("", "make a")), 40, 120); true {
+		if got, _ := claudeAsksFor(rows[2:], 120, "make a"); got {
+			t.Error("a prompt without its top is seen")
+		}
+	}
+}
+
+func TestScreenAfter(t *testing.T) {
+	const clear = "old\x1b[2J\x1b[H"
+	for _, c := range []struct {
+		name, out string
+		want      string // "" when the screen is lost
+	}{
+		{"text", clear + "ab\r\ncd", "ab|cd|"},
+		{"places", clear + "\x1b[2;3Hx\x1b[H\x1b[1Cy\x1b[1Dz\x1b[2Bw\x1b[1Aq", " z|  xq|  w"},
+		{"wide and marked letters", clear + "日a\u0301b\x1b[4Gc", "日ác||"},
+		{"erased", clear + "abcd\x1b[3G\x1b[K\x1b[2;1Hxy\x1b[1K\x1b[3;1Hz\x1b[J", "ab||z"},
+		{"moved up", clear + "a\r\nb\r\nc\r\nd", "b|c|d"},
+		{"the last clearing counts", clear + "ab" + clear + "c", "c||"},
+		{"none", "ab", ""},
+		{"no place given", "\x1b[2Jab", ""},
+		{"another screen", clear + "a\x1b[?1049h", ""},
+		{"something it does not know", clear + "a\x1b[2L", ""},
+		{"cut in a sequence", clear + "a\x1b[3", ""},
+		{"cut in a letter", clear + "a\xe6\x97", ""},
+	} {
+		rows, ok := screenAfter([]byte(c.out), 3, 4)
+		if got := strings.Join(rows, "|"); got != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q %v, want %q", c.name, got, ok, c.want)
+		}
+	}
+}
+
+// A look every few seconds does not read hundreds of files again: one with the
+// same size and time says what it said.
+func TestRemoteReadsAHelperOnce(t *testing.T) {
+	a := newRemoteAgent(t, false, "waiting", rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", map[string]any{"command": "make build"}))
+	at := time.Now().Add(-time.Minute)
+	put := func(body string, at time.Time) {
+		p := a.helper("agent-1.jsonl", body+strings.Repeat(" ", 2000-len(body)))
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txText("done")}), at)
+	if !a.wait().Allow {
+		t.Fatal("not offered")
+	}
+	put(helperAsking, at)
+	if !a.wait().Allow {
+		t.Fatal("the same file was read again")
+	}
+	put(helperAsking, at.Add(time.Second))
+	if a.wait().Allow {
+		t.Fatal("a changed file was not read")
+	}
+	a.m.mu.Lock()
+	delete(a.m.sessions, "s1")
+	a.m.mu.Unlock()
+	a.wait()
+	if len(a.m.remoteHelpers) != 0 {
+		t.Fatal("an ended session is kept")
+	}
 }
 
 func TestRemoteAllowTypesOneKeyOnHostOnly(t *testing.T) {

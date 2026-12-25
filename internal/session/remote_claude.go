@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // What remote.go needs to know about Claude Code: how its conversation says what
@@ -47,10 +49,37 @@ const (
 	claudeWordsMax = 300
 )
 
+// claudeWaitsFor reads the live status' word for what a waiting agent waits for.
+// Measured on 2.1.358: "permission prompt", "input needed" for a question, and
+// "dialog open" for a menu its person opened (/model, /config), which nobody has
+// to answer. "" is an older version's. fits is false when the word says that the
+// pending call is not what stands on screen.
+func claudeWaitsFor(word, tool string) (asks, fits bool) {
+	switch word {
+	case "":
+		return true, true
+	case "permission prompt":
+		return true, tool != claudeQuestionTool
+	case "input needed":
+		return tool != "", tool == claudeQuestionTool
+	}
+	return false, false
+}
+
 // claudePaste is text as one paste. The text holds no control character but line
 // breaks (remoteMessage), so it cannot end the paste itself.
 func claudePaste(text string) []byte {
 	return []byte(claudePasteStart + text + claudePasteEnd)
+}
+
+// claudeEnds is text so that the Enter after it sends it: behind a \ it would be a
+// line break. With a space between, the message arrives as it was written
+// (measured).
+func claudeEnds(text string) string {
+	if strings.HasSuffix(text, `\`) {
+		return text + " "
+	}
+	return text
 }
 
 // claudeShowsPaste reports whether the output since a paste shows it at the
@@ -58,19 +87,38 @@ func claudePaste(text string) []byte {
 // screen is redrawn cell by cell, so a cell that keeps its character is not in the
 // output, and one stretch has to do. Measured on 2.1.358 with and without a
 // placeholder, over a draft, in shell mode, with 1 to 12 lines and 900
-// characters: always there; at a permission prompt never. A question takes the
-// text as an answer of its own and says how to leave it.
+// characters: always there. It is no proof alone: a question takes the text as an
+// answer of its own, and so can a permission prompt (claudeShowsPrompt).
 func claudeShowsPaste(output []byte, text string) bool {
 	out, want := string(drawn(string(output))), drawn(text)
 	if strings.Contains(out, "[Pastedtext#") {
 		return true
 	}
-	if strings.Contains(out, "esctocancel") && !strings.Contains(string(want), "esctocancel") {
-		return false
-	}
 	n := min(len(want), 12)
 	for i := 0; n > 0 && i+n <= len(want); i++ {
 		if strings.Contains(out, string(want[i:i+n])) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudePromptEnd is how every prompt that waits for a choice ends, as drawn.
+const claudePromptEnd = "esctocancel"
+
+// claudeShowsPrompt reports whether text or the terminal's output holds
+// claudePromptEnd, also with up to three characters left out: those that stood in
+// their places before are not drawn again.
+func claudeShowsPrompt(output string) bool {
+	out := []rune(strings.ToLower(string(drawn(output))))
+	for i := range out {
+		n := 0
+		for _, r := range claudePromptEnd {
+			if i+n < len(out) && out[i+n] == r {
+				n++
+			}
+		}
+		if n >= len(claudePromptEnd)-3 {
 			return true
 		}
 	}
@@ -84,7 +132,7 @@ var claudeEscapes = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[
 // drawn is what of s is a character on the screen, without frames and spaces.
 func drawn(s string) []rune {
 	var out []rune
-	for _, r := range claudeEscapes.ReplaceAllString(s, "") {
+	for _, r := range norm.NFC.String(claudeEscapes.ReplaceAllString(s, "")) {
 		if !unseen(r) && (r < 0x2500 || r > 0x259f) {
 			out = append(out, r)
 		}
@@ -404,6 +452,83 @@ func claudeCommand(c remoteCall) (shown string, plain, whole bool) {
 	return shown, plain && shown == cmd, true
 }
 
+// claudeAsksFor reports whether the screen shows Claude Code's prompt for exactly
+// this command, with 1 for yes. The conversation cannot say it: a hook of the
+// person's own may have changed the command after it was written there (measured).
+// warned: the prompt says more about the command, which only the screen shows.
+//
+// The prompt, measured on 2.1.358 (a line of the frame between dashes):
+//
+//	 Bash command
+//	 <description>
+//	╌╌╌╌╌╌
+//	 │ <command, wrapped; the bar only when it takes more than one row>
+//	╌╌╌╌╌╌
+//	 <warning, if any>
+//	 Do you want to proceed?
+//	 ❯ 1. Yes
+//
+// A command that does not fit on the screen has lost its top, and is not seen.
+func claudeAsksFor(rows []string, cols int, command string) (seen, warned bool) {
+	is := func(i int, text string) bool { return i >= 0 && i < len(rows) && strings.TrimSpace(rows[i]) == text }
+	above := func(i int, want func(string) bool) int {
+		for i--; i >= 0 && !want(strings.TrimSpace(rows[i])); i-- {
+		}
+		return i
+	}
+	dashes := func(row string) bool { return len(row) > 0 && strings.Trim(row, "╌") == "" }
+	q := above(len(rows), func(row string) bool { return row == "Do you want to proceed?" })
+	if q < 0 || !is(q+1, "❯ 1. Yes") && !is(q+1, "1. Yes") ||
+		!slices.ContainsFunc(rows[q:], func(row string) bool { return strings.Contains(strings.ToLower(row), "esc to cancel") }) {
+		return false, false
+	}
+	bottom := above(q, dashes)
+	top := above(bottom, dashes)
+	if top < 0 || above(top, func(row string) bool { return row == "Bash command" }) < 0 {
+		return false, false
+	}
+	for _, row := range rows[bottom+1 : q] {
+		warned = warned || strings.TrimSpace(row) != ""
+	}
+	block := slices.Clone(rows[top+1 : bottom])
+	if len(block) > 1 {
+		for i, row := range block {
+			in, bar := strings.CutPrefix(row, " │")
+			if !bar {
+				return false, false
+			}
+			block[i] = "  " + in
+		}
+	}
+	return wrapsTo(command, block, cols), warned
+}
+
+// wrapsTo reports whether rows are text as a terminal of cols columns wraps it.
+// The white space where a row ends is not on the screen: there the text has a line
+// break, or its next word did not fit.
+func wrapsTo(text string, rows []string, cols int) bool {
+	rest, end := norm.NFC.String(text), 0
+	for i, row := range rows {
+		if strings.TrimSpace(row) == "" {
+			continue // an empty line, or the space the next row begins with
+		}
+		next := strings.TrimLeftFunc(rest, unicode.IsSpace)
+		if word, _, _ := strings.Cut(strings.Join(strings.Fields(next), " "), " "); i > 0 && next != "" &&
+			!strings.Contains(rest[:len(rest)-len(next)], "\n") && end+columns(word) < cols-wrapMargin {
+			return false
+		}
+		var ok bool
+		if rest, ok = strings.CutPrefix(next, strings.TrimSpace(row)); !ok {
+			return false
+		}
+		end = columns(row)
+	}
+	return strings.TrimSpace(rest) == ""
+}
+
+// wrapMargin is the most columns a frame leaves free at the right.
+const wrapMargin = 8
+
 // claudeHelpersMax bounds the entries claudeHelperAsks looks at.
 const claudeHelpersMax = 2000
 
@@ -416,48 +541,75 @@ const claudeHelperLog = "model-calls"
 // conversation does not show. Host only: it reads the folder beside the
 // conversation. Whatever it does not know counts as yes: another folder, a link,
 // too many entries, a file that cannot be read.
-func claudeHelperAsks(conversation string, since time.Time) bool {
+//
+// seen is what an earlier call gave: a file with the same size and time is not
+// read again.
+func claudeHelperAsks(conversation string, since time.Time, seen map[string]helperSeen) (asks bool, now map[string]helperSeen) {
 	dir := filepath.Join(strings.TrimSuffix(conversation, ".jsonl"), "subagents")
 	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err != nil {
-		return !os.IsNotExist(err)
+		return !os.IsNotExist(err), nil
 	}
 	defer f.Close()
 	es, err := f.ReadDir(claudeHelpersMax + 1)
 	if err != nil && err != io.EOF || len(es) > claudeHelpersMax {
-		return true
+		return true, seen
 	}
+	now = map[string]helperSeen{}
 	for _, e := range es {
-		switch {
-		case e.IsDir() && e.Name() == claudeHelperLog:
-		case !e.Type().IsRegular(),
-			strings.HasSuffix(e.Name(), ".jsonl") && helperFileAsks(filepath.Join(dir, e.Name()), since):
-			return true
+		if e.IsDir() && e.Name() == claudeHelperLog {
+			continue
 		}
+		if !e.Type().IsRegular() {
+			asks = true
+			continue
+		}
+		if !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		h, hit := seen[path]
+		if fi, err := e.Info(); err != nil || !hit || h.size != fi.Size() || !h.mtime.Equal(fi.ModTime()) {
+			if h, hit = helperFileAsks(path, since); !hit {
+				asks = true // not known: asked again the next time
+				continue
+			}
+		}
+		now[path] = h
+		asks = asks || h.asks
 	}
-	return false
+	return asks, now
+}
+
+// helperSeen is what one helper's conversation said.
+type helperSeen struct {
+	size  int64
+	mtime time.Time
+	asks  bool
 }
 
 // helperFileAsks reports whether the conversation of one helper ends in a call
-// without a result, or cannot be read. One that was not written since the session
-// began is an earlier run's.
-func helperFileAsks(path string, since time.Time) bool {
+// without a result; known is false when it cannot be read. One that was not
+// written since the session began is an earlier run's.
+func helperFileAsks(path string, since time.Time) (h helperSeen, known bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return true
+		return h, false
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return true
+		return h, false
 	}
+	h = helperSeen{size: fi.Size(), mtime: fi.ModTime()}
 	if fi.ModTime().Before(since) {
-		return false
+		return h, true
 	}
 	b, cut, err := readUsageTail(f, fi)
 	if err != nil {
-		return true
+		return h, false
 	}
 	t, ok := parseClaudeRecords(b, cut, since, true)
-	return !ok || len(t.calls) > 0
+	h.asks = !ok || len(t.calls) > 0
+	return h, true
 }

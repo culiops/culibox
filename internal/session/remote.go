@@ -12,6 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/mask"
 )
@@ -29,6 +31,7 @@ import (
 //     answer be refused, and is never enough to have one typed. The terminal must
 //     be silent too, before the paste and again before the Enter: an Enter at a
 //     permission prompt says yes (measured), and such a prompt is never silent.
+//   - A command is allowed only while the terminal shows exactly it.
 //   - A prompt is acted on once. After the first key it is over, whatever came
 //     of it.
 
@@ -118,11 +121,15 @@ const (
 	sayEmpty        = "There is nothing to send."
 	sayTooLong      = "That is too long to send: at most 8,000 characters."
 	sayControl      = "The text holds control characters, so it was not sent."
+	sayLikePrompt   = "The answer or its question holds the words \"esc to cancel\", which CuliBox looks for in the terminal, so it was not sent. Open CuliBox to answer."
 	sayBusy         = "The session is not at its prompt right now, so nothing was sent. Try again in a moment."
 	sayTerminalOnly = "This can only be answered in CuliBox."
 	sayBadPick      = "The answer does not fit the question, so nothing was sent."
 	sayOtherCommand = "It is not the command you were shown, so it was not allowed."
 	sayNoLogin      = "Its agent is not signed in, so nothing was sent. Open CuliBox."
+	sayNeverStill   = "Its terminal keeps changing by itself, so CuliBox cannot type safely. Open CuliBox to answer."
+	sayNotSeen      = "CuliBox does not see this command in the terminal. Open CuliBox to answer it."
+	sayWarned       = "The terminal shows a warning about this command. Open CuliBox to read it and answer."
 	sayWait         = "Another key was just sent to it. Try again in a moment."
 	sayClosed       = "The question was closed, your answer was not sent."
 	sayMoved        = "The session went on by itself, so your answer was not sent."
@@ -142,14 +149,21 @@ var (
 	remoteQuiet     = idleThreshold
 	remoteReadyWait = 20 * time.Second
 	remoteCloseWait = 30 * time.Second
-	remotePoll      = 250 * time.Millisecond
-	remoteClearGap  = 300 * time.Millisecond // between clearing the prompt and the paste (measured)
+	// remoteRestless: a terminal that was not silent once for so long is not
+	// offered an answer to type (a status line that draws itself every second).
+	remoteRestless = time.Minute
+	remotePoll     = 250 * time.Millisecond
+	remoteClearGap = 300 * time.Millisecond // between clearing the prompt and the paste (measured)
 	// remoteStill is the silence between the paste and the Enter: longer than the
 	// longest pause in the drawing of a permission prompt (measured: under a second).
 	remoteStill     = 2 * time.Second
 	remoteStillWait = 10 * time.Second // for it to come
+	remoteSeeWait   = 5 * time.Second  // for a prompt to be drawn again
 	remoteWriteMax  = 5 * time.Second  // a write the agent does not read is given up
 )
+
+// remoteShows is a var for the tests.
+var remoteShows = claudeShowsPaste
 
 // RemoteCapable reports whether sessions of this program can be told about.
 func RemoteCapable(bin string) bool { return saysItWaits(bin) }
@@ -183,7 +197,9 @@ type remoteLook struct {
 	peek   Peek
 	tail   remoteTail
 	call   *remoteCall // the one pending call; nil when there is none, or it is not certain which
-	ready  bool        // SendMessage's guard would type now
+	end    int64       // of the terminal's output, before anything else was read
+	still  bool        // the terminal is silent (remoteQuiet)
+	ready  bool        // and SendMessage's guard would type now
 }
 
 type remoteCached struct {
@@ -195,28 +211,28 @@ type remoteCached struct {
 
 // remoteTailOf reads the end of the session's own conversation, or gives the last
 // reading while the file is the same.
-func (m *Manager) remoteTailOf(id string) (t remoteTail, path string, ok bool) {
+func (m *Manager) remoteTailOf(id string) (t remoteTail, l located, ok bool) {
 	l, bound := m.boundTranscript(id)
 	if !bound {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	f, fi, ok := l.openTranscript()
 	if !ok {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	defer f.Close()
 	m.remoteMu.Lock()
 	c, hit := m.remoteCache[id]
 	m.remoteMu.Unlock()
 	if hit && c.path == l.path && c.size == fi.Size() && c.mtime.Equal(fi.ModTime()) {
-		return c.tail, l.path, true
+		return c.tail, l, true
 	}
 	b, cut, err := readUsageTail(f, fi)
 	if err != nil {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	if t, ok = parseClaudeTail(b, cut, l.created); !ok {
-		return remoteTail{}, "", false
+		return remoteTail{}, l, false
 	}
 	m.remoteMu.Lock()
 	defer m.remoteMu.Unlock()
@@ -224,7 +240,7 @@ func (m *Manager) remoteTailOf(id string) (t remoteTail, path string, ok bool) {
 		m.remoteCache = map[string]remoteCached{}
 	}
 	m.remoteCache[id] = remoteCached{l.path, fi.ModTime(), fi.Size(), t}
-	return t, l.path, true
+	return t, l, true
 }
 
 // boxed reports whether the session's agent runs in a box: its conversation and
@@ -241,23 +257,36 @@ func (m *Manager) remoteLookAt(s *Session) remoteLook {
 		return remoteLook{}
 	}
 	p, havePeek, reg := m.peekAndReg(s.ID)
-	t, path, ok := m.remoteTailOf(s.ID)
+	t, l, ok := m.remoteTailOf(s.ID)
 	quiet, silent := s.quietActivity()
-	still, _, _ := s.terminalNow()
+	unmoved, _, end := s.terminalNow()
 	act, _ := regActivity(info.Activity, quiet, reg, silent)
 	act, need, _ := needOf(act, true, p, havePeek, reg == regStatusWaiting)
-	lk := remoteLook{reg: reg, path: path, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(path), ".jsonl")}
+	lk := remoteLook{reg: reg, path: l.path, end: end, peek: p, tail: t, conv: strings.TrimSuffix(filepath.Base(l.path), ".jsonl")}
 	if len(t.calls) == 1 && t.whole && t.calls[0].toolID != "" {
 		lk.call = &t.calls[0]
 	}
+	asks := true
+	if reg == regStatusWaiting && l.reg != nil {
+		var tool string
+		var fits bool
+		if len(t.calls) > 0 {
+			tool = t.calls[0].name
+		}
+		if asks, fits = claudeWaitsFor(l.reg.WaitingFor, tool); !fits {
+			lk.call = nil // told, but only the terminal can answer it
+		}
+	}
+	lk.still = unmoved >= remoteQuiet
 	lk.ready, _ = replyGate(true, info.Activity, reg, silent, p, havePeek)
-	lk.ready = lk.ready && still >= remoteQuiet
+	lk.ready = lk.ready && lk.still
 	switch {
 	case !havePeek || !ok:
 		if act == "working" {
 			lk.kind = RemoteKindWorking
 		}
 		return lk
+	case !asks: // a menu is open
 	case reg == regStatusWaiting && len(t.calls) == 0: // a prompt the conversation does not show
 		lk.kind, lk.prompt = RemoteKindPermission, lk.conv+":p"+t.turn
 	case reg == regStatusWaiting:
@@ -291,6 +320,18 @@ func (s *Session) terminalNow() (silent time.Duration, inputs, end int64) {
 	return time.Since(last), s.inputs, end
 }
 
+// restless reports whether the terminal was never silent for remoteQuiet in the
+// last minute of the wait that began at since.
+func (s *Session) restless(since time.Time) bool {
+	silent, _, _ := s.terminalNow()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stillAt.After(since) {
+		since = s.stillAt
+	}
+	return silent < remoteQuiet && time.Since(since) > remoteRestless
+}
+
 // printedSince is a copy of the terminal's output from offset on.
 func (s *Session) printedSince(offset int64) []byte {
 	s.mu.Lock()
@@ -321,6 +362,22 @@ func (lk remoteLook) command() (shown string, plain, whole bool) {
 func (s *Session) allowable(lk remoteLook) bool {
 	shown, plain, whole := lk.command()
 	return s.onHost() && whole && plain && mask.Display(shown) == shown && lk.peek.AskFull != ""
+}
+
+// helperAsks is claudeHelperAsks with what the last call for s has read: there can
+// be hundreds of helpers, and RemoteWaits asks every few seconds.
+func (m *Manager) helperAsks(s *Session, conversation string) bool {
+	m.remoteMu.Lock()
+	seen := m.remoteHelpers[s.ID]
+	m.remoteMu.Unlock()
+	asks, seen := claudeHelperAsks(conversation, s.Created, seen)
+	m.remoteMu.Lock()
+	defer m.remoteMu.Unlock()
+	if m.remoteHelpers == nil {
+		m.remoteHelpers = map[string]map[string]helperSeen{}
+	}
+	m.remoteHelpers[s.ID] = seen
+	return asks
 }
 
 // remoteSession is a live session whose agent can say it waits.
@@ -359,12 +416,12 @@ func (m *Manager) RemoteWaits() []RemoteWait {
 			w.Need = "login"
 		}
 		if w.Need != "login" {
-			w.Text = takesPastedText(bin) && (lk.takesText() || lk.kind == RemoteKindQuestion && lk.call != nil && closesPrompt(bin))
+			w.Text = takesPastedText(bin) && (lk.takesText() || lk.kind == RemoteKindQuestion && lk.call != nil && closesPrompt(bin)) && !s.restless(w.Since)
 			if w.Text && lk.kind == RemoteKindQuestion {
 				_, w.Choose = claudeQuestions(*lk.call)
 			}
 			w.Deny = lk.kind == RemoteKindPermission && lk.call != nil && closesPrompt(bin)
-			w.Allow = w.Deny && allowsOnce(bin) && s.allowable(lk) && !claudeHelperAsks(lk.path, s.Created)
+			w.Allow = w.Deny && allowsOnce(bin) && s.allowable(lk) && !m.helperAsks(s, lk.path)
 		}
 		out = append(out, w)
 	}
@@ -373,6 +430,11 @@ func (m *Manager) RemoteWaits() []RemoteWait {
 	for id := range m.remoteCache {
 		if !listed[id] {
 			delete(m.remoteCache, id)
+		}
+	}
+	for id := range m.remoteHelpers {
+		if !listed[id] {
+			delete(m.remoteHelpers, id)
 		}
 	}
 	return out
@@ -433,25 +495,35 @@ func (m *Manager) RemoteRead(id, prompt string) (RemoteContent, error) {
 
 // remoteMessage is text as it is typed, or why it is not.
 func remoteMessage(text string) (string, error) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = norm.NFC.String(strings.ReplaceAll(text, "\r\n", "\n")) // as the agent draws and stores it (measured)
 	text = strings.TrimSpace(strings.ReplaceAll(text, "\t", "    "))
 	switch {
-	case !slices.ContainsFunc([]rune(text), func(r rune) bool { return !unseen(r) }):
+	case blank(text):
 		return "", refuse(sayEmpty)
 	case utf8.RuneCountInString(text) > remoteTextMax:
 		return "", refuse(sayTooLong)
 	case !utf8.ValidString(text) || strings.ContainsFunc(text, func(r rune) bool { return r != '\n' && unicode.IsControl(r) }):
 		return "", refuse(sayControl)
+	case claudeShowsPrompt(text): // an agent's question can hold it too
+		return "", refuse(sayLikePrompt)
 	case claudeRunsAsCommand(text):
 		return "", refuse(sayRunsCommand)
 	}
-	return text, nil
+	return claudeEnds(text), nil
+}
+
+// blank reports whether text shows nothing.
+func blank(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return !unseen(r) })
 }
 
 // remoteAnswerText is the message that answers a closed question.
 func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 	lines := []string{claudeAnswerHead}
 	if a.Text != "" {
+		if blank(a.Text) {
+			return "", refuse(sayEmpty)
+		}
 		return remoteMessage(claudeAnswerHead + "\n" + strings.TrimSpace(a.Text))
 	}
 	qs, ok := claudeQuestions(*lk.call)
@@ -459,7 +531,10 @@ func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 		return "", refuse(sayBadPick)
 	}
 	for i, p := range a.Picks {
-		own := strings.TrimSpace(p.Own) != ""
+		if p.Own != "" && blank(p.Own) {
+			return "", refuse(sayEmpty)
+		}
+		own := p.Own != ""
 		if own == (len(p.Options) > 0) || len(p.Options) > 1 && !qs[i].Multi {
 			return "", refuse(sayBadPick)
 		}
@@ -475,7 +550,7 @@ func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 
 // receiptOf is a print of a message that does not depend on its white space.
 func receiptOf(text string) string {
-	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(text), " ")))
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(norm.NFC.String(text)), " ")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -507,7 +582,7 @@ func (m *Manager) RemoteAnswer(ctx context.Context, id, prompt string, a RemoteA
 	case given > 1:
 		return "", refuse(sayBadPick)
 	case lk.kind == RemoteKindPermission:
-		return "", m.remoteVerdict(s, bin, lk, a)
+		return "", m.remoteVerdict(ctx, s, bin, lk, a)
 	case a.Verdict != "":
 		return "", refuse(sayBadPick)
 	case lk.kind == RemoteKindFinished && lk.tail.login:
@@ -538,7 +613,7 @@ func (m *Manager) remoteText(ctx context.Context, s *Session, lk remoteLook, a R
 		if now.prompt != lk.prompt {
 			return false, ErrRemoteGone
 		}
-		return now.takesText(), nil
+		return now.takesText() && now.ready, nil
 	})
 	if err != nil {
 		return "", err
@@ -554,8 +629,15 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	if err != nil {
 		return "", err
 	}
-	if ctx.Err() != nil {
-		return "", refuse(sayBusy)
+	// The paste will need a silent terminal. A question is silent, so what draws
+	// now goes on after it, and the answer would be lost with the question.
+	if _, err := m.remoteReady(ctx, s, remoteReadyWait, func(now remoteLook) (bool, error) {
+		if now.prompt != lk.prompt || now.call == nil {
+			return false, ErrRemoteGone
+		}
+		return now.still, nil
+	}); err != nil {
+		return "", err
 	}
 	if s.escGate() != nil {
 		return "", refuse(sayWait)
@@ -567,7 +649,7 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	asked := lk.call.toolID
 	at, err := m.remoteReady(ctx, s, remoteCloseWait, func(now remoteLook) (bool, error) {
 		open := slices.ContainsFunc(now.tail.calls, func(c remoteCall) bool { return c.toolID == asked })
-		return now.takesText() && now.conv == lk.conv && !open, nil
+		return now.takesText() && now.ready && now.conv == lk.conv && !open, nil
 	})
 	if err != nil {
 		return "", tooLate(sayClosed)
@@ -575,9 +657,7 @@ func (m *Manager) remoteChoice(ctx context.Context, s *Session, lk remoteLook, a
 	return m.remoteType(s, at, text, sayClosed)
 }
 
-// remoteReady waits up to max until want holds and the full guard of a reply
-// passes (replyGate: an agent at its prompt, silent for idleThreshold). want ends
-// the wait with its error.
+// remoteReady waits up to max until want holds. want ends the wait with its error.
 func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration, want func(remoteLook) (bool, error)) (remoteLook, error) {
 	for end := time.Now().Add(max); ; {
 		lk := m.remoteLookAt(s)
@@ -585,10 +665,13 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 		if err != nil {
 			return lk, err
 		}
-		if ok && lk.ready {
+		if ok && ctx.Err() == nil {
 			return lk, nil
 		}
 		if !time.Now().Before(end) {
+			if !lk.still {
+				return lk, refuse(sayNeverStill)
+			}
 			return lk, refuse(sayBusy)
 		}
 		select {
@@ -602,7 +685,8 @@ func (m *Manager) remoteReady(ctx context.Context, s *Session, max time.Duration
 // remoteType clears the prompt, pastes text and presses Enter. at is the reading
 // the guard passed on. An Enter at a permission prompt can say yes, so it needs
 // the terminal's own word that the text stands at the agent's prompt: it shows
-// the paste, and then is silent, which a permission prompt is not. Nothing may
+// the paste and, since that reading, no other prompt, and then it is silent, which
+// a permission prompt is not. Nothing may
 // have changed since the guard, and nobody may have typed or resized since the
 // first key. From here on the terminal is touched; moved is what is said when
 // nothing was pasted.
@@ -611,13 +695,15 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 		now := m.remoteLookAt(s)
 		return now.conv == at.conv && now.reg == at.reg && now.tail.turn == at.tail.turn && len(now.tail.calls) == 0 && !now.peek.Pending
 	}
+	// A prompt that opened since the guard's reading, the first key included.
+	prompted := func() bool { return claudeShowsPrompt(string(s.printedSince(at.end))) }
 	_, inputs, _ := s.terminalNow()
 	if s.remoteWrite(claudeClear) != nil {
 		return "", tooLate(sayWriteFailed)
 	}
 	time.Sleep(remoteClearGap)
 	_, _, from := s.terminalNow()
-	if !same() {
+	if !same() || prompted() {
 		return "", tooLate(moved)
 	}
 	if s.remoteWrite(claudePaste(text)) != nil {
@@ -626,18 +712,19 @@ func (m *Manager) remoteType(s *Session, at remoteLook, text, moved string) (str
 	pasted := time.Now()
 	for {
 		time.Sleep(min(remotePoll, remoteStill))
+		shown := remoteShows(s.printedSince(from), text) && !prompted()
 		unchanged := same()
 		silent, sent, _ := s.terminalNow() // last: nothing else is asked before the Enter
 		still := silent >= remoteStill
 		if !unchanged || sent != inputs+2 || !still && time.Since(pasted) >= remoteStillWait {
 			return "", tooLate(sayTyped)
 		}
+		if still && !shown {
+			return "", tooLate(sayNotShown)
+		}
 		if still {
 			break
 		}
-	}
-	if !claudeShowsPaste(s.printedSince(from), text) {
-		return "", tooLate(sayNotShown)
 	}
 	if s.remoteWrite(claudeEnter) != nil {
 		return "", tooLate(sayTyped)
@@ -664,7 +751,7 @@ func (s *Session) remoteWrite(b []byte) error {
 
 // remoteVerdict answers a permission prompt with one key: Esc, or on Host the
 // one for "yes, this once". s.answerMu is held.
-func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteAnswer) error {
+func (m *Manager) remoteVerdict(ctx context.Context, s *Session, bin string, lk remoteLook, a RemoteAnswer) error {
 	var choice string
 	switch {
 	case a.Verdict == RemoteDeny && lk.call != nil && closesPrompt(bin):
@@ -677,14 +764,19 @@ func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteA
 	default:
 		return refuse(sayTerminalOnly)
 	}
-	other := false                                       // another agent's prompt may be the one on screen
-	err := m.answerPrompt(s, choice, func(p Peek) bool { // right before the key
-		other = choice == "yes" && claudeHelperAsks(lk.path, s.Created)
-		return p.askID == lk.call.toolID && !other
-	})
-	switch {
-	case other:
+	same := func(p Peek) bool { return p.askID == lk.call.toolID }
+	var err error
+	if choice == "no" {
+		err = m.answerPrompt(s, choice, same)
+	} else if m.helperAsks(s, lk.path) { // first: it can take seconds
 		return refuse(sayTerminalOnly)
+	} else {
+		err = m.remoteAllow(ctx, s, a.Command, same)
+	}
+	var refused *RemoteRefusal
+	switch {
+	case errors.As(err, &refused):
+		return err
 	case err == nil:
 		s.remoteActed = lk.prompt
 		return nil
@@ -694,6 +786,53 @@ func (m *Manager) remoteVerdict(s *Session, bin string, lk remoteLook, a RemoteA
 		return refuse(sayWait)
 	}
 	return tooLate(sayWriteFailed)
+}
+
+// remoteAllow types the key for yes while the terminal shows the prompt for
+// exactly this command. It has the agent draw its screen again (a resize, no key)
+// and reads it last, after the live status and the conversation, right before the
+// key. s.answerMu is held.
+func (m *Manager) remoteAllow(ctx context.Context, s *Session, command string, same func(Peek) bool) error {
+	_, inputs, from := s.terminalNow()
+	s.ForceRedraw()
+	for end := time.Now().Add(remoteSeeWait); ; {
+		why := ""
+		err := m.answerPrompt(s, "yes", func(p Peek) bool {
+			if !same(p) {
+				return false
+			}
+			why = s.showsCommand(command, from, inputs+1)
+			return why == ""
+		})
+		if why == "" {
+			return err
+		}
+		if why == sayWarned || ctx.Err() != nil || !time.Now().Before(end) {
+			return refuse(why)
+		}
+		time.Sleep(remotePoll)
+	}
+}
+
+// showsCommand is "" when the screen, as it was drawn since from, shows the prompt
+// for exactly this command, and nobody typed or resized since (inputs); else why
+// it is not allowed.
+func (s *Session) showsCommand(command string, from, inputs int64) string {
+	s.mu.Lock()
+	rows, cols := int(s.rows), int(s.cols)
+	s.mu.Unlock()
+	screen, ok := screenAfter(s.printedSince(from), rows, cols)
+	seen, warned := false, false
+	if ok {
+		seen, warned = claudeAsksFor(screen, cols, command)
+	}
+	switch _, now, _ := s.terminalNow(); {
+	case !seen || now != inputs:
+		return sayNotSeen
+	case warned:
+		return sayWarned
+	}
+	return ""
 }
 
 // RemoteArrived reports whether the agent has what the receipt is for: the
