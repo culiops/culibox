@@ -93,10 +93,13 @@ func TestResumeDropsTheQueue(t *testing.T) {
 	n, drops := r.ch.count(), r.ch.drops
 	r.tick()
 	equal(t, "nothing goes out", r.ch.count(), n)
+	// The first try to clear the queue fails: nobody is heard before it works.
+	r.ch.noDrop = errors.New("dial")
 	r.ok(r.s.Resume(chat, "web"))
 	<-r.ch.started
 	r.s.jobs.Wait()
 	equal(t, "drops", r.ch.drops, drops+1)
+	equal(t, "runs", len(r.ch.started), 0)
 	equal(t, "said", r.last().text, sayDropped)
 	r.reply(m.id, "go on")
 	equal(t, "answers", len(r.src.given()), 1)
@@ -252,6 +255,18 @@ func TestSettings(t *testing.T) {
 	equal(t, "away minutes", v.AwayMinutes, 30)
 	equal(t, "level", v.Channels[0].Levels["shop"], LevelAnswer)
 	equal(t, "rows", strings.Join(r.audited(AuditLevel), ";"), AuditLevel+" web shop answer")
+}
+
+// A service may start its numbers again, so the place can go down.
+func TestCursor(t *testing.T) {
+	r := newRig(t, full)
+	c := cursor{r.s.db, chat}
+	for _, n := range []int64{900, 3} {
+		r.ok(c.SetCursor(n))
+		got, err := c.Cursor()
+		r.ok(err)
+		equal(t, "cursor", got, n)
+	}
 }
 
 func TestStats(t *testing.T) {

@@ -412,15 +412,26 @@ func (s *Service) sendItem(ctx context.Context, c *conn, sn snapshot, e seen, ho
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
+	if err != nil && mayRetry(err) {
 		delete(c.told, it.id)
 		c.failed(it.id, now)
 		return err
 	}
 	delete(c.retry, it.id)
+	if err != nil {
+		s.unsure(r, msgItem, e.key(), it.id)
+		return err
+	}
 	s.record(r, d, e.key(), sent, d.mode())
 	s.tally(r.name, "sent")
 	return nil
+}
+
+// unsure keeps that an item may have reached the chat, over a restart too: it is
+// not sent again, and as nobody knows that message nothing in it answers. /status
+// shows the item. s.mu is held.
+func (s *Service) unsure(r channelRow, kind, key, id string) {
+	s.report("record a message", s.db.addMessage(message{channel: r.name, id: "unsure:" + id, item: id, ref: key, kind: kind, sentAt: s.d.Now(), buttons: modeNone}))
 }
 
 // failed puts off the next try: 1, 2, 4, 8, then every 10 minutes.
@@ -497,7 +508,7 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 		}
 		items = append(items, it)
 		if n := len(items); n <= summaryMax {
-			lines = append(lines, fmt.Sprintf("%d %s", n, titleOf(e.Entry)))
+			lines = append(lines, fmt.Sprintf("%d %s", n, listed(e.Entry)))
 			buttons = append(buttons, Button{Text: fmt.Sprint(n), Data: opView + ":" + it.id})
 		}
 		rows = append(rows, message{channel: r.name, item: it.id, ref: e.key(), kind: msgSummary, sentAt: now, buttons: modeNone})
@@ -525,7 +536,7 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
+	if err != nil && mayRetry(err) {
 		for _, it := range items {
 			delete(c.told, it.id)
 		}
@@ -534,6 +545,12 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 	}
 	c.left = true
 	delete(c.retry, trySummary)
+	if err != nil {
+		for _, row := range rows {
+			s.unsure(r, msgSummary, row.ref, row.item)
+		}
+		return err
+	}
 	for i := range rows {
 		rows[i].id, rows[i].print = sent.ID, hashOf(sent.Text)
 	}

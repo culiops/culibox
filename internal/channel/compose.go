@@ -62,6 +62,7 @@ const (
 	lineReach = 200 // a cut moves this far to the end of a line
 	moreParts = 4   // messages "Show all" may send
 	titleMax  = 200
+	lineMax   = 120
 )
 
 // What a button brings back: the operation, then an item id and more.
@@ -220,6 +221,15 @@ func titleOf(e Entry) string {
 	return t
 }
 
+// listed is a title as a line of a list: twenty of them must fit one message.
+func listed(e Entry) string {
+	t := titleOf(e)
+	if units(t) > lineMax {
+		t = t[:within(t, lineMax-1)] + "…"
+	}
+	return t
+}
+
 func (d draft) line() string {
 	switch d.entry.Kind {
 	case KindNotice:
@@ -254,7 +264,9 @@ func (d draft) body() string {
 	qs := d.questions()
 	switch {
 	case d.entry.Kind == KindPermission && d.content.Command != "":
-		return "```\n" + clean(d.content.Command) + "\n```"
+		cmd := clean(d.content.Command)
+		fence := fenceFor(cmd)
+		return fence + "\n" + cmd + "\n" + fence
 	case len(qs) == 0:
 		return strings.TrimSpace(clean(d.content.Text))
 	case d.reviews():
@@ -267,6 +279,15 @@ func (d draft) body() string {
 		all[i] = questionBody(q)
 	}
 	return strings.Join(all, "\n\n")
+}
+
+// fenceFor is a code fence with more backticks than any in s.
+func fenceFor(s string) string {
+	fence := "```"
+	for strings.Contains(s, fence) {
+		fence += "`"
+	}
+	return fence
 }
 
 func questionBody(q Question) string {
@@ -318,7 +339,7 @@ func (d draft) budget() int {
 // allowable: the message shows the whole command, exactly as it is.
 func (d draft) allowable() bool {
 	cmd := d.content.Command
-	if !d.entry.Can.Allow || !d.entry.Host || strings.TrimSpace(cmd) == "" || clean(cmd) != cmd || strings.Contains(cmd, "```") {
+	if !d.entry.Can.Allow || !d.entry.Host || strings.TrimSpace(cmd) == "" || clean(cmd) != cmd {
 		return false
 	}
 	_, was := cut(d.body(), d.budget())
@@ -596,7 +617,7 @@ func openFence(s string) string {
 		return ""
 	}
 	if len(opener) > 40 {
-		opener = marker[:3]
+		opener = marker
 	}
 	return opener + "\n"
 }

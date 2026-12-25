@@ -213,7 +213,7 @@ func TestNoNetwork(t *testing.T) {
 			r := newRig(t, full)
 			r.leave()
 			n, tried := r.ch.count(), r.ch.tried
-			r.ch.setFail(errors.New("dial: " + token()))
+			r.ch.setFail(unsent{errors.New("dial: " + token())})
 			if says {
 				r.ch.in.Trouble(errors.New("dial"))
 			}
@@ -248,7 +248,7 @@ func TestSummaryWaitsForTheNetwork(t *testing.T) {
 	r := newRig(t, full)
 	r.finished("1", "p1", "Done.")
 	r.finished("2", "p2", "Done.")
-	r.ch.setFail(errors.New("dial"))
+	r.ch.setFail(unsent{errors.New("dial")})
 	n := r.ch.count()
 	r.leave()
 	r.ch.setFail(nil)
@@ -258,6 +258,40 @@ func TestSummaryWaitsForTheNetwork(t *testing.T) {
 	r.tick()
 	equal(t, "messages", r.ch.count(), n+1)
 	equal(t, "it", r.last().m.Title, "2 sessions wait for you")
+}
+
+// The message arrived, but CuliBox never heard so: it is not sent again, also
+// not after a restart. /status still shows it.
+func TestAMessageThatMayHaveArrived(t *testing.T) {
+	for name, waits := range map[string]int{"one": 1, "a summary": 2} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, full)
+			n := r.ch.count()
+			for i := range waits {
+				r.finished(fmt.Sprint(i), fmt.Sprint("p", i), "Done.")
+			}
+			r.ch.lost = true
+			r.leave()
+			r.ch.lost = false
+			more := func() {
+				for range 20 {
+					r.clock.add(time.Minute)
+					r.tick()
+				}
+			}
+			more()
+			r.s.Stop()
+			r.open()
+			r.tick()
+			<-r.ch.started
+			more()
+			equal(t, "messages", r.ch.count(), n+1)
+			r.command("status")
+			r.tap(r.last().id, "1")
+			r.reply(r.last().id, "go on")
+			equal(t, "answers", len(r.src.given()), 1)
+		})
+	}
 }
 
 // A channel that can only send: no buttons, no word about answering.

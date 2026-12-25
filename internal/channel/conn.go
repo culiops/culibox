@@ -246,38 +246,57 @@ func (c *conn) usable() (Channel, bool) {
 	return c.ch, c.ch != nil && !c.offline && !c.refused && c.s.conns[c.drv.Name] == c
 }
 
+// callFor is how long one message may take: a service can ask for long waits.
+const callFor = time.Minute
+
+// mayRetry: the message certainly did not go out. Anything else may have
+// arrived, and a second one would be worse than none.
+func mayRetry(err error) bool {
+	var u Unsent
+	return errors.As(err, &u) && u.Unsent()
+}
+
 // send, edit and setButtons work on one message at a time, in turn.
 func (c *conn) send(ctx context.Context, chat string, m Message) (Sent, error) {
 	c.io.Lock()
 	defer c.io.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, callFor)
+	defer cancel()
 	sent, err := c.ch.Send(ctx, chat, m)
-	return sent, c.note(ctx, err)
+	return sent, c.note(err)
 }
 
 func (c *conn) edit(ctx context.Context, chat, id string, m Message) (Sent, error) {
 	c.io.Lock()
 	defer c.io.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, callFor)
+	defer cancel()
 	sent, err := c.ch.Edit(ctx, chat, id, m)
-	return sent, c.note(ctx, err)
+	return sent, c.note(err)
 }
 
 func (c *conn) setButtons(ctx context.Context, chat, id string, rows [][]Button) error {
 	c.io.Lock()
 	defer c.io.Unlock()
-	return c.note(ctx, c.ch.SetButtons(ctx, chat, id, rows))
+	ctx, cancel := context.WithTimeout(ctx, callFor)
+	defer cancel()
+	return c.note(c.ch.SetButtons(ctx, chat, id, rows))
 }
 
 // note writes the first failure of a row to the log. The error itself may quote
 // the message, so only its kind is named.
-func (c *conn) note(ctx context.Context, err error) error {
+func (c *conn) note(err error) error {
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	if err != nil && !c.logged && ctx.Err() == nil {
-		what := "the service was not reached or did not take it"
+	if err != nil && !c.logged && c.ctx.Err() == nil {
+		what := "the service did not take it"
+		if !mayRetry(err) {
+			what = "it is not known whether it arrived, so it is not sent again"
+		}
 		if errors.Is(err, ErrToken) {
 			what = ErrToken.Error()
 		}
-		c.s.d.Logf("channels: %s: a message was not sent: %s", c.drv.Name, what)
+		c.s.d.Logf("channels: %s: a message failed: %s", c.drv.Name, what)
 	}
 	c.logged = err != nil
 	if errors.Is(err, ErrToken) {

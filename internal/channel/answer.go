@@ -107,9 +107,9 @@ func (s *Service) gate(c *conn, e Event) (channelRow, *no) {
 }
 
 // check says whether an answer may reach what it is for: steps 1 to 5. id is the
-// item a button names, "" for a reply. listed: it is a button of "For which
+// item a button names, "" for a reply. fromList: it is a button of "For which
 // one?". can picks the capability the answer needs.
-func (s *Service) check(c *conn, e Event, id string, listed bool, can func(Can) bool) (asked, *no) {
+func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can) bool) (asked, *no) {
 	// 1 and 2.
 	r, n := s.gate(c, e)
 	if n != nil {
@@ -123,13 +123,13 @@ func (s *Service) check(c *conn, e Event, id string, listed bool, can func(Can) 
 		return a, &no{"changed", sayChanged}
 	}
 	switch {
-	case listed && msg.kind == msgWhich:
+	case fromList && msg.kind == msgWhich:
 		// The person picked from a list; the answer is for the message that
 		// shows the item itself.
 		if msg, ok, err = s.db.shown(r.name, id); err != nil || !ok {
 			return a, &no{"not_read", sayNotRead}
 		}
-	case listed || msg.kind != msgItem || id != "" && id != msg.item:
+	case fromList || msg.kind != msgItem || id != "" && id != msg.item:
 		return a, &no{"changed", sayChanged}
 	case msg.content == "":
 		return a, &no{"not_read", sayNotRead}
@@ -197,13 +197,18 @@ func (r channelRow) actor() string { return r.name + ":" + r.person.ID }
 // deliver gives an answer to its source and says in the chat what became of it.
 func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans Answer, turn *sync.Mutex) {
 	reply := cmp.Or(e.OwnID, e.ID)
-	progress := "" // the message that says "Sending…"
+	// "Sending…" goes out beside the answer: a slow chat must not hold it up.
+	sending := make(chan string, 1)
 	if a.item.kind == KindQuestion && c.ch.Caps().Edit {
-		if sent, err := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply}); err == nil {
-			progress = sent.ID
-		}
+		go func() {
+			sent, _ := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply})
+			sending <- sent.ID
+		}()
+	} else {
+		sending <- ""
 	}
-	say, opened := s.hand(ctx, a, ans, turn)
+	say, opened := s.hand(ctx, c, a, ans, turn)
+	progress := <-sending
 	s.mu.Lock()
 	what := "answered"
 	if opened {
@@ -231,16 +236,45 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	_, _ = c.send(ctx, a.r.person.Chat, m)
 }
 
-// hand is step 7. It returns the sentence for the person, and whether the item
-// is open again because nothing was touched.
-func (s *Service) hand(ctx context.Context, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
+// hand is step 7, then a look whether the agent got it. It returns the sentence
+// for the person, and whether the item is open again because nothing was touched.
+func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (say string, opened bool) {
+	receipt, say, opened := s.give(ctx, c, a, ans, turn)
+	if say != "" {
+		return say, opened
+	}
+	for i := 0; !a.e.src.Arrived(a.item.ref, a.item.prompt, receipt); i++ {
+		if i == seenWithin || !s.sleep(ctx, time.Second) {
+			return sayNotSeen, false
+		}
+	}
+	return "✓ Sent to " + a.e.name(), false
+}
+
+// hears reports whether answers of this connection still count. s.mu is held.
+func (s *Service) hears(c *conn) bool {
+	r, ok, err := s.db.channel(c.drv.Name)
+	return err == nil && ok && !r.paused && !r.drop && s.conns[c.drv.Name] == c
+}
+
+// give delivers one answer, one at a time for each ref. say is "" when the
+// source took it.
+func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt, say string, opened bool) {
 	turn.Lock()
 	defer turn.Unlock()
-	undo := func(say string) (string, bool) {
+	undo := func(say string) (string, string, bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.reopen(a)
-		return say, true
+		return "", say, true
+	}
+	// It may have waited for another answer to this session. A pause, a lock or
+	// a disconnect since then counts.
+	s.mu.Lock()
+	heard := s.hears(c)
+	s.mu.Unlock()
+	if !heard {
+		return undo(sayPaused)
 	}
 	src, ref, prompt := a.e.src, a.item.ref, a.item.prompt
 	if a.item.kind != KindFinished {
@@ -261,17 +295,12 @@ func (s *Service) hand(ctx context.Context, a asked, ans Answer, turn *sync.Mute
 	case errors.As(err, &no) && !no.Touched:
 		return undo(no.Reason)
 	case no != nil:
-		return no.Reason, false
+		return "", no.Reason, false
 	case err != nil:
 		s.d.Logf("channels: an answer for %s was not delivered (%T)", a.e.key(), err)
-		return sayNotSeen, false
+		return "", sayNotSeen, false
 	}
-	for i := 0; !src.Arrived(ref, prompt, receipt); i++ {
-		if i == seenWithin || !s.sleep(ctx, time.Second) {
-			return sayNotSeen, false
-		}
-	}
-	return "✓ Sent to " + a.e.name(), false
+	return receipt, "", false
 }
 
 // refuse says no: beside the tap, or as a reply to the person's message.
@@ -298,7 +327,11 @@ func (s *Service) tell(c *conn, r channelRow, e Event, say string) (toast string
 	if e.Kind == EventTap && units(say) <= toastMax {
 		return say
 	}
-	m := Message{Line: say}
+	line, more, _ := strings.Cut(say, "\n")
+	m := Message{Line: line}
+	if more != "" {
+		m.Foot = strings.Split(more, "\n")
+	}
 	if strings.Contains(say, sayOpen) {
 		m.Buttons = c.open(r.address, "/")
 	}
@@ -403,7 +436,7 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 	m := Message{Title: sayWhich, ReplyTo: e.OwnID}
 	var buttons []Button
 	for i, it := range open[:min(len(open), whichMax)] {
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s", i+1, titleOf(Entry{Project: it.project, Title: it.title})))
+		m.Foot = append(m.Foot, fmt.Sprintf("%d %s", i+1, listed(Entry{Project: it.project, Title: it.title})))
 		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opWhich + ":" + it.id})
 	}
 	if c.ch.Caps().Buttons {
@@ -890,7 +923,7 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 		if o.Kind.Waits() {
 			state = "waits, " + waited(now.Sub(o.Since))
 		}
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s · %s", i+1, titleOf(o.Entry), state))
+		m.Foot = append(m.Foot, fmt.Sprintf("%d %s · %s", i+1, listed(o.Entry), state))
 		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opList + ":" + strconv.Itoa(i)})
 	}
 	if more := len(refs) - summaryMax; more > 0 {
