@@ -11,6 +11,8 @@
 // savedtype.js's, insertVisible and insertViewState insertvisible.js's and insertdecision.js's (not insertDecision: it refuses every need), restartSessionRun app.js's, storeFocusField store.js's.
 
 const CLAUDE_LOGIN_EXPIRED = "The Claude login on this machine has expired. ";
+// The last words are for a new login that looks the same to Claude Code: CuliBox cannot see that one.
+const CLAUDE_TOKEN_UNTIL = "until you log in again or press Use my login again in Agent accounts.";
 const CLAUDE_LOGIN_AGAIN_MS = 3000; // a second press of Log in this soon types nothing more
 
 // claudeLoginCard(s, {phone}) -> {text, acts: [{act, label, title}]}, the first act the one that gets the session going soonest.
@@ -19,7 +21,7 @@ function claudeLoginCard(s, opts) {
   switch (s && s.saved_token) {
     case "saved":
       return { text: CLAUDE_LOGIN_EXPIRED + "Use the token you saved, or log in again.", acts: [
-        { act: "token", label: "Use the saved token", title: "Restarts this session in the same conversation. New Host sessions use the token too, until you log in again." }, login] };
+        { act: "token", label: "Use the saved token", title: "Restarts this session in the same conversation. New Host sessions use the token too, " + CLAUDE_TOKEN_UNTIL }, login] };
     case "locked":
       // The phone's one passphrase form is the banner (renderStoreBody says the same).
       if (opts && opts.phone) return { text: CLAUDE_LOGIN_EXPIRED + "Unlock the store in the banner at the top of the page to use the token you saved, or log in again.", acts: [login] };
@@ -46,7 +48,11 @@ async function claudeUseSavedToken(s) {
     claudeTokenRuns.delete(s.id);
     done();
   }
-  if (ns) showToast(name + " goes on with the saved token. New Host sessions use it too, until you log in again.");
+  // signed_in: what the new session really signs in with (Info.SignedIn).
+  if (!ns) return;
+  if (ns.signed_in === "token") showToast(name + " goes on with the saved token. New Host sessions use it too, " + CLAUDE_TOKEN_UNTIL);
+  else if (ns.signed_in === "new_login") showToast("You have logged in since, so " + name + " goes on with your login. The saved token was not needed.");
+  else showToast(name + " started again, but not with the saved token. Check it in Agent accounts.", { error: true });
 }
 
 // claudeTypeLogin puts /login at the prompt the person sees; they press Enter. The refusal ended the agent's turn, so the prompt is there.

@@ -963,6 +963,9 @@ type Info struct {
 	// "none", or "refused" when the session runs on that very token. Filled by List
 	// only.
 	SavedToken string `json:"saved_token,omitempty"`
+	// SignedIn is only in the answer to UseSavedToken: "token", or why the new
+	// session is not on it: "new_login", "own_login" (see refusedlogin.go).
+	SignedIn string `json:"signed_in,omitempty"`
 	// Attention is how the session asks for the operator, one word for the
 	// desktop sidebar's groups: "block" (blocked on you), "done" (finished its
 	// turn), "background" (finished its turn, a background task still running)
@@ -1201,6 +1204,9 @@ type Session struct {
 	// with (hostSignInOwn, hostSignInToken), "" for any other session. Set before
 	// publication and never mutated.
 	hostSignIn string
+	// refused is that sign-in while the session shows that it was refused, else
+	// nil (noteRefusedSignIn). Guarded by mu.
+	refused *refusedSignIn
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -5083,8 +5089,13 @@ func (m *Manager) List() []Info {
 				applyStoreNeed(&out[i])
 			}
 		}
-		if in := sessOf[out[i].ID].hostSignIn; ok && p.LoginRefused && in != "" {
-			applyLoginNeed(&out[i], m.savedTokenState(in))
+		if s := sessOf[out[i].ID]; ok && s.hostSignIn != "" {
+			if p.LoginRefused {
+				applyLoginNeed(&out[i], m.savedTokenState(s.hostSignIn))
+			}
+			if s.hostSignIn == hostSignInOwn && !out[i].Exited {
+				m.noteRefusedSignIn(s, p.LoginRefused)
+			}
 		}
 		// After the sign-in and store raises above: Need is final here, so Background
 		// can never accompany an "sso", "store_locked" or "login" need.

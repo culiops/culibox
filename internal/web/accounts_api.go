@@ -38,6 +38,10 @@ type accountView struct {
 	// HostLoginChecking: a check is still running, so HostLogin is the last answer
 	// there was. Asking again soon gives the new one.
 	HostLoginChecking bool `json:"host_login_checking,omitempty"`
+	// HostLoginSetAside: use-own-login has something to take back. With HostLogin
+	// usable it is the sign-in of projects that have another one (another program or
+	// folder).
+	HostLoginSetAside bool `json:"host_login_set_aside,omitempty"`
 	// Combine is offer | separate on the claude-box account that can be combined
 	// into default (account.Store.CombineOffer). AKA are the other names that
 	// mean this account: claude-box on a combined default.
@@ -105,6 +109,7 @@ func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
 			if a.IsDefault && a.TokenSecret != "" && s.HostLogin != nil {
 				ctx, cancel := context.WithTimeout(r.Context(), hostLoginWait)
 				v.HostLogin, v.HostLoginChecking = s.HostLogin(ctx)
+				v.HostLoginSetAside = len(s.Accounts.Personal().LoginAside) > 0 // after the check, which can drop one
 				cancel()
 			}
 			out = append(out, v)
@@ -280,7 +285,7 @@ func (s *Server) handleUseOwnLogin(w http.ResponseWriter, r *http.Request) {
 	if !checkMutationGuard(w, r) {
 		return
 	}
-	if s.Accounts.Personal().LoginAside != "" {
+	if len(s.Accounts.Personal().LoginAside) > 0 {
 		if s.CredAudit == nil {
 			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
 			return
@@ -290,7 +295,7 @@ func (s *Server) handleUseOwnLogin(w http.ResponseWriter, r *http.Request) {
 			writeErrCode(w, http.StatusServiceUnavailable, useOwnLoginNoAudit, "audit_unavailable")
 			return
 		}
-		if err := s.Accounts.SetLoginAside(""); err != nil {
+		if err := s.Accounts.ClearLoginAside(); err != nil {
 			log.Printf("accounts: own login: %v", err)
 			writeErr(w, http.StatusInternalServerError, "could not save the default account")
 			return

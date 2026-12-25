@@ -1280,7 +1280,8 @@ func TestDepsLinuxNoBoxesAsks(t *testing.T) {
 		{"desktop on wsl", fakeInit{pingErr: box.ErrDockerDesktop, env: map[string]string{"WSL_DISTRO_NAME": "Ubuntu"}},
 			append(desktop, "WSL integration", "wsl --shutdown"), "docker context"},
 		{"desktop on linux", fakeInit{pingErr: box.ErrDockerDesktop}, append(desktop, "docker context use default"), "wsl"},
-		{"seccomp off", fakeInit{noSeccomp: true}, []string{seccompOffReason, "/etc/docker/daemon.json"}, "Docker Desktop"},
+		// Boxes do start there until CuliBox has a store.
+		{"seccomp off", fakeInit{noSeccomp: true}, []string{seccompOffReason + ". CuliBox starts no box here once it has a store, and saving your Claude token makes one.", "/etc/docker/daemon.json"}, "Boxes cannot start here"},
 	} {
 		for _, in := range []string{"", "\n", "n\n", "y\n"} {
 			t.Run(tc.name+" "+strings.TrimSpace(in), func(t *testing.T) {
@@ -1352,6 +1353,44 @@ func TestInitHostOnly(t *testing.T) {
 	runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("\n"+"y\n"+"n\n"), true, &out, d)
 	if c, err := config.Load(filepath.Join(dataDir, "config.json")); err != nil || c.DefaultRuntime != config.RuntimeBox || setUp != 1 {
 		t.Fatalf("default_runtime %q, %v, box setup ran %d times\n%s", c.DefaultRuntime, err, setUp, out.String())
+	}
+}
+
+// seccomp off with a store on disk is a doctor FAIL. The user has just chosen to
+// go on without boxes, so that row alone does not end init badly; another one does.
+func TestInitHostOnlySeccompRow(t *testing.T) {
+	seccomp := doctor.Result{Status: doctor.Fail, Check: "store", Detail: box.SeccompOffText}
+	other := doctor.Result{Status: doctor.Fail, Check: "store", Detail: "value ID is missing from the store (used by claude)"}
+	for _, tc := range []struct {
+		name string
+		rows []doctor.Result
+		code int
+	}{
+		{"boxes only", []doctor.Result{seccomp}, 0},
+		{"another failure", []doctor.Result{seccomp, other}, 1},
+		{"a connection too", []doctor.Result{seccomp, {Status: doctor.Fail, Check: "aws-connection dev", Detail: "signed out"}}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeInit{have: allHave("abduco", "docker", "claude"), noSeccomp: true}
+			d := f.deps("linux")
+			d.doctor = func(config.Config, config.Source, []string, io.Writer) (int, []doctor.Result) { return 1, tc.rows }
+			var out bytes.Buffer
+			code := runInit(cliArgs{Cmd: "init"}, initHome(t), strings.NewReader("y\n"+wsAnswer+"\n"+"n\n"), true, &out, d)
+			s := out.String()
+			if code != tc.code || strings.Contains(s, "doctor found a problem") != (code == 1) {
+				t.Fatalf("exit %d: %s", code, s)
+			}
+			if code == 0 && !strings.Contains(s, "sessions on Host start") {
+				t.Errorf("the FAIL line above is not explained:\n%s", s)
+			}
+			if strings.Contains(s, "  store: ") {
+				t.Errorf("listed as a credential to fix:\n%s", s)
+			}
+		})
+	}
+	// Not chosen in step 1: the row is a problem as before.
+	if code, s := finishStep(t, svcCfg, 1, seccomp); code != 1 || !strings.Contains(s, "doctor found a problem") {
+		t.Fatalf("exit %d: %s", code, s)
 	}
 }
 

@@ -24,6 +24,7 @@ const ACCT_DEFAULT_ACTION = "Set up a token for boxes";
 // With a box token, the `default` row says which login each tier uses instead.
 const ACCT_HOST_OWN = "Host: your Claude login";
 const ACCT_HOST_TOKEN = "Host: box token";
+const ACCT_HOST_SOME_TOKEN = "; box token in projects where it was refused";
 const ACCT_HOST_TOKEN_LOCKED = "Host: box token, once the store is unlocked";
 const ACCT_OWN_LOGIN = "Use my login again";
 const ACCT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -312,11 +313,13 @@ function acctHostLoginGone(a) {
 }
 
 // acctDefaultHostText: which login a Host session of default gets. A token that is missing or unreadable stands in for
-// nothing (a locked one does once the store is unlocked).
+// nothing (a locked one does once the store is unlocked). A project can have another Claude program or folder, with a login of its own.
 function acctDefaultHostText(a) {
   const gone = acctHostLoginGone(a);
-  const token = !gone ? "" : a.login_state === "token_locked" ? ACCT_HOST_TOKEN_LOCKED : a.login_state === "token" ? ACCT_HOST_TOKEN : "";
-  return token ? token + " (your login " + gone + ")" : ACCT_HOST_OWN;
+  const token = a.login_state === "token_locked" ? ACCT_HOST_TOKEN_LOCKED : a.login_state === "token" ? ACCT_HOST_TOKEN : "";
+  if (!token) return ACCT_HOST_OWN;
+  if (gone) return token + " (your login " + gone + ")";
+  return ACCT_HOST_OWN + (a.host_login_set_aside ? ACCT_HOST_SOME_TOKEN : "");
 }
 
 // acctHostPartDraw: the words that say which login Host uses, and after them the way back while a refused login is set aside.
@@ -324,7 +327,7 @@ function acctDefaultHostText(a) {
 function acctHostPartDraw(slot, said, a) {
   said.textContent = acctDefaultHostText(a);
   const has = slot.querySelector(".acct-own");
-  const want = a.host_login === "aside" && said.textContent !== ACCT_HOST_OWN;
+  const want = said.textContent !== ACCT_HOST_OWN && a.host_login !== "ended"; // ended: it works in no project
   if (has && !want) has.remove();
   if (!want || has) return;
   const b = acctBtn(ACCT_OWN_LOGIN, "btn acct-own", () => acctUseOwnLogin(b));

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,13 +59,15 @@ type Personal struct {
 	// LoginAside marks the machine's own sign-in the person set aside for the
 	// token, after the agent's service refused it: a digest of what the agent
 	// says about that sign-in, never a credential. Another sign-in has another
-	// mark, so it is used again. "" is none.
-	LoginAside   string        `json:"login_aside,omitempty"`
-	Combined     bool          `json:"combined,omitempty"`
-	CombinedAt   time.Time     `json:"combined_at,omitzero"`
-	KeptSeparate bool          `json:"kept_separate,omitempty"`
-	Done         bool          `json:"done,omitempty"`
-	Result       CombineResult `json:"result"`
+	// mark, so it is used again. The key is how a project asks the agent
+	// (launcher.SignIn.Scope): two that ask in another way, another program or
+	// folder, can have two sign-ins.
+	LoginAside   map[string]string `json:"login_aside,omitempty"`
+	Combined     bool              `json:"combined,omitempty"`
+	CombinedAt   time.Time         `json:"combined_at,omitzero"`
+	KeptSeparate bool              `json:"kept_separate,omitempty"`
+	Done         bool              `json:"done,omitempty"`
+	Result       CombineResult     `json:"result"`
 }
 
 // Canonical is the account name stands for: default for "", and for BoxAccount
@@ -79,6 +82,7 @@ func (p Personal) Canonical(name string) string {
 func (p Personal) clone() Personal {
 	p.Result.Taken = slices.Clone(p.Result.Taken)
 	p.Result.KeptAside = slices.Clone(p.Result.KeptAside)
+	p.LoginAside = maps.Clone(p.LoginAside)
 	return p
 }
 
@@ -208,7 +212,7 @@ func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	p := s.personalNow()
 	p.TokenSecret = id
 	if id == "" {
-		p.LoginAside = "" // nothing is left to stand in for it
+		p.LoginAside = nil // nothing is left to stand in for it
 	}
 	if err := s.writePersonalLocked(p); err != nil {
 		return Resolved{}, err
@@ -216,17 +220,40 @@ func (s *Store) SetDefaultToken(id string) (Resolved, error) {
 	return s.defaultLocked(), nil
 }
 
-// SetLoginAside records mark as Personal.LoginAside, "" to use the machine's own
-// sign-in again.
-func (s *Store) SetLoginAside(mark string) error {
+// SetLoginAside records mark in Personal.LoginAside.
+func (s *Store) SetLoginAside(scope, mark string) error {
+	return s.changeLoginAside(func(m map[string]string) { m[scope] = mark })
+}
+
+// DropLoginAside takes mark out again when scope still has it: another sign-in is
+// there now.
+func (s *Store) DropLoginAside(scope, mark string) error {
+	return s.changeLoginAside(func(m map[string]string) {
+		if m[scope] == mark {
+			delete(m, scope)
+		}
+	})
+}
+
+// ClearLoginAside uses the machine's own sign-in again, everywhere.
+func (s *Store) ClearLoginAside() error {
+	return s.changeLoginAside(func(m map[string]string) { clear(m) })
+}
+
+func (s *Store) changeLoginAside(change func(map[string]string)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.takePersonal()()
 	p := s.personalNow()
-	if p.LoginAside == mark {
+	m := maps.Clone(p.LoginAside) // what personalNow returns is shared
+	if m == nil {
+		m = map[string]string{}
+	}
+	change(m)
+	if maps.Equal(m, p.LoginAside) {
 		return nil
 	}
-	p.LoginAside = mark
+	p.LoginAside = m
 	return s.writePersonalLocked(p)
 }
 

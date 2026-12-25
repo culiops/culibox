@@ -204,7 +204,11 @@ func initNoBoxes(cfg config.Config, d initDeps, pingErr error) (why string, step
 // initHostOnly says why boxes cannot start here and how to fix it, then asks
 // whether to go on without them. false = stopped, to fix it first (the default).
 func initHostOnly(u *initUI, why string, steps []string) bool {
-	u.say("%s. Boxes cannot start here.", why)
+	effect := "Boxes cannot start here."
+	if why == seccompOffReason { // launcher.SeccompGate
+		effect = "CuliBox starts no box here once it has a store, and saving your Claude token makes one."
+	}
+	u.say("%s. %s", why, effect)
 	u.say("To fix it:")
 	for i, s := range steps {
 		u.say("  %d. %s", i+1, s)

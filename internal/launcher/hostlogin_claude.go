@@ -38,8 +38,9 @@ const (
 	// it and the person set it aside for the saved token (SetLoginAside).
 	HostLoginAside HostLogin = "aside"
 	// HostLoginUnknown: no answer (missing, failing or slow). Treated as before
-	// the check existed: the session starts without the box token. It is never
-	// kept: the next one who asks starts a check, or joins the one that runs.
+	// the check existed: the session starts without the box token, unless the
+	// person chose it (loginAnswer.given). It is never kept: the next one who
+	// asks starts a check, or joins the one that runs.
 	HostLoginUnknown HostLogin = "unknown"
 )
 
@@ -78,12 +79,32 @@ type loginAnswer struct {
 // given is the answer once the sign-in marked aside is set aside. A check cannot
 // tell a refused sign-in from a working one: measured on Claude Code 2.1.354,
 // `auth status` says loggedIn for an access token that expired and that nothing
-// can renew.
+// can renew. Without an answer the person's choice stands: it is dropped when
+// another sign-in is seen (noteSignIn).
 func (a loginAnswer) given(aside string) HostLogin {
-	if a.login == HostLoginUsable && aside != "" && a.mark == aside {
+	if aside != "" && (a.login == HostLoginUnknown || a.login == HostLoginUsable && a.mark == aside) {
 		return HostLoginAside
 	}
 	return a.login
+}
+
+// SignIn is which sign-in of this machine a Host session of a project has.
+type SignIn struct {
+	Login HostLogin // usable, ended or unknown
+	// Scope is how the project asks its agent, Mark the sign-in of a usable
+	// answer (account.Personal.LoginAside). Both are digests.
+	Scope, Mark string
+}
+
+// loginScope is a digest of what decides whose sign-in a check is about: the
+// command (which program, through the login shell or not) and the variables that
+// lead to its folder.
+func loginScope(argv []string, env map[string]string) string {
+	h := sha256.New()
+	for _, v := range append(slices.Clone(argv), env["PATH"], env["HOME"], env[claudeConfigDir]) {
+		h.Write([]byte(v + "\x00")) // none can hold a NUL
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // loginMark is a digest of what tells one sign-in from the next in the check's
@@ -109,7 +130,7 @@ func (l *AgentLauncher) addDefaultToken(cfg config.AgentConfig, acct account.Res
 		return nil
 	}
 	if !boxed {
-		if in := l.spawnLogin(cfg, env).given(acct.LoginAside); in != HostLoginEnded && in != HostLoginAside {
+		if in := l.spawnLogin(cfg, env, acct.LoginAside); in != HostLoginEnded && in != HostLoginAside {
 			return nil
 		}
 	}
@@ -187,14 +208,39 @@ func (l *AgentLauncher) loginArgv(cfg config.AgentConfig, env map[string]string)
 
 // spawnLogin is the check for a spawn: the answer of the same command and env
 // from a few seconds ago, else that of a run, for which it waits
-// loginStatusTimeout at most.
-func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env map[string]string) loginAnswer {
+// loginStatusTimeout at most. aside is the default account's LoginAside.
+func (l *AgentLauncher) spawnLogin(cfg config.AgentConfig, env, aside map[string]string) HostLogin {
 	argv, err := l.loginArgv(cfg, env)
 	if err != nil {
-		return loginAnswer{login: HostLoginUnknown}
+		return HostLoginUnknown
 	}
 	envs := envSlice(env)
-	return l.recent.ask(loginKey(argv, envs), func() loginAnswer { return l.hostLogin(argv, envs) })
+	scope := loginScope(argv, env)
+	return l.recent.ask(loginKey(argv, envs), func() loginAnswer {
+		a := l.hostLogin(argv, envs)
+		l.noteSignIn(scope, aside[scope], a)
+		return a
+	}).given(aside[scope])
+}
+
+// noteSignIn drops the mark was (as read before the check that said a) once a
+// says another sign-in is there: the person signed in again, so nothing is set
+// aside any more, also for a later check that does not answer.
+func (l *AgentLauncher) noteSignIn(scope, was string, a loginAnswer) {
+	if was == "" || a.login != HostLoginUsable || a.mark == was {
+		return
+	}
+	l.mu.RLock()
+	st, ok := l.accounts.(interface {
+		DropLoginAside(scope, mark string) error
+	})
+	l.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if err := st.DropLoginAside(scope, was); err != nil {
+		log.Printf("launcher: the sign-in that was set aside could not be taken off the list: %v", err)
+	}
 }
 
 // hostLogin runs a composed check. It runs in the home folder, never the
@@ -275,15 +321,13 @@ type loginCache struct {
 // goes on, and asking again soon gives its answer. A run without an answer
 // changes nothing. HostLoginUnknown is said only when there never was one.
 func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin, checking bool) {
-	aside := ""
-	if acct, err := l.defaultAccount(); err == nil {
-		aside = acct.LoginAside
-	}
+	scope, ask := l.defaultCheck()
+	was := l.loginAside()[scope]
 	c := &l.login
 	c.mu.Lock()
 	if c.answer.login != "" && younger(c.at, loginStatusTTL) {
 		defer c.mu.Unlock()
-		return c.answer.given(aside), false
+		return c.answer.given(was), false
 	}
 	done := c.running
 	if done == nil {
@@ -291,7 +335,8 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 		c.running = done
 		began := time.Now()
 		go func() {
-			answer := l.askDefaultLogin()
+			answer := ask()
+			l.noteSignIn(scope, was, answer)
 			c.mu.Lock()
 			if c.running = nil; answer.login != HostLoginUnknown {
 				c.answer, c.at = answer, began
@@ -306,9 +351,21 @@ func (l *AgentLauncher) DefaultHostLogin(ctx context.Context) (answer HostLogin,
 	case <-ctx.Done():
 		checking = true
 	}
+	aside := l.loginAside()[scope] // the check can have dropped it
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return cmp.Or(c.answer.given(aside), HostLoginUnknown), checking
+	last := c.answer
+	last.login = cmp.Or(last.login, HostLoginUnknown)
+	return last.given(aside), checking
+}
+
+// loginAside is the default account's LoginAside now.
+func (l *AgentLauncher) loginAside() map[string]string {
+	acct, err := l.defaultAccount()
+	if err != nil {
+		return nil
+	}
+	return acct.LoginAside
 }
 
 // defaultAccount is the default account as the account store has it.
@@ -322,8 +379,8 @@ func (l *AgentLauncher) defaultAccount() (account.Resolved, error) {
 	return r.Resolve(account.Default)
 }
 
-// ErrLoginUnknown: the agent did not say which sign-in this machine has, so there
-// is nothing to set aside.
+// ErrLoginUnknown: the agent did not say which sign-in this machine has, or said
+// it has none, so there is nothing to set aside.
 var ErrLoginUnknown = errors.New("Claude did not answer which login this machine has, so nothing was changed; try again in a moment")
 
 // SavedToken says whether the default account's token can stand in for this
@@ -351,30 +408,60 @@ func (l *AgentLauncher) SavedToken() error {
 	return nil
 }
 
-// SetLoginAside sets the sign-in this machine has now aside for the saved token:
-// the Host sessions of the default account that start from here on get the token,
-// until another sign-in is there or the person takes this one back
-// (account.Store.SetLoginAside with ""). An ended one needs nothing. It asks the
-// agent afresh.
-func (l *AgentLauncher) SetLoginAside() error {
+// SignIn asks which sign-in of this machine a Host session of agent has: now, not
+// from an answer kept from before, and for loginCheckLimit at most.
+func (l *AgentLauncher) SignIn(agent string) SignIn {
+	cfg, ok := l.agent(agent)
+	if !ok || !HasLoginStatus(cfg.Bin) {
+		return SignIn{Login: HostLoginUnknown}
+	}
+	scope, ask := l.loginCheck(cfg, cfg.Env)
+	a := ask()
+	return SignIn{Login: a.login, Scope: scope, Mark: a.mark}
+}
+
+// SetLoginAside sets the usable sign-in in aside for the saved token: the Host
+// sessions of the default account that ask as its project does and start from here
+// on get the token, until another sign-in is there or the person takes this one
+// back (account.Store.ClearLoginAside).
+func (l *AgentLauncher) SetLoginAside(in SignIn) error {
+	if in.Login != HostLoginUsable || in.Scope == "" || in.Mark == "" {
+		return ErrLoginUnknown
+	}
 	l.mu.RLock()
-	st, ok := l.accounts.(interface{ SetLoginAside(mark string) error })
+	st, ok := l.accounts.(interface {
+		SetLoginAside(scope, mark string) error
+	})
 	l.mu.RUnlock()
 	if !ok {
 		return account.ErrUnknown
 	}
-	switch a := l.askDefaultLogin(); a.login {
-	case HostLoginUsable:
-		return st.SetLoginAside(a.mark)
-	case HostLoginEnded:
-		return nil
+	if err := st.SetLoginAside(in.Scope, in.Mark); err != nil {
+		return err
 	}
-	return ErrLoginUnknown
+	l.recent.forget() // an answer from before says nothing about this one
+	return nil
 }
 
-// askDefaultLogin asks the first agent that can answer, with the env a Host
-// session of it would get from its base alone: no project env or secrets.
-func (l *AgentLauncher) askDefaultLogin() loginAnswer {
+// loginCheck is the check a Host session of cfg would make, with the env it gets
+// from its base and own (its project's, never a secret), and its scope.
+func (l *AgentLauncher) loginCheck(cfg config.AgentConfig, own map[string]string) (scope string, ask func() loginAnswer) {
+	env := l.sessionBaseEnv(cfg.BasePolicy())
+	if _, ok := env["TERM"]; !ok {
+		env["TERM"] = "xterm-256color"
+	}
+	maps.Copy(env, own)
+	stripBoxOnlyEnv(env)
+	argv, err := l.loginArgv(cfg, env)
+	if err != nil {
+		return "", func() loginAnswer { return loginAnswer{login: HostLoginUnknown} }
+	}
+	return loginScope(argv, env), func() loginAnswer { return l.hostLogin(argv, envSlice(env)) }
+}
+
+// defaultCheck is loginCheck for the first agent that can answer, with nothing of
+// its project: what a Host session of a plain one gets.
+func (l *AgentLauncher) defaultCheck() (scope string, ask func() loginAnswer) {
 	l.mu.RLock()
 	var cfg config.AgentConfig
 	found := false
@@ -386,18 +473,9 @@ func (l *AgentLauncher) askDefaultLogin() loginAnswer {
 	}
 	l.mu.RUnlock()
 	if !found {
-		return loginAnswer{login: HostLoginUnknown}
+		return "", func() loginAnswer { return loginAnswer{login: HostLoginUnknown} }
 	}
-	env := l.sessionBaseEnv(cfg.BasePolicy())
-	if _, ok := env["TERM"]; !ok {
-		env["TERM"] = "xterm-256color"
-	}
-	stripBoxOnlyEnv(env)
-	argv, err := l.loginArgv(cfg, env)
-	if err != nil {
-		return loginAnswer{login: HostLoginUnknown}
-	}
-	return l.hostLogin(argv, envSlice(env))
+	return l.loginCheck(cfg, nil)
 }
 
 // recentLogins are spawnLogin's last answers and the runs in flight. A key is a
@@ -479,6 +557,13 @@ func (r *recentLogins) ask(key [sha256.Size]byte, run func() loginAnswer) loginA
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return c.answer
+}
+
+// forget drops the answers kept.
+func (r *recentLogins) forget() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.answers)
 }
 
 // put keeps at most loginReuseMax answers: the old ones go first, and all of

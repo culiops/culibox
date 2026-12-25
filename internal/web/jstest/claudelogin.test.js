@@ -52,6 +52,7 @@ test("the token button says that it is not only for this session", () => {
   const a = claudeLoginCard(refused()).acts[0];
   assert.match(a.title, /same conversation/);
   assert.match(a.title, /New Host sessions/);
+  assert.match(a.title, /Use my login again in Agent accounts/, "a new login can look the same to Claude Code");
 });
 
 // --- the page ----------------------------------------------------------------
@@ -70,7 +71,7 @@ function page(over) {
     // restartSessionRun's surroundings
     endedMark: (m, id) => m.add(id), endedByMe: new Set(), restartedByMe: new Set(), ACTION_SLOW_TIMEOUT_MS: 1,
     postSessionAction: async (id, action) => { out.posts.push(id + " " + action); return box.answer(); },
-    answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api" }) }),
+    answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api", signed_in: "token" }) }),
     refreshSessions: async () => {}, refreshStore: () => { out.unlock += 100; }, closeTerminal: (id) => out.closed.push(id), dockHolding: () => null, mobileActive: () => false,
     shellDockRename() {}, dockShellBesideParent: () => false, restartNotice: () => "", spawnRefusedNeedsCopy: () => false, spawnRefusedUnavailable: () => false,
     dkRestartNamed: () => false, spawnRefusedBoxUnavailable: () => false, spawnRefusedNotShared: () => false, actionFailText: (a, st) => a + " failed (" + st + ")",
@@ -104,8 +105,22 @@ test("Use the saved token: one request, the new session takes the tab's place, a
   assert.deepStrictEqual(p.out.posts, ["c1 use-saved-token"]);
   assert.deepStrictEqual(p.out.pending, ["Restarting api with the saved token…", "done"]);
   assert.deepStrictEqual([p.out.closed, p.out.opened], [["c1"], ["c2"]]);
-  assert.deepStrictEqual(p.out.toasts.map((t) => t[0]), ["api goes on with the saved token. New Host sessions use it too, until you log in again."]);
+  assert.deepStrictEqual(p.out.toasts, [["api goes on with the saved token. New Host sessions use it too, until you log in again or press Use my login again in Agent accounts.", undefined]]);
   assert.strictEqual(p.card().querySelectorAll("button")[0].disabled, false);
+});
+
+test("Use the saved token: the page says what the session really signed in with", async () => {
+  for (const [signed_in, msg, opts] of [
+    ["new_login", "You have logged in since, so api goes on with your login. The saved token was not needed.", undefined],
+    ["own_login", "api started again, but not with the saved token. Check it in Agent accounts.", { error: true }],
+    ["", "api started again, but not with the saved token. Check it in Agent accounts.", { error: true }],
+  ]) {
+    const p = page({ answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api", signed_in }) }) });
+    await p.press(p.card(), "Use the saved token");
+    // The options cross a vm boundary: compare their JSON.
+    assert.strictEqual(JSON.stringify(p.out.toasts), JSON.stringify([[msg, opts]]), signed_in);
+    assert.deepStrictEqual(p.out.opened, ["c2"]);
+  }
 });
 
 test("Use the saved token refused: the server's sentence, nothing is claimed, and the button works again", async () => {

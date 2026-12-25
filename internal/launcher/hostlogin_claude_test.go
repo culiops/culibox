@@ -905,7 +905,7 @@ func TestHeadlessDefaultProjectCredential(t *testing.T) {
 type asideAccounts struct {
 	personalAccounts
 	mu      sync.Mutex
-	mark    string
+	marks   map[string]string
 	noToken bool
 	err     error
 }
@@ -915,7 +915,7 @@ func (a *asideAccounts) Resolve(n string) (account.Resolved, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if r.IsDefault {
-		r.LoginAside = a.mark
+		r.LoginAside = maps.Clone(a.marks)
 		if a.noToken {
 			r.TokenSecret = ""
 		}
@@ -923,20 +923,35 @@ func (a *asideAccounts) Resolve(n string) (account.Resolved, error) {
 	return r, err
 }
 
-func (a *asideAccounts) SetLoginAside(mark string) error {
+func (a *asideAccounts) change(f func(map[string]string)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.err != nil {
 		return a.err
 	}
-	a.mark = mark
+	if a.marks == nil {
+		a.marks = map[string]string{}
+	}
+	f(a.marks)
 	return nil
 }
 
-func (a *asideAccounts) now() string {
+func (a *asideAccounts) SetLoginAside(scope, mark string) error {
+	return a.change(func(m map[string]string) { m[scope] = mark })
+}
+
+func (a *asideAccounts) DropLoginAside(scope, mark string) error {
+	return a.change(func(m map[string]string) {
+		if m[scope] == mark {
+			delete(m, scope)
+		}
+	})
+}
+
+func (a *asideAccounts) now() map[string]string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.mark
+	return maps.Clone(a.marks)
 }
 
 // What `auth status` says of a sign-in whose access token expired and that
@@ -959,18 +974,21 @@ func asideLauncher(t *testing.T, cfg func(*config.AgentConfig)) (*AgentLauncher,
 	if cfg != nil {
 		cfg(&c)
 	}
-	l := New([]config.AgentConfig{c}, fakeResolver{}, nil)
+	l, accts := asideOf(c)
+	return l, accts, say
+}
+
+func asideOf(cfgs ...config.AgentConfig) (*AgentLauncher, *asideAccounts) {
+	l := New(cfgs, fakeResolver{}, nil)
 	accts := &asideAccounts{}
 	l.SetAccounts(accts)
 	l.SetAccountTokenStore(savedToken())
-	return l, accts, say
+	return l, accts
 }
 
 // forget drops the checks kept for a few seconds and a minute.
 func forget(l *AgentLauncher) {
-	l.recent.mu.Lock()
-	clear(l.recent.answers)
-	l.recent.mu.Unlock()
+	l.recent.forget()
 	l.login.mu.Lock()
 	l.login.at = time.Time{}
 	l.login.mu.Unlock()
@@ -987,12 +1005,11 @@ func TestLoginSetAsideGivesTheToken(t *testing.T) {
 	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
 		t.Fatalf("before: %q", got)
 	}
-	if err := l.SetLoginAside(); err != nil {
-		t.Fatal(err)
-	}
-	mark := accts.now()
-	if len(mark) != 64 || strings.Contains(mark, "example") {
-		t.Fatalf("mark %q: want a digest", mark)
+	setAside(t, l, "c")
+	for scope, mark := range accts.now() {
+		if len(mark) != 64 || len(scope) != 64 || strings.Contains(scope+mark, "example") {
+			t.Fatalf("mark %q of %q: want digests", mark, scope)
+		}
 	}
 	// At once: the answers kept from before do not stand in the way.
 	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken || names.OwnLogin {
@@ -1000,6 +1017,12 @@ func TestLoginSetAsideGivesTheToken(t *testing.T) {
 	}
 	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginAside {
 		t.Fatalf("set aside: %q", got)
+	}
+	// A check that does not answer changes nothing about what the person chose.
+	forget(l)
+	say("no")
+	if _, names := buildEnv(t, l, config.RuntimeHost); !names.AccountToken {
+		t.Fatalf("no answer: names %+v", names)
 	}
 	// The person signs in again, with the same account.
 	forget(l)
@@ -1010,14 +1033,79 @@ func TestLoginSetAsideGivesTheToken(t *testing.T) {
 	if got, _ := l.DefaultHostLogin(ctx); got != HostLoginUsable {
 		t.Fatalf("a new sign-in: %q", got)
 	}
-	// Taken back without one.
+	// From here on nothing is set aside, also for a check that does not answer.
+	if m := accts.now(); len(m) != 0 {
+		t.Fatalf("after a new sign-in: %v", m)
+	}
 	forget(l)
-	say(expiredLogin)
-	if err := accts.SetLoginAside(""); err != nil {
+	say("no")
+	if _, names := buildEnv(t, l, config.RuntimeHost); !names.OwnLogin {
+		t.Fatalf("a new sign-in, then no answer: names %+v", names)
+	}
+}
+
+// setAside is what "Use the saved token" does in a session of agent.
+func setAside(t *testing.T, l *AgentLauncher, agent string) {
+	t.Helper()
+	if err := l.SetLoginAside(l.SignIn(agent)); err != nil {
 		t.Fatal(err)
 	}
-	if _, names := buildEnv(t, l, config.RuntimeHost); !names.OwnLogin {
-		t.Fatalf("taken back: names %+v", names)
+}
+
+// The Settings page sees the new sign-in first.
+func TestDefaultHostLoginDropsTheMark(t *testing.T) {
+	l, accts, say := asideLauncher(t, nil)
+	setAside(t, l, "c")
+	say(strings.Replace(expiredLogin, "null", `"2027-01-20T00:00:00Z"`, 1))
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable || len(accts.now()) != 0 {
+		t.Fatalf("%q, marks %v", got, accts.now())
+	}
+}
+
+// Setting it aside takes longer than a start waits: that start has the token all
+// the same.
+func TestLoginSetAsideWithASlowCheck(t *testing.T) {
+	hostEnv(t)
+	loginTimes(t, 100*time.Millisecond, 20*time.Second)
+	f := newFake(t, "claude", `sleep 0.6; echo '`+expiredLogin+`'`)
+	l, _ := asideOf(claudeCfg(f.bin))
+	endChecks(t, l)
+	setAside(t, l, "c")
+	if env, names := buildEnv(t, l, config.RuntimeHost); env[account.TokenEnv] != boxTok || !names.AccountToken {
+		t.Fatalf("names %+v", names)
+	}
+}
+
+// Two projects that run two programs, or read two folders, have two sign-ins: one
+// is set aside, by the project whose session was refused, and the other is not.
+func TestLoginSetAsideIsTheProjectsOwn(t *testing.T) {
+	hostEnv(t)
+	say := func(name, dir string) config.AgentConfig {
+		c := claudeCfg(newFake(t, name, `echo '`+strings.Replace(expiredLogin, "/h/.claude", dir, 1)+`'`).bin)
+		return c
+	}
+	first, second, plain := say("claude", "/h/.claude"), say("claude", "/x"), config.AgentConfig{}
+	second.Name = "second"
+	plain = first
+	plain.Name, plain.Env = "plain", map[string]string{"NOTHING": "to do with it"}
+	l, accts := asideOf(first, second, plain)
+	token := func(agent string) bool {
+		_, _, names, err := l.BuildNamed(SpawnSpec{Agent: agent, Runtime: config.RuntimeHost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return names.AccountToken
+	}
+	setAside(t, l, "second")
+	if !token("second") || token("c") {
+		t.Fatalf("set aside for the second: %v, first %v", token("second"), token("c"))
+	}
+	if got, _ := l.DefaultHostLogin(context.Background()); got != HostLoginUsable {
+		t.Fatalf("the default account's row: %q", got)
+	}
+	setAside(t, l, "c")
+	if !token("c") || !token("second") || !token("plain") || len(accts.now()) != 2 {
+		t.Fatalf("both: first %v, second %v, one that asks as the first does %v; marks %v", token("c"), token("second"), token("plain"), accts.now())
 	}
 }
 
@@ -1045,17 +1133,18 @@ func TestLoginMark(t *testing.T) {
 
 func TestSetLoginAsideNeedsAnAnswer(t *testing.T) {
 	l, accts, say := asideLauncher(t, nil)
-	say("no")
-	if err := l.SetLoginAside(); !errors.Is(err, ErrLoginUnknown) || accts.now() != "" {
-		t.Fatalf("%v, mark %q", err, accts.now())
+	for _, answer := range []string{"no", `{"loggedIn": false}`} { // an ended one needs nothing: the token stands in as it is
+		say(answer)
+		if err := l.SetLoginAside(l.SignIn("c")); !errors.Is(err, ErrLoginUnknown) || len(accts.now()) != 0 {
+			t.Fatalf("%s: %v, marks %v", answer, err, accts.now())
+		}
 	}
-	say(`{"loggedIn": false}`) // the token stands in as it is
-	if err := l.SetLoginAside(); err != nil || accts.now() != "" {
-		t.Fatalf("%v, mark %q", err, accts.now())
+	if in := l.SignIn("nobody"); in.Login != HostLoginUnknown {
+		t.Fatalf("no such agent: %+v", in)
 	}
 	say(expiredLogin)
 	accts.err = errors.New("disk full")
-	if err := l.SetLoginAside(); !errors.Is(err, accts.err) {
+	if err := l.SetLoginAside(l.SignIn("c")); !errors.Is(err, accts.err) {
 		t.Fatal(err)
 	}
 }

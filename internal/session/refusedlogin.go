@@ -31,11 +31,20 @@ const (
 	savedTokenRefused = "refused" // the saved token is what was refused
 )
 
+// Info.SignedIn: what a session that UseSavedToken started signs in with.
+const (
+	signedInToken    = "token"
+	signedInNewLogin = "new_login" // the person signed in again since the refusal
+	signedInOwnLogin = "own_login" // the refused one still: the token could not be read
+)
+
 // signInSwitcher is the launcher's part: whether the saved token can be used now
-// (nil, or why not), and setting this machine's sign-in aside for it.
+// (nil, or why not), which sign-in a Host session of agent has (it asks the agent,
+// which takes a while), and setting that one aside for the token.
 type signInSwitcher interface {
 	SavedToken() error
-	SetLoginAside() error
+	SignIn(agent string) launcher.SignIn
+	SetLoginAside(launcher.SignIn) error
 }
 
 var _ signInSwitcher = (*launcher.AgentLauncher)(nil)
@@ -112,6 +121,57 @@ func applyLoginNeed(in *Info, saved string) {
 	in.Need, in.SavedToken = "login", saved
 }
 
+// refusedSignIn is which sign-in a session's refusal was about, asked when the
+// refusal was first seen: another session's /login can change it while this one
+// still shows the refusal. in is zero until the agent answered. Session.mu
+// guards both.
+type refusedSignIn struct {
+	in launcher.SignIn
+}
+
+// noteRefusedSignIn asks once for each refusal of s, and forgets when it is over.
+// It does not wait.
+func (m *Manager) noteRefusedSignIn(s *Session, refused bool) {
+	s.mu.Lock()
+	was := s.refused
+	switch {
+	case !refused:
+		s.refused = nil
+	case was == nil:
+		s.refused = &refusedSignIn{}
+	}
+	now := s.refused
+	s.mu.Unlock()
+	if now == nil || now == was {
+		return
+	}
+	if sw := m.signInSwitcher(); sw != nil {
+		go func() {
+			in := sw.SignIn(s.Agent)
+			s.mu.Lock()
+			now.in = in
+			s.mu.Unlock()
+		}()
+	}
+}
+
+// signedInAgain reports whether in is another sign-in than the one s was refused
+// with, as far as that is known.
+func (s *Session) signedInAgain(in launcher.SignIn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refused == nil || in.Login != launcher.HostLoginUsable {
+		return false
+	}
+	switch was := s.refused.in; was.Login {
+	case launcher.HostLoginUsable:
+		return was.Mark != in.Mark
+	case launcher.HostLoginEnded:
+		return true
+	}
+	return false
+}
+
 // endForSignIn is how long UseSavedToken waits for the agent to be gone, once the
 // backend was told to end it (which waits for the process itself).
 const endForSignIn = 5 * time.Second
@@ -120,33 +180,48 @@ const endForSignIn = 5 * time.Second
 // the default account, then ends the agent of session id and starts it again on
 // the same conversation, with the token. Everything that can say no is asked
 // first: a refusal leaves the session as it is. Later Host sessions get the token
-// too, until the person signs in again (launcher.SetLoginAside). actor is
-// Restart's.
-func (m *Manager) UseSavedToken(id, actor string) (*Session, error) {
+// too, until the person signs in again (launcher.SetLoginAside). When they did
+// since the refusal, nothing is set aside and the session starts on the new
+// sign-in. signedIn is Info.SignedIn; actor is Restart's.
+func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string, err error) {
 	m.mu.Lock()
 	s, backend := m.sessions[id], m.backend
 	m.mu.Unlock()
 	if s == nil {
-		return nil, ErrNoSession
+		return nil, "", ErrNoSession
 	}
 	s.mu.Lock()
 	live := s.status == statusLive
 	s.mu.Unlock()
 	if !live {
-		return nil, ErrNotLive
+		return nil, "", ErrNotLive
 	}
 	sw := m.signInSwitcher()
-	if p, ok, _ := m.peekAndReg(id); sw == nil || s.hostSignIn != hostSignInOwn || !ok || !p.LoginRefused {
-		return nil, ErrLoginNotRefused
+	refused := func() bool {
+		p, ok, _ := m.peekAndReg(id)
+		return ok && p.LoginRefused
+	}
+	if sw == nil || s.hostSignIn != hostSignInOwn || !refused() {
+		return nil, "", ErrLoginNotRefused
 	}
 	if err := sw.SavedToken(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if err := m.auditLoginAside(LoginAsideRecord{SessionID: id, Profile: s.Agent, Actor: cmp.Or(actor, "web")}); err != nil {
-		return nil, err
+	in := sw.SignIn(s.Agent)
+	if in.Login == launcher.HostLoginUnknown {
+		return nil, "", launcher.ErrLoginUnknown
 	}
-	if err := sw.SetLoginAside(); err != nil {
-		return nil, err
+	if !refused() { // it was a while: the person can have gone on in the session
+		return nil, "", ErrLoginNotRefused
+	}
+	again := s.signedInAgain(in)
+	if in.Login == launcher.HostLoginUsable && !again { // an ended one gives way to the token by itself
+		if err := m.auditLoginAside(LoginAsideRecord{SessionID: id, Profile: s.Agent, Actor: cmp.Or(actor, "web")}); err != nil {
+			return nil, "", err
+		}
+		if err := sw.SetLoginAside(in); err != nil {
+			return nil, "", err
+		}
 	}
 
 	// The row stays while the agent ends, as when it exits by itself: Restart
@@ -159,12 +234,17 @@ func (m *Manager) UseSavedToken(id, actor string) (*Session, error) {
 	select {
 	case <-s.done:
 	case <-time.After(endForSignIn):
-		return nil, ErrNotEnded
+		return nil, "", ErrNotEnded
 	}
-	ns, err := m.Restart(id, actor)
-	if err != nil {
-		return nil, err
+	if ns, err = m.Restart(id, actor); err != nil {
+		return nil, "", err
 	}
 	m.carryShellsTo(id, ns.ID, actor) // they were beside a session that did not end for the person
-	return ns, nil
+	switch {
+	case ns.hostSignIn == hostSignInToken:
+		return ns, signedInToken, nil
+	case again:
+		return ns, signedInNewLogin, nil
+	}
+	return ns, signedInOwnLogin, nil
 }

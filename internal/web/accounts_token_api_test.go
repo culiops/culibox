@@ -564,15 +564,29 @@ func TestUseOwnLoginAgain(t *testing.T) {
 	if _, err := s.Accounts.SetDefaultToken(account.TokenID(account.Default)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Accounts.SetLoginAside("m"); err != nil {
+	s.HostLogin = func(context.Context) (launcher.HostLogin, bool) { return launcher.HostLoginUsable, false }
+	setAside := func() bool {
+		var got []accountView
+		if err := json.Unmarshal(doJSON(t, s.handleAccounts, "GET", "/api/accounts", "").Body.Bytes(), &got); err != nil || len(got) == 0 {
+			t.Fatalf("%v, %+v", err, got)
+		}
+		return got[0].HostLoginSetAside
+	}
+	if setAside() {
+		t.Fatal("listed as set aside before it was")
+	}
+	if err := s.Accounts.SetLoginAside("how", "m"); err != nil {
 		t.Fatal(err)
 	}
+	if !setAside() {
+		t.Fatal("not listed as set aside")
+	}
 	rec.err = errors.New("audit down")
-	if code := post(); code != 503 || s.Accounts.Personal().LoginAside != "m" {
-		t.Fatalf("no audit: %d, mark %q", code, s.Accounts.Personal().LoginAside)
+	if code := post(); code != 503 || s.Accounts.Personal().LoginAside["how"] != "m" {
+		t.Fatalf("no audit: %d, marks %v", code, s.Accounts.Personal().LoginAside)
 	}
 	rec.err = nil
-	if code := post(); code != 204 || s.Accounts.Personal().LoginAside != "" || s.Accounts.Personal().TokenSecret == "" {
+	if code := post(); code != 204 || len(s.Accounts.Personal().LoginAside) != 0 || s.Accounts.Personal().TokenSecret == "" {
 		t.Fatalf("%d, %+v", code, s.Accounts.Personal())
 	}
 	if len(rec.got) != 1 || rec.got[0].Action != "login_taken_back" || rec.got[0].Kind != "account" || rec.got[0].Name != "default" {

@@ -3,6 +3,7 @@ package account
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -831,22 +832,39 @@ func TestLoginAside(t *testing.T) {
 	if _, err := s.SetDefaultToken(ownID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetLoginAside("m1"); err != nil {
+	set := func(s *Store, scope, mark string) {
+		t.Helper()
+		if err := s.SetLoginAside(scope, mark); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(s, "a", "m1")
+	before, err := s.Resolve(Default)
+	if err != nil {
 		t.Fatal(err)
+	}
+	set(s, "b", "m2")
+	if len(before.LoginAside) != 1 {
+		t.Fatalf("an answer given before changed: %v", before.LoginAside)
 	}
 	s2 := reopen(t, s, data)
 	r, err := s2.Resolve(Default)
-	if err != nil || r.LoginAside != "m1" || r.TokenSecret != ownID {
+	if err != nil || !maps.Equal(r.LoginAside, map[string]string{"a": "m1", "b": "m2"}) || r.TokenSecret != ownID {
 		t.Fatalf("reopened: %+v, %v", r, err)
 	}
-	if err := s2.SetLoginAside(""); err != nil || s2.Personal().LoginAside != "" || s2.Personal().TokenSecret != ownID {
+	// Another sign-in was seen, but the person set that one aside meanwhile.
+	if err := s2.DropLoginAside("a", "m0"); err != nil || s2.Personal().LoginAside["a"] != "m1" {
+		t.Fatalf("dropped another mark: %+v, %v", s2.Personal(), err)
+	}
+	if err := s2.DropLoginAside("a", "m1"); err != nil || !maps.Equal(s2.Personal().LoginAside, map[string]string{"b": "m2"}) {
+		t.Fatalf("dropped: %+v, %v", s2.Personal(), err)
+	}
+	if err := s2.ClearLoginAside(); err != nil || len(s2.Personal().LoginAside) != 0 || s2.Personal().TokenSecret != ownID {
 		t.Fatalf("taken back: %+v, %v", s2.Personal(), err)
 	}
 	// Without the token nothing stands in for the sign-in.
-	if err := s2.SetLoginAside("m2"); err != nil {
-		t.Fatal(err)
-	}
-	if r, err := s2.SetDefaultToken(""); err != nil || r.LoginAside != "" {
+	set(s2, "a", "m2")
+	if r, err := s2.SetDefaultToken(""); err != nil || len(r.LoginAside) != 0 {
 		t.Fatalf("no token: %+v, %v", r, err)
 	}
 }

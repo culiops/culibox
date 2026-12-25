@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,8 +77,33 @@ type signInLauncher struct {
 	*ctlLauncher
 	names    launcher.SpawnEnvNames // of the next start
 	saved    error
+	unread   error // the saved token cannot be read when a session starts
 	asideErr error
-	asides   int
+	asides   []launcher.SignIn
+
+	mu    sync.Mutex
+	in    launcher.SignIn // which one the machine has now
+	asked int
+	hook  func() // runs while the agent is asked
+}
+
+// signIn puts another sign-in on the machine.
+func (l *signInLauncher) signIn(in launcher.SignIn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.in = in
+}
+
+func (l *signInLauncher) SignIn(agent string) launcher.SignIn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.asked++
+	if l.hook != nil {
+		l.hook()
+	}
+	in := l.in
+	in.Scope = "how " + agent + " asks"
+	return in
 }
 
 func (l *signInLauncher) AccountFor(launcher.SpawnSpec) (account.Resolved, error) {
@@ -91,14 +117,21 @@ func (l *signInLauncher) BuildNamed(spec launcher.SpawnSpec) ([]string, []string
 
 func (l *signInLauncher) SavedToken() error { return l.saved }
 
-func (l *signInLauncher) SetLoginAside() error {
+func (l *signInLauncher) SetLoginAside(in launcher.SignIn) error {
 	if l.asideErr != nil {
 		return l.asideErr
 	}
-	l.asides++
-	l.names = launcher.SpawnEnvNames{AccountToken: true} // what the real one answers from here on
+	l.asides = append(l.asides, in)
+	if l.unread == nil {
+		l.names = launcher.SpawnEnvNames{AccountToken: true} // what the real one answers from here on
+	}
 	return nil
 }
+
+var (
+	oldLogin = launcher.SignIn{Login: launcher.HostLoginUsable, Mark: "old"}
+	newLogin = launcher.SignIn{Login: launcher.HostLoginUsable, Mark: "new"}
+)
 
 // signInRig is a live Host session on this machine's own sign-in, bound to a
 // conversation the test writes.
@@ -113,7 +146,7 @@ type signInRig struct {
 
 func newSignInRig(t *testing.T, names launcher.SpawnEnvNames) *signInRig {
 	t.Helper()
-	l := &signInLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sleep", "30"}, bin: "/usr/bin/claude"}, names: names}
+	l := &signInLauncher{ctlLauncher: &ctlLauncher{argv: []string{"sleep", "30"}, bin: "/usr/bin/claude"}, names: names, in: oldLogin}
 	m := NewManager(l, nil, 1<<16, time.Minute)
 	r := &signInRig{m: m, l: l, audit: &fakeSpawnAudit{}, path: filepath.Join(t.TempDir(), "sessions.json")}
 	if err := m.SetSidecarPath(r.path); err != nil {
@@ -186,7 +219,7 @@ func TestListLoginNeedOnTheSavedToken(t *testing.T) {
 	if in := r.info(t, r.s.ID); in.Need != "login" || in.SavedToken != "refused" {
 		t.Fatalf("need %q, saved token %q", in.Need, in.SavedToken)
 	}
-	if _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
 		t.Fatalf("the token was refused, and is offered again: %v", err)
 	}
 }
@@ -198,7 +231,7 @@ func TestListNoLoginNeedForAnotherCredential(t *testing.T) {
 	if in := r.info(t, r.s.ID); in.Need == "login" {
 		t.Fatalf("need %q", in.Need)
 	}
-	if _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrLoginNotRefused) {
 		t.Fatal(err)
 	}
 }
@@ -209,15 +242,17 @@ func TestUseSavedToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ns, err := r.m.UseSavedToken(r.s.ID, "bearer")
-	if err != nil {
-		t.Fatal(err)
+	ns, signedIn, err := r.m.UseSavedToken(r.s.ID, "bearer")
+	if err != nil || signedIn != "token" {
+		t.Fatal(signedIn, err)
 	}
 	if got := r.l.last(); got.Resume != "abcd-1234" || got.Name != "api" || got.Cwd != r.s.Cwd || got.Actor != "bearer" {
 		t.Fatalf("restarted as %+v", got)
 	}
-	if _, ok := r.m.Get(r.s.ID); ok || r.l.asides != 1 {
-		t.Fatalf("the old row is listed: %v; set aside %d times", ok, r.l.asides)
+	aside := oldLogin
+	aside.Scope = "how claude asks"
+	if _, ok := r.m.Get(r.s.ID); ok || !slices.Equal(r.l.asides, []launcher.SignIn{aside}) {
+		t.Fatalf("the old row is listed: %v; set aside %+v", ok, r.l.asides)
 	}
 	if err := r.s.signal(0); err == nil {
 		t.Fatal("the old agent still runs: two of them on one conversation")
@@ -241,6 +276,9 @@ func TestUseSavedToken(t *testing.T) {
 // Whatever says no, says it before anything changes: the agent runs on.
 func TestUseSavedTokenRefusals(t *testing.T) {
 	boom := errors.New("boom")
+	wrote := func(r *signInRig, t *testing.T) {
+		r.write(t, `{"type":"user","message":{"role":"user","content":"x"}}`+"\n")
+	}
 	for name, c := range map[string]struct {
 		set    func(r *signInRig, t *testing.T)
 		want   error
@@ -250,30 +288,98 @@ func TestUseSavedTokenRefusals(t *testing.T) {
 		"no token":      {func(r *signInRig, _ *testing.T) { r.l.saved = launcher.ErrAccountNoToken }, launcher.ErrAccountNoToken, 0},
 		"no audit":      {func(r *signInRig, _ *testing.T) { r.audit.asideErr = boom }, ErrLoginAsideAudit, 0},
 		"no auditor":    {func(r *signInRig, _ *testing.T) { r.m.SetSpawnAudit(nil) }, ErrLoginAsideAudit, 0},
-		"login unknown": {func(r *signInRig, _ *testing.T) { r.l.asideErr = launcher.ErrLoginUnknown }, launcher.ErrLoginUnknown, 1},
-		"signed in anew": {func(r *signInRig, t *testing.T) {
-			r.write(t, `{"type":"user","message":{"role":"user","content":"x"}}`+"\n")
+		"login unknown": {func(r *signInRig, _ *testing.T) { r.l.signIn(launcher.SignIn{Login: launcher.HostLoginUnknown}) }, launcher.ErrLoginUnknown, 0},
+		"not saved":     {func(r *signInRig, _ *testing.T) { r.l.asideErr = boom }, boom, 1},
+		"it goes on":    {wrote, ErrLoginNotRefused, 0},
+		"it goes on while the agent is asked": {func(r *signInRig, t *testing.T) {
+			r.l.hook = func() { wrote(r, t) }
 		}, ErrLoginNotRefused, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
 			c.set(r, t)
-			if _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, c.want) {
+			if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, c.want) {
 				t.Fatalf("err %v, want %v", err, c.want)
 			}
-			if in := r.info(t, r.s.ID); in.Exited || r.l.asides != 0 || len(r.audit.asides) != c.audits {
-				t.Fatalf("exited %v, set aside %d times, audited %d", in.Exited, r.l.asides, len(r.audit.asides))
+			if in := r.info(t, r.s.ID); in.Exited || len(r.l.asides) != 0 || len(r.audit.asides) != c.audits {
+				t.Fatalf("exited %v, set aside %+v, audited %d", in.Exited, r.l.asides, len(r.audit.asides))
 			}
 		})
 	}
 	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
-	if _, err := r.m.UseSavedToken("nobody", ""); !errors.Is(err, ErrNoSession) {
+	if _, _, err := r.m.UseSavedToken("nobody", ""); !errors.Is(err, ErrNoSession) {
 		t.Fatal(err)
 	}
 	_ = r.s.signal(9)
 	waitStatus(t, r.s, statusExited, 5*time.Second)
-	if _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrNotLive) {
+	if _, _, err := r.m.UseSavedToken(r.s.ID, ""); !errors.Is(err, ErrNotLive) {
 		t.Fatalf("ended: %v", err)
+	}
+}
+
+// asksOnce lists the sessions until the machine's sign-in was asked for n times.
+func (r *signInRig) asksOnce(t *testing.T, n int) {
+	t.Helper()
+	for i := 0; ; i++ {
+		_ = r.m.List()
+		r.s.mu.Lock()
+		known := r.s.refused != nil && r.s.refused.in.Login != ""
+		r.s.mu.Unlock()
+		r.l.mu.Lock()
+		asked := r.l.asked
+		r.l.mu.Unlock()
+		if asked == n && known {
+			return
+		}
+		if asked > n || i > 200 {
+			t.Fatalf("asked %d times, want %d; known %v", asked, n, known)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Two sessions show the same refusal and the person logs in again in the other
+// one: this one's button must not set the new sign-in aside.
+func TestUseSavedTokenAfterANewLogin(t *testing.T) {
+	for name, was := range map[string]launcher.SignIn{"refused": oldLogin, "ended": {Login: launcher.HostLoginEnded}} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+			r.l.signIn(was)
+			r.asksOnce(t, 1)
+			r.l.signIn(newLogin)
+			ns, signedIn, err := r.m.UseSavedToken(r.s.ID, "")
+			if err != nil || signedIn != "new_login" || ns.hostSignIn != hostSignInOwn {
+				t.Fatalf("%q, %v", signedIn, err)
+			}
+			if len(r.l.asides)+len(r.audit.asides) != 0 {
+				t.Fatalf("set aside %+v, audited %+v", r.l.asides, r.audit.asides)
+			}
+		})
+	}
+}
+
+// The refusal is over and another one comes: that one is about the sign-in there
+// is then.
+func TestRefusedSignInIsAskedPerRefusal(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.asksOnce(t, 1)
+	r.write(t, `{"type":"user","message":{"role":"user","content":"x"}}`+"\n")
+	_ = r.m.List()
+	r.l.signIn(newLogin)
+	r.write(t, refusedRecord(time.Now().Add(time.Second)))
+	r.asksOnce(t, 2)
+	if _, signedIn, err := r.m.UseSavedToken(r.s.ID, ""); err != nil || signedIn != "token" || len(r.l.asides) != 1 {
+		t.Fatalf("%q, %v, set aside %+v", signedIn, err, r.l.asides)
+	}
+}
+
+// The token is there but cannot be read when the session starts: it runs on the
+// refused sign-in, and says so.
+func TestUseSavedTokenThatCannotBeRead(t *testing.T) {
+	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
+	r.l.unread = errors.New("no key")
+	if _, signedIn, err := r.m.UseSavedToken(r.s.ID, ""); err != nil || signedIn != "own_login" {
+		t.Fatalf("%q, %v", signedIn, err)
 	}
 }
 
