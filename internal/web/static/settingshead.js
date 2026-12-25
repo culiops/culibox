@@ -66,6 +66,11 @@ function settingsHeadSpec(tab, info) {
         desc: "Workspace roots are the folders CuliBox's Files, git and search can open. Home is always one. Starting a session in a folder outside them adds that folder here. Removing one does not stop sessions running in it.",
         action: { id: "set-act-wsroots", label: "Add folder" },
       };
+    case "channels":
+      return {
+        title: "Telegram",
+        desc: "A message on your phone when an agent waits for you. You can answer it there.",
+      };
     case "linktrust":
       return {
         title: "Trusted hosts",
