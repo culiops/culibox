@@ -69,6 +69,9 @@ type ChannelView struct {
 	Address  string           `json:"address"` // CuliBox's address for the links, "" when not set
 	HostOK   bool             `json:"host_ok"` // answers may go to Host sessions
 	Levels   map[string]Level `json:"levels"`  // by project; one that is missing is off
+	// Lowered: these projects share a box with the project named, whose lower
+	// level counts for both now.
+	Lowered map[string]string `json:"lowered"`
 	// Switches are the apps that may tell, by project and app name.
 	Switches map[string]map[string]bool `json:"switches"`
 	Stats    Stats                      `json:"stats"`

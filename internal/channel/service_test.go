@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -134,8 +135,8 @@ func TestTheStoreCloses(t *testing.T) {
 			r.reply(m.id, "go on")
 			equal(t, "answers", len(r.src.given()), map[bool]int{true: 0, false: 1}[tc.drop])
 			equal(t, "state", r.s.View().Channels[0].State, map[bool]string{true: StateStore, false: StateOn}[tc.drop])
-			if !tc.drop {
-				return
+			if !tc.drop || t.Failed() {
+				return // without a new connection there is nothing to wait for
 			}
 			_, err := r.s.Pair(chat, "web")
 			if !errors.Is(err, ErrConnected) {
@@ -255,6 +256,32 @@ func TestSettings(t *testing.T) {
 	equal(t, "away minutes", v.AwayMinutes, 30)
 	equal(t, "level", v.Channels[0].Levels["shop"], LevelAnswer)
 	equal(t, "rows", strings.Join(r.audited(AuditLevel), ";"), AuditLevel+" web shop answer")
+}
+
+// Two projects in one box: the page names the one whose level counts, and it is
+// the level the engine uses.
+func TestLowered(t *testing.T) {
+	r := newRig(t, full)
+	lowered := func() map[string]string { return r.s.View().Channels[0].Lowered }
+	in := func(ref, project, group string) {
+		e := r.finished(ref, "p"+ref, "Done.")
+		e.Project, e.Group = project, group
+		r.src.put(e, Content{Text: "Done."})
+	}
+	in("1", "shop", "box")
+	in("2", "blog", "other")
+	equal(t, "apart", len(lowered()), 0)
+	in("2", "blog", "box")
+	r.ok(r.s.SetLevels(chat, map[string]Level{"blog": LevelRead}, "web"))
+	equal(t, "together", fmt.Sprint(lowered()), "map[shop:blog]")
+	in("3", "shop", "") // a session of its own does not hide it
+	equal(t, "together", fmt.Sprint(lowered()), "map[shop:blog]")
+	r.ok(r.s.SetLevels(chat, map[string]Level{"blog": LevelAnswer}, "web"))
+	equal(t, "the same level", len(lowered()), 0)
+	r.ok(r.s.Disconnect(chat, "web"))
+	if lowered() == nil {
+		t.Error("nil")
+	}
 }
 
 // A service may start its numbers again, so the place can go down.

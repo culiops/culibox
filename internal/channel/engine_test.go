@@ -294,6 +294,41 @@ func TestAMessageThatMayHaveArrived(t *testing.T) {
 	}
 }
 
+// Many sessions with long names still make a list that is sent.
+func TestLongLists(t *testing.T) {
+	for _, limit := range []int{4096, 700} {
+		r := newRig(t, full)
+		r.ch.caps.MaxText = limit
+		for i := range 30 {
+			e := r.finished(fmt.Sprint(i), fmt.Sprint("p", i), "Done.")
+			e.Title = strings.Repeat("a long name ", 30)
+			r.src.put(e, Content{Text: "Done."})
+		}
+		check := func(what string, most int) *fakeMsg {
+			t.Helper()
+			m := r.last()
+			lines, buttons := len(m.m.Foot), strings.Count(labels(m), " ")
+			if units(m.text) > limit || lines > most+1 || lines < 5 || !strings.HasPrefix(m.m.Foot[lines-1], "and ") || buttons == 0 {
+				t.Errorf("%s at %d: %d characters, %d lines, %s\n%s", what, limit, units(m.text), lines, labels(m), m.text)
+			}
+			return m
+		}
+		r.leave()
+		m := check("summary", 20)
+		equal(t, "title", m.m.Title, "30 sessions wait for you")
+		equal(t, "a line", units(m.m.Foot[0]), len("1 ")+lineMax)
+		r.tick()
+		equal(t, "not again", r.last().id, m.id)
+		r.command("status")
+		m = check("status", 20)
+		for i := range len(m.m.Foot) - 1 {
+			r.tap(m.id, fmt.Sprint(i+1)) // now they are open messages
+		}
+		r.say("hello")
+		equal(t, "which", check("which", 8).m.Title, sayWhich)
+	}
+}
+
 // A channel that can only send: no buttons, no word about answering.
 func TestAChannelThatOnlySends(t *testing.T) {
 	r := newRig(t, full)

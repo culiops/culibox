@@ -98,23 +98,38 @@ func (rt rights) project(sn snapshot, name string) Level {
 }
 
 // shared is the lowest level of the projects whose sessions can read each
-// other's text.
-func (rt rights) shared(sn snapshot, e seen) Level {
-	l := rt.project(sn, e.Project)
+// other's text. by is the project it comes from, "" when it is the entry's own.
+func (rt rights) shared(sn snapshot, e seen) (l Level, by string) {
+	l = rt.project(sn, e.Project)
 	if e.Group == "" {
-		return l
+		return l, ""
 	}
 	for _, o := range sn.list {
-		if o.Group == e.Group && o.src.Name() == e.src.Name() {
-			l = lower(l, rt.project(sn, o.Project))
+		if o.Group != e.Group || o.src.Name() != e.src.Name() {
+			continue
+		}
+		if other := rt.project(sn, o.Project); !other.AtLeast(l) {
+			l, by = other, o.Project
 		}
 	}
-	return l
+	return l, by
+}
+
+// lowered names the projects for which the lower level of another one counts.
+func (rt rights) lowered(sn snapshot) map[string]string {
+	out, lowest := map[string]string{}, map[string]Level{}
+	for _, e := range sn.list {
+		l, by := rt.shared(sn, e)
+		if was, ok := lowest[e.Project]; by != "" && (!ok || !l.AtLeast(was)) {
+			out[e.Project], lowest[e.Project] = by, l
+		}
+	}
+	return out
 }
 
 // of is the level that counts for an entry.
 func (rt rights) of(sn snapshot, e seen) Level {
-	l := rt.shared(sn, e)
+	l, _ := rt.shared(sn, e)
 	if e.Host && !rt.hostOK {
 		l = lower(l, LevelRead)
 	}
@@ -483,8 +498,7 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 	}
 	var r channelRow
 	var items []item
-	var lines []string
-	var buttons []Button
+	var lines, data []string
 	var rows []message
 	for _, e := range all {
 		var level Level
@@ -507,26 +521,20 @@ func (s *Service) sendSummary(ctx context.Context, c *conn, sn snapshot, all []s
 			return err
 		}
 		items = append(items, it)
-		if n := len(items); n <= summaryMax {
-			lines = append(lines, fmt.Sprintf("%d %s", n, listed(e.Entry)))
-			buttons = append(buttons, Button{Text: fmt.Sprint(n), Data: opView + ":" + it.id})
-		}
+		lines = append(lines, listed(e.Entry))
+		data = append(data, opView+":"+it.id)
 		rows = append(rows, message{channel: r.name, item: it.id, ref: e.key(), kind: msgSummary, sentAt: now, buttons: modeNone})
 	}
 	if len(items) == 0 {
 		s.mu.Unlock()
 		return nil
 	}
-	if more := len(items) - summaryMax; more > 0 {
-		lines = append(lines, fmt.Sprintf("and %d more", more))
-	}
-	m := Message{Title: fmt.Sprintf("%d sessions wait for you", len(items)), Foot: lines}
+	title := fmt.Sprintf("%d sessions wait for you", len(items))
 	if len(items) == 1 {
-		m.Title = "1 session waits for you"
+		title = "1 session waits for you"
 	}
-	if open := c.open(r.address, "/"); c.ch.Caps().Buttons {
-		m.Buttons = append(inRows(buttons), open...)
-	}
+	m := listOf(c.ch.Caps(), title, lines, data, summaryMax)
+	m.Buttons = append(m.Buttons, c.open(r.address, "/")...)
 	for _, it := range items {
 		c.told[it.id] = true
 	}

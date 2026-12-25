@@ -146,7 +146,7 @@ func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can
 	a.e = e5
 	// 4. The level is still Read and answer.
 	rt, err := s.rights(r)
-	if err != nil || !rt.shared(sn, a.e).AtLeast(LevelAnswer) {
+	if l, _ := rt.shared(sn, a.e); err != nil || !l.AtLeast(LevelAnswer) {
 		return a, &no{"level", sayAnswersOff}
 	}
 	if !rt.of(sn, a.e).AtLeast(LevelAnswer) {
@@ -433,15 +433,13 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 		s.tell(c, r, e, sayNoneWait)
 		return
 	}
-	m := Message{Title: sayWhich, ReplyTo: e.OwnID}
-	var buttons []Button
-	for i, it := range open[:min(len(open), whichMax)] {
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s", i+1, listed(Entry{Project: it.project, Title: it.title})))
-		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opWhich + ":" + it.id})
+	var lines, data []string
+	for _, it := range open {
+		lines = append(lines, listed(Entry{Project: it.project, Title: it.title}))
+		data = append(data, opWhich+":"+it.id)
 	}
-	if c.ch.Caps().Buttons {
-		m.Buttons = inRows(buttons)
-	}
+	m := listOf(c.ch.Caps(), sayWhich, lines, data, whichMax)
+	m.ReplyTo = e.OwnID
 	held := heldText{text: e.Text, own: e.OwnID, at: s.d.Now()}
 	s.bg(func(ctx context.Context) {
 		sent, err := c.send(ctx, r.person.Chat, m)
@@ -916,22 +914,18 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 		}
 		return b.Since.Compare(a.Since)
 	})
-	m := Message{Title: "Your sessions", ReplyTo: e.OwnID}
-	var buttons []Button
-	for i, o := range refs[:min(len(refs), summaryMax)] {
+	var lines, data []string
+	for i, o := range refs {
 		state := "working"
 		if o.Kind.Waits() {
 			state = "waits, " + waited(now.Sub(o.Since))
 		}
-		m.Foot = append(m.Foot, fmt.Sprintf("%d %s · %s", i+1, listed(o.Entry), state))
-		buttons = append(buttons, Button{Text: strconv.Itoa(i + 1), Data: opList + ":" + strconv.Itoa(i)})
+		lines = append(lines, listed(o.Entry)+" · "+state)
+		data = append(data, opList+":"+strconv.Itoa(i))
 	}
-	if more := len(refs) - summaryMax; more > 0 {
-		m.Foot = append(m.Foot, fmt.Sprintf("and %d more", more))
-	}
-	if c.ch.Caps().Buttons {
-		m.Buttons = append(inRows(buttons), c.open(r.address, "/")...)
-	}
+	m := listOf(c.ch.Caps(), "Your sessions", lines, data, summaryMax)
+	m.ReplyTo = e.OwnID
+	m.Buttons = append(m.Buttons, c.open(r.address, "/")...)
 	s.bg(func(ctx context.Context) {
 		sent, err := c.send(ctx, r.person.Chat, m)
 		if err != nil {

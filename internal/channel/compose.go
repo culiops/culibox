@@ -62,7 +62,7 @@ const (
 	lineReach = 200 // a cut moves this far to the end of a line
 	moreParts = 4   // messages "Show all" may send
 	titleMax  = 200
-	lineMax   = 120
+	lineMax   = 60 // a title in a list
 )
 
 // What a button brings back: the operation, then an item id and more.
@@ -221,7 +221,32 @@ func titleOf(e Entry) string {
 	return t
 }
 
-// listed is a title as a line of a list: twenty of them must fit one message.
+// listOf is a numbered list with a button for each line. It holds at most most
+// lines and no more than fit one message of the channel; the rest is counted.
+func listOf(caps Caps, title string, lines, data []string, most int) Message {
+	room := quoteMax
+	if caps.MaxText > 0 {
+		room = min(room, caps.MaxText)
+	}
+	room -= units(title) + 20 // the line that counts the rest
+	m := Message{Title: title}
+	var buttons []Button
+	for i, line := range lines {
+		line = fmt.Sprintf("%d %s", i+1, line)
+		if room -= units(line) + 1; i == most || room < 0 {
+			m.Foot = append(m.Foot, fmt.Sprintf("and %d more", len(lines)-i))
+			break
+		}
+		m.Foot = append(m.Foot, line)
+		buttons = append(buttons, Button{Text: fmt.Sprint(i + 1), Data: data[i]})
+	}
+	if caps.Buttons {
+		m.Buttons = inRows(buttons)
+	}
+	return m
+}
+
+// listed is a title as a line of a list.
 func listed(e Entry) string {
 	t := titleOf(e)
 	if units(t) > lineMax {
