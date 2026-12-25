@@ -221,7 +221,7 @@ test("auth: the run's own reason when it is not an AWS one (the agent account); 
 
 test("appsRunWords knows every class the runner and the scheduler write", () => {
   const classes = ["ok", "auth", "denied_tool", "budget_hit", "quota", "schema_invalid", "missing_file", "crash", "timeout", "need_unmet", "check_failed",
-    "skipped_missed", "skipped_overlap", "skipped_reconfirm", "skipped_paused", "skipped_vm_off"];
+    "skipped_missed", "skipped_overlap", "skipped_reconfirm", "skipped_paused", "skipped_vm_off", "skipped_ended"];
   for (const c of classes) {
     const w = M.appsRunWords({ state: c.startsWith("skipped") ? "skipped" : c === "ok" ? "succeeded" : "failed", class: c });
     assert.ok(w !== "" && !w.includes("_"), c + ": " + w);

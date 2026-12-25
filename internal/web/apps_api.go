@@ -1019,24 +1019,30 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 	if err != nil {
 		log.Printf("apps: runs of %s/%s: %v", in.Project, in.App, err)
 	}
+	if len(runs) > 0 {
+		c.LastRun = runView(runs[0])
+	}
+	c.Missed = missedRun(runs, nil)
+	// The trial and the report are of runs that started, however many slots were
+	// skipped since.
+	started, err := e.Store.ListStartedRuns(in.ID, appsRunsDefault)
+	if err != nil {
+		log.Printf("apps: started runs of %s/%s: %v", in.Project, in.App, err)
+	}
 	var trial *store.Run
-	for i := range runs {
-		r := runs[i]
-		if i == 0 {
-			c.LastRun = runView(r)
-		}
+	for i := range started {
+		r := started[i]
 		if r.State == store.StateRunning && c.Running == nil {
 			c.Running = runView(r)
 		}
 		if r.Trigger == store.TriggerTrial && trial == nil {
-			trial = &runs[i]
+			trial = &started[i]
 			c.LastTrial = runView(r)
 		}
 	}
-	e.forgetAbsent(in.ID, runs)
-	c.Missed = missedRun(runs, nil)
-	c.OpenFindings, c.FindingsRun = e.findings(in, runs)
-	c.ReportRun = e.reportRun(in, runs)
+	e.forgetAbsent(in.ID, started)
+	c.OpenFindings, c.FindingsRun = e.findings(in, started)
+	c.ReportRun = e.reportRun(in, started)
 	if e.Sched != nil {
 		if n, err := e.Sched.RunNowLeft(in.ID); err == nil {
 			c.RunNowLeft = &n

@@ -47,6 +47,9 @@ const (
 	// ClassSkippedVMOff: a scheduled slot (or its catch_up) while the person
 	// has the box VM stopped by hand; the run did not start it (F5).
 	ClassSkippedVMOff = "skipped_vm_off"
+	// ClassSkippedEnded: a scheduled slot of an app whose approval ended and
+	// was not renewed.
+	ClassSkippedEnded = "skipped_ended"
 
 	crashReason = "CuliBox stopped during the run"
 
@@ -816,7 +819,16 @@ func (s *Store) GetRun(id string) (Run, error) {
 
 // ListRuns returns the runs of an instance, newest first. limit <= 0 means all.
 func (s *Store) ListRuns(instanceID string, limit int) ([]Run, error) {
-	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ? ORDER BY created_at DESC, rowid DESC`
+	return s.listRuns(instanceID, "", limit)
+}
+
+// ListStartedRuns is ListRuns without the skipped slots, which are no runs.
+func (s *Store) ListStartedRuns(instanceID string, limit int) ([]Run, error) {
+	return s.listRuns(instanceID, ` AND state <> 'skipped'`, limit)
+}
+
+func (s *Store) listRuns(instanceID, and string, limit int) ([]Run, error) {
+	q := `SELECT ` + runCols + ` FROM runs WHERE instance_id = ?` + and + ` ORDER BY created_at DESC, rowid DESC`
 	args := []any{instanceID}
 	if limit > 0 {
 		q += ` LIMIT ?`

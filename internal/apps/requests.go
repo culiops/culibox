@@ -103,10 +103,16 @@ type Shown struct{ NeedsHash, PowerDigest string }
 // EndedWords are the words of an approval that ended; a zero end is one whose
 // date is not known.
 func EndedWords(end time.Time) string {
+	return "T" + EndedRow(end)[1:] + ": renew it to let the app run again"
+}
+
+// EndedRow is the reason of a run that an approval that ended kept from
+// starting, for the run history, where it stays after a renewal.
+func EndedRow(end time.Time) string {
 	if end.IsZero() {
-		return "The approval ended: renew it to let the app run again"
+		return "the approval ended"
 	}
-	return "The approval ended on " + dayWords(end) + ": renew it to let the app run again"
+	return "the approval ended on " + dayWords(end)
 }
 
 // endedAt is the end of r for EndedWords: none when it is still to come, as for

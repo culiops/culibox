@@ -99,6 +99,7 @@ test("a history row: when (host time), trigger, outcome, duration and the agent 
 
 test("skipped slots: skipped_paused and skipped_vm_off in plain words, the slot's time, no cost or duration, and no detail to open", () => {
   for (const [cls, words] of [["skipped_paused", "Skipped, the app was paused"], ["skipped_vm_off", "Skipped, the box VM was off"],
+    ["skipped_ended", "Skipped, the approval had ended"],
     ["skipped_missed", "Skipped, CuliBox was off or the computer was asleep"], ["skipped_overlap", "Skipped, the run before it was still going"]]) {
     const r = m("appRunRow", { id: "0123456789abcdef", trigger: "schedule", state: "skipped", class: cls, slot: "2026-12-21T07:00:00+07:00",
       created: "2026-12-21T07:00:02+07:00", cost_usd: 0 });

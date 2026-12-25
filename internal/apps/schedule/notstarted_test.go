@@ -102,9 +102,10 @@ func TestScheduledMissedRowHasNoInternalPrefix(t *testing.T) {
 }
 
 // A slot that finds no approval in force at its claim stays quiet, as the
-// closed gate would have left it.
+// closed gate would have left it; one that finds it ended does not
+// (TestSlotWhoseClaimFindsTheEndIsRecorded).
 func TestSlotWithoutAnApprovalInForceIsQuiet(t *testing.T) {
-	for _, err := range []error{store.ErrNotApproved, store.ErrNoRequest, permission.ErrTrialOnly, permission.ErrEnded, permission.ErrNotYet} {
+	for _, err := range []error{store.ErrNotApproved, store.ErrNoRequest, permission.ErrTrialOnly, permission.ErrNotYet} {
 		r := newRig(t, "catch_up_once", mon7)
 		in := r.addInstance("aaaaaaaaaaaaaaa1", "p", mon7.Add(-24*time.Hour))
 		r.run.err = err
