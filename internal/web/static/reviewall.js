@@ -65,7 +65,8 @@ function raEstimate(row) {
 }
 
 class ReviewAllTab {
-  // opts = {host}: the dock's toolbar host (it names the session the tab belongs to).
+  // opts = {host, left}: the dock's toolbar host (it names the session the tab belongs to), and what the tab before this one was left
+  // showing (leave), when its session comes back into view.
   constructor(sid, opts) {
     const o = opts || {};
     this.sid = sid;
@@ -93,6 +94,15 @@ class ReviewAllTab {
     this.nav = null;         // {path, line}: where F7 last landed
     this.want = null;        // a section to scroll to once the tab is on screen
     this.top = 0;            // where the scroll area was left, for the way back
+    this.at = null;          // the same as {path, off}: the section it was in, and how far into it
+    this.backTo = null;      // that, for a tab that comes back, until the user scrolls it (goBack)
+    this.shut = new Set();   // the paths whose section was left folded, and
+    this.tall = new Map();   // path -> [key, height] of the sections, for the ones not made yet
+    if (o.left) {
+      this.backTo = o.left.at;
+      this.shut = new Set(o.left.shut);
+      this.tall = new Map(o.left.tall);
+    }
     this.sig = "";
 
     this.el = raEl("div", "tab-body dk-ed dk-ra");
@@ -125,6 +135,12 @@ class ReviewAllTab {
       const dir = shortcutMatches("editor.nextChange", e, IS_MAC) ? 1 : shortcutMatches("editor.prevChange", e, IS_MAC) ? -1 : 0;
       if (dir) { e.preventDefault(); e.stopPropagation(); this.step(dir); }
     });
+    // The user is reading: the place the tab was left at has had its day. (The scroll area's own focus is the dock's, as it shows the tab.)
+    for (const ev of ["wheel", "pointerdown", "keydown", "focusin"]) {
+      this.scrollEl.addEventListener(ev, (e) => { if (ev !== "focusin" || e.target !== this.scrollEl) this.backTo = null; });
+    }
+    this.ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => this.goBack()) : null;
+    if (this.ro) this.ro.observe(this.listEl);
     this.buildActs();
     this.toolbarApi = { paint: () => this.paintMode(), closeMenus: () => {} };
   }
@@ -153,22 +169,57 @@ class ReviewAllTab {
     if (acts) acts.insertBefore(this.actsEl, document.getElementById("drawer-max"));
     this.sync();
     this.scrollEl.scrollTop = this.top;
+    this.goBack();
     if (this.want) { const p = this.want; this.want = null; this.scrollTo(p); }
   }
 
   // onHide: another tab is about to be shown. No section editor outlives it; the place in the scroll area is kept for the way back.
   onHide() {
     this.top = this.scrollEl.scrollTop;
+    this.at = this.backTo || this.place();
     this.attached = false;
     if (raTab === this) raTab = null;
     this.actsEl.remove();
     this.stop();
   }
 
+  // place: the section at the top of the scroll area and how far into it that is; null at the very top.
+  place() {
+    const top = this.scrollEl.scrollTop;
+    let at = null;
+    if (top > 0) for (const p of this.order) { const y = this.secs.get(p).el.offsetTop; if (y <= top) at = { path: p, off: top - y }; }
+    return at;
+  }
+
+  // goBack: the list has the section the tab was left at: it is read there again. By section, not by pixel: the list may still be the
+  // one of the session that was in front, and the files above may have changed meanwhile. It holds while the list gets its heights (git
+  // gives the files first and their line counts after, then the diffs come), until the user moves.
+  goBack() {
+    const sec = this.backTo && this.attached ? this.secs.get(this.backTo.path) : null;
+    if (sec) this.scrollEl.scrollTop = sec.el.offsetTop + this.backTo.off;
+  }
+
+  // leave: the tab's session goes out of view and this one is let go (filesdrawer.js dockParkAll): where it was read, the folded
+  // sections and how tall each was. What a section that never came was to be is handed on.
+  leave() {
+    if (this.attached) this.onHide();
+    const shut = new Set(this.shut);
+    const tall = new Map(this.tall);
+    for (const sec of this.secs.values()) this.keepSec(sec, shut, tall);
+    return { at: this.at, shut: [...shut], tall: [...tall] };
+  }
+
+  // keepSec: whether a section is folded and how tall it is, for the next one of its path.
+  keepSec(sec, shut = this.shut, tall = this.tall) {
+    if (sec.collapsed) shut.add(sec.path);
+    if (sec.h > 0) tall.set(sec.path, [sec.key, sec.h]);
+  }
+
   dispose() {
     if (this.disposed) return;
     if (this.attached) this.onHide(); else this.stop();
     this.disposed = true;
+    if (this.ro) this.ro.disconnect();
     for (const sec of this.secs.values()) sec.el.remove();
     this.secs.clear();
     this.byEl.clear();
@@ -213,6 +264,7 @@ class ReviewAllTab {
     const view = typeof dockChangesView === "function" ? dockChangesView() : null;
     const all = reviewAllRows(view && view.kind === "rows" ? view.rows : []);
     this.reconcile(all, view);
+    this.goBack();
     if (!this.live()) { this.stop(); return; }
     this.start();
     this.plan();
@@ -226,6 +278,10 @@ class ReviewAllTab {
     const files = typeof reviewFilesOf === "function" ? reviewFilesOf(sid) : null;
     let pend = {};
     try { pend = notesPendingByPath(typeof notesFor === "function" ? notesFor(sid) : null); } catch (_) { /* no notes */ }
+    // A section is about to go: a file that is no longer changed, or, on a jump, the whole list (it is the other session's before this tab
+    // is put away). Where the tab is read is taken now, with the sections still there.
+    const listed = new Set(all.rows.map((r) => r.path));
+    if (this.attached && !this.backTo && this.order.some((p) => !listed.has(p))) this.backTo = this.place();
     const keep = new Set();
     const nodes = [];
     const order = [];
@@ -238,8 +294,11 @@ class ReviewAllTab {
         this.drop(sec);
         sec.key = key;
         sec.info = null;
-        sec.h = 0;
-        this.setBodyHeight(sec, raEstimate(row));
+        const was = this.tall.get(row.path);
+        const same = !!was && was[0] === key;
+        if (same) this.tall.delete(row.path);
+        sec.h = same ? was[1] : 0;
+        this.setBodyHeight(sec, sec.h || raEstimate(row));
       }
       sec.row = row;
       sec.scope = scope;
@@ -251,6 +310,7 @@ class ReviewAllTab {
     for (const [path, sec] of [...this.secs]) {
       if (keep.has(path)) continue;
       this.drop(sec);
+      this.keepSec(sec);
       if (this.io) { this.io.near.unobserve(sec.el); this.io.far.unobserve(sec.el); }
       sec.el.remove();
       this.byEl.delete(sec.el);
@@ -296,6 +356,7 @@ class ReviewAllTab {
       path, row: null, key: "", scope: "head", el: raEl("div", "dk-sec"), state: "idle", seq: 0, ac: null, timer: null, ed: null, img: null,
       info: null, h: 0, collapsed: false, near: false, far: false, settled: false, land: null,
     };
+    sec.collapsed = this.shut.delete(path); // left folded (leave)
     const el = sec.el;
     el.setAttribute("role", "group");
     const head = raEl("div", "dk-sec-h");
@@ -473,7 +534,10 @@ class ReviewAllTab {
       editorNotesDetachHost(sec); // before the editors go: its zones, hover marks and listeners are theirs to remove
       for (const s of ed.subs) { try { s.dispose(); } catch (_) { /* gone with its editor */ } }
       ed.diff.setModel(null);
-      ed.diff.dispose();
+      // Monaco 0.57 draws an editor's suggest box, some time after the editor was made, with the hover service of whichever editor was made
+      // last. With that one gone by then it cannot, and says so when the editor goes: with the rest of it let go, so there is nothing to do
+      // about it. Out of here it stopped the other sections from going and the file the user pressed from opening.
+      try { ed.diff.dispose(); } catch (_) { /* as above */ }
       // The view model first, then the models: Monaco 0.57 never releases the view model setModel({original, modified}) makes, so its diff
       // in the worker was never cancelled, and a model gone when the worker answered made it throw "no diff result available" (an uncaught
       // error in the console). Owning the view model (createViewModel) and disposing it cancels that diff.
@@ -615,6 +679,7 @@ class ReviewAllTab {
     if (!sec) return false;
     if (!this.attached) { this.want = path; return true; }
     if (sec.collapsed) this.collapse(sec, false);
+    this.backTo = null;
     this.scrollEl.scrollTop = sec.el.offsetTop;
     return true;
   }
@@ -675,6 +740,7 @@ class ReviewAllTab {
   step(dir) {
     if (this.disposed || !this.order.length) return "none";
     const infos = this.order.map((p) => { const i = this.secs.get(p).info; return i && i.kind ? i : { kind: "unknown" }; });
+    this.backTo = null;
     const plan = reviewAllStepPlan(infos, this.fromPoint(), dir);
     if (!plan) {
       if (typeof showToast === "function") showToast(dir === 1 ? "That was the last change" : "That was the first change");

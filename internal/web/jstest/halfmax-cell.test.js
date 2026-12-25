@@ -304,6 +304,42 @@ test("Activity and Access: a session comes back on the view it was left on, in o
   }
 });
 
+test("Activity and Access: a session's view is read where it was left, over a jump, a maximized shell and any redraw of the pane", () => {
+  for (const cap of [1, 4]) {
+    const w = boot(null, { rows: [BS1], cap });
+    w.open("b");
+    w.open("a");
+    const host = () => { const h = w.cell()._viewHost; h.clientHeight = 300; return h; };
+    const scroll = (y) => { const c = w.cell(); c._viewMoved(); host().scrollTop = y; c._viewScrolled(); }; // the user's wheel, then its scroll event
+    const lost = () => { w.cell()._viewHost.scrollTop = 0; }; // what the browser does to an element that was out of the document
+    w.cell().setView("activity");
+    scroll(320);
+    w.open("b");
+    w.cell().setView("activity");
+    assert.strictEqual(w.cell()._viewHost.scrollTop || 0, 0, "b's own, from the top");
+    scroll(50);
+    w.open("a");
+    host();
+    w.cell().updateView(); // its rows are in
+    assert.strictEqual(w.cell()._viewHost.scrollTop, 320, "cap " + cap);
+    lost();
+    w.toggle("shell");
+    w.toggle("shell");
+    assert.strictEqual(w.cell()._viewHost.scrollTop, 320, "the shell filled the pane for a while");
+    lost();
+    w.cell().renderBody();
+    assert.strictEqual(w.cell()._viewHost.scrollTop, 320);
+    scroll(10);
+    w.cell().updateView();
+    assert.strictEqual(w.cell()._viewHost.scrollTop, 10, "the poll does not pull the user back");
+    w.cell().setView("terminal");
+    w.cell().setView("activity");
+    host();
+    w.cell().updateView();
+    assert.strictEqual(w.cell()._viewHost.scrollTop, 0, "pressed anew: from the top");
+  }
+});
+
 test("one pane: a view over a maximized agent comes back with it, and closing the tab in front does not hand its view to the next", () => {
   const w = stacked();
   w.cell().setView("activity");

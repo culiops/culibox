@@ -50,7 +50,7 @@ function page() {
   doc.getElementById = (id) => nodes[id] || null;
   doc.addEventListener = () => {};
   const st = {
-    fetches: [], io: [], diffs: [], models: [], vms: [], order: [], attached: [], detached: [], mounts: [], toasts: [], marks: [], unmarks: [],
+    fetches: [], io: [], ro: [], diffs: [], models: [], vms: [], order: [], attached: [], detached: [], mounts: [], toasts: [], marks: [], unmarks: [],
     shown: true, scope: "head", head: "h1", notes: [], view: { kind: "rows", rows: [] }, marksOf: {}, files: [], why: "", opened: [],
     kinds: {}, // path -> what /api/fs/read says for it: "text" (default), "binary", {status}
     texts: {}, // path -> working-tree text
@@ -97,6 +97,7 @@ function page() {
   const ctx = vm.createContext({
     console, Array, Object, Set, Map, Math, Number, JSON, Date, Promise, String, Error, AbortController, RegExp, Infinity, NaN,
     document: doc, IntersectionObserver: FakeIO, fetch,
+    ResizeObserver: class { constructor(cb) { this.cb = cb; this.on = []; st.ro.push(this); } observe(el) { this.on.push(el); } disconnect() { this.on = []; } },
     setTimeout: (fn, ms) => { st.timers = st.timers || []; st.timers.push({ fn, ms, live: true }); return st.timers.length; },
     clearTimeout: (id) => { if (st.timers && st.timers[id - 1]) st.timers[id - 1].live = false; },
     ...iconStubs(() => new El("svg", doc)),
@@ -466,6 +467,113 @@ test("a collapsed section holds no editor and is not made again while it stays c
   assert.strictEqual(p.st.fetches.length, n + 2, "expanding asks again");
 });
 
+test("left and back: All changes is at the file it was read at, the folded sections folded and each as tall as it was", async () => {
+  const p = page();
+  const rows = ["a.go", "b.go", "c.go"].map((n) => row(n));
+  const tab = p.tab(rows);
+  const sec = (t, n) => t.secs.get("/w/" + n);
+  ["a.go", "b.go", "c.go"].forEach((n, i) => { sec(tab, n).el.offsetTop = i * 500; sec(tab, n).el.offsetHeight = 500; });
+  sec(tab, "a.go").parts.caret.onclick();
+  sec(tab, "b.go").h = 470;
+  tab.scrollEl.scrollTop = 620; // in b.go, 120 px down
+  const left = tab.leave();
+  tab.dispose();
+  p.st.view = { kind: "rows", rows: [row("other.go")] }; // the Changes list still shows the session that was in front
+  p.ctx.__left = left;
+  const next = p.run('new ReviewAllTab("s1", { host: __host, left: __left })');
+  next.onAttach();
+  assert.deepEqual(JSON.parse(JSON.stringify(next.leave())), JSON.parse(JSON.stringify(left)), "left again before its list was in: nothing is lost");
+  next.onAttach();
+  p.st.view = { kind: "rows", rows };
+  next.sync();
+  assert.equal(sec(next, "a.go").collapsed, true);
+  assert.equal(sec(next, "a.go").body.hidden, true);
+  assert.equal(sec(next, "b.go").collapsed, false);
+  assert.equal(sec(next, "b.go").body.style.height, "470px", "no jump while the editors are made");
+});
+
+test("left and back: the place holds while the list gets its heights (the counts and the diffs come later), until the user scrolls", () => {
+  const p = page();
+  const rows = ["a.go", "b.go", "c.go"].map((n) => row(n));
+  const tab = p.tab(rows);
+  const lay = (t, h) => rows.forEach((r, i) => { t.secs.get(r.path).el.offsetTop = i * h; });
+  const grown = (t) => p.st.ro.filter((o) => o.on.includes(t.listEl)).forEach((o) => o.cb([]));
+  lay(tab, 500);
+  tab.scrollEl.scrollTop = 620; // in b.go, 120 px down
+  p.ctx.__left = tab.leave();
+  tab.dispose();
+  assert.ok(p.st.ro.every((o) => o.on.length === 0), "a tab that is gone watches nothing");
+  p.st.view = { kind: "rows", rows: rows.map((r) => ({ ...r, add: undefined, del: undefined })) }; // git status first, the line counts after it
+  const next = p.run('new ReviewAllTab("s1", { host: __host, left: __left })');
+  next.onAttach();
+  lay(next, 100);
+  grown(next);
+  assert.equal(next.scrollEl.scrollTop, 100 + 120);
+  p.st.view = { kind: "rows", rows };
+  next.sync();
+  lay(next, 480);
+  grown(next);
+  assert.equal(next.scrollEl.scrollTop, 480 + 120, "the same place in the same file, whatever the ones above grew to");
+  assert.deepEqual(JSON.parse(JSON.stringify(next.leave().at)), { path: "/w/b.go", off: 120 });
+  next.onAttach();
+  for (const [how, move] of [["the wheel", () => next.scrollEl.listeners.wheel()], ["the keyboard into a section", () => next.scrollEl.listeners.focusin({ target: next.listEl })], ["F7", () => next.step(1)]]) {
+    next.backTo = { path: "/w/b.go", off: 120 };
+    next.scrollEl.listeners.focusin({ target: next.scrollEl }); // the dock's own focus as the tab is shown
+    grown(next);
+    assert.equal(next.scrollEl.scrollTop, 600, how);
+    move();
+    next.scrollEl.scrollTop = 10;
+    grown(next);
+    next.sync();
+    assert.equal(next.scrollEl.scrollTop, 10, how + ": the user's own scroll stands");
+  }
+});
+
+test("left and back: on a jump the list is the other session's before the tab is put away, and nothing of this one is lost", () => {
+  const p = page();
+  const rows = ["a.go", "b.go", "c.go"].map((n) => row(n));
+  const tab = p.tab(rows);
+  const sec = (n) => tab.secs.get("/w/" + n);
+  ["a.go", "b.go", "c.go"].forEach((n, i) => { sec(n).el.offsetTop = i * 500; });
+  sec("c.go").parts.caret.onclick();
+  sec("b.go").h = 470;
+  const key = sec("b.go").key;
+  tab.scrollEl.scrollTop = 620;
+  p.st.view = { kind: "rows", rows: [row("other.go")] };
+  tab.sync();
+  tab.scrollEl.scrollTop = 0; // the browser cut it to the short list
+  const left = tab.leave();
+  assert.deepEqual(JSON.parse(JSON.stringify(left)), { at: { path: "/w/b.go", off: 120 }, shut: ["/w/c.go"], tall: [["/w/b.go", [key, 470]]] });
+});
+
+test("left and back with the list already there: the place is put back as the tab comes on screen", () => {
+  const p = page();
+  const rows = [row("a.go"), row("b.go")];
+  const tab = p.tab(rows);
+  tab.scrollEl.scrollTop = 40;
+  p.ctx.__left = tab.leave();
+  tab.dispose();
+  const next = p.run('new ReviewAllTab("s1", { host: __host, left: __left })');
+  next.onAttach();
+  assert.equal(next.scrollEl.scrollTop, 40);
+});
+
+test("left and back: a scroll or a jump of the user's before the list is in wins over the place kept", () => {
+  const p = page();
+  const tab = p.tab([row("a.go"), row("b.go")]);
+  tab.secs.get("/w/b.go").el.offsetTop = 500;
+  tab.scrollEl.scrollTop = 510;
+  p.ctx.__left = tab.leave();
+  tab.dispose();
+  p.st.view = { kind: "rows", rows: [] };
+  const next = p.run('new ReviewAllTab("s1", { host: __host, left: __left })');
+  next.onAttach();
+  next.scrollEl.listeners.wheel();
+  p.st.view = { kind: "rows", rows: [row("a.go"), row("b.go")] };
+  next.sync();
+  assert.equal(next.scrollEl.scrollTop, 0);
+});
+
 test("an image row gets the image comparer, mounted only when near and disposed when it goes; no Monaco, no text requests", async () => {
   const p = page();
   const tab = p.tab([row("logo.png", { code: "D" }), row("a.go")]);
@@ -670,6 +778,20 @@ test("the view model is disposed before the models it reads (cancels Monaco's di
   tab.dispose(); // way 3: closed
   assert.deepStrictEqual(p.st.order, ["vm", "model", "model"]);
   assert.ok(p.st.vms.every((v) => v.disposed), "no view model is left");
+});
+
+test("an editor that throws as it goes (Monaco: its suggest box was asked for from an editor that is gone) stops neither the tab nor the other sections", async () => {
+  const p = page();
+  const tab = p.tab(names(3).map((n) => row(n)));
+  const all = names(3).map((n) => "/w/" + n);
+  p.view(tab, all, all);
+  await p.answer();
+  assert.strictEqual(p.st.diffs.length, 3);
+  p.st.diffs[0].dispose = function () { this.disposed = true; throw new Error("Encountered errors while disposing of store"); };
+  tab.onHide(); // a file is opened over it
+  assert.strictEqual(liveDiffs(p).length, 0);
+  assert.ok(p.st.vms.every((v) => v.disposed) && p.st.models.every((m) => m.disposed), "its models go all the same");
+  assert.ok([...tab.secs.values()].every((s) => s.state === "idle" && s.ed === null), "every section can be made again");
 });
 
 test("an answer that arrives when the tab has just left the screen makes nothing and leaves the section clean", async () => {

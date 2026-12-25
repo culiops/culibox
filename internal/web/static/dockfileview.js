@@ -60,7 +60,7 @@ class DockFileView {
     this.download = o.download || (() => {});
     this.fetchMeta = o.fetchMeta || (async () => null);
     this.onUpdate = null;                // a field EditorTab assigns: the view changed what it is
-    this.scroll = 0;                     // the dock's stored scroll: a picture's zoom is not remembered across visits
+    this.scroll = 0;                     // the dock's stored scroll: a picture's zoom is kept for the page (leave), not stored
     this.disposed = false;
     this.attachedOnce = false;
     this.media = null;                   // the <video> / <audio>, while there is one
@@ -69,6 +69,7 @@ class DockFileView {
     // The image: natural size, scale, Fit mode, the stage's last scroll (kept across a hide), the drag.
     this.nw = 0; this.nh = 0; this.scale = 1; this.fit = true; this.keep = { left: 0, top: 0 }; this.drag = null; this.gesture = 1;
     this.stage = null; this.canvas = null; this.img = null; this.zoom = null; this.ro = null;
+    this.left = o.left || null;          // what the view before this one was left at (leave), until it is put back
 
     this.el = dfvEl("div", "dk-fv");
     this.el.tabIndex = -1;
@@ -207,6 +208,8 @@ class DockFileView {
 
   mediaInfo() {
     if (this.disposed || !this.media) return;
+    if (this.left && this.left.time > 0) this.media.currentTime = this.left.time;
+    this.left = null;
     this.dur = this.media.duration;
     if (this.kind === "video") this.dim = { w: this.media.videoWidth, h: this.media.videoHeight };
     this.paintFacts();
@@ -302,6 +305,23 @@ class DockFileView {
     this.nh = nh;
     this.paintFacts();
     this.layout();
+    this.backToLeft();
+  }
+
+  // backToLeft puts the zoom and the scroll the picture was left at back, once it is in and its stage has a size. A picture of another
+  // size than then starts at Fit.
+  backToLeft() {
+    const l = this.left;
+    const m = l && this.kind === "image" && this.sized() ? this.measure() : null;
+    if (!m) return;
+    this.left = null;
+    if (l.fit || l.nw !== this.nw || l.nh !== this.nh) return;
+    this.fit = false;
+    this.scale = l.scale;
+    this.place(m);
+    this.stage.scrollLeft = l.at.left;
+    this.stage.scrollTop = l.at.top;
+    this.paintZoom();
   }
 
   // layout puts the canvas and the picture where the scale says: the canvas is max(image, stage) in each direction and the picture is
@@ -431,9 +451,17 @@ class DockFileView {
     const again = this.attachedOnce;
     this.attachedOnce = true;
     this.layout();
+    this.backToLeft();
     if (!again) return;
     if (this.stage) { this.stage.scrollLeft = this.keep.left; this.stage.scrollTop = this.keep.top; }
     this.refresh();
+  }
+
+  // leave: what the view shows, for the one made in its place when the session comes back (EditorTab.leave; after onHide): an image's
+  // zoom and place, a video's or a sound's moment. One that was not put back yet is handed on as it came.
+  leave() {
+    if (this.left) return this.left;
+    return { fit: this.fit, scale: this.scale, nw: this.nw, nh: this.nh, at: this.keep, time: this.media ? this.media.currentTime : 0 };
   }
 
   onHide() {

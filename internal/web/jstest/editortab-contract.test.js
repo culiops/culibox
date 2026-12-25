@@ -1883,6 +1883,91 @@ test("the stored scroll of a tab is where the file is read, in Code and in Chang
   assert.equal(saved(tab), 360);
 });
 
+// A session that comes into view again gets new viewers (filesdrawer.js dockParkAll): each is given what the one before it showed.
+const again = async (p, tab, path_) => {
+  const left = tab.leave();
+  tab.dispose();
+  const next = await p.open(path_ || "/p/a.go", { restored: true, scroll: left.scroll, left });
+  await p.settle();
+  return next;
+};
+
+test("left and back: the editor's view of the file (cursor, selection, folds, scroll) is put back", async () => {
+  const p = page();
+  const tab = await p.open();
+  p.get("dockEditor").top = 480;
+  const next = await again(p, tab);
+  const ed = p.get("dockEditor");
+  assert.deepEqual({ ...ed.restored[ed.restored.length - 1] }, { saved: true, top: 480 }, "the whole view state, not only the scroll");
+  assert.equal(next.leave().view.top, 480, "and it can be left again");
+});
+
+test("left and back: a file left in Changes is in Changes again, at the place and the line it was read at", async () => {
+  const p = page();
+  p.st.git.on = true;
+  p.st.git.answer = { state: "ok", content: "package old\n" };
+  p.setShown(true);
+  const tab = await p.open();
+  tab.showChanges(true);
+  await p.settle();
+  assert.ok(tab.diff);
+  tab.diff.diff.modified.top = 260;
+  tab.diff.diff.modified.pos = { lineNumber: 14, column: 3 };
+  const next = await again(p, tab);
+  assert.ok(next.diff, "Changes, not Code");
+  const d = next.diff.diff;
+  for (const fn of [...d.updated]) fn();
+  assert.equal(d.modified.top, 260);
+  assert.deepEqual({ ...d.modified.pos }, { lineNumber: 14, column: 3 });
+  assert.deepEqual(p.st.toasts, []);
+  next.showChanges(false);
+  assert.equal((await again(p, next)).diff, null, "one left in Code comes back in Code");
+});
+
+test("left and back: a deleted file read in Changes is still open", async () => {
+  const p = page();
+  const gone = [];
+  p.ctx.closeTabEverywhere = (t) => gone.push(t);
+  p.st.git.on = true;
+  p.st.git.answer = { state: "ok", content: "package old\n" };
+  p.setShown(true);
+  p.setRead({ ok: false, status: 404, data: { error: "not found" } });
+  const tab = await p.open("/p/a.go", { view: "changes" });
+  await p.settle();
+  assert.ok(tab.gone && tab.diff);
+  const next = await again(p, tab);
+  assert.deepEqual(gone, [], "a restored tab of a gone file closes; one left on what was deleted does not");
+  assert.ok(next.gone && next.diff);
+});
+
+test("left and back: a markdown file is on Source or Preview as it was, each at its own place", async () => {
+  const p = page();
+  const tab = await p.open("/p/a.md");
+  assert.equal(tab.md.view, "preview");
+  tab.md.pane.scrollTop = 90;
+  p.get("editorMdPick")(tab, "source");
+  p.get("dockEditor").top = 700;
+  const next = await again(p, tab, "/p/a.md");
+  assert.equal(next.md.view, "source");
+  assert.equal(p.get("dockEditor").getScrollTop(), 700);
+  p.get("editorMdPick")(next, "preview");
+  assert.equal(next.md.pane.scrollTop, 90, "Preview is where it was read");
+});
+
+test("left and back before the file was read again: nothing of the first visit is lost", async () => {
+  const p = page();
+  const tab = await p.open("/p/a.md");
+  p.get("editorMdPick")(tab, "source");
+  p.get("dockEditor").top = 700;
+  const left = tab.leave();
+  tab.dispose();
+  const brief = new p.EditorTab("/p/a.md", { host: p.host, restored: true, scroll: left.scroll, left });
+  brief.onAttach();
+  const twice = brief.leave();
+  brief.dispose();
+  assert.deepEqual(JSON.parse(JSON.stringify(twice)), JSON.parse(JSON.stringify(left)));
+});
+
 test("Changes: Mod+S in the tab still saves the buffer (a save is not typing); the view follows what was saved", async () => {
   const { p, tab } = await withGit(okBlob(HEAD_TEXT), BUF_TEXT);
   tab.model.type("saved text\n");

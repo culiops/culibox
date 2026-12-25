@@ -247,6 +247,47 @@ function setFtRoot(path) {
 let lastSyncedKey = null;       // which tab the tree is currently following (see treeFollowTarget)
 let ftFollowKeySeen = null;     // the newest follow key any syncTreeToRoot was asked with, held or not
 let ftGen = 0;                  // bumped per root load; a superseded load must not paint
+
+// --- a session's tree comes back as it was left ---
+// ftLefts: what the tree showed for a session when another one took it: {key, root, top, file, open}, by session (ftKeySess). `root` is
+// the root on screen, one picked by hand included; `top` its scroll; `file` the dock's file last revealed in it; `open` the folders open
+// in it, the ones a reveal opened included. Taken once, when focus comes back. For this page only.
+const ftLefts = new Map();
+// ftBack: the place the tree is being put back at, {root, top, file}, until the user moves in it: its folders list one after another,
+// and a tree in a closed dock has no size to scroll.
+let ftBack = null;
+let ftTop = 0; // where the tree was last seen scrolled to, for one that is off the screen by the time it is left
+
+// ftKeySess: the session of a follow key ("sess:<id>", or "sess:<id>@<worktree>").
+function ftKeySess(key) { return key.split("@")[0]; }
+
+function ftTopNow() {
+  if (ftBack) return ftBack.top;
+  return ftTreeEl && ftTreeEl.clientHeight ? ftTreeEl.scrollTop : ftTop;
+}
+
+function ftBackEnd() { ftBack = null; }
+
+// ftBackApply scrolls the tree to where it is to be put back, as far as its rows go for now.
+function ftBackApply() {
+  if (!ftBack || !ftTreeEl || !ftTreeEl.clientHeight) return;
+  ftTreeEl.scrollTop = ftBack.top;
+  ftTop = ftBack.top;
+}
+
+// ftLeave: another tab takes the tree from the session it follows.
+function ftLeave() {
+  if (!lastSyncedKey || !ftTreeEl) return;
+  const open = new Set();
+  for (const row of ftTreeEl.querySelectorAll(".ft-node")) if (row.getAttribute("aria-expanded") === "true") open.add(ftRowPaths.get(row));
+  ftLefts.set(ftKeySess(lastSyncedKey), { key: lastSyncedKey, root: ftRootPath, top: ftTopNow(), file: ftBack ? ftBack.file : ftFileShown(), open });
+}
+
+// ftForgetLeft: the session's tree starts at its own folder again (Open files here).
+function ftForgetLeft(key) { ftLefts.delete(ftKeySess(key)); }
+
+// ftFileShown: the dock's file last revealed in the tree (dockreveal.js), null for none.
+function ftFileShown() { return typeof dockRevealLast === "function" ? dockRevealLast() : null; }
 let ftExpanded = new Set();     // absolute dir paths the user has opened; see treestate.js
 // The root listing's own read-only answer, kept so the whole-tree drop zone
 // (upload.js) can ask at drop time. Set by ftLoadRoot, only for the newest load.
@@ -584,7 +625,7 @@ async function ftRenderDir(path, container, prefix, st) {
       // only after the remembered folders' /api/fs/list calls resolve (one per
       // open folder, in series). Bounded by what the user actually expanded; a
       // handful of folders is imperceptible on a local server.
-      if (shouldAutoOpen(ftExpanded, full)) {
+      if (shouldAutoOpen(ftExpanded, full) || (st.open && st.open.has(full))) {
         open = true;
         ftSetFileGlyph(icon, ent.name, true, true);
         row.setAttribute("aria-expanded", "true");
@@ -638,6 +679,7 @@ async function ftRenderDir(path, container, prefix, st) {
 let ftLoading = Promise.resolve(); // settles when the newest ftLoadRoot has finished its render, remembered folders included, so ftReveal can wait for it
 // opts.fresh: the caller just changed something on disk (or the user pressed
 // refresh), so git status must be re-read rather than reused.
+// opts.back: the session's tree as it was left (ftLefts). A load of the root that is on screen keeps its scroll as well.
 // done() of the live tree's "Loading…" line for the root load now in flight (null when none).
 let ftLoadingLine = null;
 // The root whose rows are in the live tree, null when none are.
@@ -662,9 +704,13 @@ async function ftLoadRoot(opts) {
       ftTreeEl.replaceChildren();
       ftDrawnRoot = null;
     }
+    const back = opts && opts.back;
+    if (back) ftBack = { root, top: back.top, file: back.file };
+    else if (ftDrawnRoot === root) ftBack = { root, top: ftTopNow(), file: ftBack ? ftBack.file : ftFileShown() };
+    else if (ftBack && ftBack.root !== root) ftBack = null;
     const done = pendingRegion(ftTreeEl, "Loading…");
     ftLoadingLine = done;
-    const st = { rows: [], defer: [] };
+    const st = { rows: [], defer: [], open: back ? back.open : null };
     let ro = false;
     try {
       ro = await ftRenderDir(ftRoot(), box, "", st);
@@ -678,6 +724,7 @@ async function ftLoadRoot(opts) {
     ftApplyReadOnly(ftRootReadOnly);
     ftTreeEl.replaceChildren(...box.childNodes);
     ftDrawnRoot = root;
+    ftBackApply();
     // A status that landed while the rows were drawn off the page painted the old ones: these get its marks now.
     if (typeof gitRepaintRows === "function") gitRepaintRows();
     // A refresh asks again what the agent has changed since (Files drawer only).
@@ -689,6 +736,7 @@ async function ftLoadRoot(opts) {
         ftRoveRestore(ftTreeEl);
         // A status that landed while the folders listed painted only the rows that were on the page then.
         if (typeof gitRepaintRows === "function") gitRepaintRows();
+        ftBackApply();
       }
     }
     // The selection went with the old rows: the dock's open file is shown again (dockreveal.js, P4.6).
@@ -1221,7 +1269,8 @@ function rootableCwd(cwd, roots, resolved) {
 }
 
 // syncTreeToRoot re-roots the tree, but ONLY when the follow KEY changes — so a
-// manual root pick survives until a different tab is focused. The root is a
+// manual root pick survives until a different tab is focused, and is there again
+// when focus comes back (ftLefts), with the tree as it was. The root is a
 // plain input now, so any path just overwrites it; there is no option list to
 // maintain.
 //
@@ -1233,8 +1282,16 @@ async function syncTreeToRoot(root, key) {
   if (!ftRootSel || !root) return;
   ftFollowKeySeen = key || null; // what focus asks the tree to follow now, kept or not (ftRerootSticky); a keyless pick ends it
   if (key && key === lastSyncedKey) return; // already following this tab (respect manual pick)
+  const moved = !!key && !!lastSyncedKey && ftKeySess(key) === ftKeySess(lastSyncedKey); // the same session: its agent entered or left a worktree
+  ftLeave();
+  let back = null;
+  if (key) {
+    const left = ftLefts.get(ftKeySess(key));
+    ftForgetLeft(key);
+    if (!moved && left && left.key === key && (left.root === root || insideAnyRoot(left.root, ftCurrentRoots()))) back = left;
+  }
   lastSyncedKey = key || null;
-  setFtRoot(root);
+  setFtRoot(back ? back.root : root);
   // setFtRoot writes the input's value programmatically, which fires no "input"
   // event — so nothing bumps dpSeq or clears dpTimer, and a fuzzy search
   // scheduled just before this tab-focus change lands AFTERWARDS and renders
@@ -1248,7 +1305,7 @@ async function syncTreeToRoot(root, key) {
   // dpClose carries its own uninitialised guard rather than this call site
   // pretending the ordering is guaranteed.
   dpClose();
-  await ftLoadRoot();
+  await ftLoadRoot(back ? { back } : undefined);
 }
 
 // ftRowFor finds the live row for an absolute path, or null while it is not
@@ -1389,7 +1446,12 @@ async function ftRevealRun(path, o) {
   if (!file) return false;
   ftSelect(file);
   ftRoveTo(file); // the revealed row is the tree's Tab stop (it was tabindex -1 and out of reach); this moves no focus
-  if (!o.auto || !ftRowShown(file)) file.scrollIntoView({ block: "nearest" });
+  // The tree is being put back where the user left it, with this very file open then: it is selected, and the tree stays there.
+  if (o.auto && ftBack && ftBack.file === path) ftBackApply();
+  else {
+    ftBackEnd();
+    if (!o.auto || !ftRowShown(file)) file.scrollIntoView({ block: "nearest" });
+  }
   if (!o.auto) file.focus({ preventScroll: true });
   return true;
 }
@@ -1401,6 +1463,9 @@ function ftTreeSetup(el) {
   el.setAttribute("aria-label", "File tree");
   el.addEventListener("keydown", ftTreeKeydown);
   el.addEventListener("contextmenu", ftTreeContextMenu);
+  el.addEventListener("scroll", () => { if (el.clientHeight && !ftBack) ftTop = el.scrollTop; });
+  for (const ev of ["wheel", "touchmove", "pointerdown", "keydown", "focusin"]) el.addEventListener(ev, ftBackEnd, { passive: true }); // the user moves in it
+  if (typeof ResizeObserver === "function") new ResizeObserver(ftBackApply).observe(el); // on screen again: it can be scrolled
   el.addEventListener("focusin", (e) => {
     const row = e.target && e.target.closest ? e.target.closest(".ft-node") : null;
     if (row) ftRoveTo(row);

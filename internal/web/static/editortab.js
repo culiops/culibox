@@ -226,6 +226,9 @@ class EditorTab {
     this.earlyText = null;      // a markdown file's read text while Monaco is still loading (editorMdEarly), else null
     this.md = null;             // editormd.js: a markdown file's view and its Preview pane ({view, pane, text, timer, sub, top, live})
     if (o.view === "source" && editorMdIs(this)) editorMdOf(this).view = "source"; // a new, empty markdown file is there to be written
+    this.innerLeft = null;      // what an image or a video was left at, for its viewer (mountInner)
+    this.goneLeft = false;      // the viewer before this one showed a deleted file's Changes
+    if (o.left) this.takeLeft(o.left);
     this.img = null;            // imagediff.js: an image's Image | Changes toggle and its comparer ({seg, on, view}), built with the bar
 
     this.el = document.createElement("div");
@@ -518,7 +521,9 @@ class EditorTab {
       meta: meta ? { size: meta.size, mtime: meta.mtime } : null,
       download: () => this.download(),
       fetchMeta: () => this.fetchMeta(),
+      left: this.innerLeft,
     });
+    this.innerLeft = null;
     v.onUpdate = () => this.changed();
     this.inner = v;
     this.pendingLine = null;
@@ -656,6 +661,38 @@ class EditorTab {
     editorDiffDetach(this);
     this.stashView();
     editorSelBarUpdate(); // this tab is off screen: its selection bar goes with it
+  }
+
+  // leave: the tab's session goes out of view and this viewer is let go (filesdrawer.js dockParkAll). Returns what it shows, for the one
+  // made in its place when the session comes back (takeLeft): the editor's view (cursor, selection, folds, scroll), which of Code,
+  // Preview and Changes, and where each was read. The undo history goes with the model.
+  leave() {
+    if (this.attached) this.onHide();
+    const dg = this.dg;
+    return {
+      view: this.viewState,
+      scroll: this.lastScroll,
+      md: this.md ? { view: this.md.view, top: this.md.top } : null,
+      changes: this.pendingChanges || !!(dg && (dg.resume || dg.want)) || editorImageOn(this),
+      diffTop: dg ? dg.diffTop : null,
+      diffPos: dg ? dg.diffPos : null,
+      gone: this.gone || this.goneLeft,
+      inner: this.inner ? this.inner.leave() : this.innerLeft,
+    };
+  }
+
+  // takeLeft: begin where the viewer before this one was left (leave).
+  takeLeft(left) {
+    this.viewState = left.view;
+    this.lastScroll = clampScroll(left.scroll);
+    if (left.md && editorMdIs(this)) Object.assign(editorMdOf(this), { view: left.md.view, top: left.md.top });
+    if (left.changes) {
+      this.pendingChanges = true;
+      Object.assign(editorDiffOf(this), { diffTop: left.diffTop, diffPos: left.diffPos });
+    }
+    this.goneLeft = left.gone === true;
+    if (this.goneLeft) this.restored = false; // a deleted file read in Changes: not a tab to close because its file is gone
+    this.innerLeft = left.inner;
   }
 
   // show: this tab is on screen with a model, so it takes the shared editor, or, if it was left in Changes, opens that view again

@@ -371,3 +371,117 @@ test("review 2: the root load an explicit reveal makes itself (outside the root)
   assert.strictEqual(await manual, true);
   assert.strictEqual(p.run("ftRowPaths.get(document.activeElement)"), "/v/repo/a/f.go");
 });
+
+// --- left and back: a session's tree is as it was left ---------------------------------------------------------------
+
+const D = (name) => ({ name, is_dir: true, size: 0 });
+const F = (name) => ({ name, is_dir: false, size: 1 });
+// follow: focus moves to a session whose tree is rooted at `root`, and every listing it asks for is answered from `fs`.
+async function follow(p, fs_, root, key) {
+  p.run("syncTreeToRoot(" + JSON.stringify(root) + ", " + JSON.stringify(key) + ");");
+  await listed(p, fs_);
+}
+async function listed(p, fs_) {
+  for (let i = 0; i < 20; i++) {
+    await settle();
+    const next = p.pending()[0];
+    if (next === undefined) return;
+    await p.answer(next, fs_[next] || []);
+  }
+}
+const FS = { "/w": [D("a"), D("b"), F("w.txt")], "/w/a": [F("one.go")], "/w/b": [F("two.go")], "/v": [F("v.txt")], "/real": [F("r.txt")] };
+const el = (p) => p.run("ftTreeEl");
+const shownPaths = (p) => p.run('ftTreeEl.querySelectorAll(".ft-node").map((r) => ftRowPaths.get(r))');
+
+test("left and back: the tree is scrolled where it was, with the folders a reveal had opened still open", async () => {
+  const p = tree();
+  el(p).clientHeight = 400;
+  p.run("var last = null; function dockRevealLast() { return last; }");
+  await follow(p, FS, "/w", "sess:A");
+  p.run('ftReveal("/w/a/one.go", { auto: true })');
+  await listed(p, FS);
+  p.run('last = "/w/a/one.go"');
+  el(p).scrollTop = 250; // the user looks elsewhere in the tree
+  await follow(p, FS, "/v", "sess:B");
+  el(p).scrollTop = 30;
+  await follow(p, FS, "/w", "sess:A");
+  assert.deepStrictEqual([...shownPaths(p)], ["/w/a", "/w/a/one.go", "/w/b", "/w/w.txt"]);
+  assert.strictEqual(el(p).scrollTop, 250);
+  p.st.scrolls.length = 0;
+  p.run('ftReveal("/w/a/one.go", { auto: true })'); // the dock's file is shown again on every load: its row is selected
+  await listed(p, FS);
+  assert.deepStrictEqual(p.st.scrolls, [], "but the tree does not run back to it");
+  assert.strictEqual(p.run('ftRowFor("/w/a/one.go").classList.contains("ft-sel")'), true);
+  assert.strictEqual(el(p).scrollTop, 250);
+  p.run('ftReveal("/w/b/two.go", { auto: true })'); // another file was opened since: that one is brought into view
+  await listed(p, FS);
+  assert.strictEqual(p.st.scrolls.length, 1);
+  await follow(p, FS, "/v", "sess:B");
+  assert.strictEqual(el(p).scrollTop, 30, "each session its own place");
+});
+
+test("left and back while the dock was closed: the place is put back once the tree can be seen", async () => {
+  const p = tree();
+  p.run("var ros = []; class ResizeObserver { constructor(cb) { this.cb = cb; ros.push(this); } observe() {} } ftTreeEl.ev = {}; ftTreeEl.addEventListener = function (t, fn) { (this.ev[t] = this.ev[t] || []).push(fn); }; ftTreeSetup(ftTreeEl);");
+  const fire = (t) => { for (const fn of el(p).ev[t] || []) fn({ target: el(p) }); };
+  el(p).clientHeight = 400;
+  await follow(p, FS, "/w", "sess:A");
+  el(p).scrollTop = 120;
+  fire("scroll");
+  el(p).clientHeight = 0; el(p).scrollTop = 0; // the dock is closed: no layout, and no scroll to read
+  await follow(p, FS, "/v", "sess:B");
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(el(p).scrollTop, 0);
+  el(p).clientHeight = 400;
+  p.run("ros[0].cb()");
+  assert.strictEqual(el(p).scrollTop, 120);
+  fire("wheel");
+  el(p).scrollTop = 10;
+  p.run("ros[0].cb()");
+  assert.strictEqual(el(p).scrollTop, 10, "once the user scrolls, the place is theirs");
+});
+
+test("a refresh of the same root keeps the place, folders still listing included", async () => {
+  const p = tree(["/w/a"]);
+  el(p).clientHeight = 400;
+  await follow(p, FS, "/w", "sess:A");
+  el(p).scrollTop = 90;
+  p.run("ftLoadRoot({ fresh: true });");
+  await settle();
+  await p.answer("/w", FS["/w"]);
+  el(p).scrollTop = 20; // the browser cut it to the shorter tree
+  await listed(p, FS);
+  assert.strictEqual(el(p).scrollTop, 90);
+});
+
+test("left and back: a root picked by hand is still the session's; Open files here goes back to its folder", async () => {
+  const p = tree();
+  await follow(p, FS, "/w", "sess:A");
+  p.run('setFtRoot("/real"); ftLoadRoot();');
+  await listed(p, FS);
+  await follow(p, FS, "/v", "sess:B");
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(p.run("ftRoot()"), "/real");
+  await follow(p, FS, "/v", "sess:B");
+  p.run('syncTreeToRoot("/w"); ftForgetLeft("sess:A");'); // drawerRootTree's explicit: no key
+  await listed(p, FS);
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(p.run("ftRoot()"), "/w");
+});
+
+test("left and back: the agent moving to a worktree still re-roots, and a root that is no workspace any more is not gone back to", async () => {
+  const p = tree();
+  await follow(p, FS, "/w", "sess:A");
+  p.run('setFtRoot("/real"); ftLoadRoot();');
+  await listed(p, FS);
+  await follow(p, FS, "/w/a", "sess:A@/w/a");
+  assert.strictEqual(p.run("ftRoot()"), "/w/a");
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(p.run("ftRoot()"), "/w", "the same session: the agent moved, nobody left");
+  p.run('setFtRoot("/real"); ftLoadRoot();');
+  await listed(p, FS);
+  await follow(p, FS, "/v", "sess:B");
+  p.run('window.WORKSPACE_ROOTS = ["/w", "/v"];');
+  await follow(p, FS, "/w", "sess:A");
+  assert.strictEqual(p.run("ftRoot()"), "/w");
+});

@@ -46,6 +46,7 @@ function revealWant(s) {
 let drvTimer = null;
 let drvQueued = "";   // the signature a timer is set for
 let drvDone = "";     // the signature last dealt with: the same file, root and tree load is not revealed twice
+let drvLast = null;   // the file last shown in the tree
 let drvWait = null;   // the cleanup of the wait for the user to leave the tree
 let drvOut = null;    // {path, root}: the open file is outside that root and the tree could show it (the hint)
 const drvWhere = new Map(); // path -> /api/fs/where answer {path, top?} (a failure is not kept: the next chance asks again)
@@ -149,6 +150,9 @@ function dockRevealSync() {
   drvTimer = setTimeout(drvRun, REVEAL_DEBOUNCE_MS);
 }
 
+// dockRevealLast: the file last shown in the tree, null for none: a tree put back where it was left does not run to it again (filetree.js).
+function dockRevealLast() { return drvLast; }
+
 // dockRevealAfterLoad: the tree was drawn again (a refresh, a rename, a new root): the open file is shown again, the
 // selection being the tree's own and gone with its rows (P4.6).
 function dockRevealAfterLoad() {
@@ -195,6 +199,7 @@ async function drvRun(now) {
   }
   drvDisarm();
   drvDone = sig;
+  drvLast = want;
   // still: the user may switch tabs while the folders list; this reveal then stops before it selects or scrolls.
   const still = () => dockRevealWant() === want;
   return ftReveal(want, where ? { auto: true, where, still } : { auto: true, still });

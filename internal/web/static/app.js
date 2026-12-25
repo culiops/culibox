@@ -193,6 +193,10 @@ let drawerState = { open: null, sessionId: null, pinned: false };
 // the strip where the window cannot hold it): the fold it was asked at ("folded" or "full"), else null. It is spent when the fold changes, when
 // the strip is pressed again, on Esc, and when a file is opened from the column.
 let dockTreeAsk = null;
+// Full mode over a jump: the session the dock was last drawn in Full for, and the one whose Full a session with no file open took off
+// (paintDrawerLayout): it is back with that session. Null for none; closing the dock and any press on Full / Exit full forget it.
+let dockFullAt = null;
+let dockFullLeft = null;
 let dockLingerTimer = 0; // the fold due after a file opened from the tree (dockOpenFromTree)
 // What the last positionDrawer drew: the fold the strip is at without an ask (the
 // key dockTreeAsk is compared with), the pane area's width and the dock's and
@@ -319,6 +323,7 @@ function applyDrawer(next, opts) {
   dr.hidden = !next.open;
   if (!next.open) {
     paintDrawerMax(false, false); // Full mode lasts one opening: it hides the panes
+    dockFullLeft = null;
     dockTreeAsk = null; // and so does the explorer opened from the strip
   }
   paintDrawerHead();
@@ -394,7 +399,11 @@ function drawerRootTree(sessionId, explicit) {
   const rec = s ? treeCwd(s.cwd, undefined, s.cwd_resolved) : "";
   if (explicit) {
     const cwd = (live && live.root) || rec;
-    if (cwd && rootableCwd(cwd)) { syncTreeToRoot(cwd).catch(() => {}); return; }
+    if (cwd && rootableCwd(cwd)) {
+      syncTreeToRoot(cwd).catch(() => {});
+      if (live && typeof ftForgetLeft === "function") ftForgetLeft(live.key); // not a root picked by hand before
+      return;
+    }
   }
   if (live) { syncTreeToRoot(live.root, live.key).catch(() => {}); return; }
   if (rec) { syncTreeToRoot(rec).catch(() => {}); return; }
@@ -591,6 +600,11 @@ function paintDrawerLayout(avail, over) {
   const treePx = o.treePx !== undefined ? o.treePx : drawerSize.only;
   const explorer = o.explorer !== undefined ? o.explorer : drawerSize.explorer;
   const only = dockTreeOnly(drawerState.sessionId);
+  const sid = drawerState.sessionId;
+  if (!only && sid && dockFullLeft === sid) {
+    dockFullLeft = null;
+    if (dr.dataset.max !== "1") paintDrawerMax(true, false);
+  }
   if (only) dr.dataset.only = "1";
   else delete dr.dataset.only;
   const plan = (treeOpen) => only ? dockTreeLayout({ avail, cols: dockCols(), treePx, treeOpen })
@@ -610,9 +624,11 @@ function paintDrawerLayout(avail, over) {
   if (lay.full) {
     if (dr.dataset.forced !== "1") paintDrawerMax(true, true);
   } else if (dr.dataset.forced === "1" || (only && dr.dataset.max === "1")) {
+    if (dr.dataset.forced !== "1" && dockFullAt !== sid) dockFullLeft = dockFullAt; // a jump, not its last file closing
     paintDrawerMax(false, false);
   }
   const full = dr.dataset.max === "1";
+  dockFullAt = full && dr.dataset.forced !== "1" ? sid : null;
   const parts = full ? dockFullLayout({ width: avail, treeShare, explorerPx, explorer, treeOpen: open }) : lay;
   dr.style.setProperty("--grid-w", avail + "px");
   if (!lay.full) {
@@ -989,6 +1005,7 @@ function paintDrawerMax(on, forced) {
 
 // setDrawerMax: Full / Exit full and Esc. The dock changes geometry (over the panes, or beside them), so it is laid out again at once.
 function setDrawerMax(on) {
+  dockFullLeft = null;
   paintDrawerMax(on, false);
   positionDrawer();
   dockRefit();
@@ -2075,7 +2092,8 @@ let openPeekId = null;
 // flight, flashing in the reader's face. Cleared on collapse so opening a
 // different session never shows a stale row's text.
 let lastPeek = null;
-// replyDraft holds the in-progress reply text ({ id, text }) across a poll
+// replyDrafts holds the in-progress reply text of each session (id -> text)
+// across a jump to another session and back, and across a poll
 // re-render for the case where the reply <input> is NOT focused when a poll
 // lands (e.g. right after the operator clicks the opt-in checkbox) — without
 // it, that rebuild would silently drop whatever had been typed.
@@ -2092,7 +2110,7 @@ let lastPeek = null;
 // takes the other approach: stop the swap from happening at all while the
 // input is focused, the same way `editing` (below, for inline rename)
 // already stops the poll from destroying an in-progress rename.
-let replyDraft = null;
+const replyDrafts = new Map();
 // replyFocused mirrors `editing`'s guard shape (see refreshSessions): while
 // true, the background poll must not rebuild the session list, because that
 // would destroy the focused reply <input> out from under the operator. Set
@@ -2100,7 +2118,7 @@ let replyDraft = null;
 // actually leaving the field.
 let replyFocused = false;
 // pendingSends: session ids with a message request currently in flight, kept
-// at module scope like openPeekId / lastPeek / replyDraft above — NOT as a
+// at module scope like openPeekId / lastPeek / replyDrafts above — NOT as a
 // local `sending` inside togglePeek's closure, because that closure does not
 // reliably outlive one send. refresh() (below) writes `input.disabled =
 // closed` on every call, and disabling a focused field blurs it; the blur
@@ -2667,10 +2685,10 @@ function buildReplyComposer(s, opts) {
   // Restore an in-progress draft's TEXT across the poll re-render that just
   // rebuilt this input from scratch. This only matters when the input is not
   // currently focused — while it is, replyFocused (set just below) stops the
-  // rebuild from happening in the first place. See replyDraft's declaration
+  // rebuild from happening in the first place. See replyDrafts' declaration
   // for why there is no matching focus/caret restore here.
-  if (replyDraft && replyDraft.id === s.id) input.value = replyDraft.text;
-  input.oninput = () => { replyDraft = { id: s.id, text: input.value }; };
+  if (replyDrafts.has(s.id)) input.value = replyDrafts.get(s.id);
+  input.oninput = () => { replyDrafts.set(s.id, input.value); };
   // See replyFocused's declaration: this is what keeps the background poll
   // from tearing this input out from under an in-progress keystroke.
   input.onfocus = () => { replyFocused = true; };
@@ -2740,7 +2758,7 @@ function buildReplyComposer(s, opts) {
         sendReplyFor(s, text, (msg) => { replyFlash.set(s.id, { text: msg, until: Date.now() + REPLY_ERROR_MS }); }, { quiet: true }));
       if (ok) {
         input.value = "";
-        if (replyDraft && replyDraft.id === s.id) replyDraft = null; // sent — nothing left to restore
+        replyDrafts.delete(s.id); // sent — nothing left to restore
         replyFlash.set(s.id, { text: "Sent", until: Date.now() + REPLY_SENT_MS });
       }
     } finally {
@@ -2785,7 +2803,6 @@ async function togglePeek(li, s) {
     open.remove();
     openPeekId = null;
     lastPeek = null;
-    replyDraft = null; // collapsing must not let a later session inherit this draft
     replyFocused = false; // defensive: the input is gone, so nothing should stay guarded
     return;
   }
@@ -9573,11 +9590,11 @@ function openReplySheet(s) {
       ta.rows = 3;
       ta.placeholder = "Type a reply…";
       // Restore an in-progress draft the same way the inline composer does —
-      // replyDraft is shared module state, so a draft started here survives a
+      // replyDrafts is shared module state, so a draft started here survives a
       // later desktop-width resize into the inline composer, and vice versa.
-      if (replyDraft && replyDraft.id === s.id) ta.value = replyDraft.text;
+      if (replyDrafts.has(s.id)) ta.value = replyDrafts.get(s.id);
       ta.addEventListener("input", () => {
-        replyDraft = { id: s.id, text: ta.value };
+        replyDrafts.set(s.id, ta.value);
         refresh();
       });
     }
@@ -9653,7 +9670,7 @@ function openReplySheet(s) {
       sendReplyFor(s, text).then((ok) => {
         pendingSends.delete(s.id);
         if (ok) {
-          if (replyDraft && replyDraft.id === s.id) replyDraft = null; // sent — nothing left to restore
+          replyDrafts.delete(s.id); // sent — nothing left to restore
           closeSheet();
         } else {
           // Keep the sheet and the draft — sendReplyFor already toasted why.

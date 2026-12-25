@@ -122,7 +122,7 @@ function page(over) {
   const run = (src) => new vm.Script(src).runInContext(ctx);
   run(read("pending.js").replace(/if \(typeof module[\s\S]*$/, ""));
   run([
-    declSrc(appSrc, "replyFocused"), declSrc(appSrc, "pendingSends"), declSrc(appSrc, "replyDraft"),
+    declSrc(appSrc, "replyFocused"), declSrc(appSrc, "pendingSends"), declSrc(appSrc, "replyDrafts"),
     declSrc(appSrc, "REPLY_SENT_MS"), declSrc(appSrc, "REPLY_ERROR_MS"), declSrc(appSrc, "replyFlash"),
     fnSrc(appSrc, "syncMaskHint"), fnSrc(appSrc, "sendReplyFor"), fnSrc(appSrc, "buildReplyComposer"), fnSrc(appSrc, "buildCardComposer"),
     fnSrc(appSrc, "stripOpenButton"), fnSrc(appSrc, "renderNeedsBody"), fnSrc(appSrc, "pruneReplyFlash"),
@@ -433,6 +433,27 @@ test("F65: a second tap while one is in flight sends nothing more", async () => 
   assert.strictEqual(p.posts.length, 1);
   settle(204);
   await a;
+});
+
+test("a half-typed reply is kept per session: typing one to another session does not lose the first", async () => {
+  const p = page();
+  const other = { ...TURN, id: "s2", name: "s2" };
+  const a = composer(p);
+  a.input.value = "for one"; a.input.oninput();
+  const b = composer(p, other);
+  assert.strictEqual(b.input.value || "", "", "the other session's box starts empty");
+  b.input.value = "for two"; b.input.oninput();
+  assert.strictEqual(composer(p).input.value, "for one", "the first session's words are still there");
+  assert.strictEqual(composer(p, other).input.value, "for two");
+  p.box.fetchImpl = async () => ({ status: 204 });
+  const again = composer(p);
+  await again.c.send(again.input.value); // sent: this session's draft is spent, the other's is not
+  assert.strictEqual(composer(p).input.value || "", "");
+  assert.strictEqual(composer(p, other).input.value, "for two");
+});
+
+test("no composer is left on the one page-wide draft", () => {
+  for (const f of ["app.js", "steerrail.js"]) assert.doesNotMatch(read(f), /\breplyDraft\b/, f);
 });
 
 test("F65: the phone keeps its Sent toast (sendReplyFor with no options, the Reply… sheet's send; design §5b took the inline reply row)", async () => {

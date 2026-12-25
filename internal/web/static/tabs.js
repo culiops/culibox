@@ -266,6 +266,8 @@ class Cell {
     this._viewHost = null;
     this._viewHandle = null; // the renderer's {update, dispose}
     this._viewKey = "";      // kind + session the host was filled for
+    this._viewTop = 0;       // where the view is read, and
+    this._viewBack = null;   // where it is being put back at, until it is there or the user moves in it (_viewTo)
     // A view covers the agent's terminal but leaves it attached and sized.
     // desktop.css hides it (visibility), which also keeps its textarea from
     // taking focus; should anything under the host still take it (a reconnect,
@@ -298,7 +300,7 @@ class Cell {
     const agent = !!(opts && opts.agent);
     const back = this.activeTab !== tab || !!(opts && opts.back);
     if (this.activeTab !== tab) {
-      if (this.activeTab) this.activeTab._view = this.view;
+      viewPark(this);
       halfPark(this);
     } else if (halfOf(this) === "shell") maxEnd(); // the agent while its shell fills the pane: what was asked for must be on screen
     if (tab && tab.kind === "terminal") this._lastTerm = tab; // see cellTerminal
@@ -314,6 +316,7 @@ class Cell {
       if (this.activeTab) this.activeTab.onHide?.();
       this.activeTab = tab;
       this.view = agent ? "terminal" : viewLeft(tab);
+      if (tab && this.view === "terminal") tab._viewTop = 0;
       if (halfBack(this, agent)) maxPaint(this);
       else {
         this.renderBar();
@@ -550,6 +553,7 @@ class Cell {
     this._syncView();
     const term = cellTerminal(this);
     if (this._viewHandle && typeof this._viewHandle.update === "function" && term) this._viewHandle.update(term.id);
+    this._viewBackOn();
   }
 
   // _syncView makes the host match this.view: absent on Terminal; otherwise in
@@ -570,11 +574,16 @@ class Cell {
       h.className = "pane-view";
       h.tabIndex = -1;
       h.setAttribute("role", "region");
+      h.addEventListener("scroll", () => this._viewScrolled(), { passive: true });
+      for (const ev of ["wheel", "touchmove", "pointerdown", "keydown"]) h.addEventListener(ev, () => this._viewMoved(), { passive: true });
       this._viewHost = h;
     }
     const host = this._viewHost;
-    if (host.parentElement !== this.body) this.body.appendChild(host);
     const key = this.view + "\n" + term.id;
+    if (host.parentElement !== this.body) {
+      this.body.appendChild(host);
+      if (key === this._viewKey) this._viewTo(this._viewBack === null ? this._viewTop : this._viewBack); // out of the document it lost its scroll
+    }
     if (key === this._viewKey) return;
     this._disposeView();
     host.replaceChildren();
@@ -592,6 +601,32 @@ class Cell {
       paintPaneViewPlaceholder(host, this.view, term);
     }
     this._viewHandle = typeof h === "function" ? { dispose: h } : h || null;
+    this._viewTo(term._viewTop || 0); // where its session left it (viewPark)
+    term._viewTop = 0;
+    // What it shows may still be on its way: each time it grows, on to the place.
+    if (this._viewRo) this._viewRo.disconnect();
+    const inner = host.firstElementChild;
+    this._viewRo = inner && typeof ResizeObserver === "function" ? new ResizeObserver(() => this._viewBackOn()) : null;
+    if (this._viewRo) this._viewRo.observe(inner);
+  }
+
+  // _viewTo: the view is to be read `top` px down, as soon as it is that tall, unless the user moves in it first.
+  _viewTo(top) {
+    this._viewTop = top;
+    this._viewBack = top;
+    this._viewBackOn();
+  }
+
+  _viewBackOn() {
+    if (this._viewBack === null || !this._viewHost) return;
+    this._viewHost.scrollTop = this._viewBack;
+    if (this._viewHost.scrollTop >= this._viewBack - 1) this._viewBack = null; // there: from here on the browser keeps what is read in place
+  }
+
+  _viewMoved() { this._viewBack = null; }
+
+  _viewScrolled() {
+    if (this._viewBack === null && this._viewHost && this._viewHost.isConnected) this._viewTop = this._viewHost.scrollTop;
   }
 
   _disposeView() {
@@ -605,6 +640,7 @@ class Cell {
 
   _dropView() {
     this._disposeView();
+    if (this._viewRo) { this._viewRo.disconnect(); this._viewRo = null; }
     if (this._viewHost) { this._viewHost.remove(); this._viewHost = null; }
   }
 
@@ -2211,7 +2247,15 @@ function maxPaint(cell) {
   if (typeof syncSelectedRow === "function") syncSelectedRow(); // the row follows the terminal that has the keys
 }
 
-// viewLeft: the view a tab's session was left on (Cell.view, kept on the tab while another one is in front). Page-local, as a view is.
+// viewPark: `cell` is about to show another tab: the one in front keeps the view it is on and where that was read.
+function viewPark(cell) {
+  const t = cell.activeTab;
+  if (!t) return;
+  t._view = cell.view;
+  t._viewTop = cell.view === "terminal" ? 0 : cell._viewBack === null ? cell._viewTop : cell._viewBack;
+}
+
+// viewLeft: the view a tab's session was left on (viewPark). Page-local, as a view is.
 function viewLeft(tab) {
   const v = tab && tab._view;
   if (v) tab._view = "";
@@ -2405,7 +2449,7 @@ function applyCap(n) {
     const extra = cells.pop();
     const keep = cells[cells.length - 1];
     halfKeep(extra); // its session goes behind keep's, as after a jump
-    if (extra.activeTab) extra.activeTab._view = extra.view;
+    viewPark(extra);
     for (const t of extra.tabs) { t.onUpdate = () => keep.renderBar(); keep.tabs.push(t); }
     extra._moveShellsTo(keep, null); // docked shells fold in with their parents, sockets intact
     if (!keep.activeTab && keep.tabs.length) keep.activeTab = keep.tabs[0];
