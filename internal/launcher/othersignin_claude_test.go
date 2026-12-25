@@ -370,6 +370,7 @@ func TestSessionDropsTheTokenWhenItsShellSetsMore(t *testing.T) {
 	cfg.Base = config.BaseLogin
 	cfg.Args = []string{"--append-system-prompt", "it's \"two\" words"}
 	l, _ := asideOf(cfg)
+	put(t, filepath.Join(home, ".zshenv"), "setopt no_global_rcs\n") // the system's own files can take seconds in a new home
 	for _, startup := range []string{".bash_profile", ".zshrc"} {
 		put(t, filepath.Join(home, startup), "export ANTHROPIC_MODEL=m CLAUDE_CODE_USE_BEDROCK=0\nPATH=~/bin:$PATH\n[ ! -f ~/answer ] || . ~/answer\n")
 	}
@@ -638,6 +639,7 @@ func TestLoginShellPrintsAForgedAnswer(t *testing.T) {
 	cfg := claudeCfg(f.bin)
 	cfg.Base = config.BaseLogin
 	l, accts := asideOf(cfg)
+	put(t, filepath.Join(home, ".zshenv"), "setopt no_global_rcs\n") // the system's own files can take seconds in a new home
 	for _, startup := range []string{".bash_profile", ".zshrc"} {
 		put(t, filepath.Join(home, startup), "[ ! -f .nvmrc ] || { cat .nvmrc; cat .nvmrc >&2; }\n")
 	}
