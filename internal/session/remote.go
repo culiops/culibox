@@ -184,6 +184,7 @@ type remoteTail struct {
 	at    time.Time    // when it was written, zero when not known
 	text  string       // the last words of the agent's in this turn, "" for none
 	login bool         // they say that it could not sign in
+	stale bool         // so did its last words of all, in this turn or an earlier one
 	calls []remoteCall // made in this session and without a result
 	whole bool         // no call can be missing from calls
 }
@@ -472,7 +473,7 @@ func (m *Manager) RemoteRead(id, prompt string) (RemoteContent, error) {
 	c := RemoteContent{Text: mask.Display(lk.tail.text)}
 	switch lk.kind {
 	case RemoteKindWorking:
-		if c.Text == "" {
+		if c.Text == "" && !lk.tail.stale {
 			c.Text = lk.peek.Text // masked already
 		}
 	case RemoteKindQuestion:

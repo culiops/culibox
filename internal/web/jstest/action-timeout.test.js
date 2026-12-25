@@ -293,6 +293,20 @@ test("Restart: the half-typed reply goes with the session to its new id, also wh
   assert.deepStrictEqual([...drafts], [["s2", "another"], ["n1", "half a rep"]]);
 });
 
+test("Restart: what is typed in the reply box while the server is still at it goes along", async () => {
+  const drafts = new Map([["s1", "half a rep"]]);
+  const { ctx, hang } = page({
+    replyDrafts: drafts, dockHolding: () => null, mobileActive: () => false, shellDockRename() {}, openTerminal() {}, restartNotice: () => "",
+    window: { open() {}, innerWidth: 1280 },
+  });
+  const done = ctx.restartSessionRun({ id: "s1", name: "docs" }, "use-saved-token");
+  await tick();
+  drafts.set("s1", "half a reply, and more");
+  hang.calls[0].answer({ ok: true, status: 200, json: async () => ({ id: "n1", name: "docs" }) });
+  await done;
+  assert.deepStrictEqual([...drafts], [["n1", "half a reply, and more"]]);
+});
+
 test("Restart: a poll that was asked for before the server's swap does not take the reply that has just moved; a later one without the session does", async () => {
   const drafts = new Map([["s1", "half a rep"], ["gone", "old"]]);
   const { ctx, hang } = page({

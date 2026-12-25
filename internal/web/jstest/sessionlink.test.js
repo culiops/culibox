@@ -25,7 +25,7 @@ function app(hash, kept, over) {
     showToast: (m) => log.push(["toast", m]),
     closeDialog: (id) => log.push(["close", id]),
     currentPage: () => "",
-    openTerminal: (id, name) => log.push(["open", id, name]),
+    openTerminal: (id, name, opts) => { assert.ok(opts && opts.agent, "its agent is in front: it may wait for an answer the kept shell would cover"); log.push(["open", id, name]); },
   };
   Object.assign(box, over);
   box.window = box;

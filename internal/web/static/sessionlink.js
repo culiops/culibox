@@ -54,7 +54,7 @@ async function slinkOpen(id) {
   if (!s || s.exited) { showToast("That session has ended."); return; }
   // On a phone Settings is a dialog above the terminal, which openTerminal does not close; on the desktop it is a page, which it does.
   if (!(typeof currentPage === "function" && currentPage())) closeDialog("settings-modal");
-  openTerminal(id, s.name || id);
+  openTerminal(id, s.name || id, { agent: true }); // the link is about its agent: not a shell that was left filling the pane
 }
 
 function slinkStep() {

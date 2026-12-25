@@ -173,9 +173,9 @@ type claudeRec struct {
 	Timestamp   string `json:"timestamp"`
 	IsSidechain bool   `json:"isSidechain"`
 	IsMeta      bool   `json:"isMeta"` // written by Claude Code itself, as the user
-	IsAPIError  bool   `json:"isApiErrorMessage"`
-	Error       string `json:"error"`
-	Message     struct {
+	Subtype     string `json:"subtype"`
+	refusedLogin
+	Message struct {
 		Role    string          `json:"role"`
 		ID      string          `json:"id"`
 		Content json.RawMessage `json:"content"`
@@ -255,6 +255,13 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 	var ownLine, run, turn string
 	gap := cut // something between the last record read and this one is not known
 	done := map[string]bool{}
+	var stale bool
+	var spoke string // what the agent said in the turn before it could not sign in
+	over := func() { // a refusal that Peek.LoginRefused does not count either
+		if t.login {
+			t.login, t.text = false, spoke
+		}
+	}
 	begin := func(rec claudeRec, line string) {
 		t = remoteTail{turn: claudeRecordID(rec, line), at: claudeTime(rec)}
 		run, whole, own = "", true, nil
@@ -269,6 +276,9 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 			continue
 		}
 		if !rec.spoken(sidechain) {
+			if rec.Type == "system" && rec.Subtype == "local_command" {
+				over() // the person can have signed in again
+			}
 			continue
 		}
 		blocks := contentBlocks(rec.Message.Content)
@@ -287,6 +297,7 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 			case results > 0:
 				turn = rec.PromptID
 			case startsWithAny(said, claudeLocalMarks):
+				over()
 			case strings.HasPrefix(said, claudeInterrupted):
 				t.at = claudeTime(rec)
 			case rec.IsMeta:
@@ -316,11 +327,14 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 		}
 		gap = false
 		t.turn, t.at = claudeRecordID(rec, line), claudeTime(rec)
-		t.login = rec.IsAPIError && rec.Error == "authentication_failed"
+		if !t.login {
+			spoke = t.text
+		}
+		t.login = rec.how(rec.words()) != ""
 		for _, bl := range blocks {
 			switch {
 			case bl.Type == "text" && strings.TrimSpace(bl.Text) != "":
-				t.text = bl.Text
+				t.text, stale = bl.Text, t.login
 			case bl.Type == "tool_use" && !done[bl.ID]:
 				c := remoteCall{id: claudeCallID(bl), toolID: bl.ID, name: bl.Name, input: bl.Input, at: t.at}
 				if !slices.ContainsFunc(t.calls, func(o remoteCall) bool { return o.id == c.id }) {
@@ -329,7 +343,10 @@ func parseClaudeRecords(b []byte, cut bool, created time.Time, sidechain bool) (
 			}
 		}
 	}
-	t.whole = whole
+	if !t.at.IsZero() && !created.IsZero() && t.at.Before(created) {
+		over() // of an earlier run, before the session was started again on another sign-in
+	}
+	t.whole, t.stale = whole, stale
 	t.calls = slices.DeleteFunc(t.calls, func(c remoteCall) bool {
 		return !c.at.IsZero() && !created.IsZero() && c.at.Before(created)
 	})
