@@ -781,10 +781,11 @@ func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 // What is drawn while the paste is looked for is not covered by the silence before.
 func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-	remotePoll, remoteStill, remoteStillWait = 50*time.Millisecond, 200*time.Millisecond, time.Second // newRemoteAgent puts them back
+	// newRemoteAgent puts them back. A look comes at 400 ms and at 800; only a stall of 300 ms between the two reads of one look escapes the dot.
+	remotePoll, remoteStill, remoteStillWait, remoteReadyWait = 400*time.Millisecond, 800*time.Millisecond, 2*time.Second, 5*time.Second
 	defer func() { remoteShows = claudeShowsPaste }()
 	remoteShows = func(out []byte, text string) bool {
-		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-40*time.Millisecond { // just as it would have been long enough
+		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-300*time.Millisecond { // just as it would have been long enough
 			a.draw("\x1b[1m●")
 		}
 		return claudeShowsPaste(out, text)
