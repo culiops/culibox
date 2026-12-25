@@ -42,6 +42,19 @@ func (f *fakeRemote) RemoteArrived(id, prompt, receipt string) bool {
 	return receipt == id+" "+prompt
 }
 
+// The two sides name kinds and verdicts by the same words; neither may drift.
+func TestChannelSessionWords(t *testing.T) {
+	for a, b := range map[string]string{
+		string(session.RemoteKindWorking): string(chat.KindWorking), string(session.RemoteKindFinished): string(chat.KindFinished),
+		string(session.RemoteKindQuestion): string(chat.KindQuestion), string(session.RemoteKindPermission): string(chat.KindPermission),
+		session.RemoteDeny: chat.VerdictDeny, session.RemoteAllow: chat.VerdictAllow,
+	} {
+		if a != b {
+			t.Errorf("a session says %q, a channel %q", a, b)
+		}
+	}
+}
+
 func TestChannelSessions(t *testing.T) {
 	since := time.Unix(100, 0)
 	f := &fakeRemote{waits: []session.RemoteWait{
