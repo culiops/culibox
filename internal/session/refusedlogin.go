@@ -305,15 +305,15 @@ func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string,
 	if sw == nil || s.hostSignIn != hostSignInOwn || !refused() {
 		return nil, "", ErrLoginNotRefused
 	}
-	if err := sw.SavedToken(); err != nil {
-		return nil, "", err
-	}
 	in := sw.SignIn(s.signInSpec())
 	switch {
-	case in.Other.Kind != "":
+	case in.Other.Kind != "": // whatever the token is like
 		return nil, "", launcher.ErrOtherSignIn
 	case in.Login == launcher.HostLoginUnknown:
 		return nil, "", launcher.ErrLoginUnknown
+	}
+	if err := sw.SavedToken(); err != nil {
+		return nil, "", err
 	}
 	if !refused() { // it was a while: the person can have gone on in the session
 		return nil, "", ErrLoginNotRefused

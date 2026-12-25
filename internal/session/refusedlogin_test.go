@@ -461,6 +461,7 @@ func TestUseSavedTokenRefusals(t *testing.T) {
 			in := oldLogin
 			in.Other = launcher.OtherSignIn{Kind: launcher.OtherKey}
 			r.l.signIn(in)
+			r.l.saved = launcher.ErrStoreLocked // unlocking it would not help
 		}, launcher.ErrOtherSignIn, 0},
 		"it goes on": {wrote, ErrLoginNotRefused, 0},
 		"it goes on while the agent is asked": {func(r *signInRig, t *testing.T) {
