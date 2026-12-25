@@ -183,7 +183,7 @@ func (s *Service) View() View {
 }
 
 func (s *Service) channelView(d Driver) ChannelView {
-	v := ChannelView{Name: d.Name, Title: d.Title, State: StateOff, Levels: map[string]Level{}, Switches: map[string]map[string]bool{}}
+	v := ChannelView{Name: d.Name, Title: d.Title, State: StateOff, Levels: map[string]Level{}, Lowered: map[string]string{}, Switches: map[string]map[string]bool{}}
 	fail := func(err error) ChannelView {
 		s.d.Logf("channels: read %s: %v", d.Name, err)
 		v.Trouble = "CuliBox cannot read its record of this channel."
@@ -224,6 +224,10 @@ func (s *Service) channelView(d Driver) ChannelView {
 	}
 	if v.Levels, err = s.db.levels(d.Name); err != nil {
 		return fail(err)
+	}
+	// The sources are asked only when there is something to compare.
+	if rt := (rights{levels: v.Levels}); rt.anyOn() {
+		v.Lowered = rt.lowered(s.snap())
 	}
 	sw, err := s.db.switches(d.Name)
 	if err != nil {
