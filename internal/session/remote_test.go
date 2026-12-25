@@ -399,7 +399,7 @@ func TestRemoteWaitsLeavesOutWhatCannotSay(t *testing.T) {
 		"detached":    func() { a.s.status, a.s.exited = statusDetached, false },
 		"never asked": func() { a.s.status, a.s.submitted = statusLive, false },
 	} {
-		*a.s = Session{ID: "s1", Agent: "claude", Cwd: locCwd, Bin: "/usr/bin/claude", Created: a.s.Created, agentKind: true, submitted: true, status: statusLive, ptmx: a.s.ptmx}
+		a.s.Bin, a.s.status, a.s.exited, a.s.agentKind, a.s.submitted, a.s.lastActivityAt = "/usr/bin/claude", statusLive, false, true, true, time.Time{}
 		change()
 		if w := a.wait(); w.ID != "" {
 			t.Errorf("%s: %+v", name, w)
