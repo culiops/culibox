@@ -32,6 +32,9 @@ type fakeInit struct {
 	stampErr error
 	pingErr  error // what the Docker daemon probe answers
 	pinged   int   // how many times it was asked
+	// noSeccomp: the daemon answers and confines nothing; seccompErr: it does not say.
+	noSeccomp  bool
+	seccompErr error
 	// colimaVer is what `colima version` reports ("" = the default 0.10.3; set
 	// noColimaVer for no answer); `brew upgrade colima` changes it to upgradeTo.
 	colimaVer   string
@@ -68,6 +71,7 @@ func (f *fakeInit) deps(goos string) initDeps {
 			f.pinged++
 			return f.pingErr
 		},
+		dockerSeccomp: func(config.Config) (bool, error) { return !f.noSeccomp, f.seccompErr },
 		lookPath: func(n string) (string, error) {
 			if f.have[n] {
 				return "/bin/" + n, nil
@@ -752,7 +756,7 @@ func TestInitStopsAtDepsWithExit1(t *testing.T) {
 
 func TestRealInitDepsAreWired(t *testing.T) {
 	d := realInitDeps(t.TempDir(), "", false, false)
-	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil {
+	if d.vmSetUp == nil || d.boxReady == nil || d.boxSetup == nil || d.shareAdd == nil || d.shareState == nil || d.shareApply == nil || d.vmStopped == nil || d.doctor == nil || d.newKeeper == nil || d.stamp == nil || d.self == nil || d.dockerPing == nil || d.dockerSeccomp == nil {
 		t.Fatal("every seam must be wired")
 	}
 	if d.goos == "" || d.getenv == nil || d.lookPath == nil || d.run == nil || d.readSecret == nil || d.hostSize == nil || d.macOSMajor == nil || d.osRelease == nil {
@@ -1259,5 +1263,119 @@ func TestDepsDaemonProbeOnlyOnLinuxWithDocker(t *testing.T) {
 	initDepsStep(newTestUI("", io.Discard), config.Config{}, f2.deps("linux"))
 	if f.pinged != 0 || f2.pinged != 0 {
 		t.Fatalf("darwin (VM starts in step 7) and a missing docker are not probed: %d %d", f.pinged, f2.pinged)
+	}
+}
+
+// Docker Desktop, or a Docker with no seccomp profile, cannot run boxes: step 1
+// says so and how to fix it before anything is asked for, and going on without
+// boxes is the user's choice (no by default).
+func TestDepsLinuxNoBoxesAsks(t *testing.T) {
+	desktop := []string{box.ReasonDockerDesktop, "Install Docker Engine", dockerEngineDoc, `sudo usermod -aG docker "$USER"`}
+	for _, tc := range []struct {
+		name string
+		f    fakeInit
+		want []string
+		not  string
+	}{
+		{"desktop on wsl", fakeInit{pingErr: box.ErrDockerDesktop, env: map[string]string{"WSL_DISTRO_NAME": "Ubuntu"}},
+			append(desktop, "WSL integration", "wsl --shutdown"), "docker context"},
+		{"desktop on linux", fakeInit{pingErr: box.ErrDockerDesktop}, append(desktop, "docker context use default"), "wsl"},
+		{"seccomp off", fakeInit{noSeccomp: true}, []string{seccompOffReason, "/etc/docker/daemon.json"}, "Docker Desktop"},
+	} {
+		for _, in := range []string{"", "\n", "n\n", "y\n"} {
+			t.Run(tc.name+" "+strings.TrimSpace(in), func(t *testing.T) {
+				f := tc.f
+				f.have = allHave("abduco", "docker", "claude")
+				var out bytes.Buffer
+				u := newTestUI(in, &out)
+				ok, s := initDepsStep(u, config.Config{}, f.deps("linux")), ""
+				s = out.String()
+				for _, w := range tc.want {
+					if !strings.Contains(s, w) {
+						t.Errorf("missing %q in:\n%s", w, s)
+					}
+				}
+				if strings.Contains(s, tc.not) {
+					t.Errorf("must not say %q:\n%s", tc.not, s)
+				}
+				if yes := in == "y\n"; ok != yes || (u.noBoxes != "") != yes || strings.Contains(s, "stopped: ") == yes {
+					t.Fatalf("ok=%v noBoxes=%q:\n%s", ok, u.noBoxes, s)
+				}
+			})
+		}
+	}
+}
+
+// A daemon that does not say whether it confines anything is not called unusable.
+func TestDepsLinuxUnknownSeccompGoesOn(t *testing.T) {
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), noSeccomp: true, seccompErr: errors.New("docker info: no answer")}
+	var out bytes.Buffer
+	u := newTestUI("", &out)
+	if !initDepsStep(u, config.Config{}, f.deps("linux")) || u.noBoxes != "" || !strings.Contains(out.String(), "already done") {
+		t.Fatal(out.String())
+	}
+}
+
+// Going on without boxes: all eight steps are there, Host is the default, no token
+// is asked for, no box is set up, and init ends well.
+func TestInitHostOnly(t *testing.T) {
+	home := initHome(t)
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: box.ErrDockerDesktop}
+	d := f.deps("linux")
+	d.readSecret = func() ([]byte, error) { t.Error("a secret was asked for"); return nil, errors.New("no terminal") }
+	d.boxSetup = func(config.Config, []string, io.Writer) int { t.Error("box setup ran"); return 1 }
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("y\n"+wsAnswer+"\n"+"n\n"), true, &out, d); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	s := out.String()
+	for _, w := range []string{"== step 6/8: Claude token\n  skipped: ", "== step 7/8: box setup\n  skipped: " + box.ReasonDockerDesktop, "== step 8/8"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("missing %q in:\n%s", w, s)
+		}
+	}
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	c, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || c.DefaultRuntime != config.RuntimeHost {
+		t.Fatalf("default_runtime %q, %v", c.DefaultRuntime, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "store")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a store was made: %v", err)
+	}
+
+	// Docker works now: the same command offers Box as the default and sets boxes up.
+	f.pingErr = nil
+	out.Reset()
+	d = f.deps("linux")
+	setUp := 0
+	d.boxSetup = func(config.Config, []string, io.Writer) int { setUp++; return 0 }
+	runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("\n"+"y\n"+"n\n"), true, &out, d)
+	if c, err := config.Load(filepath.Join(dataDir, "config.json")); err != nil || c.DefaultRuntime != config.RuntimeBox || setUp != 1 {
+		t.Fatalf("default_runtime %q, %v, box setup ran %d times\n%s", c.DefaultRuntime, err, setUp, out.String())
+	}
+}
+
+// A config that already says box keeps it, and init says what that means.
+func TestInitHostOnlyKeepsAChosenRuntime(t *testing.T) {
+	home := initHome(t)
+	dataDir := filepath.Join(home, ".local", "share", "culibox")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{"bind_addr":"127.0.0.1:8899","default_runtime":"box","agents":[{"name":"claude","bin":"claude"}]}`
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeInit{have: allHave("abduco", "docker", "claude"), pingErr: box.ErrDockerDesktop}
+	var out bytes.Buffer
+	if code := runInit(cliArgs{Cmd: "init"}, home, strings.NewReader("y\n"+wsAnswer+"y\n"+"n\n"), true, &out, f.deps("linux")); code != 0 {
+		t.Fatalf("exit %d: %s", code, out.String())
+	}
+	c, err := config.Load(filepath.Join(dataDir, "config.json"))
+	if err != nil || c.DefaultRuntime != config.RuntimeBox {
+		t.Fatalf("default_runtime %q, %v", c.DefaultRuntime, err)
+	}
+	if !strings.Contains(out.String(), "pick Host there until boxes work") {
+		t.Fatal(out.String())
 	}
 }

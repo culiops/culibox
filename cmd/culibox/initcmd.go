@@ -39,7 +39,10 @@ type initDeps struct {
 	// dockerPing asks the Docker daemon whether it answers (Linux step 1); an
 	// error from box.CLIClient.Ping keeps its class for box.DaemonFix.
 	dockerPing func(cfg config.Config) error
-	self       func() string // this binary's own path (exePath); "" or "culibox" when unknown
+	// dockerSeccomp asks a daemon that answered whether it confines containers
+	// with a seccomp profile (Linux step 1; box.CLIClient.SeccompActive).
+	dockerSeccomp func(cfg config.Config) (bool, error)
+	self          func() string // this binary's own path (exePath); "" or "culibox" when unknown
 	// resolveAbduco is serve's abduco lookup (next to culibox, then PATH); nil
 	// means a plain lookPath, as for every other dependency.
 	resolveAbduco func(configured string) (abduco.Resolved, error)
@@ -98,6 +101,15 @@ func realInitDeps(home, xdg string, explicitConfig, allowUnverified bool) initDe
 			ctx, cancel := context.WithTimeout(context.Background(), box.ProbeTimeout)
 			defer cancel()
 			return box.CLIClient{Bin: bin}.Ping(ctx)
+		},
+		dockerSeccomp: func(cfg config.Config) (bool, error) {
+			bin, err := box.LookDocker(cfg.DockerBin)
+			if err != nil {
+				return false, err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), box.ProbeTimeout)
+			defer cancel()
+			return box.CLIClient{Bin: bin}.SeccompActive(ctx)
 		},
 		resolveAbduco: abduco.DefaultLookup().Resolve,
 		run: func(name string, args ...string) error {
@@ -186,6 +198,10 @@ type initUI struct {
 	// desk is set only on a fresh install (see initDesk); nil on an existing
 	// config, where init never creates Desk.
 	desk *initDesk
+	// noBoxes is why this machine cannot run boxes, once the user chose in step 1
+	// to go on without them; "" otherwise. The steps that set boxes up are then
+	// skipped.
+	noBoxes string
 }
 
 // initDesk is Desk as init sees it on a fresh install (#397): the folder
@@ -415,17 +431,22 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 	// workspace answer. claude gets no account here: only an install that still
 	// has claude-box links it below, once the token is in the store.
 	target := initConfigTarget(a, src)
-	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib}
+	edit := config.InitEdit{DefaultCwd: workspace, VMCPUs: cpus, VMMemoryGiB: gib, HostOnly: u.noBoxes != ""}
 	if !initConfigStep(u, target, edit) {
 		return 1
 	}
 	u.noConfig = false
-	acct, storedNow, ok := initTokenStep(u, cfg, dataDir, d)
-	if !ok {
-		return 1
-	}
-	if acct != "" && !initLinkAccount(u, target, acct, storedNow) {
-		return 1
+	if u.noBoxes != "" {
+		u.begin("Claude token")
+		u.skipped("the token is for boxes, and this machine cannot run them yet. Sessions on Host use the login of your terminal's claude.")
+	} else {
+		acct, storedNow, ok := initTokenStep(u, cfg, dataDir, d)
+		if !ok {
+			return 1
+		}
+		if acct != "" && !initLinkAccount(u, target, acct, storedNow) {
+			return 1
+		}
 	}
 	// Box setup and doctor run with the config as it is on disk now.
 	cfg, src, err = config.Resolve(a.ConfigPath, a.ConfigSet, home, d.getenv("XDG_CONFIG_HOME"), envHome)
@@ -433,7 +454,13 @@ func runInit(a cliArgs, home string, in io.Reader, inTTY bool, out io.Writer, d 
 		fmt.Fprintf(out, "culibox init: config: %v\n", err)
 		return 1
 	}
-	if !initBoxStep(u, cfg, cfgFiles, dataDir, workspace, u.deskExtra(), d) {
+	if u.noBoxes != "" {
+		u.begin("box setup")
+		if cfg.DefaultRuntime == config.RuntimeBox {
+			u.say("%s keeps \"default_runtime\": \"box\", so New session starts on Box; pick Host there until boxes work", target)
+		}
+		u.skipped(u.noBoxes + ". Once that is fixed, run culibox init again to set up boxes.")
+	} else if !initBoxStep(u, cfg, cfgFiles, dataDir, workspace, u.deskExtra(), d) {
 		return 1
 	}
 	return initFinishStep(u, cfg, src, cfgFiles, dataDir, d)

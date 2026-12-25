@@ -16,6 +16,9 @@ type InitEdit struct {
 	VMCPUs      int    // 0 = leave the key as it is
 	VMMemoryGiB int    // 0 = leave
 	Account     string // "" = leave agents' account keys alone
+	// HostOnly: this machine cannot run boxes yet, so a file with no
+	// default_runtime gets "host". One that names a runtime keeps it.
+	HostOnly bool
 }
 
 // claudeBin is the binary name an init-owned agent entry runs.
@@ -115,7 +118,7 @@ func defaultClaudeEntry() map[string]json.RawMessage {
 }
 
 // PlanInitWrite returns the file content init would write. existing == nil
-// means there is no file yet. It sets default_runtime "box", default_cwd,
+// means there is no file yet. It sets default_runtime "box" (see HostOnly), default_cwd,
 // box_vm_cpus and box_vm_memory_gib (when non-zero), and the account of every
 // claude agent that has none. A claude agent already on another account is
 // left alone and its name is returned in skipped. With no claude agent at all,
@@ -128,7 +131,11 @@ func PlanInitWrite(existing []byte, e InitEdit) (out []byte, skipped []string, e
 			return nil, nil, err
 		}
 	}
-	d.top["default_runtime"] = rawJSON(RuntimeBox)
+	if !e.HostOnly {
+		d.top["default_runtime"] = rawJSON(RuntimeBox)
+	} else if _, set := d.top["default_runtime"]; !set {
+		d.top["default_runtime"] = rawJSON(RuntimeHost)
+	}
 	d.top["default_cwd"] = rawJSON(e.DefaultCwd)
 	if e.VMCPUs != 0 {
 		d.top["box_vm_cpus"] = rawJSON(e.VMCPUs)
