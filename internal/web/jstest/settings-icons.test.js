@@ -19,7 +19,7 @@ const HTML = read("index.html");
 test("ICON_SETTINGS_TAB and ICON_AGENT_PROVIDER are G2 1-9 and 13", () => {
   assert.deepStrictEqual({ ...ICON_SETTINGS_TAB }, {
     manage: "id-card", accounts: "circle-user-round", creds: "key-round", vmfolders: "hard-drive", wsroots: "folders",
-    tokens: "monitor-smartphone", settings: "sliders-horizontal", linktrust: "link", about: "info", health: "activity",
+    tokens: "monitor-smartphone", settings: "sliders-horizontal", linktrust: "link", channels: "message-square-reply", about: "info", health: "activity",
     library: "book-open",
   });
   assert.deepStrictEqual({ ...ICON_AGENT_PROVIDER }, { claude: "si:claude" });

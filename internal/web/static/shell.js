@@ -539,6 +539,9 @@ function selectSettingsTab(name) {
   if (name !== "tokens" && typeof tokLeave === "function") tokLeave();
   // Health polls only while it is shown (healthtab.js).
   if (name !== "health" && typeof healthLeave === "function") healthLeave();
+  // Telegram asks the server only while it is shown (channels.js).
+  if (name === "channels" && typeof loadChannels === "function") loadChannels();
+  if (name !== "channels" && typeof channelsLeave === "function") channelsLeave();
   // Agent accounts polls a Combine run only while it is shown (accounts.js).
   if (name !== "accounts" && typeof acctLeave === "function") acctLeave();
   // A refused click's reason in the Library's Tools table goes when the tab is left or picked again (librarytools.js).
@@ -595,6 +598,7 @@ function initDialogs() {
     d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof tokLeave === "function") tokLeave(); });
     // And leaving Health: its poll stops.
     d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof healthLeave === "function") healthLeave(); });
+    d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof channelsLeave === "function") channelsLeave(); });
     d.addEventListener("close", () => { if (d.id === "settings-modal" && typeof acctLeave === "function") acctLeave(); });
     // Sheets attach a one-shot onClose callback (openSheet's opts.onClose);
     // every other dialog leaves __onClose unset, so this is a no-op for them.
