@@ -477,6 +477,16 @@ function refusalText(errMsg) {
   return /^(Another answer is being sent|Open the terminal to)/.test(errMsg || "") ? errMsg : "";
 }
 
+// refusalOf: refusalText of a response, "" when it says none.
+async function refusalOf(res) {
+  if (res.status !== 409) return "";
+  try {
+    return refusalText((await res.json()).error);
+  } catch (_) {
+    return "";
+  }
+}
+
 // answerErrorText: the toast for a refused answer. The two 409s differ: the
 // server names a changed prompt ("the prompt changed") vs. one that is gone.
 function answerErrorText(status, errMsg) {
@@ -522,6 +532,6 @@ function ssoDoneKeep(prevActivity, activity, exited) {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { needsYou, attentionClass, connSSOSources, storeLockedText, sessionDot, tabNeedWhy, ssoExpiredText, needLabel, plainSummary, cardContent, needsTransitions, NEEDS_REARM_MS,
     notifyAvailability, notifyRowCopy, NOTIFY_PREF_ROWS, NOTIFY_ALWAYS_ON, NOTIFY_SAFARI, isSafariUA, NOTIFY_FIREFOX, REMOTE_ACCESS_DOC, REMOTE_ACCESS_PHRASE, notifyChecked, notifyWanted, setNotifyWanted, notifyPoll,
-    sha256Hex, answerState, answerErrorText, refusalText, staleExpanded, maskHint, ssoDoneKeep,
+    sha256Hex, answerState, answerErrorText, refusalText, refusalOf, staleExpanded, maskHint, ssoDoneKeep,
     ASK_RUNES_MAX, askCut, ASK_REPLIES_OFF_REASON, ASK_STRIP_REPLIES_OFF_REASON, ASK_STRIP_CUT_REPLIES_OFF_REASON, askStripReason };
 }

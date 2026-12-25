@@ -103,6 +103,7 @@ function page(over) {
   const appSrc = read("app.js");
   const posts = [];
   const box = {
+    refusalOf: att.refusalOf,
     document: { createElement: (t) => new Node(t), createTextNode: (t) => Object.assign(new Node("#text"), { own: t }) },
     window: { innerWidth: 1440 }, console, Promise, JSON, Date: { now: () => clock.now }, Set, Map, String, Array, Number, Object,
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
@@ -399,6 +400,11 @@ test("F65: a refused send shows its reason on the line and puts the button back"
   assert.strictEqual(why.textContent, "Session is not ready for a message right now.", "an error stays long enough to read after looking away");
   p.clock.tick(1000);
   assert.strictEqual(why.textContent, "", "but not for ever: it described a moment");
+  // The server's own words, when it wrote them for the person.
+  const busy = "Another answer is being sent to this session. Try again in a moment.";
+  p.box.fetchImpl = async () => ({ status: 409, json: async () => ({ error: busy }) });
+  await c.send("go");
+  assert.strictEqual(why.textContent, busy);
   // The next attempt starts clean.
   p.box.fetchImpl = async () => ({ status: 204 });
   await c.send("go");

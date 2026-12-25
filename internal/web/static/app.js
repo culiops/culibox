@@ -2188,7 +2188,7 @@ async function sendReplyFor(s, text, onFail, opts) {
     // rebuild the inline composer's row (detaching its `why` span) while the
     // request is still in flight, the same reason cb.onchange's failure path
     // already toasts instead of relying solely on an in-row element.
-    const said = res.status === 409 ? refusalText(((await res.json().catch(() => null)) || {}).error) : "";
+    const said = await refusalOf(res);
     const msg =
       res.status === 403 ? "Replies are not enabled for this session." :
       res.status === 409 ? said || "Session is not ready for a message right now." :

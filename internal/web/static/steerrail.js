@@ -1062,7 +1062,7 @@ function renderMsgSection(s) {
       // gate, and the gate owns this note's text — anything written here would
       // be overwritten a moment later, or cleared outright on a session the
       // gate finds open.
-      const said = res.status === 409 ? refusalText(((await res.json().catch(() => null)) || {}).error) : "";
+      const said = await refusalOf(res);
       showToast(res.status === 403 ? "Replies are not enabled for this session." :
         res.status === 409 ? said || "Session is not ready for a message right now." :
           res.status === 410 ? "That session is gone." :
