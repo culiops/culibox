@@ -631,7 +631,7 @@ func (s *Service) choose(c *conn, e Event, a asked, op, rest string) string {
 	case opAgain:
 		return s.startOver(c, e, a, "")
 	case opSend:
-		if p.Step < n || rest != p.stamp() {
+		if p.Step < n || rest != p.stamp(s.own[a.item.id]) {
 			return s.redraw(c, a, sayLookAgain)
 		}
 		return s.finish(c, e, a, Answer{Picks: s.picks(a.item)}, "choice")
@@ -643,7 +643,7 @@ func (s *Service) choose(c *conn, e Event, a asked, op, rest string) string {
 	now := p.Picks[p.Step]
 	if op == opNext {
 		switch {
-		case arg != p.stamp():
+		case arg != p.stamp(s.own[a.item.id]):
 			return s.redraw(c, a, sayLookAgain)
 		case len(now.Options) == 0:
 			return sayChooseOne

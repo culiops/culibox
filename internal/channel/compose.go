@@ -121,10 +121,13 @@ func (p progress) again() progress {
 	return progress{Shape: p.Shape, Picks: make([]mark, len(p.Shape))}
 }
 
-// stamp names these choices. A button that sends carries it, so what is sent is
-// what that message showed.
-func (p progress) stamp() string {
-	b, _ := json.Marshal(p)
+// stamp names these choices and the person's own words among them. A button that
+// sends carries it, so what is sent is what that message showed.
+func (p progress) stamp(own map[int]string) string {
+	b, _ := json.Marshal(struct {
+		P   progress
+		Own map[int]string `json:",omitempty"` // none and an empty one are the same
+	}{p, own})
 	return hashOf(string(b))[:8]
 }
 
@@ -401,6 +404,8 @@ func (d draft) buttons() [][]Button {
 	return append(rows, openRow(d.address, d.entry.Path)...)
 }
 
+func (d draft) stamp() string { return d.prog.stamp(d.own) }
+
 func (d draft) questionButtons() [][]Button {
 	n := len(d.questions())
 	if n == 0 || len(d.prog.Picks) != n {
@@ -408,7 +413,7 @@ func (d draft) questionButtons() [][]Button {
 	}
 	if d.reviews() {
 		return [][]Button{{
-			{Text: "Send", Data: opSend + ":" + d.id + ":" + d.prog.stamp()},
+			{Text: "Send", Data: opSend + ":" + d.id + ":" + d.stamp()},
 			{Text: "Start over", Data: opAgain + ":" + d.id},
 		}}
 	}
@@ -431,7 +436,7 @@ func (d draft) questionButtons() [][]Button {
 		if n == 1 {
 			text = "Send"
 		}
-		rows = append(rows, []Button{{Text: text, Data: fmt.Sprintf("%s:%s:%d:%s", opNext, d.id, step, d.prog.stamp())}})
+		rows = append(rows, []Button{{Text: text, Data: fmt.Sprintf("%s:%s:%d:%s", opNext, d.id, step, d.stamp())}})
 	}
 	return rows
 }

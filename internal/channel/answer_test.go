@@ -377,6 +377,28 @@ func TestQuestionsOneAfterTheOther(t *testing.T) {
 	equal(t, "buttons after", labels(r.msg(m.id)), sayOpen)
 }
 
+// Two copies of a question: Send on the one with the older words sends nothing.
+func TestSendOnAnOlderCopy(t *testing.T) {
+	r := newRig(t, full)
+	m := r.sent(r.question("1", "q1"), twoQuestions)
+	r.reply(m.id, "the old words")
+	r.reply(m.id, "days")
+	old := r.tapEvent(m.id, "Send")
+	r.command("status")
+	r.tap(r.last().id, "1")
+	other := r.last()
+	r.tap(other.id, "Start over")
+	r.reply(other.id, "the new words")
+	r.reply(other.id, "days")
+	equal(t, "toast", r.take(old), sayLookAgain)
+	equal(t, "answers", len(r.src.given()), 0)
+	equal(t, "the old copy", r.msg(m.id).m.Quote, "Which region first?\n→ the new words\n\nWhich days?\n→ days")
+	r.tap(m.id, "Send")
+	if got := r.src.given(); len(got) != 1 || got[0].a.Picks[0].Own != "the new words" {
+		t.Errorf("answers: %+v", got)
+	}
+}
+
 func TestOneQuestionIsSentAtTheTap(t *testing.T) {
 	r := newRig(t, full)
 	m := r.sent(r.question("1", "q1"), Content{Questions: twoQuestions.Questions[:1]})
