@@ -345,7 +345,7 @@ func (s *Service) Test(ctx context.Context, channel string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.send(ctx, r.person.Chat, Message{Line: sayTest, Buttons: c.open(r.address, "/")})
+	_, err = c.send(ctx, r, Message{Line: sayTest, Buttons: c.open(r.address, "/")}, may{paused: true})
 	return err
 }
 
@@ -371,7 +371,11 @@ func (s *Service) pause(r channelRow, actor string) error {
 		return nil
 	}
 	_ = s.audit(AuditPaused, r.name, actor, "")
-	return s.db.setPaused(r.name, true)
+	err := s.db.setPaused(r.name, true)
+	if c := s.conns[r.name]; c != nil && c.hush != nil {
+		c.hush()
+	}
+	return err
 }
 
 // Resume starts a paused channel again. What was sent in between is not used.
@@ -420,7 +424,7 @@ func (s *Service) Disconnect(channel, actor string) error {
 			s.bg(func(ctx context.Context) {
 				ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 				defer cancel()
-				_, _ = c.send(ctx, r.person.Chat, Message{Line: sayBye}) // best try
+				_, _ = c.send(ctx, r, Message{Line: sayBye}, may{ended: true}) // best try
 			})
 		}
 	}

@@ -146,11 +146,11 @@ func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can
 	a.e = e5
 	// 4. The level is still Read and answer.
 	rt, err := s.rights(r)
-	if l, _ := rt.shared(sn, a.e); err != nil || !l.AtLeast(LevelAnswer) {
+	if err != nil {
 		return a, &no{"level", sayAnswersOff}
 	}
-	if !rt.of(sn, a.e).AtLeast(LevelAnswer) {
-		return a, &no{"host", sayHostOff}
+	if n := rt.mayAnswer(sn, a.e); n != nil {
+		return a, n
 	}
 	// 5. The source says the same prompt still waits, and takes such an answer.
 	if !waits {
@@ -160,6 +160,37 @@ func (s *Service) check(c *conn, e Event, id string, fromList bool, can func(Can
 		return a, &no{"cannot", sayGone}
 	}
 	return a, nil
+}
+
+// mayAnswer is step 4: Read and answer, and for Host its confirmation.
+func (rt rights) mayAnswer(sn snapshot, e seen) *no {
+	if l, _ := rt.shared(sn, e); !l.AtLeast(LevelAnswer) {
+		return &no{"level", sayAnswersOff}
+	}
+	if !rt.of(sn, e).AtLeast(LevelAnswer) {
+		return &no{"host", sayHostOff}
+	}
+	return nil
+}
+
+// still asks again, right before an answer is delivered, what may have changed
+// while it waited for its turn. s.mu is held.
+func (s *Service) still(c *conn, a asked) *no {
+	s.lookAtStore()
+	r, ok, err := s.db.channel(c.drv.Name)
+	if err != nil || !ok || r.paused || r.drop || s.conns[c.drv.Name] != c || r.person.ID != a.r.person.ID {
+		return &no{"paused", sayPaused}
+	}
+	sn := s.snap()
+	e, waits := sn.waiting(a.item.source, a.item.ref, a.item.prompt)
+	if !waits {
+		return &no{"gone", sayGone}
+	}
+	rt, err := s.rights(r)
+	if err != nil {
+		return &no{"level", sayAnswersOff}
+	}
+	return rt.mayAnswer(sn, e)
 }
 
 // finish is steps 6 and 7: the item is marked first, in one step of the
@@ -201,7 +232,7 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 	sending := make(chan string, 1)
 	if a.item.kind == KindQuestion && c.ch.Caps().Edit {
 		go func() {
-			sent, _ := c.send(ctx, a.r.person.Chat, Message{Line: saySending, ReplyTo: reply})
+			sent, _ := c.send(ctx, a.r, Message{Line: saySending, ReplyTo: reply}, may{paused: true})
 			sending <- sent.ID
 		}()
 	} else {
@@ -229,11 +260,11 @@ func (s *Service) deliver(ctx context.Context, c *conn, e Event, a asked, ans An
 		return
 	}
 	if progress != "" {
-		if _, err := c.edit(ctx, a.r.person.Chat, progress, m); err == nil {
+		if _, err := c.edit(ctx, a.r, progress, m, may{paused: true}); err == nil {
 			return
 		}
 	}
-	_, _ = c.send(ctx, a.r.person.Chat, m)
+	_, _ = c.send(ctx, a.r, m, may{paused: true})
 }
 
 // hand is step 7, then a look whether the agent got it. It returns the sentence
@@ -251,12 +282,6 @@ func (s *Service) hand(ctx context.Context, c *conn, a asked, ans Answer, turn *
 	return "✓ Sent to " + a.e.name(), false
 }
 
-// hears reports whether answers of this connection still count. s.mu is held.
-func (s *Service) hears(c *conn) bool {
-	r, ok, err := s.db.channel(c.drv.Name)
-	return err == nil && ok && !r.paused && !r.drop && s.conns[c.drv.Name] == c
-}
-
 // give delivers one answer, one at a time for each ref. say is "" when the
 // source took it.
 func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *sync.Mutex) (receipt, say string, opened bool) {
@@ -268,14 +293,16 @@ func (s *Service) give(ctx context.Context, c *conn, a asked, ans Answer, turn *
 		s.reopen(a)
 		return "", say, true
 	}
-	// It may have waited for another answer to this session. A pause, a lock or
-	// a disconnect since then counts.
 	s.mu.Lock()
-	heard := s.hears(c)
+	n, heard := s.still(c, a), c.heard()
 	s.mu.Unlock()
-	if !heard {
-		return undo(sayPaused)
+	if n != nil {
+		return undo(n.say)
 	}
+	// A pause also ends a delivery that waits for the session.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(heard, cancel)()
 	src, ref, prompt := a.e.src, a.item.ref, a.item.prompt
 	if a.item.kind != KindFinished {
 		// What waits must say exactly what the answered message said.
@@ -442,7 +469,7 @@ func (s *Service) takeText(c *conn, r channelRow, e Event) {
 	m.ReplyTo = e.OwnID
 	held := heldText{text: e.Text, own: e.OwnID, at: s.d.Now()}
 	s.bg(func(ctx context.Context) {
-		sent, err := c.send(ctx, r.person.Chat, m)
+		sent, err := c.send(ctx, r, m, may{})
 		if err != nil {
 			return
 		}
@@ -747,9 +774,9 @@ func (s *Service) redraw(c *conn, a asked, toast string) string {
 		}
 		var sent Sent
 		if d.caps.Edit {
-			sent, err = c.edit(ctx, a.r.person.Chat, a.msg.id, d.message())
+			sent, err = c.edit(ctx, a.r, a.msg.id, d.message(), may{about: &a.e})
 		} else {
-			sent, err = c.send(ctx, a.r.person.Chat, d.message())
+			sent, err = c.send(ctx, a.r, d.message(), may{about: &a.e})
 		}
 		if err != nil {
 			return
@@ -833,7 +860,7 @@ func (s *Service) sendWorking(ctx context.Context, c *conn, sn snapshot, e seen,
 	}
 	m := d.message()
 	m.ReplyTo = replyTo
-	sent, err := c.send(ctx, r.person.Chat, m)
+	sent, err := c.send(ctx, r, m, may{about: &e})
 	if err != nil {
 		return
 	}
@@ -869,13 +896,13 @@ func (s *Service) showAll(c *conn, r channelRow, e Event, it item) string {
 			s.mu.Unlock()
 		}
 		if err != nil {
-			_, _ = c.send(ctx, r.person.Chat, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)})
+			_, _ = c.send(ctx, r, Message{Line: sayMoved, ReplyTo: e.ID, Buttons: c.open(r.address, o.Path)}, may{paused: true})
 			return
 		}
 		all := parts(d.body(), d.budget(), moreParts)
 		for i, part := range all {
 			m := Message{Title: titleOf(o.Entry), Line: fmt.Sprintf("Part %d of %d", i+1, len(all)), Quote: part, ReplyTo: e.ID}
-			sent, err := c.send(ctx, r.person.Chat, m)
+			sent, err := c.send(ctx, r, m, may{about: &o})
 			if err != nil {
 				return
 			}
@@ -927,7 +954,7 @@ func (s *Service) sendStatus(c *conn, r channelRow, e Event) {
 	m.ReplyTo = e.OwnID
 	m.Buttons = append(m.Buttons, c.open(r.address, "/")...)
 	s.bg(func(ctx context.Context) {
-		sent, err := c.send(ctx, r.person.Chat, m)
+		sent, err := c.send(ctx, r, m, may{})
 		if err != nil {
 			return
 		}

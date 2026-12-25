@@ -32,6 +32,8 @@ type conn struct {
 	// The rest is guarded by Service.mu.
 	ch       Channel // nil until the service has taken the token
 	stopRun  context.CancelFunc
+	out      context.Context // see heard
+	hush     context.CancelFunc
 	trouble  string
 	offline  bool // the channel says it cannot reach its service
 	refused  bool // the token does not work any more
@@ -256,31 +258,92 @@ func mayRetry(err error) bool {
 	return errors.As(err, &u) && u.Unsent()
 }
 
+// may is what a message does not have to wait for or needs besides. The zero
+// value is for what names a session: the connection is the live one, the person
+// the same, and nobody paused it.
+type may struct {
+	paused bool  // a sentence of CuliBox's, also said during a pause
+	ended  bool  // the goodbye, said by a connection that is over
+	about  *seen // the level must still allow what the message shows of this
+}
+
 // send, edit and setButtons work on one message at a time, in turn.
-func (c *conn) send(ctx context.Context, chat string, m Message) (Sent, error) {
-	c.io.Lock()
-	defer c.io.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, callFor)
-	defer cancel()
-	sent, err := c.ch.Send(ctx, chat, m)
-	return sent, c.note(err)
+func (c *conn) send(ctx context.Context, to channelRow, m Message, w may) (sent Sent, err error) {
+	err = c.call(ctx, to, m, w, func(ctx context.Context) error {
+		sent, err = c.ch.Send(ctx, to.person.Chat, m)
+		return err
+	})
+	return sent, err
 }
 
-func (c *conn) edit(ctx context.Context, chat, id string, m Message) (Sent, error) {
-	c.io.Lock()
-	defer c.io.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, callFor)
-	defer cancel()
-	sent, err := c.ch.Edit(ctx, chat, id, m)
-	return sent, c.note(err)
+func (c *conn) edit(ctx context.Context, to channelRow, id string, m Message, w may) (sent Sent, err error) {
+	err = c.call(ctx, to, m, w, func(ctx context.Context) error {
+		sent, err = c.ch.Edit(ctx, to.person.Chat, id, m)
+		return err
+	})
+	return sent, err
 }
 
-func (c *conn) setButtons(ctx context.Context, chat, id string, rows [][]Button) error {
+func (c *conn) setButtons(ctx context.Context, to channelRow, id string, rows [][]Button) error {
+	return c.call(ctx, to, Message{}, may{}, func(ctx context.Context) error {
+		return c.ch.SetButtons(ctx, to.person.Chat, id, rows)
+	})
+}
+
+// call makes one call when its turn comes and it is still allowed then: a pause,
+// a lock or a lower level may have come while it waited.
+func (c *conn) call(ctx context.Context, to channelRow, m Message, w may, fn func(context.Context) error) error {
 	c.io.Lock()
 	defer c.io.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, callFor)
 	defer cancel()
-	return c.note(c.ch.SetButtons(ctx, chat, id, rows))
+	c.s.mu.Lock()
+	ok := c.allows(to, m, w)
+	heard := c.heard()
+	c.s.mu.Unlock()
+	if !ok {
+		return errNotNow
+	}
+	if !w.paused && !w.ended {
+		defer context.AfterFunc(heard, cancel)() // a pause ends a call that waits for the service
+	}
+	return c.note(fn(ctx))
+}
+
+// allows reports whether a message may leave now. s.mu is held.
+func (c *conn) allows(to channelRow, m Message, w may) bool {
+	if w.ended {
+		return true
+	}
+	c.s.lookAtStore()
+	r, ok, err := c.s.db.channel(c.drv.Name)
+	if err != nil || !ok || c.s.conns[c.drv.Name] != c || r.person.ID != to.person.ID {
+		return false
+	}
+	if w.paused {
+		return true
+	}
+	if r.paused || r.drop {
+		return false
+	}
+	if w.about == nil {
+		return true
+	}
+	need := LevelName
+	if m.Quote != "" {
+		need = LevelRead
+	}
+	rt, err := c.s.rights(r)
+	return err == nil && rt.of(c.s.snap(), *w.about).AtLeast(need)
+}
+
+// heard is a context that ends with the connection and with a pause. s.mu is
+// held.
+func (c *conn) heard() context.Context {
+	if c.out == nil || c.out.Err() != nil {
+		c.out, c.hush = context.WithCancel(c.ctx)
+	}
+	return c.out
 }
 
 // note writes the first failure of a row to the log. The error itself may quote
@@ -308,7 +371,7 @@ func (c *conn) note(err error) error {
 // say sends a sentence of CuliBox's beside the caller. s.mu is held.
 func (c *conn) say(r channelRow, replyTo string, m Message) {
 	m.ReplyTo = replyTo
-	c.s.bg(func(ctx context.Context) { _, _ = c.send(ctx, r.person.Chat, m) })
+	c.s.bg(func(ctx context.Context) { _, _ = c.send(ctx, r, m, may{paused: true}) })
 }
 
 // open is the button that opens CuliBox, when this channel has buttons.

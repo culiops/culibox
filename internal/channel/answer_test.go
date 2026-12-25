@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -156,27 +157,96 @@ func TestAChoiceOnAClosedItem(t *testing.T) {
 	equal(t, "step", it.prog.Step, 0)
 }
 
-// An answer that waits for its turn is stopped by a pause.
-func TestAPauseStopsAnAnswerThatWaits(t *testing.T) {
-	r := newRig(t, full)
-	first := r.sent(r.finished("1", "p1", ""), Content{Text: "Done."})
-	at, release := make(chan struct{}, 2), make(chan struct{})
-	r.src.mu.Lock()
-	r.src.answer = func(given) (string, error) { at <- struct{}{}; <-release; return "", nil }
-	r.src.mu.Unlock()
-	reply := func(m *fakeMsg) {
-		r.ch.in.Take(context.Background(), Event{Kind: EventReply, From: me, Private: true, ID: m.id, Shown: m.text, HasText: true, Text: "go on"})
+// stops are the ways a person takes power away, for what is on its way then.
+var stops = map[string]func(r *rig){
+	"pause":      func(r *rig) { r.ok(r.s.Pause(chat, "web")) },
+	"lock":       func(r *rig) { r.set(func() { r.store = StoreState{Ready: true, Locked: true, Locks: true} }) },
+	"off":        func(r *rig) { r.ok(r.s.SetLevels(chat, map[string]Level{"shop": LevelOff}, "web")) },
+	"disconnect": func(r *rig) { r.ok(r.s.Disconnect(chat, "web")) },
+}
+
+// An answer that waits for its turn is not delivered after any of them.
+func TestAnAnswerThatWaitsIsStopped(t *testing.T) {
+	stops := maps.Clone(stops)
+	stops["read"] = func(r *rig) { r.ok(r.s.SetLevels(chat, map[string]Level{"shop": LevelRead}, "web")) }
+	stops["host"] = func(r *rig) { r.ok(r.s.SetHostOK(chat, false, "web")) }
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, full)
+			r.ok(r.s.SetHostOK(chat, true, "web"))
+			e := r.finished("1", "p1", "")
+			e.Host = true
+			first := r.sent(e, Content{Text: "Done."})
+			at, release := make(chan struct{}, 2), make(chan struct{})
+			r.src.mu.Lock()
+			r.src.answer = func(given) (string, error) { at <- struct{}{}; <-release; return "", nil }
+			r.src.mu.Unlock()
+			reply := func(m *fakeMsg) {
+				r.ch.in.Take(context.Background(), Event{Kind: EventReply, From: me, Private: true, ID: m.id, Shown: m.text, HasText: true, Text: "go on"})
+			}
+			reply(first)
+			<-at // the first is being delivered
+			e.Prompt = "p2"
+			r.src.put(e, Content{Text: "Next."})
+			r.ok(r.s.sendItem(t.Context(), r.s.conns[chat], snapshot{list: []seen{{e, r.src}}, projects: r.projects}, seen{e, r.src}, sending{asked: true}))
+			reply(r.last())
+			stop(r)
+			close(release)
+			r.s.jobs.Wait()
+			if got := r.src.given(); len(got) != 1 || got[0].prompt != "p1" {
+				t.Errorf("answers: %+v", got)
+			}
+			if it, _, _ := r.s.db.itemOf("things", "1", "p2"); it.state == itemAnswered {
+				t.Error("the item is not open again")
+			}
+		})
 	}
-	reply(first)
-	<-at // the first is being delivered
-	e := r.finished("1", "p2", "Next.")
-	r.ok(r.s.sendItem(t.Context(), r.s.conns[chat], snapshot{list: []seen{{e, r.src}}, projects: r.projects}, seen{e, r.src}, sending{asked: true}))
-	reply(r.last())
-	r.ok(r.s.Pause(chat, "web"))
-	close(release)
-	r.s.jobs.Wait()
-	if got := r.src.given(); len(got) != 1 || got[0].prompt != "p1" {
-		t.Errorf("answers: %+v", got)
+}
+
+// What an agent said does not leave after any of them, also when it stood in
+// line already: a new message, the next part of a long one, a drawn question.
+func TestTextThatWaitsIsStopped(t *testing.T) {
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, full)
+			m := r.sent(r.finished("1", "p1", ""), Content{Text: strings.Repeat("SECRET line\n", 900)})
+			q := r.question("2", "q1")
+			r.src.put(q, twoQuestions)
+			r.command("status")
+			r.tap(r.last().id, "1")
+			question := r.last()
+			if question.m.Line == "Working" || len(question.m.Buttons) < 2 {
+				t.Fatalf("not the question: %+v", question.m)
+			}
+			more, pick := r.tapEvent(m.id, "Show all"), r.tapEvent(question.id, "1")
+			at, hold := r.ch.slow()
+			r.ch.in.Take(context.Background(), more)
+			<-at // the first part is on its way
+			r.ch.in.Take(context.Background(), pick)
+			r.finished("3", "p3", "SECRET")
+			r.clock.add(time.Minute)
+			r.s.tick()
+			n := r.ch.count()
+			stop(r)
+			close(hold)
+			r.s.jobs.Wait()
+			r.ch.mu.Lock()
+			defer r.ch.mu.Unlock()
+			quotes := 0
+			for _, m := range r.ch.sent[n:] {
+				if m.m.Quote != "" {
+					quotes++
+				}
+			}
+			if quotes > 1 { // the one that had left already
+				t.Errorf("%d messages with the agent's words left", quotes)
+			}
+			for _, m := range r.ch.sent {
+				if m.id == question.id && m.edits > 0 {
+					t.Error("the question was drawn again")
+				}
+			}
+		})
 	}
 }
 
