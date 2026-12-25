@@ -150,6 +150,11 @@ type Message struct {
 // would give back with a tap on it.
 type Sent struct{ ID, Text string }
 
+// Unsent is what an error of Send can say about itself: true when the message
+// certainly did not go out, so sending it again cannot double it. An error that
+// does not say so counts as "it may have arrived".
+type Unsent interface{ Unsent() bool }
+
 // Person is who the chat product says it is. Chat is where to write to them.
 type Person struct {
 	ID   string `json:"id"`
