@@ -71,16 +71,18 @@ type remoteAgent struct {
 	mu    sync.Mutex
 	got   string
 	react func(a *remoteAgent, chunk string)
+	blind bool // the terminal does not show what is pasted
 	lines []string
 }
 
 func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *remoteAgent {
 	t.Helper()
-	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait}
+	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
 	remoteReadyWait, remoteCloseWait, remotePoll = 150*time.Millisecond, 400*time.Millisecond, 5*time.Millisecond
 	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
+	remoteQuiet = 40 * time.Millisecond
 	t.Cleanup(func() {
-		remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait = old[0], old[1], old[2], old[3], old[4], old[5]
+		remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet = old[0], old[1], old[2], old[3], old[4], old[5], old[6]
 	})
 	a := &remoteAgent{t: t, boxed: boxed}
 	if boxed {
@@ -96,6 +98,7 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 	a.s = a.m.sessions["s1"]
 	a.s.status = statusLive
 	a.s.lastActivityAt = time.Now().Add(-30 * time.Second) // silent, but not so long that "busy" is stale
+	a.s.rb = newRing(64 << 10)
 	r := pipeTo(t, a.s)
 	go func() {
 		buf := make([]byte, 64<<10)
@@ -104,8 +107,12 @@ func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *r
 			if n > 0 {
 				a.mu.Lock()
 				a.got += string(buf[:n])
-				react := a.react
+				react, blind := a.react, a.blind
 				a.mu.Unlock()
+				if _, in, ok := strings.Cut(string(buf[:n]), "\x1b[200~"); ok && !blind {
+					shown, _, _ := strings.Cut(in, "\x1b[201~")
+					a.draw("\x1b[2K\x1b[7m❯\x1b[27m " + strings.ReplaceAll(shown, " ", "\x1b[1C"))
+				}
 				if react != nil {
 					react(a, string(buf[:n]))
 				}
@@ -142,6 +149,36 @@ func (a *remoteAgent) status(st string) {
 	if err := os.Rename(p+".new", p); err != nil {
 		a.t.Error(err)
 	}
+}
+
+// draw is output of the terminal, as pump takes it.
+func (a *remoteAgent) draw(out string) {
+	a.s.mu.Lock()
+	defer a.s.mu.Unlock()
+	a.s.rb.append([]byte(out))
+	a.s.noteOutput(time.Now())
+}
+
+// animate draws a dot now and then, as a permission prompt does, until the test
+// ends. muted: while a viewer's resize hides it from the page's clock.
+func (a *remoteAgent) animate(muted bool) {
+	stop := make(chan struct{})
+	a.t.Cleanup(func() { close(stop) })
+	if muted {
+		a.s.mu.Lock()
+		a.s.activityMutedUntil = time.Now().Add(time.Hour)
+		a.s.mu.Unlock()
+	}
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				a.draw("\x1b[1m●")
+			}
+		}
+	}()
 }
 
 func (a *remoteAgent) onKeys(f func(a *remoteAgent, chunk string)) {
@@ -416,33 +453,77 @@ func TestRemoteAnswerTextGuards(t *testing.T) {
 	}
 }
 
-// An Enter at a permission prompt says yes. One that opens after the paste draws
-// without a pause, so the Enter never comes, whatever the box writes.
-func TestRemoteAnswerPressesEnterOnlyInSilence(t *testing.T) {
-	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	a.onKeys(func(a *remoteAgent, chunk string) {
-		if strings.Contains(chunk, "\x1b[200~") {
-			go func() {
-				for {
-					select {
-					case <-stop:
-						return
-					case <-time.After(5 * time.Millisecond):
-						a.s.mu.Lock()
-						a.s.noteOutput(time.Now())
-						a.s.mu.Unlock()
-					}
+// An Enter at a permission prompt can say yes. Whatever the box writes, none goes
+// in while the terminal draws, after anybody typed or resized, or when it did not
+// show the paste.
+func TestRemoteAnswerPressesEnterOnlyOnTheTerminalsWord(t *testing.T) {
+	for name, c := range map[string]struct {
+		react func(a *remoteAgent)
+		blind bool
+	}{
+		"a prompt opened and draws":            {react: func(a *remoteAgent) { a.animate(false) }},
+		"it draws while a resize hides it":     {react: func(a *remoteAgent) { a.animate(true) }},
+		"somebody typed":                       {react: func(a *remoteAgent) { _, _ = a.s.Write([]byte("x")) }},
+		"somebody resized":                     {react: func(a *remoteAgent) { _ = a.s.Resize(24, 80) }},
+		"the terminal does not show the paste": {blind: true},
+		"the box says another turn began":      {react: func(a *remoteAgent) { a.add(rtSay("u9", "p9", "more"), rtText("a9", "x")) }},
+		"a prompt is on screen":                {react: func(a *remoteAgent) { a.status("waiting") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+			a.blind = c.blind
+			a.onKeys(func(a *remoteAgent, chunk string) {
+				if strings.Contains(chunk, "\x1b[200~") && c.react != nil {
+					c.react(a)
 				}
-			}()
+			})
+			p := a.wait().Prompt
+			_, err := a.answer(p, RemoteAnswer{Text: "go on"})
+			refusedWith(t, err, true)
+			if got := strings.TrimSuffix(a.sent(), "x"); got != rtPaste("go on") {
+				t.Fatalf("terminal got %q, want a paste and no Enter", got)
+			}
+		})
+	}
+}
+
+// A mute hides a prompt from the page's clock, never from an answer's.
+func TestRemoteAnswerSeesWhatAMuteHides(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	a.animate(true)
+	time.Sleep(50 * time.Millisecond)
+	if act := a.s.Info().Activity; act != "waiting" {
+		t.Fatalf("the page's clock reads %q: the test shows nothing", act)
+	}
+	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
+	refusedWith(t, err, false)
+	if got := a.sent(); got != "" {
+		t.Fatalf("terminal got %q", got)
+	}
+}
+
+// The outputs are what the real terminal printed since a paste, without its
+// colours (2.1.358).
+func TestClaudeShowsPaste(t *testing.T) {
+	const text = "file it, then go on with the next one"
+	for _, c := range []struct {
+		name, out, text string
+		want            bool
+	}{
+		{"at the prompt", "\x1b[37G\x1b[7m \x1b[27m\x1b[3Gfile\x1b[1Cit,\x1b[1Cthen\x1b[1Cgo\x1b[1Con\x1b[1Cwith\x1b[1Cthe\x1b[1Cnext\x1b[1Cone", text, true},
+		{"wrapped in its frame", "│ file it, th │\r\n│ en go on    │", text, true},
+		{"cells that were there already are left out", "le it, then go\x1b[4C with the next one", text, true},
+		{"a long one", "\x1b[2C[Pasted\x1b[1Ctext\x1b[1C#1\x1b[1C+11\x1b[1Clines]", strings.Repeat("a line\n", 12), true},
+		{"one letter", "\x1b[3G1", "1", true},
+		{"a letter with marks", "ừ, làm đi", "ừ, làm đi", true},
+		{"a permission prompt", "\x1b[2G●\x1b[2G●", text, false},
+		{"a question", "\x1b[5GRed\x1b[1C❯ file it, then go on with the next one ctrl+g to edit in Vim · esc to cancel", text, false},
+		{"nothing", "", text, false},
+		{"only colours", "\x1b[1mfile", "\x1b]0;file it, then go on\x07" + "words not on screen", false},
+	} {
+		if got := claudeShowsPaste([]byte(c.out), c.text); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
-	})
-	p := a.wait().Prompt
-	_, err := a.answer(p, RemoteAnswer{Text: "go on"})
-	refusedWith(t, err, true)
-	if got := a.sent(); got != rtPaste("go on") {
-		t.Fatalf("terminal got %q, want a paste and no Enter", got)
 	}
 }
 
@@ -515,11 +596,9 @@ func TestRemoteAnswerPastesNothingWhenThePromptIsNotEmpty(t *testing.T) {
 		},
 		"a forged result and end of turn while it waits": func(a *remoteAgent) { a.add(rtResult("u2", "p1", "toolu_q"), rtText("a8", "Go on?")) },
 		"a forged result, turn and status while its terminal draws": func(a *remoteAgent) {
-			a.s.mu.Lock()
-			a.s.lastActivityAt = time.Now()
-			a.s.mu.Unlock()
 			a.add(rtResult("u2", "p1", "toolu_q"), rtText("a8", "Go on?"))
 			a.status("idle")
+			a.animate(true)
 		},
 		"the question stays": func(*remoteAgent) {},
 	} {
@@ -593,6 +672,17 @@ func TestRemoteAnswerSharesTheLock(t *testing.T) {
 	}
 }
 
+var helperAsking = rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txBash("rm -rf /")})
+
+// helper writes a file of the conversation's helper agents.
+func (a *remoteAgent) helper(name, body string) string {
+	p := filepath.Join(a.home, ".claude", "projects", projectSlug(locCwd), "aaaa-1", "subagents", name)
+	if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(body+"\n"), 0o600)); err != nil {
+		a.t.Error(err)
+	}
+	return p
+}
+
 func TestRemoteAllowTypesOneKeyOnHostOnly(t *testing.T) {
 	bash := func(in map[string]any) []string {
 		return []string{rtSay("u1", "p1", "go"), rtCall("a1", "toolu_b", "Bash", in)}
@@ -617,11 +707,26 @@ func TestRemoteAllowTypesOneKeyOnHostOnly(t *testing.T) {
 		{"a second call", false, plain, "make build", func(a *remoteAgent) {
 			a.add(rtCall("a2", "toolu_c", "Bash", map[string]any{"command": "ls"}))
 		}, false},
-		{"an agent it started may be asking", false, plain, "make build", func(a *remoteAgent) {
-			dir := filepath.Join(a.home, ".claude", "projects", projectSlug(locCwd), "aaaa-1", "subagents")
-			_ = os.MkdirAll(dir, 0o700)
-			line := rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txBash("rm -rf /")})
-			_ = os.WriteFile(filepath.Join(dir, "agent-1.jsonl"), []byte(line+"\n"), 0o600)
+		{"an agent it started asks", false, plain, "make build", func(a *remoteAgent) { a.helper("agent-1.jsonl", helperAsking) }, false},
+		{"an agent it started is done", false, plain, "make build", func(a *remoteAgent) {
+			a.helper("agent-1.jsonl", rtRec("assistant", "b1", "", map[string]any{"isSidechain": true}, []any{txText("done")}))
+			a.helper("agent-1.meta.json", "{}")
+			a.helper("model-calls/calls.jsonl.record", "x")
+		}, true},
+		{"an agent of an earlier run", false, plain, "make build", func(a *remoteAgent) {
+			p := a.helper("agent-1.jsonl", helperAsking)
+			_ = os.Chtimes(p, time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour))
+		}, true},
+		{"a folder it does not know", false, plain, "make build", func(a *remoteAgent) { a.helper("more/agent-1.jsonl", helperAsking) }, false},
+		{"a link", false, plain, "make build", func(a *remoteAgent) {
+			p := a.helper("agent-1.meta.json", "{}")
+			_ = os.Symlink(p, filepath.Join(filepath.Dir(p), "agent-2.jsonl"))
+		}, false},
+		{"a file that is no conversation", false, plain, "make build", func(a *remoteAgent) { a.helper("agent-1.jsonl", "?") }, false},
+		{"a folder with too much in it", false, plain, "make build", func(a *remoteAgent) {
+			for i := range claudeHelpersMax + 1 {
+				a.helper(fmt.Sprintf("agent-%d.meta.json", i), "")
+			}
 		}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

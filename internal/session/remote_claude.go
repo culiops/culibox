@@ -4,11 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -21,8 +23,8 @@ import (
 //   - a question on screen is silent, so silence alone never says that the agent
 //     is at an empty prompt; a permission prompt draws every 0.6 s;
 //   - at a permission prompt a paste and one Enter run nothing, but with Ctrl+U
-//     before the paste the same Enter says yes. So the Enter waits for silence
-//     (remoteStill), whatever was pasted;
+//     before the paste the same Enter says yes (twice of two). So no Enter goes in
+//     before the terminal shows the paste and is silent (remoteType);
 //   - Esc at a question writes a rejected result and "[Request interrupted ...",
 //     and the live status goes from waiting to idle within a second;
 //   - Ctrl+U clears one line at the prompt, does nothing on an empty one, and
@@ -48,6 +50,45 @@ const (
 // breaks (remoteMessage), so it cannot end the paste itself.
 func claudePaste(text string) []byte {
 	return []byte(claudePasteStart + text + claudePasteEnd)
+}
+
+// claudeShowsPaste reports whether the output since a paste shows it at the
+// agent's prompt: a stretch of its text, or the stand-in for a long one. The
+// screen is redrawn cell by cell, so a cell that keeps its character is not in the
+// output, and one stretch has to do. Measured on 2.1.358 with and without a
+// placeholder, over a draft, in shell mode, with 1 to 12 lines and 900
+// characters: always there; at a permission prompt never. A question takes the
+// text as an answer of its own and says how to leave it.
+func claudeShowsPaste(output []byte, text string) bool {
+	out, want := string(drawn(string(output))), drawn(text)
+	if strings.Contains(out, "[Pastedtext#") {
+		return true
+	}
+	if strings.Contains(out, "esctocancel") && !strings.Contains(string(want), "esctocancel") {
+		return false
+	}
+	n := min(len(want), 12)
+	for i := 0; n > 0 && i+n <= len(want); i++ {
+		if strings.Contains(out, string(want[i:i+n])) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeEscapes matches the terminal's control sequences: OSC, CSI, a charset, and
+// any other of two characters.
+var claudeEscapes = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()*+].|\x1b.`)
+
+// drawn is what of s is a character on the screen, without frames and spaces.
+func drawn(s string) []rune {
+	var out []rune
+	for _, r := range claudeEscapes.ReplaceAllString(s, "") {
+		if !unseen(r) && (r < 0x2500 || r > 0x259f) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // claudeRunsAsCommand reports whether Claude Code would run text instead of
@@ -358,39 +399,60 @@ func claudeCommand(c remoteCall) (shown string, plain, whole bool) {
 	return shown, plain && shown == cmd, true
 }
 
-// claudeHelperAsks reports whether an agent of its own that the conversation
-// started may stand at a prompt: the prompt on screen could then be that one's,
-// which the conversation does not show. Host only: a plain read of the folder
-// beside the conversation. What cannot be read counts as yes.
+// claudeHelpersMax bounds the entries claudeHelperAsks looks at.
+const claudeHelpersMax = 2000
+
+// claudeHelperLog is the one folder Claude Code keeps beside the conversations of
+// its helpers: a log, no conversation.
+const claudeHelperLog = "model-calls"
+
+// claudeHelperAsks reports whether another agent that the conversation started
+// may stand at a prompt: the prompt on screen could then be that one's, which the
+// conversation does not show. Host only: it reads the folder beside the
+// conversation. Whatever it does not know counts as yes: another folder, a link,
+// too many entries, a file that cannot be read.
 func claudeHelperAsks(conversation string, since time.Time) bool {
 	dir := filepath.Join(strings.TrimSuffix(conversation, ".jsonl"), "subagents")
-	es, err := os.ReadDir(dir)
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
 	if err != nil {
 		return !os.IsNotExist(err)
 	}
+	defer f.Close()
+	es, err := f.ReadDir(claudeHelpersMax + 1)
+	if err != nil && err != io.EOF || len(es) > claudeHelpersMax {
+		return true
+	}
 	for _, e := range es {
-		if !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil || !fi.Mode().IsRegular() {
-			return true
-		}
-		if fi.ModTime().Before(since) {
-			continue
-		}
-		f, err := os.Open(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return true
-		}
-		b, cut, err := readUsageTail(f, fi)
-		f.Close()
-		if err != nil {
-			return true
-		}
-		if t, ok := parseClaudeRecords(b, cut, since, true); !ok || len(t.calls) > 0 {
+		switch {
+		case e.IsDir() && e.Name() == claudeHelperLog:
+		case !e.Type().IsRegular(),
+			strings.HasSuffix(e.Name(), ".jsonl") && helperFileAsks(filepath.Join(dir, e.Name()), since):
 			return true
 		}
 	}
 	return false
+}
+
+// helperFileAsks reports whether the conversation of one helper ends in a call
+// without a result, or cannot be read. One that was not written since the session
+// began is an earlier run's.
+func helperFileAsks(path string, since time.Time) bool {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return true
+	}
+	if fi.ModTime().Before(since) {
+		return false
+	}
+	b, cut, err := readUsageTail(f, fi)
+	if err != nil {
+		return true
+	}
+	t, ok := parseClaudeRecords(b, cut, since, true)
+	return !ok || len(t.calls) > 0
 }
