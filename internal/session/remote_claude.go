@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // What remote.go needs to know about Claude Code: how its conversation says what
@@ -84,7 +86,7 @@ var claudeEscapes = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[
 // drawn is what of s is a character on the screen, without frames and spaces.
 func drawn(s string) []rune {
 	var out []rune
-	for _, r := range claudeEscapes.ReplaceAllString(s, "") {
+	for _, r := range norm.NFC.String(claudeEscapes.ReplaceAllString(s, "")) {
 		if !unseen(r) && (r < 0x2500 || r > 0x259f) {
 			out = append(out, r)
 		}

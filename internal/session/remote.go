@@ -12,6 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/mask"
 )
@@ -433,7 +435,7 @@ func (m *Manager) RemoteRead(id, prompt string) (RemoteContent, error) {
 
 // remoteMessage is text as it is typed, or why it is not.
 func remoteMessage(text string) (string, error) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = norm.NFC.String(strings.ReplaceAll(text, "\r\n", "\n")) // as the agent draws and stores it (measured)
 	text = strings.TrimSpace(strings.ReplaceAll(text, "\t", "    "))
 	switch {
 	case !slices.ContainsFunc([]rune(text), func(r rune) bool { return !unseen(r) }):
@@ -475,7 +477,7 @@ func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 
 // receiptOf is a print of a message that does not depend on its white space.
 func receiptOf(text string) string {
-	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(text), " ")))
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(norm.NFC.String(text)), " ")))
 	return hex.EncodeToString(sum[:])
 }
 

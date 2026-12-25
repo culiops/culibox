@@ -387,6 +387,25 @@ func TestRemoteAnswerTextIsOnePasteAndOneEnter(t *testing.T) {
 	}
 }
 
+// Some keyboards send a letter and its marks apart. Claude Code draws and stores
+// them as one, and only what it shows is sent.
+func TestRemoteAnswerTextIsComposed(t *testing.T) {
+	apart, one := "u\u031b\u0300, la\u0300m \u0111i", "\u1eeb, l\u00e0m \u0111i"
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	receipt, err := a.answer(p, RemoteAnswer{Text: apart})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.sent(); got != rtPaste(one)+"\r" {
+		t.Fatalf("terminal got %q", got)
+	}
+	a.add(rtSay("u2", "p2", one))
+	if !a.m.RemoteArrived("s1", p, receipt) || receiptOf(apart) != receipt {
+		t.Fatal("not seen in the conversation")
+	}
+}
+
 // The same words before the prompt are an older message, not this answer.
 func TestRemoteArrivedLooksAfterThePrompt(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "yes"), rtText("a1", "Sure?"))
