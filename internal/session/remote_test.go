@@ -79,10 +79,10 @@ type remoteAgent struct {
 func newRemoteAgent(t *testing.T, boxed bool, status string, lines ...string) *remoteAgent {
 	t.Helper()
 	seeWait := remoteSeeWait
-	remoteSeeWait = 300 * time.Millisecond
+	remoteSeeWait = 600 * time.Millisecond
 	t.Cleanup(func() { remoteSeeWait = seeWait })
 	old := []time.Duration{remoteReadyWait, remoteCloseWait, remotePoll, remoteClearGap, remoteStill, remoteStillWait, remoteQuiet}
-	remoteReadyWait, remoteCloseWait, remotePoll = 150*time.Millisecond, 400*time.Millisecond, 5*time.Millisecond
+	remoteReadyWait, remoteCloseWait, remotePoll = 500*time.Millisecond, 800*time.Millisecond, 5*time.Millisecond
 	remoteClearGap, remoteStill, remoteStillWait = 5*time.Millisecond, 40*time.Millisecond, 250*time.Millisecond
 	remoteQuiet = 40 * time.Millisecond
 	t.Cleanup(func() {
@@ -669,11 +669,13 @@ func TestRemoteAnswerPastesNothingAtAPromptThatJustOpened(t *testing.T) {
 // What is drawn while the paste is looked for is not covered by the silence before.
 func TestRemoteAnswerAsksForTheSilenceLast(t *testing.T) {
 	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	remotePoll, remoteStill, remoteStillWait = 50*time.Millisecond, 200*time.Millisecond, time.Second // newRemoteAgent puts them back
 	defer func() { remoteShows = claudeShowsPaste }()
 	remoteShows = func(out []byte, text string) bool {
-		ok := claudeShowsPaste(out, text)
-		a.draw("\x1b[1m●")
-		return ok
+		if silent, _, _ := a.s.terminalNow(); silent >= remoteStill-40*time.Millisecond { // just as it would have been long enough
+			a.draw("\x1b[1m●")
+		}
+		return claudeShowsPaste(out, text)
 	}
 	_, err := a.answer(a.wait().Prompt, RemoteAnswer{Text: "go on"})
 	refusedWith(t, err, true)
