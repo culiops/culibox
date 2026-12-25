@@ -387,6 +387,23 @@ func TestRemoteAnswerTextIsOnePasteAndOneEnter(t *testing.T) {
 	}
 }
 
+// An Enter behind a \ is a line break: the message would stay at the prompt.
+func TestRemoteAnswerTextEndsInABackslash(t *testing.T) {
+	a := newRemoteAgent(t, true, "idle", rtSay("u1", "p1", "go"), rtText("a1", "Next?"))
+	p := a.wait().Prompt
+	receipt, err := a.answer(p, RemoteAnswer{Text: "look in C:\\ \n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := a.sent(); got != rtPaste("look in C:\\ ")+"\r" {
+		t.Fatalf("terminal got %q", got)
+	}
+	a.add(rtSay("u2", "p2", "look in C:\\"))
+	if !a.m.RemoteArrived("s1", p, receipt) {
+		t.Fatal("not seen in the conversation")
+	}
+}
+
 // Some keyboards send a letter and its marks apart. Claude Code draws and stores
 // them as one, and only what it shows is sent.
 func TestRemoteAnswerTextIsComposed(t *testing.T) {
@@ -589,9 +606,13 @@ func TestRemoteAnswerRefusesPicksThatDoNotFit(t *testing.T) {
 	p := a.wait().Prompt
 	for _, picks := range [][]RemotePick{
 		{{Options: []int{2}}}, {{Options: []int{-1}}}, {{Options: []int{0, 1}}}, {{}}, {{Options: []int{0}, Own: "x"}}, {{Options: []int{0}}, {Options: []int{0}}},
-		{{Own: strings.Repeat("a", remoteTextMax)}}, {{Own: "a\x1bb"}},
+		{{Own: strings.Repeat("a", remoteTextMax)}}, {{Own: "a\x1bb"}}, {{Own: " \n"}}, {{Own: "\u200b\u2060 "}}, {{Options: []int{0}, Own: "\u200b"}},
 	} {
 		_, err := a.answer(p, RemoteAnswer{Picks: picks})
+		refusedWith(t, err, false)
+	}
+	for _, text := range []string{" \n", "\u200b", "\u2800 \u00a0"} {
+		_, err := a.answer(p, RemoteAnswer{Text: text})
 		refusedWith(t, err, false)
 	}
 	if got := a.sent(); got != "" {

@@ -438,7 +438,7 @@ func remoteMessage(text string) (string, error) {
 	text = norm.NFC.String(strings.ReplaceAll(text, "\r\n", "\n")) // as the agent draws and stores it (measured)
 	text = strings.TrimSpace(strings.ReplaceAll(text, "\t", "    "))
 	switch {
-	case !slices.ContainsFunc([]rune(text), func(r rune) bool { return !unseen(r) }):
+	case blank(text):
 		return "", refuse(sayEmpty)
 	case utf8.RuneCountInString(text) > remoteTextMax:
 		return "", refuse(sayTooLong)
@@ -447,13 +447,21 @@ func remoteMessage(text string) (string, error) {
 	case claudeRunsAsCommand(text):
 		return "", refuse(sayRunsCommand)
 	}
-	return text, nil
+	return claudeEnds(text), nil
+}
+
+// blank reports whether text shows nothing.
+func blank(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return !unseen(r) })
 }
 
 // remoteAnswerText is the message that answers a closed question.
 func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 	lines := []string{claudeAnswerHead}
 	if a.Text != "" {
+		if blank(a.Text) {
+			return "", refuse(sayEmpty)
+		}
 		return remoteMessage(claudeAnswerHead + "\n" + strings.TrimSpace(a.Text))
 	}
 	qs, ok := claudeQuestions(*lk.call)
@@ -461,7 +469,10 @@ func remoteAnswerText(lk remoteLook, a RemoteAnswer) (string, error) {
 		return "", refuse(sayBadPick)
 	}
 	for i, p := range a.Picks {
-		own := strings.TrimSpace(p.Own) != ""
+		if p.Own != "" && blank(p.Own) {
+			return "", refuse(sayEmpty)
+		}
+		own := p.Own != ""
 		if own == (len(p.Options) > 0) || len(p.Options) > 1 && !qs[i].Multi {
 			return "", refuse(sayBadPick)
 		}

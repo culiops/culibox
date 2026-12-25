@@ -55,6 +55,16 @@ func claudePaste(text string) []byte {
 	return []byte(claudePasteStart + text + claudePasteEnd)
 }
 
+// claudeEnds is text so that the Enter after it sends it: behind a \ it would be a
+// line break. With a space between, the message arrives as it was written
+// (measured).
+func claudeEnds(text string) string {
+	if strings.HasSuffix(text, `\`) {
+		return text + " "
+	}
+	return text
+}
+
 // claudeShowsPaste reports whether the output since a paste shows it at the
 // agent's prompt: a stretch of its text, or the stand-in for a long one. The
 // screen is redrawn cell by cell, so a cell that keeps its character is not in the
