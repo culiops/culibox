@@ -2569,6 +2569,7 @@ async function restartNeedsCopy(s, refusal) {
 
 async function restartSessionRun(s) {
   endedMark(endedByMe, s.id, Date.now()); // the old session leaves on purpose
+  const draft = replyDrafts.get(s.id); // now: a poll may see the old session gone (pruneKept) before the answer is here
   let res;
   try { res = await postSessionAction(s.id, "restart", ACTION_SLOW_TIMEOUT_MS); }
   catch (e) { endedByMe.delete(s.id); throw e; }
@@ -2629,6 +2630,8 @@ async function restartSessionRun(s) {
   const ns = await res.json();
   const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
   shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
+  replyDrafts.delete(s.id);
+  if (draft) replyDrafts.set(ns.id, draft); // and the reply that was being typed
   closeTerminal(s.id);
   await refreshSessions();
   if (!(wasDocked && dockShellBesideParent(ns))) openTerminal(ns.id, ns.name);
@@ -3716,6 +3719,18 @@ function pruneReplyFlash() {
   for (const id of Array.from(replyFlash.keys())) if (!ids.has(id)) replyFlash.delete(id);
 }
 
+// pruneKept: what a session was left with (its half-typed reply, what its files, its tree and its Changes list showed) goes when the
+// list no longer names it. A stopped session and an ended one are still named, and keep theirs. An empty list drops nothing: it is what
+// a page has before its first poll.
+function pruneKept() {
+  if (!lastSessions.length) return;
+  const live = new Set(lastSessions.map((s) => s.id));
+  for (const id of [...replyDrafts.keys()]) if (!live.has(id)) replyDrafts.delete(id);
+  dockLeftPrune(live);
+  ftLeftPrune(live);
+  dkcTopsPrune(live);
+}
+
 // ssoAdopt: take a GET .../aws body: cache it and follow the flow it carries.
 function ssoAdopt(id, body) {
   ssoStatus.set(id, body || {});
@@ -4686,6 +4701,7 @@ async function refreshSessionsRun() {
   pruneSSO();
   pruneSSODone();
   pruneReplyFlash();
+  pruneKept();
   signalAttention();
   notifyTransitions();
   if (sessionsLoaded && Array.isArray(lastSessions)) chimeTransitions();

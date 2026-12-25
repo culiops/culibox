@@ -477,6 +477,11 @@ function dkcTopFollow(list, sid, settled) {
   if (settled && !jumped && dkcTopBack !== null && list.clientHeight && list.scrollTop >= dkcTopBack - 1) dkcTopBack = null;
 }
 
+// dkcTopsPrune: the sessions not in `live` are gone, and the places of their lists with them.
+function dkcTopsPrune(live) {
+  for (const sid of [...dkcTops.keys()]) if (sid && !live.has(sid)) dkcTops.delete(sid);
+}
+
 function dkcTopApply(list) {
   if (dkcTopBack !== null && list.clientHeight) list.scrollTop = dkcTopBack;
 }

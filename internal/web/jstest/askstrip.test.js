@@ -424,6 +424,28 @@ test("F65: a session that left the list takes its leftover line with it", () => 
   assert.match(fnSrc(read("app.js"), "refreshSessionsRun"), /pruneReplyFlash\(\);/);
 });
 
+test("what a session was left with goes when the list no longer names it: never while it is stopped or ended, nor for an empty list", () => {
+  const p = page();
+  const said = [];
+  Object.assign(p.box, { dockLeftPrune: (l) => said.push(["dock", ...l]), ftLeftPrune: (l) => said.push(["tree", ...l]), dkcTopsPrune: (l) => said.push(["changes", ...l]) });
+  vm.runInContext(fnSrc(read("app.js"), "pruneKept"), p.box);
+  for (const id of ["s1", "stopped", "ended", "gone"]) {
+    const { input } = composer(p, { ...TURN, id });
+    input.value = "for " + id;
+    input.oninput();
+  }
+  const kept = () => [...vm.runInContext("replyDrafts", p.box).keys()];
+  p.box.lastSessions = [];
+  p.box.pruneKept();
+  assert.deepStrictEqual([kept().length, said.length], [4, 0], "an empty list is no proof that they are over");
+  p.box.lastSessions = [TURN, { ...TURN, id: "stopped", stopped: true }, { ...TURN, id: "ended", exited: true }];
+  p.box.pruneKept();
+  assert.deepStrictEqual(kept(), ["s1", "stopped", "ended"]);
+  assert.deepStrictEqual(said, [["dock", "s1", "stopped", "ended"], ["tree", "s1", "stopped", "ended"], ["changes", "s1", "stopped", "ended"]]);
+  const poll = fnSrc(read("app.js"), "refreshSessionsRun");
+  assert.ok(poll.indexOf("pruneKept();") > poll.indexOf("lastSessions = sessions;"), "only a list that was really read gets there: a failed poll returns before it");
+});
+
 test("F65: a second tap while one is in flight sends nothing more", async () => {
   const p = page();
   const { c } = composer(p);

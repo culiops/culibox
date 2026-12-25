@@ -286,6 +286,11 @@ function ftLeave() {
 // ftForgetLeft: the session's tree starts at its own folder again (Open files here).
 function ftForgetLeft(key) { ftLefts.delete(ftKeySess(key)); }
 
+// ftLeftPrune: the sessions not in `live` are gone, and their trees with them. A file's folder ("view:") is no session's.
+function ftLeftPrune(live) {
+  for (const k of [...ftLefts.keys()]) if (k.startsWith("sess:") && !live.has(k.slice(5))) ftLefts.delete(k);
+}
+
 // ftFileShown: the dock's file last revealed in the tree (dockreveal.js), null for none.
 function ftFileShown() { return typeof dockRevealLast === "function" ? dockRevealLast() : null; }
 let ftExpanded = new Set();     // absolute dir paths the user has opened; see treestate.js

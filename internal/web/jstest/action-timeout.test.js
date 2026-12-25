@@ -144,7 +144,7 @@ function page(over) {
     sysNoteSignedOut() {},
     ACTION_TIMEOUT_MS, ACTION_SLOW_TIMEOUT_MS,
     lastSessions: [{ id: "s1", name: "docs" }],
-    killing: new Set(), endedByMe: new Map(), restartedByMe: new Set(), endedMark: (m, id, t) => m.set(id, t),
+    replyDrafts: new Map(), killing: new Set(), endedByMe: new Map(), restartedByMe: new Set(), endedMark: (m, id, t) => m.set(id, t),
     refreshSessions: async () => { out.refreshes++; },
     pendingToast: (text) => { out.pending.push(["pending", text]); return (r) => out.pending.push(["done", JSON.parse(JSON.stringify(r || null))]); },
     toastFailText, showToast: (msg, opts) => out.toasts.push([msg, JSON.parse(JSON.stringify(opts || {}))]),
@@ -277,6 +277,20 @@ test("Restart: a POST that never answers is 'Could not restart <name>.' with Cop
   assert.strictEqual(ctx.restartedByMe.has("s1"), false, "the page does not claim a restart it never saw");
   assert.strictEqual(out.refreshes, 1, "the poll shows the new session if the server did restart it");
   assert.deepStrictEqual(out.closed, []);
+});
+
+test("Restart: the half-typed reply goes with the session to its new id, also when a poll has dropped the old one already", async () => {
+  const drafts = new Map([["s1", "half a rep"], ["s2", "another"]]);
+  const { ctx, hang } = page({
+    replyDrafts: drafts, dockHolding: () => null, mobileActive: () => false, shellDockRename() {}, openTerminal() {}, restartNotice: () => "",
+    window: { open() {}, innerWidth: 1280 },
+  });
+  const done = ctx.restartSessionRun({ id: "s1", name: "docs" });
+  await tick();
+  drafts.delete("s1"); // the 3 s poll, between the server's swap and its answer
+  hang.calls[0].answer({ ok: true, status: 200, json: async () => ({ id: "n1", name: "docs" }) });
+  await done;
+  assert.deepStrictEqual([...drafts], [["s2", "another"], ["n1", "half a rep"]]);
 });
 
 test("Interrupt and Bring work home: the same bound and the same sentence", async () => {

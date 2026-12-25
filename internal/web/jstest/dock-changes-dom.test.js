@@ -1241,4 +1241,10 @@ test("left and back: a session's Changes list is scrolled where it was, once its
   list.scrollTop = 5;
   ros[0]();
   assert.strictEqual(list.scrollTop, 5, "the user's own scroll stands");
+  await go("s1", "/w", many("a"));
+  p.run('dkcTopsPrune(new Set(["s1"]))'); // s2 has left the list
+  await go("s2", "/v", Object.assign(many("b"), { top: "/v" }));
+  assert.strictEqual(list.scrollTop, 0, "nothing is kept for a session that is gone");
+  await go("s1", "/w", many("a"));
+  assert.strictEqual(list.scrollTop, 180);
 });

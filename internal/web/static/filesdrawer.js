@@ -341,6 +341,14 @@ function dockLeftTake(sid, key) {
   return left;
 }
 
+// dockLeftPrune: the sessions not in `live` are gone, and what their tabs showed with them. A pane of files (null) is no session.
+function dockLeftPrune(live) {
+  for (const k of [...dockLeft.keys()]) {
+    const sid = JSON.parse(k)[0];
+    if (sid !== null && !live.has(sid)) dockLeft.delete(k);
+  }
+}
+
 // dockDropViewer lets go of one viewer.
 function dockDropViewer(key) {
   const v = dockViewers.get(key);

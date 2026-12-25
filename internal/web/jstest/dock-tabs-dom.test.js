@@ -500,6 +500,23 @@ test("a session's files come back as they were left: the viewer made in place of
   assert.equal(p.viewer(c).opts.left, undefined);
 });
 
+test("what the tabs of a session showed goes when the session does; a pane of files has no session and keeps its own", () => {
+  const p = page();
+  const [a, b, c] = files(3);
+  const at = (sid) => p.drawer({ open: "files", sessionId: sid, pinned: false });
+  p.show(a, { preview: false });
+  at("b");
+  p.show(b, { preview: false });
+  at(null);
+  p.show(c, { preview: false });
+  at("other");
+  p.run('dockLeftPrune(new Set(["b"]))');
+  for (const [sid, file, left] of [["a", a, false], ["b", b, true], [null, c, true]]) {
+    at(sid);
+    assert.equal(p.viewer(file).opts.left !== undefined, left, String(sid));
+  }
+});
+
 test("what a file showed goes with it when it is deleted while its session is parked", () => {
   const p = page();
   const [a, b] = files(2);

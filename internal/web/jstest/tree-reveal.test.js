@@ -473,6 +473,13 @@ test("a refresh of the same root keeps the place, folders still listing included
   assert.strictEqual(el(p).scrollTop, 90);
 });
 
+test("a session that has gone from the list leaves no tree behind; one that is listed keeps its own, its agent's worktree included", async () => {
+  const p = tree();
+  for (const [root, key] of [["/w", "sess:A"], ["/real", "sess:B@/real"], ["/w", "view:/w"], ["/v", "sess:C"]]) await follow(p, FS, root, key);
+  p.run('ftLeftPrune(new Set(["B", "C"]))');
+  assert.deepStrictEqual([...p.run("ftLefts.keys()")].sort(), ["sess:B", "view:/w"]);
+});
+
 test("left and back: a root picked by hand is still the session's; Open files here goes back to its folder", async () => {
   const p = tree();
   await follow(p, FS, "/w", "sess:A");
