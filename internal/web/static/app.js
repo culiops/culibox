@@ -364,7 +364,8 @@ function drawerAside(off) {
 // when focus is elsewhere. A window that has become too narrow for it keeps its terminals, as after a reload (dockForcesFull).
 // While it cannot be placed (that, a page over the panes, or a phone-wide window) it is held for drawerBackLate. `went`: the person has
 // gone to the session in front, by its row or its tab. One that Files did not go away for has it as they left it, over the panes too,
-// unless it waits for an answer.
+// unless it waits for an answer. Files comes back over any other session too when the one with the unsaved edits is in no pane any more
+// (`gone`): nothing else would show them again, and the question about them.
 let drawerHeld = null;
 function drawerBack(files, went) {
   if (!files || drawerState.open) return;
@@ -374,7 +375,8 @@ function drawerBack(files, went) {
   const pinned = !!(was.pinned && drawerLiveSids().includes(was.sid));
   const edits = was.sid !== null && drawerHasUnsaved();
   const sid = pinned || edits || !here ? was.sid : here;
-  const over = went && was.off && was.off !== here && sid === here && !tabWaits(cellTerminal(focusedCell));
+  const gone = edits && !pinned && sid !== here && !paneHasTab(sid);
+  const over = went && (gone || (was.off && was.off !== here && sid === here)) && !tabWaits(cellTerminal(focusedCell));
   if (!over && dockForcesFull(sid)) { drawerHeld = files; return; } // not over the terminals: when there is room (drawerBackLate)
   if (was.full) dockFullLeft = was.full;
   applyDrawer({ open: "files", sessionId: sid, pinned });
@@ -388,12 +390,12 @@ function drawerHold(files, off) {
 }
 
 // drawerBackLate: the page closed, the window changed size or another session was opened: a held dock comes back if there is room now,
-// unless something is maximized again (which then holds it: drawerAside), or it has unsaved edits of a session that is open but not in
-// front: nobody asked to leave those, so it waits for that session instead of asking. `went`: drawerBack's.
+// unless something is maximized again (which then holds it: drawerAside), or it has unsaved edits of a session that is in a pane but not
+// in front: nobody asked to leave those, so it waits for that session instead of asking. `went`: drawerBack's.
 function drawerBackLate(went) {
   if (!drawerHeld || currentMaximized()) return;
   const { sid, pinned } = drawerHeld, here = cellTerminal(focusedCell);
-  if (sid && !pinned && here && here.id !== sid && drawerHasUnsaved() && terminalTabFor(sid)) return;
+  if (sid && !pinned && here && here.id !== sid && drawerHasUnsaved() && paneHasTab(sid)) return;
   drawerBack(drawerHeld, went);
 }
 

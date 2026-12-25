@@ -2945,6 +2945,11 @@ function terminalTabFor(id) {
   return null;
 }
 
+// paneHasTab: is session `id` in a pane's tabs, so that it can come to the front? A docked shell is not: its parent is in front.
+function paneHasTab(id) {
+  return cells.some((c) => c.tabs.some((t) => t.kind === "terminal" && t.id === id));
+}
+
 // closeTerminal(id) → close a session's terminal tab wherever it is (used by kill).
 function closeTerminal(id) {
   for (const c of cells) {

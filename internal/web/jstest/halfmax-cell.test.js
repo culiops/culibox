@@ -1402,6 +1402,37 @@ test("Files in forced Full mode is put aside for a prompt or something asked for
   assert.deepStrictEqual(aside(false, ""), [null, ["/work/b.go"], 0]);
   assert.deepStrictEqual(aside(true, ""), ["b", ["/work/b.go"], 0], "pinned to b: it stands beside a's pane without a question");
   assert.deepStrictEqual(aside(false, 'closeTerminal("b");'), ["b", ["/work/b.go"], 1], "b is closed: nothing else would bring the edit back, so now it is asked about");
+  // b is gone and there is still no room: its edit comes back over the panes with the next session the person goes to, and is asked about.
+  for (const last of ["a", "c"]) {
+    const w = boot(null, { rows: [BS1, { id: "c", name: "gamma", activity: "idle", need: "", claude: true }], width: 603 });
+    for (const id of ["c", "a", "b"]) w.open(id);
+    w.files.open = true;
+    w.files.show("/work/b.go");
+    w.files.type("/work/b.go");
+    w.row("a", WAITS[0]);
+    w.open("a");
+    w.run('closeTerminal("b")');
+    w.open("a");
+    assert.deepStrictEqual([answerable(w), w.files.open, w.files.dirty(), w.files.asks], [ANSWER, false, ["/work/b.go"], []], "not over a prompt");
+    if (last === "a") w.row("a", { activity: "working", need: "", attention: "", ask: "" });
+    w.run("drawerBackLate()");
+    assert.strictEqual(w.files.open, false, "nor for a press in a pane");
+    w.open(last);
+    assert.deepStrictEqual([w.files.mode(), w.files.dirty(), w.files.asks.length], ["forced", ["/work/b.go"], 1], last);
+  }
+  // A shell that is docked now is in no pane of its own, so it never comes to the front: its edit does not wait for that.
+  const sh = boot(null, { rows: [BS1, AS2], width: 603 });
+  sh.open("a");
+  sh.run('focusedCell.addTab(new TerminalTab("as2", "as2"))');
+  sh.files.open = true;
+  sh.files.show("/work/s.go");
+  sh.files.type("/work/s.go");
+  assert.strictEqual(sh.files.sid(), "as2");
+  sh.open("a", { agent: true });
+  sh.run('focusedCell.detachTab(terminalTabFor("as2")); dockShellBesideParent({ id: "as2", name: "as2", parent_id: "a" })');
+  sh.files.width = 1400;
+  sh.run("drawerBackLate()");
+  assert.deepStrictEqual([sh.run('!!dockHolding("as2")'), sh.files.open, sh.files.dirty(), sh.files.asks.length], [true, true, ["/work/s.go"], 1]);
   // A session that is only opened, and shows its files there, still asks: they cannot be shown without letting the edit go.
   const w = boot(null, { rows: [BS1], width: 603 });
   w.open("a");
