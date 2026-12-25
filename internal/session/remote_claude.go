@@ -29,7 +29,8 @@ import (
 //     and the live status goes from waiting to idle within a second;
 //   - Ctrl+U clears one line at the prompt, does nothing on an empty one, and
 //     leaves the shell mode a typed ! has opened;
-//   - a paste keeps its line breaks and is in the conversation word for word.
+//   - a paste keeps its line breaks and is in the conversation word for word, a
+//     long one between two marks (claudePasted).
 var (
 	claudeEsc        = []byte{0x1b}
 	claudeClear      = []byte(strings.Repeat("\x15", 20))
@@ -288,6 +289,10 @@ func claudeTime(rec claudeRec) time.Time {
 	return at
 }
 
+// claudePasted matches the two marks Claude Code writes around a paste it showed
+// as "[Pasted text ...]" (four lines or more, or a long one).
+var claudePasted = regexp.MustCompile(`</?pasted_content id="[^"<>]*">`)
+
 // claudeHeard reports whether the person's message with this print came into the
 // conversation after the record or call named after.
 func claudeHeard(b []byte, after, print string) bool {
@@ -306,7 +311,7 @@ func claudeHeard(b []byte, after, print string) bool {
 			})
 			continue
 		}
-		if rec.Message.Role == "user" && !rec.IsMeta && receiptOf(rec.words()) == print {
+		if rec.Message.Role == "user" && !rec.IsMeta && receiptOf(claudePasted.ReplaceAllString(rec.words(), "")) == print {
 			return true
 		}
 	}
