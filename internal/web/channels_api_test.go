@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http/httptest"
@@ -193,6 +192,12 @@ func TestChannelsAPIRoutes(t *testing.T) {
 	}
 }
 
+// callErr is a driver's error of a call to its service.
+type callErr struct{}
+
+func (callErr) Error() string { return "no connection" }
+func (callErr) Unsent() bool  { return true }
+
 func TestChannelsAPIErrors(t *testing.T) {
 	var logged bytes.Buffer
 	old := log.Writer()
@@ -219,7 +224,8 @@ func TestChannelsAPIErrors(t *testing.T) {
 		{"connect", channel.ErrToken, 400, "token_refused"},
 		{"connect", &net.OpError{Op: "dial", Err: errors.New("no route " + testBotToken)}, 502, "unreachable"},
 		{"connect", context.DeadlineExceeded, 502, "unreachable"},
-		{"test", io.ErrUnexpectedEOF, 502, "unreachable"},
+		{"test", callErr{}, 502, "unreachable"},
+		{"test", channel.ErrTaken, 409, "failed"},
 		{"pause", &net.OpError{Op: "dial", Err: errors.New("x")}, 500, "failed"},
 		{"connect", secret, 500, "failed"},
 	} {

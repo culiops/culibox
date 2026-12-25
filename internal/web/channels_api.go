@@ -10,7 +10,6 @@ package web
 import (
 	"context"
 	"errors"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -197,6 +196,7 @@ var channelErrs = []struct {
 	{channel.ErrBadAway, http.StatusBadRequest, "bad_away", "Away must be 1 to 240 minutes."},
 	{channel.ErrBadToken, http.StatusBadRequest, "bad_token", "This is not a bot token. Copy the whole token."},
 	{channel.ErrToken, http.StatusBadRequest, "token_refused", "The token was refused. Copy it again, or make a new one."},
+	{channel.ErrTaken, http.StatusConflict, "failed", "Another program uses this bot. Give CuliBox a bot of its own."},
 }
 
 // writeChannelErr answers a press that did not work. What it does not know by
@@ -211,7 +211,7 @@ func writeChannelErr(w http.ResponseWriter, name, act, token string, err error) 
 	}
 	log.Printf("channel %q: %q: %s", name, act, withoutToken(err.Error(), token))
 	if (act == "connect" || act == "test") && unreachable(err) {
-		writeErrCode(w, http.StatusBadGateway, "The chat service cannot be reached. Check this machine's network and try again.", "unreachable")
+		writeErrCode(w, http.StatusBadGateway, "The chat service cannot be reached, or did not take it. Check this machine's network and try again. The CuliBox log has the reason.", "unreachable")
 		return
 	}
 	writeErrCode(w, http.StatusInternalServerError, "That did not work: the CuliBox log has the reason.", "failed")
@@ -225,10 +225,13 @@ func withoutToken(text, token string) string {
 	return strings.NewReplacer(token, "(token)", url.PathEscape(token), "(token)", url.QueryEscape(token), "(token)").Replace(text)
 }
 
-// unreachable reports whether err is of the network and not of the service.
+// unreachable reports whether err is of a call to the chat service, and not of
+// this machine's store or audit log. A driver's own call errors say whether the
+// call was carried out (Unsent); that they can say it is what tells them apart.
 func unreachable(err error) bool {
+	var call interface{ Unsent() bool }
 	var n net.Error
-	return errors.As(err, &n) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	return errors.As(err, &call) || errors.As(err, &n)
 }
 
 // qrRows is text as a QR code, one string of "0" and "1" for each row; empty
