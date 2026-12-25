@@ -118,17 +118,34 @@ func TestUpdates(t *testing.T) {
 
 func TestControl(t *testing.T) {
 	s, base := start(t)
-	ctl, stop, err := s.StartControl("127.0.0.1:0")
+	ctl, stop, err := s.StartControl("127.0.0.1:0", "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
-	do := func(path, body string) {
-		r, err := http.Post(ctl+path, "application/json", strings.NewReader(body))
-		if err != nil || r.StatusCode != 204 {
-			t.Fatalf("%s: %v %v", path, r, err)
+	ask := func(method, path, body, token, host string) (int, string) {
+		req, err := http.NewRequest(method, ctl+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
 		}
-		r.Body.Close()
+		if token != "" {
+			req.Header.Set(ControlHeader, token)
+		}
+		if host != "" {
+			req.Host = host
+		}
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, string(b)
+	}
+	do := func(path, body string) {
+		if code, b := ask("POST", path, body, "secret", ""); code != 204 {
+			t.Fatalf("%s: %d %s", path, code, b)
+		}
 	}
 	do("/say", `{"text":"hello"}`)
 	post(t, base, token, "sendMessage", `{"chat_id":7,"text":"hi"}`)
@@ -139,17 +156,35 @@ func TestControl(t *testing.T) {
 	if a := post(t, base, token, "getMe", ""); a.Code != 500 {
 		t.Fatalf("a failure asked for: %+v", a)
 	}
-	r, err := http.Get(ctl + "/messages")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Body.Close()
-	b, _ := io.ReadAll(r.Body)
-	if !strings.Contains(string(b), `"text":"other"`) || s.Waiting() != 3 {
+	if _, b := ask("GET", "/messages", "", "secret", "localhost"); !strings.Contains(b, `"text":"other"`) || s.Waiting() != 3 {
 		t.Fatalf("messages %s, %d updates", b, s.Waiting())
 	}
-	if _, err := s.Start("0.0.0.0:0"); err == nil {
-		t.Fatal("it listens for other machines")
+
+	// What a page of another site could try, and an address others can reach.
+	for name, c := range map[string]struct{ token, host string }{
+		"no token":        {"", ""},
+		"a wrong token":   {"guess", ""},
+		"another Host":    {"secret", "evil.example"},
+		"a rebound Host":  {"secret", "127.0.0.1.evil.example:80"},
+		"a network's own": {"secret", "192.0.2.1"},
+	} {
+		if code, _ := ask("POST", "/say", `{"text":"rm"}`, c.token, c.host); code != 403 {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	if s.Waiting() != 3 {
+		t.Errorf("a refused request did something: %d updates", s.Waiting())
+	}
+	for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0", "[::]:0"} {
+		if _, err := s.Start(addr); err == nil {
+			t.Errorf("the Bot API listens on %q", addr)
+		}
+		if _, _, err := s.StartControl(addr, "secret"); err == nil {
+			t.Errorf("the control API listens on %q", addr)
+		}
+	}
+	if _, _, err := s.StartControl("127.0.0.1:0", ""); err == nil {
+		t.Error("the control API runs without a token")
 	}
 }
 

@@ -3,18 +3,22 @@
 //
 //	go run ./internal/channel/telegram/faketg/cmd
 //
-// It prints the address for CuliBox, the bot token it takes and the address of
-// its control API, then runs until it is interrupted. For example:
+// It prints the address for CuliBox, the bot token it takes, the address of its
+// control API and the token of that, then runs until it is interrupted. The
+// control token is a new one at each start, or FAKETG_CONTROL_TOKEN when that is
+// set. For example, with that token in $T:
 //
-//	curl -s localhost:18081/messages
-//	curl -s localhost:18081/say   -d '{"text":"/start CODE"}'
-//	curl -s localhost:18081/reply -d '{"msg":4,"text":"go on"}'
-//	curl -s localhost:18081/tap   -d '{"msg":4,"data":"..."}'
+//	curl -s -H "X-Faketg-Token: $T" 127.0.0.1:18081/messages
+//	curl -s -H "X-Faketg-Token: $T" 127.0.0.1:18081/say   -d '{"text":"/start CODE"}'
+//	curl -s -H "X-Faketg-Token: $T" 127.0.0.1:18081/reply -d '{"msg":4,"text":"go on"}'
+//	curl -s -H "X-Faketg-Token: $T" 127.0.0.1:18081/tap   -d '{"msg":4,"data":"..."}'
 //
-// The person is number 7, "Ann", unless the body has "from" and "name".
+// The person is number 7, "Ann", unless the body has "from" and "name". Both
+// addresses must be of this machine only.
 package main
 
 import (
+	"crypto/rand"
 	"flag"
 	"fmt"
 	"os"
@@ -38,13 +42,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer s.Close()
-	ctl, stop, err := s.StartControl(*control)
+	secret := os.Getenv("FAKETG_CONTROL_TOKEN")
+	if secret == "" {
+		secret = rand.Text()
+	}
+	ctl, stop, err := s.StartControl(*control, secret)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "faketg:", err)
 		os.Exit(1)
 	}
 	defer stop()
-	fmt.Printf("bot api  %s\ntoken    %s\ncontrol  %s\n", api, *token, ctl)
+	fmt.Printf("bot api  %s\ntoken    %s\ncontrol  %s  %s: %s\n", api, *token, ctl, faketg.ControlHeader, secret)
 
 	end := make(chan os.Signal, 1)
 	signal.Notify(end, os.Interrupt, syscall.SIGTERM)

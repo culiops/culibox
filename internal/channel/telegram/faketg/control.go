@@ -1,26 +1,61 @@
 package faketg
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"time"
 )
 
+// ControlHeader carries the token of the control API. A page of another site
+// can send a request to this machine, but not one with this header.
+const ControlHeader = "X-Faketg-Token"
+
 // StartControl listens on addr, on this machine only, with a small JSON API to
 // play the person: GET /messages, /toasts, /calls and POST /say, /reply, /tap,
-// /photo, /tamper, /forget, /fail, /lose, /heal.
-func (s *Server) StartControl(addr string) (string, func(), error) {
+// /photo, /tamper, /forget, /fail, /lose, /heal. What is said there can end up
+// typed into a real agent's session, so every request needs token in
+// ControlHeader and a Host of this machine.
+func (s *Server) StartControl(addr, token string) (string, func(), error) {
+	if token == "" {
+		return "", nil, errors.New("the control API needs a token")
+	}
 	ln, err := listenLocal(addr)
 	if err != nil {
 		return "", nil, err
 	}
-	srv := &http.Server{Handler: s.Control(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: guard(token, s.control()), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	return "http://" + ln.Addr().String(), func() { _ = srv.Close() }, nil
 }
 
-// Control is the handler of StartControl.
-func (s *Server) Control() http.Handler {
+// guard lets a request through that names this machine as its Host and has the
+// token.
+func guard(token string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !localHost(r.Host) {
+			http.Error(w, "the Host is not this machine", http.StatusForbidden)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get(ControlHeader)), []byte(token)) != 1 {
+			http.Error(w, "send the control token in "+ControlHeader, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func localHost(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	ip := net.ParseIP(host)
+	return host == "localhost" || (ip != nil && ip.IsLoopback())
+}
+
+func (s *Server) control() http.Handler {
 	type body struct {
 		From        int64  `json:"from"`
 		Name        string `json:"name"`
