@@ -100,6 +100,10 @@ type Config struct {
 	// every step, the migration included; its error refuses the step. nil: every
 	// step is refused.
 	BeforeStep func(a broker.StepApproval) error
+	// GitHubRepos lists the repositories an app of a project covers and the ones it
+	// does not, read before each attempt of a step that uses a GitHub source. Its
+	// error, nil here, and a list that covers nothing fail that step.
+	GitHubRepos func(project, app string) (GitHubRepos, error)
 }
 
 var (
@@ -160,6 +164,7 @@ func New(cfg Config) *Runner {
 	}
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	code.broker = cfg.Broker
+	code.repos = cfg.GitHubRepos
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth), askTimeout: askTimeout}
 }
 

@@ -27,3 +27,16 @@ func TestGetWithBindings(t *testing.T) {
 		t.Fatalf("GetWithBindings(nosuch) = %+v, %v", bs, ok)
 	}
 }
+
+// A web save installs another list: an App that is gone has no client id any more.
+func TestGitHubAppClientIDs(t *testing.T) {
+	pm := NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}, {Name: "old", ClientID: "Iv1.def"}})
+	if ids := pm.GitHubAppClientIDs(); len(ids) != 2 || ids["main"] != "Iv1.abc" || ids["old"] != "Iv1.def" {
+		t.Fatalf("client ids %v", ids)
+	}
+	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.new"}})
+	if ids := pm.GitHubAppClientIDs(); len(ids) != 1 || ids["main"] != "Iv1.new" {
+		t.Fatalf("client ids after a save %v", ids)
+	}
+}

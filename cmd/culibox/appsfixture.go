@@ -362,6 +362,18 @@ func (f *fxProjects) SetDeleteGuard(g func(string) error) { f.real.SetDeleteGuar
 
 func (f *fxProjects) Unreadable() error { return f.real.Unreadable() }
 
+func (f *fxProjects) GitHubAppClientIDs() map[string]string { return f.real.GitHubAppClientIDs() }
+
+func (f *fxProjects) All() []config.AgentConfig {
+	out := slices.DeleteFunc(f.real.All(), func(p config.AgentConfig) bool { return f.byName[p.Name] != nil })
+	for name := range f.byName {
+		if p, _, ok := f.GetWithBindings(name); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
 	p, ok := f.byName[name]
 	if !ok {

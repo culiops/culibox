@@ -198,6 +198,9 @@ func newRunRig(t *testing.T) *runRig {
 		Now: func() time.Time { return r.clock() },
 		// The closure asks the service of the test, as cmd/culibox wires it.
 		BeforeStep: func(a broker.StepApproval) error { return r.svc.BeforeStep(a) },
+		GitHubRepos: func(project, app string) (GitHubRepos, error) {
+			return GitHubRepos{Covered: []CoveredRepo{{Repo: "acme/shop-web"}}}, nil
+		},
 	})
 	st.SetClock(r.clock)
 	r.svc = apps.New(apps.Config{Store: st, DataDir: data, Audit: &fakeRecorder{}, Project: r.runner.cfg.Project, Now: r.clock})
