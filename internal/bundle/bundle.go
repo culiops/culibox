@@ -74,7 +74,7 @@ const (
 	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
 	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
 	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
-	ReasonOverCaps       = "bundle exceeded its size cap; a symlink is probably pulling in an unexpected tree"
+	ReasonOverCaps       = "holds more files than a box's copy of your setup takes (4000 in all), so the rest is left out; a link in it probably leads to a large folder"
 	ReasonOverCap        = "is larger than what a box's copy of your setup has room for (64 MB in all), so it and what comes after it are left out"
 	ReasonAfterCap       = "is left out, because the copy of your setup had reached its limit (64 MB, 4000 files) before it"
 	ReasonNotCopied      = "could not be copied whole, so it is left out; save it again to have the next new box try"
@@ -294,7 +294,7 @@ func (m *Manager) hostHome() (string, bool) {
 func (m *Manager) bundleGuard() *HostGuard {
 	home, ok := m.hostHome()
 	if !ok {
-		return &HostGuard{source: m.opts.Source}
+		return &HostGuard{source: resolvedSource(m.opts.Source)}
 	}
 	own := m.opts.BundleDeny
 	if own == nil {
@@ -612,16 +612,26 @@ func walkDropReason(err error) string {
 // that is how skills are shared between projects — so the test is not "outside
 // the config directory" but "is this an enclosing tree".
 func pathologicalTarget(source, target string) (string, bool) {
+	return enclosingTree(resolvedSource(source), target)
+}
+
+// resolvedSource is the config folder's real path (as given when it has none).
+func resolvedSource(source string) string {
+	if src, err := filepath.EvalSymlinks(source); err == nil {
+		return src
+	}
+	return source
+}
+
+// enclosingTree is pathologicalTarget for a config folder that is resolved: a
+// guard resolves it once, not for each of thousands of links.
+func enclosingTree(src, target string) (string, bool) {
 	clean := filepath.Clean(target)
 	if clean == string(filepath.Separator) {
 		return "link resolves to the filesystem root", true
 	}
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == clean {
 		return "link resolves to the home directory; following it would copy the whole home into a directory mounted in the box", true
-	}
-	src, err := filepath.EvalSymlinks(source)
-	if err != nil {
-		src = source
 	}
 	if rel, err := filepath.Rel(clean, src); err == nil && rel != "." &&
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {

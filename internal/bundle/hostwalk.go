@@ -787,7 +787,7 @@ func (g *HostGuard) bundleLinkRefused(p string, chain []fs.FileInfo) (string, bo
 
 // heldDenied is the part of heldRefused that is not about the home.
 func (g *HostGuard) heldDenied(p string, chain []fs.FileInfo) (string, bool) {
-	if reason, bad := pathologicalTarget(g.source, p); bad {
+	if reason, bad := enclosingTree(g.source, p); bad {
 		return reason, true
 	}
 	clean, shared := filepath.Clean(p), g.inShared(p, chain)

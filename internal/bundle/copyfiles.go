@@ -34,8 +34,12 @@ type bundleCopy struct {
 // the LinkError says why. At a cap it returns errBundleFull, as a walkStop.
 func (c *bundleCopy) add(entry, rel string, f HostFile, drop func(Drop)) error {
 	c.files++
-	if c.files > maxBundleFiles || f.Info.Size() > c.max-c.bytes {
+	if c.files > maxBundleFiles {
 		drop(Drop{Kind: "symlink", Name: filepath.ToSlash(entry), Reason: ReasonOverCaps})
+		return walkStop{errBundleFull}
+	}
+	if f.Info.Size() > c.max-c.bytes {
+		drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: ReasonOverCap})
 		return walkStop{errBundleFull}
 	}
 	in, err := f.Open()

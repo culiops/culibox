@@ -109,8 +109,11 @@ func TestBundleStopsAtTheCap(t *testing.T) {
 			t.Errorf("%s was copied after the cap", n)
 		}
 	}
-	if got := dropReason(b, "agents"); got != ReasonOverCaps {
-		t.Errorf("agents: %q", got)
+	if got := dropReason(b, "agents/big.md"); got != ReasonOverCap {
+		t.Errorf("the file that is too large: %q", got)
+	}
+	if got := dropReason(b, "agents"); got != "" {
+		t.Errorf("agents: %q, want the file named and not its folder", got)
 	}
 	if got := dropReason(b, "commands"); got != ReasonAfterCap {
 		t.Errorf("commands: %q", got)

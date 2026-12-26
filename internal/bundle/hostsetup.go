@@ -123,7 +123,7 @@ func (m *Manager) hostDeny(home string, own []string) []string {
 // Paths are compared by spelling and, where they exist, by identity, so a
 // case-folding file system or a second spelling of a folder changes nothing.
 type HostGuard struct {
-	source   string
+	source   string   // the config folder, resolved
 	homes    []string // the home as given and resolved
 	homeID   fs.FileInfo
 	deny     []string // cleaned, as given and resolved
@@ -141,13 +141,13 @@ type HostGuard struct {
 func (m *Manager) HostGuard() *HostGuard {
 	home, deny, ok := m.HostDeny()
 	if !ok {
-		return &HostGuard{source: m.opts.Source}
+		return &HostGuard{source: resolvedSource(m.opts.Source)}
 	}
 	return newHostGuard(m.opts.Source, home, deny)
 }
 
 func newHostGuard(source, home string, deny []string) *HostGuard {
-	g := &HostGuard{source: source}
+	g := &HostGuard{source: resolvedSource(source)}
 	addSpelling := func(list []string, p string) []string {
 		p = filepath.Clean(p)
 		for _, q := range list {
@@ -199,7 +199,7 @@ func (g *HostGuard) LinkRefused(target string) (string, bool) {
 	if g == nil {
 		return ReasonImportOutsideHome, true
 	}
-	if reason, bad := pathologicalTarget(g.source, target); bad {
+	if reason, bad := enclosingTree(g.source, target); bad {
 		return reason, true
 	}
 	return g.placeRefused(target)
