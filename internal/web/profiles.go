@@ -522,6 +522,18 @@ func (m *ProfileManager) GitHubAppNames() []string {
 	return names
 }
 
+// GitHubAppClientIDs are the client ids of the instance's github_apps
+// connections by name, for the apps engine. They stay on the host.
+func (m *ProfileManager) GitHubAppClientIDs() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := make(map[string]string, len(m.ghApps))
+	for _, a := range m.ghApps {
+		ids[a.Name] = a.ClientID
+	}
+	return ids
+}
+
 // TokenHostMeta is one destination of a token entry, as the picker shows it.
 type TokenHostMeta struct {
 	Host    string `json:"host"`

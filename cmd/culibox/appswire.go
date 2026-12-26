@@ -82,6 +82,10 @@ type appsProjects interface {
 	SetDeleteGuard(f func(name string) error)
 	// Unreadable is why the stored projects could not be read, nil when they were.
 	Unreadable() error
+	// All is every project, GitHubAppClientIDs the client id of each GitHub App
+	// that is set up, by its name.
+	All() []config.AgentConfig
+	GitHubAppClientIDs() map[string]string
 }
 
 // appsProjectsReadable is an error while the projects file is damaged or was
@@ -99,7 +103,8 @@ func appsProjectsReadable(pj appsProjects) error {
 // a config seed removed) is apps.ErrNoProject, so the card says so and the
 // runner refuses. While the projects file cannot be read, every project is
 // another error: what is not known to be gone must not look gone. Its named AWS connections are the sources (a legacy inline
-// aws binding is not one); the egress ceiling is the proxy's own rule
+// aws binding is not one), and so is its GitHub connection (appsGitHubAccess);
+// the egress ceiling is the proxy's own rule
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
 // (launcher.HeadlessReady: HeadlessAuth's rules as a presence check, so the
@@ -116,6 +121,10 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		out := needs.Project{Account: p.Account}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
+		}
+		if bs.GitHub != nil {
+			// After the project: an App is set up before a project can name it.
+			out.GitHub = appsGitHubAccess(bs.GitHub, pj.GitHubAppClientIDs())
 		}
 		out.AccountHasToken = headless != nil && headless(name) == nil
 		if !bs.Any() || bs.EgressOpen {
@@ -249,7 +258,7 @@ type appsDeps struct {
 type appsParts struct {
 	svc   apps.Config
 	steps stepbox.Options // zero without a box layer
-	run   runner.Config   // Box and Store are set by startApps
+	run   runner.Config   // Box, Store, BeforeStep and GitHubRepos are set by startApps
 }
 
 func appsWiring(d appsDeps) appsParts {
@@ -529,6 +538,7 @@ func startApps(d appsDeps) *appsEngine {
 		d.broker.Hooks.B.SetApprovals(e.Svc.Approvals())
 	}
 	parts.run.BeforeStep = e.Svc.BeforeStep
+	parts.run.GitHubRepos = appsGitHubRepos(d.projects, st, e.Svc.Live, logf)
 	d.projects.SetDeleteGuard(e.Svc.CheckProjectDelete)
 	if newer {
 		logf("apps: %v; apps are shown but do not run", err)

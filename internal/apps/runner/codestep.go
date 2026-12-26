@@ -81,6 +81,7 @@ type CodeExecutor struct {
 	store   StepStore
 	egress  StepEgress
 	broker  StepBroker
+	repos   func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
 	dataDir string
 	now     func() time.Time
 	locks   instanceLocks
@@ -434,6 +435,11 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		if ok {
 			inputs[stepbox.FeedbackInput] = fb
 		}
+	}
+	if repos, ok, err := e.reposInput(cs); err != nil {
+		return crash(reasonReposUnread, err)
+	} else if ok {
+		inputs[stepbox.GitHubInput] = repos
 	}
 	usesState := cs.Step.State == "read" || cs.Step.State == "write"
 	folder, err := e.box.Prepare(stepbox.Spec{
