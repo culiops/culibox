@@ -573,8 +573,10 @@ func TestValidBoxBucketPrefix(t *testing.T) {
 // S3 Express denies (#323); 1,880 / 1,784 with the action packs (#329);
 // 2,036 / 1,940 with the resource-policy denies (#324); 2,034 / 1,938 with the
 // guard written sts:AssumeRo* (AssumeRoot, #329 review); 2,043 / 1,947 with
-// iam:Attach* and iam:Detach* written back (#329 review). 5 characters are left
-// at the all-maximum config: the next deny does not fit there.
+// iam:Attach* and iam:Detach* written back (#329 review); 2,042 / 1,946 with
+// the object content reads and the two packs that pay for them (#487). 6
+// characters are left at the all-maximum config: the next deny does not fit
+// there.
 func TestElevatedPolicyLargestRealisticFits(t *testing.T) {
 	maxEl := Elevation{BoxBucketPrefix: longBoxPrefix, PassRolePrefix: longRolePrefix}
 	realEl := Elevation{BoxBucketPrefix: "culibox-", PassRolePrefix: "culibox-"}
@@ -585,11 +587,11 @@ func TestElevatedPolicyLargestRealisticFits(t *testing.T) {
 		el        Elevation
 		want      int
 	}{
-		{"smallest", "aws", nil, Elevation{}, 1532},
-		{"smallest, allow_iam on", "aws", nil, Elevation{AllowIAM: true}, 1487},
-		{"one", "aws-us-gov", longS3Read[:1], maxEl, 1880},
-		{"realistic", "aws-us-gov", longS3Read, realEl, 1947},
-		{"all-maximum", "aws-us-gov", longS3Read, maxEl, 2043},
+		{"smallest", "aws", nil, Elevation{}, 1531},
+		{"smallest, allow_iam on", "aws", nil, Elevation{AllowIAM: true}, 1486},
+		{"one", "aws-us-gov", longS3Read[:1], maxEl, 1879},
+		{"realistic", "aws-us-gov", longS3Read, realEl, 1946},
+		{"all-maximum", "aws-us-gov", longS3Read, maxEl, 2042},
 	} {
 		s, err := ElevatedPolicy(c.partition, c.s3Read, c.el)
 		if err != nil {
@@ -730,8 +732,8 @@ func TestElevatedPolicyDeniesS3ExposureExceptOnBoxBuckets(t *testing.T) {
 // #307: the policy text names each exposure action (or the wildcard that
 // covers it) exactly once per mode, so a later edit cannot drop one silently.
 func TestElevatedPolicyS3ExposureActionsPinned(t *testing.T) {
-	want := []string{`"s3:Put*Policy*"`, `"s3:DeleteBucketPolicy"`, `"s3:Put*Acl"`, `"s3:PutBucketPublicAccessBlock"`,
-		`"s3:PutBucketOwnershipControls"`, `"s3:PutAccountPublicAccessBlock"`}
+	want := []string{`"s3:Put*Policy*"`, `"s3:DeleteBucketPolicy"`, `"s3:Put*Acl"`, `"s3:PutBucketPublic*"`,
+		`"s3:PutBucketOwn*"`, `"s3:PutAccountPublicAccessBlock"`}
 	for _, el := range []Elevation{{}, {BoxBucketPrefix: "culibox-"}, {AllowIAM: true, PassRolePrefix: "lab-"}} {
 		s, err := ElevatedPolicy("aws", nil, el)
 		if err != nil {

@@ -86,9 +86,9 @@ into its transcript that `ReadOnlyAccess` allows and the session policy does not
 (Lambda code URLs, ECR layers, Athena and Glue results, CloudWatch Logs, among others).
 
 **What the read scope denies, exactly.** The session policy denies these data classes and no
-others: S3 objects outside `s3_read` (S3 Express directory bucket sessions and S3 Access Grants
+others: S3 objects outside `s3_read` (their annotations, the replication reads of an object, S3 Express directory bucket sessions and S3 Access Grants
 credentials included), Secrets Manager secret values, Parameter Store values, DynamoDB items (stream records included), and KMS
-decryption other than through S3. Every other data store stays readable **by design**, because an
+decryption other than through S3. An object's annotations can still be listed (their names and sizes, not their content), as object keys can, and objects on S3 on Outposts have actions of their own (`s3-outposts:`) that this set does not name. Every other data store stays readable **by design**, because an
 investigation needs it: Kinesis Data Streams records, SQS messages, CloudWatch Logs events and the
 like. That includes copies: a DynamoDB table that delivers its item changes to a Kinesis Data
 Streams destination exposes those items through the stream
@@ -617,7 +617,9 @@ CuliBox can deny more in the window, so a connection close to the limit may be r
 upgrade: shorten or drop `s3_read` entries, or shorten the prefixes. Three long `s3_read` entries
 with both prefixes at their 40-character maximum fit. To fit, the policy writes some groups of
 denied actions as one pattern (`ssm:GetParameter*` for the four parameter reads,
-`dynamodb:*GetItem`, `dynamodb:Export*`, `s3:Put*Replication*`). Each pattern matches exactly
+`dynamodb:*GetItem`, `dynamodb:Export*`, `s3:Put*Replication*`, `s3:PutBucketOwn*`,
+`s3:PutBucketPublic*`, and `s3:GetObject*ation*` for the annotation and replication reads of an
+object; the read role's session policy writes `dynamodb:*GetItem` and `s3:GetObject*ation*` too). Each pattern matches exactly
 the actions it replaces in AWS's action list as of the snapshot the read-only gate embeds, and
 an action AWS adds later under a pattern is denied too: a pattern never denies less than the
 names it replaces.
@@ -721,8 +723,8 @@ Two exceptions let Terraform plan and destroy in the window; the read role has n
   `data "aws_ssm_parameter"` on one plans. Every parameter in your account stays denied: a
   public parameter's ARN has an empty account field (`arn:aws:ssm:<region>::parameter/aws/service/...`),
   yours carry the account id, and SSM refuses names that start with `aws`.
-- **Box buckets, opt-in.** With `"box_bucket_prefix": "culibox-"` in `elevate`, `s3:GetObject`
-  and `GetObjectVersion` also work in buckets whose name starts with the prefix, the buckets the
+- **Box buckets, opt-in.** With `"box_bucket_prefix": "culibox-"` in `elevate`, `s3:GetObject`,
+  `GetObjectVersion` and the annotation and replication reads of an object also work in buckets whose name starts with the prefix, the buckets the
   box creates, so Terraform can refresh the `aws_s3_object`s it uploaded. The prefix is 3 to 40
   lowercase letters, digits and `-`, ends in `-`, and has no wildcards. Stems that AWS tools
   create in shared buckets (`aws`, `cdk-`, `sagemaker-`, `elasticbeanstalk-`, `amplify-`,

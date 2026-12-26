@@ -162,9 +162,27 @@ func DataReadDenies() []string { return slices.Clone(dataReadDenies) }
 // S3ExpressReadOnlySessionObjectAccess); action name from AWS's catalog.
 const s3ExpressSession = "s3express:CreateSession"
 
+// s3ObjectContentReads are the reads of what is stored with an object that have
+// actions of their own, so denying s3:GetObject does not cover them (#487):
+// annotations, and the two reads replication uses. Basis: AWS's service
+// authorization reference for S3.
+//   - GetObjectAnnotation, GetObjectVersionAnnotation: return an annotation's
+//     content.
+//   - GetObjectVersionForReplication, GetObjectVersionAnnotationForReplication:
+//     the reference grants the object, or the annotation, for replication. S3
+//     replicates as its own role, which the session policy does not bound, so
+//     no session here needs either.
+//
+// Listing annotations (s3:ListObjectAnnotations, s3:ListObjectVersionAnnotations)
+// stays allowed: it returns names, sizes and checksums, no content, like
+// s3:ListBucket (ListObjectAnnotations API reference).
+var s3ObjectContentReads = []string{"s3:GetObjectAnnotation", "s3:GetObjectVersionAnnotation",
+	"s3:GetObjectVersionAnnotationForReplication", "s3:GetObjectVersionForReplication"}
+
 // s3ObjectReadDenies are the S3 object reads the investigate scope denies
 // outside s3_read, and directory bucket sessions everywhere.
-var s3ObjectReadDenies = []string{"s3:GetObject", "s3:GetObjectVersion", s3ExpressSession}
+var s3ObjectReadDenies = slices.Concat([]string{"s3:GetObject", "s3:GetObjectVersion"}, s3ObjectContentReads,
+	[]string{s3ExpressSession})
 
 // kmsDecrypt is denied unless S3 asks for it (kms:ViaService).
 const kmsDecrypt = "kms:Decrypt"
@@ -189,12 +207,13 @@ func DeniedByScope(action string) bool {
 // investigateStatements are the "investigate" scope's statements, in order:
 // Allow *, then S3 object reads outside the allowlist (directory bucket
 // sessions everywhere), secret/parameter values, DynamoDB items, and KMS
-// decryption other than through S3 denied.
+// decryption other than through S3 denied. The two lists are written with
+// actionPacks, to fit STS's limit.
 func investigateStatements(partition string, s3Read []string) ([]statement, error) {
 	if !partitionRe.MatchString(partition) {
 		return nil, fmt.Errorf("session policy: partition %q is not aws, aws-cn or aws-us-gov", partition)
 	}
-	s3 := statement{Effect: "Deny", Action: slices.Clone(s3ObjectReadDenies)}
+	s3 := statement{Effect: "Deny", Action: packActions(s3ObjectReadDenies)}
 	if len(s3Read) == 0 {
 		s3.Resource = "*"
 	}
@@ -213,7 +232,7 @@ func investigateStatements(partition string, s3Read []string) ([]statement, erro
 	return []statement{
 		{Effect: "Allow", Action: "*", Resource: "*"},
 		s3,
-		{Effect: "Deny", Action: dataReadDenies, Resource: "*"},
+		{Effect: "Deny", Action: packActions(dataReadDenies), Resource: "*"},
 		{Effect: "Deny", Action: kmsDecrypt, Resource: "*",
 			Condition: map[string]any{"StringNotLike": map[string]string{"kms:ViaService": "s3.*.amazonaws.com"}}},
 	}, nil
@@ -595,8 +614,8 @@ func marshalElevated(st []statement, partition string, s3Read []string, el Eleva
 	return p, err
 }
 
-// actionPacks are shorter ways to write a group of denied actions in the
-// elevated policy (#329). Each pattern matches, in AWS's action catalog
+// actionPacks are shorter ways to write a group of denied actions in a session
+// policy (#329). Each pattern matches, in AWS's action catalog
 // (internal/awsprobe snapshot), exactly the actions its covers match, no more
 // and no fewer; TestActionPacksAreExact pins that. Each pattern also matches
 // every name its covers can match, so an action AWS adds later can only be
@@ -612,6 +631,14 @@ var actionPacks = []struct {
 	{"dynamodb:*GetItem", []string{"dynamodb:GetItem", "dynamodb:BatchGetItem"}},
 	{"dynamodb:Export*", []string{"dynamodb:ExportTableToPointInTime"}},
 	{"s3:Put*Replication*", []string{"s3:PutReplicationConfiguration"}},
+	// The object content reads (#487): no ACL, tagging, attribute, retention or
+	// legal hold read has "ation" after GetObject.
+	{"s3:GetObject*ation*", s3ObjectContentReads},
+	// The next two win back the characters the pattern above takes, so every
+	// s3_read list that fitted still fits. They are not among guardedMoved, so
+	// the guardrail on users' roles need not change.
+	{"s3:PutBucketOwn*", []string{"s3:PutBucketOwnershipControls"}},
+	{"s3:PutBucketPublic*", []string{"s3:PutBucketPublicAccessBlock"}},
 }
 
 // packActions replaces, in order, each pack whose covers are all in actions
