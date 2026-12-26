@@ -100,6 +100,7 @@ func TestNewsNeedsYouUsesIndexes(t *testing.T) {
 		"before":    {newsBeforeQuery, []any{"r"}},
 		"approvals": {newsApprovalsQuery, []any{"i"}},
 		"newest":    {newsNewestQuery, []any{"i"}},
+		"running":   {newsRunningQuery, []any{"i"}},
 		"success":   {newsSuccessQuery, []any{"i", 0}},
 		"failing":   {newsFailingQuery, []any{"i", 0, 0, 1}},
 	} {

@@ -17,6 +17,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/store"
 	chat "github.com/culiops/culibox/internal/channel" // main has a variable channel
@@ -32,6 +33,13 @@ const (
 	channelFindingsMax = 4 << 20
 	// channelAppsPath: the web UI has no address for one app.
 	channelAppsPath = "/"
+	// channelSilentSeen is how long CuliBox has to have seen that an app does
+	// not look before it says so: a computer that just woke, and a run about to
+	// start, get that long.
+	channelSilentSeen = 30 * time.Minute
+	// channelSilentGap is the longest time between two asks that still counts as
+	// seeing it. A longer one is a computer that slept, or CuliBox off.
+	channelSilentGap = 5 * time.Minute
 )
 
 // channelApps tells what the apps that are on have to say: a run that failed,
@@ -50,7 +58,12 @@ type channelApps struct {
 	// a report. A finished run does not change.
 	report map[string]bool
 	said   logOnChange
+	// silent is, for each instance that does not look, since when that was so at
+	// every ask. Wall clock times: Go's other clock stands still in a sleep.
+	silent map[string]channelSilence
 }
+
+type channelSilence struct{ since, last time.Time }
 
 // newChannelApps is the source of the engine's apps. An engine without a store
 // (it could not be opened), or none, has nothing to tell.
@@ -98,6 +111,7 @@ func (c *channelApps) Entries() []chat.Entry {
 		return slices.Clone(c.last)
 	}
 	c.said.changed("")
+	c.watchSilent(news)
 	c.last = nil
 	for _, n := range news {
 		if words := c.words(n); words != "" {
@@ -109,6 +123,33 @@ func (c *channelApps) Entries() []chat.Entry {
 		return !slices.ContainsFunc(news, func(n store.News) bool { return n.RunID == run })
 	})
 	return slices.Clone(c.last)
+}
+
+// watchSilent keeps since when each silent app has been silent, and forgets the
+// others. c.mu is held.
+func (c *channelApps) watchSilent(news []store.News) {
+	now := c.now().Round(0)
+	held := map[string]channelSilence{}
+	for _, n := range news {
+		if !n.Silent || !slotDue(n, now) {
+			continue
+		}
+		h, ok := c.silent[n.InstanceID]
+		if !ok || now.Sub(h.last).Abs() > channelSilentGap {
+			h.since = now
+		}
+		h.last = now
+		held[n.InstanceID] = h
+	}
+	c.silent = held
+}
+
+// slotDue reports whether the app's schedule had a slot since it last looked: a
+// weekly app has nothing to look at in between. A schedule that cannot be read
+// counts as due.
+func slotDue(n store.News, now time.Time) bool {
+	next, err := schedule.NextSlot(n.Schedule, n.TimeOfDay, n.LastLook, now.Location())
+	return err != nil || !next.After(now)
 }
 
 // channelNewsID names exactly one piece of news. An approval that is renewed is
@@ -128,10 +169,13 @@ func channelNewsID(n store.News) string {
 // needs the person; and a failure or a wait that was told already. c.mu is held.
 func (c *channelApps) words(n store.News) string {
 	switch {
-	case n.Silent:
-		return "has not looked for 24 hours"
 	case n.Again:
 		return ""
+	case n.Silent:
+		if h := c.silent[n.InstanceID]; h.last.Sub(h.since) < channelSilentSeen {
+			return ""
+		}
+		return "has not looked for 24 hours"
 	case n.State == store.StateSkipped:
 		return "waiting for you to confirm it"
 	case n.NeedsYou == 1:

@@ -25,10 +25,20 @@ type needsRig struct {
 	got  []string // "01-02 15:04 cost · run failed", oldest first
 	n    int
 	ids  int
+	// short asks only for the last 35 minutes before each time, for a test over
+	// many days: enough for anything that is said after 30 minutes to be said.
+	short bool
 }
 
 // newNeedsRig turns the app on at midnight of from; approved also approves it.
+// It runs every 4 hours.
 func newNeedsRig(t *testing.T, from time.Time, approved bool) *needsRig {
+	t.Helper()
+	return newScheduledRig(t, from, approved, "0 */4 * * *")
+}
+
+// newScheduledRig is newNeedsRig with the manifest's schedule.
+func newScheduledRig(t *testing.T, from time.Time, approved bool, cron string) *needsRig {
 	t.Helper()
 	g := &channelAppsRig{t: t, now: from, dataDir: t.TempDir()}
 	st, err := store.Open(filepath.Join(g.dataDir, "apps", "apps.db"))
@@ -37,8 +47,9 @@ func newNeedsRig(t *testing.T, from time.Time, approved bool) *needsRig {
 	}
 	t.Cleanup(func() { st.Close() })
 	st.SetClock(func() time.Time { return g.now })
-	needs, err := json.Marshal(manifest.Manifest{App: "cost", Notify: manifest.NotifyNeedsYou, Steps: []manifest.Step{
-		{ID: "fetch"}, {ID: "report", Files: []string{"report.md", "report.json"}}}})
+	needs, err := json.Marshal(manifest.Manifest{App: "cost", Notify: manifest.NotifyNeedsYou,
+		Schedule: manifest.Schedule{Default: cron, Timezone: "host", Missed: "catch_up_once"}, Steps: []manifest.Step{
+			{ID: "fetch"}, {ID: "report", Files: []string{"report.md", "report.json"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,14 +79,28 @@ func (r *needsRig) approve() {
 	}
 }
 
-// at moves the clock forward to to, looking every half hour on the way.
+// at moves the clock forward to to, looking every 5 minutes on the way: CuliBox
+// is on all the time.
 func (r *needsRig) at(to time.Time) {
 	r.t.Helper()
-	for r.now.Add(30 * time.Minute).Before(to) {
-		r.now = r.now.Add(30 * time.Minute)
+	if early := to.Add(-35 * time.Minute); r.short && early.After(r.now) {
 		r.look()
+		r.now = early
+	}
+	for r.look(); r.now.Add(5 * time.Minute).Before(to); r.look() {
+		r.now = r.now.Add(5 * time.Minute)
 	}
 	r.now = to
+}
+
+// asleep moves the clock with nobody looking: the computer sleeps, or is off.
+func (r *needsRig) asleep(d time.Duration) { r.now = r.now.Add(d) }
+
+// restart is CuliBox starting again: what it kept in memory is gone, what was
+// sent stays sent.
+func (r *needsRig) restart() {
+	r.src = newChannelApps(r.eng).(*channelApps)
+	r.src.now = func() time.Time { return r.now }
 }
 
 // after is at, from now.
@@ -203,6 +228,7 @@ func TestOneLeavesOneComes(t *testing.T) {
 
 func TestFailsAgain(t *testing.T) {
 	r := newNeedsRig(t, needsDay, true)
+	r.short = true
 	day := func(n, hour int) time.Time { return needsDay.AddDate(0, 0, n).Add(time.Duration(hour) * time.Hour) }
 	// Six runs a day fail alike, each with its own time in the reason, for 40 days.
 	for d := range 40 {
@@ -271,6 +297,7 @@ func TestFailsAgainOverSummerTime(t *testing.T) {
 	}
 	for _, from := range []time.Time{time.Date(2026, 3, 6, 0, 0, 0, 0, zone), time.Date(2026, 10, 30, 0, 0, 0, 0, zone)} {
 		r := newNeedsRig(t, from, true)
+		r.short = true
 		for d := range 5 {
 			for _, hm := range [][2]int{{0, 5}, {4, 0}, {12, 0}, {23, 55}} {
 				y, m, dd := from.AddDate(0, 0, d).Date()
@@ -358,7 +385,9 @@ func TestSilentIsTold(t *testing.T) {
 		slots(r, store.ClassSkippedMissed, 5)
 		r.want("20 hours")
 		slots(r, store.ClassSkippedMissed, 1)
-		r.want("24 hours", needsSilent)
+		r.want("24 hours, seen for no time yet")
+		r.after(30 * time.Minute)
+		r.want("24 hours and a half", needsSilent)
 		slots(r, store.ClassSkippedMissed, 5)
 		r.want("44 hours")
 		slots(r, store.ClassSkippedMissed, 13)
@@ -372,8 +401,8 @@ func TestSilentIsTold(t *testing.T) {
 		r := newNeedsRig(t, needsDay, true)
 		r.at(needsDay.Add(23*time.Hour + 59*time.Minute))
 		r.want("23 hours after the approval")
-		r.after(time.Minute)
-		r.want("24 hours after the approval", needsSilent)
+		r.after(40 * time.Minute)
+		r.want("24 hours and a half after the approval", needsSilent)
 		r.after(24 * time.Hour)
 		r.want("48 hours", needsSilent)
 	})
@@ -381,7 +410,7 @@ func TestSilentIsTold(t *testing.T) {
 		r := newNeedsRig(t, needsDay, true)
 		r.after(20 * time.Hour)
 		r.add(store.Run{Trigger: store.TriggerTrial, State: store.StateSucceeded, Class: "ok"})
-		r.after(4 * time.Hour)
+		r.after(4*time.Hour + 30*time.Minute)
 		r.want("24 hours after the approval", needsSilent)
 	})
 	t.Run("a failed migration", func(t *testing.T) {
@@ -431,7 +460,7 @@ func TestSilentIsTold(t *testing.T) {
 		r.approve()
 		r.after(23 * time.Hour)
 		r.want("23 hours after the new approval")
-		r.after(time.Hour)
+		r.after(90 * time.Minute)
 		r.want("24 hours after it", needsSilent)
 	})
 	t.Run("the box VM is off by hand", func(t *testing.T) {
@@ -447,4 +476,106 @@ func TestSilentIsTold(t *testing.T) {
 		r.after(72 * time.Hour)
 		r.want("never approved")
 	})
+}
+
+// A weekly app has nothing to look at between its slots. needsDay is a Monday.
+func TestSilentWaitsForASlot(t *testing.T) {
+	r := newScheduledRig(t, needsDay, true, "0 7 * * 1")
+	r.after(7*time.Hour + 5*time.Minute)
+	r.ok()
+	r.after(4 * 24 * time.Hour)
+	r.want("four days after its last success")
+	r.at(needsDay.AddDate(0, 0, 7).Add(7 * time.Hour))
+	r.want("until its slot")
+	r.skip(store.ClassSkippedMissed)
+	r.after(25 * time.Hour)
+	r.want("its slot was missed", needsSilent, needsSilent)
+}
+
+// A daily run that ends later than the day before is not an app that stopped
+// looking, and a failure of it is told once.
+func TestSilentDailyApp(t *testing.T) {
+	r := newScheduledRig(t, needsDay, true, "0 7 * * *")
+	day := func(n, h, m int) time.Time {
+		return needsDay.AddDate(0, 0, n).Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)
+	}
+	r.at(day(0, 7, 5))
+	r.ok()
+	r.at(day(1, 7, 0))
+	running := r.add(store.Run{State: store.StateRunning, NeedsHash: "h"})
+	r.at(day(1, 8, 0))
+	r.want("the run of the day is going on")
+	if err := r.eng.Store.UpdateRun(store.Run{ID: running, State: store.StateSucceeded, Class: "ok", StartedAt: day(1, 7, 0), EndedAt: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	r.at(day(2, 8, 10))
+	r.fail(runner.ClassCrash, "report")
+	r.after(2 * time.Hour)
+	r.want("the failure, and nothing else", needsRunFailed)
+}
+
+func TestSilentScheduleUnread(t *testing.T) {
+	r := newScheduledRig(t, needsDay, true, "")
+	r.after(25 * time.Hour)
+	r.want("a schedule that cannot be read counts as due", needsSilent)
+}
+
+func TestSilentAfterSleep(t *testing.T) {
+	t.Run("the catch-up run succeeds", func(t *testing.T) {
+		r := newNeedsRig(t, needsDay, true)
+		r.after(4 * time.Hour)
+		r.ok()
+		r.after(time.Hour)
+		r.asleep(72 * time.Hour)
+		r.want("at waking")
+		r.after(10 * time.Minute)
+		r.skip(store.ClassSkippedMissed)
+		r.ok()
+		r.after(2 * time.Hour)
+		r.want("it looked")
+	})
+	t.Run("the 30 minutes start again", func(t *testing.T) {
+		r := newNeedsRig(t, needsDay, true)
+		r.after(24*time.Hour + 20*time.Minute)
+		r.asleep(6 * time.Minute)
+		r.after(29 * time.Minute)
+		r.want("29 minutes since the gap")
+		r.after(time.Minute)
+		r.want("30 minutes since the gap", needsSilent)
+	})
+}
+
+// A server that is always on, with boxes that do not start for two days.
+func TestSilentOverRestarts(t *testing.T) {
+	r := newNeedsRig(t, needsDay, true)
+	r.after(4 * time.Hour)
+	r.ok()
+	for h := 8; h <= 56; h += 4 {
+		r.at(needsDay.Add(time.Duration(h) * time.Hour))
+		r.skip(store.ClassSkippedMissed)
+		if h == 32 || h == 52 {
+			r.restart()
+		}
+	}
+	r.want("two days", needsSilent, needsSilent)
+}
+
+// The remembered times are wall clock times: Go's other clock stands still
+// while the computer sleeps, so a sleep would not be a gap.
+func TestSilentMemoryIsWallClock(t *testing.T) {
+	r := newNeedsRig(t, time.Now().Add(-48*time.Hour), true)
+	r.src.now = time.Now
+	r.src.Entries()
+	h, ok := r.src.silent[r.in.ID]
+	if !ok || h.since != h.since.Round(0) || h.last != h.last.Round(0) {
+		t.Errorf("held %+v, %v", h, ok)
+	}
+	// An app that is gone is forgotten.
+	if err := r.eng.Store.SetEnabled(r.in.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	r.src.Entries()
+	if len(r.src.silent) != 0 {
+		t.Errorf("still held: %+v", r.src.silent)
+	}
 }

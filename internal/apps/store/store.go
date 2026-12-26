@@ -89,7 +89,8 @@ type Store struct {
 	path     string
 	newerErr error // non-nil: the file is from a newer CuliBox; every write returns it
 	now      func() time.Time
-	speaks   sync.Map // confirmedVersion -> bool (speaksOnNeed)
+	// saidByConfirmed is confirmedVersion -> confirmedApp (confirmedSays).
+	saidByConfirmed sync.Map
 }
 
 // Open opens (creating if needed) the apps database at path.
