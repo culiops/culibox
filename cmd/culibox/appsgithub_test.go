@@ -33,9 +33,9 @@ func ghToken(owner string, repos ...string) config.GitHubOwner {
 }
 
 // ghProject is a project with these owners whose apps may read what the fixture
-// app of githubFixture asks for.
+// app of githubFixture asks for, and reach its website.
 func ghProject(name string, owners ...config.GitHubOwner) config.AgentConfig {
-	return config.AgentConfig{Name: name, Runtime: config.RuntimeBox, GitHub: &config.GitHubBinding{Owners: owners,
+	return config.AgentConfig{Name: name, Runtime: config.RuntimeBox, EgressAllow: []string{"feeds.example.com"}, GitHub: &config.GitHubBinding{Owners: owners,
 		AppPermissions: map[string]string{"vulnerability_alerts": "read"}}}
 }
 
@@ -47,7 +47,8 @@ func ghProjects(list ...config.AgentConfig) *fakeAppsProjects {
 	return pj
 }
 
-// githubFixture is the fixture app with a GitHub source in place of its AWS one.
+// githubFixture is the fixture app with a GitHub source in place of its AWS one,
+// and a website that only its last step reads.
 func githubFixture(t *testing.T) *catalog.Catalog {
 	t.Helper()
 	src, root := os.DirFS("../../internal/apps/catalog/testdata"), fstest.MapFS{}
@@ -66,8 +67,11 @@ func githubFixture(t *testing.T) *catalog.Catalog {
 	if from < 0 || to < from || !strings.Contains(y, "sources: demo") {
 		t.Fatal("the fixture has no demo source")
 	}
-	y = y[:from] + "  code:\n    label: GitHub\n    github: {permissions: {contents: read, vulnerability_alerts: read}}\n    egress: [api.github.com]\n" + y[to:]
-	root["fixture/app.yaml"].Data = []byte(strings.Replace(y, "sources: demo", "sources: code", 1))
+	y = y[:from] + "  code:\n    label: GitHub\n    github: {permissions: {contents: read, vulnerability_alerts: read}}\n    egress: [api.github.com]\n" +
+		"  feed:\n    label: A list\n    egress: [feeds.example.com]\n" + y[to:]
+	y = strings.Replace(y, "sources: demo", "sources: code", 1)
+	last := strings.LastIndex(y, "sources: none")
+	root["fixture/app.yaml"].Data = []byte(y[:last] + "sources: feed" + y[last+len("sources: none"):])
 	c := catalog.New(root)
 	if errs := c.Errors(); len(errs) != 0 {
 		t.Fatalf("catalog: %v", errs)
@@ -172,12 +176,22 @@ func TestReposElsewhereIsBounded(t *testing.T) {
 		}
 		list = append(list, ghProject(fmt.Sprintf("p-%02d", i), ghApp("acme", "main", repos...)))
 	}
-	got := listFor(t, ghProjects(list...), "shop").Elsewhere
-	if len(got) == 0 {
-		t.Fatal("no repository")
+	said := ""
+	repos, err := appsGitHubRepos(ghProjects(list...), noStore{}, nil, func(f string, a ...any) { said += fmt.Sprintf(f, a...) + "\n" })("shop", "fixture")
+	got := repos.Elsewhere
+	if err != nil || len(got) == 0 {
+		t.Fatalf("%d repositories, %v", len(got), err)
 	}
 	if len(got) != 2000 || got[0].Repo != "acme/r-00-00" || got[1999].Repo != "acme/r-19-99" {
 		t.Fatalf("%d repositories, %+v to %+v; want the first 2000 by name", len(got), got[0], got[len(got)-1])
+	}
+	if strings.Count(said, "\n") != 1 || !strings.Contains(said, "shop") || !strings.Contains(said, " 100 ") {
+		t.Errorf("said %q; want one line with the 100 left out", said)
+	}
+	// A list that just fits is not cut.
+	said = ""
+	if _, err := appsGitHubRepos(ghProjects(list[:21]...), noStore{}, nil, func(f string, a ...any) { said += f })("shop", "fixture"); err != nil || said != "" {
+		t.Errorf("2000 repositories: %v, said %q", err, said)
 	}
 }
 
@@ -199,19 +213,22 @@ type watchRig struct {
 	t    *testing.T
 	pj   *fakeAppsProjects
 	eng  *appsEngine
-	past atomic.Int64 // what the clock is ahead of the real one
+	from time.Time
+	past atomic.Int64 // how far the clock was moved since
 	in   map[string]store.Instance
 	runs int
 }
 
-func (g *watchRig) now() time.Time { return time.Now().Add(time.Duration(g.past.Load())) }
+// now stands still between two waits, so two projects can be made at one time.
+func (g *watchRig) now() time.Time { return g.from.Add(time.Duration(g.past.Load())) }
 
 func (g *watchRig) wait(d time.Duration) { g.past.Add(int64(d)) }
 
 func newWatchRig(t *testing.T, apart time.Duration, projects ...config.AgentConfig) *watchRig {
 	t.Helper()
 	d, _, _ := appsTestDeps(t)
-	g := &watchRig{t: t, pj: ghProjects(projects...), in: map[string]store.Instance{}}
+	g := &watchRig{t: t, pj: ghProjects(projects...), in: map[string]store.Instance{},
+		from: time.Now().Add(time.Minute)} // approveFixture approves by the real clock: never after this one
 	d.projects, d.catalog, d.now = g.pj, githubFixture(t), g.now
 	g.eng = startApps(d)
 	t.Cleanup(func() { g.eng.Begin(); g.eng.Wait(5 * time.Second) })
@@ -326,6 +343,26 @@ func TestCoveredTwice(t *testing.T) {
 			good(g)
 			g.pj.set(ghProject("first", ghApp("acme", "main", "shop-web", "shop-api", "old-tool")))
 		}},
+		// An upgrade that failed leaves it on, and every run of it is refused.
+		"left at another version": {change: func(g *watchRig) {
+			good(g)
+			in := g.in["first"]
+			in.Version = "0.9.0"
+			g.must(g.eng.Store.UpdateInstance(in))
+		}},
+		// Neither of these two changes what was approved: only the run fails.
+		"its project no longer lets apps read it": {change: func(g *watchRig) {
+			good(g)
+			p := first
+			p.GitHub = &config.GitHubBinding{Owners: first.GitHub.Owners}
+			g.pj.set(p)
+		}},
+		"a website of another step is no longer allowed": {change: func(g *watchRig) {
+			good(g)
+			p := first
+			p.EgressAllow = nil
+			g.pj.set(p)
+		}},
 		"its choices cannot be read": {change: func(g *watchRig) {
 			good(g)
 			in := g.in["first"]
@@ -365,7 +402,7 @@ func TestCoveredTwice(t *testing.T) {
 	}
 }
 
-// Of several, the first one made that works watches it; made in the same second,
+// Of several, the first one made that works watches it; made at the same time,
 // the smaller id. One of them always does.
 func TestCoveredByMany(t *testing.T) {
 	project := func(name string) config.AgentConfig { return ghProject(name, ghApp("acme", "main", "shop-web")) }
@@ -389,10 +426,10 @@ func TestCoveredByMany(t *testing.T) {
 			t.Errorf("after z failed: handled by %v", got)
 		}
 	})
-	t.Run("made in the same second", func(t *testing.T) {
+	t.Run("made at the same time", func(t *testing.T) {
 		g := newWatchRig(t, 0, project("a"), project("b"))
 		if a, b := g.in["a"].CreatedAt, g.in["b"].CreatedAt; !a.Equal(b) {
-			t.Skipf("the second turned between them (%s, %s)", a, b)
+			t.Fatalf("made at %s and %s; want one time", a, b)
 		}
 		lo, hi := "a", "b"
 		if g.in["b"].ID < g.in["a"].ID {
