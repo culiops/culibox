@@ -1237,22 +1237,20 @@ func unboxableResolved(abs string, protected []ProtectedDir, view func() (*Share
 	if abs == string(filepath.Separator) {
 		return "it is the filesystem root", nil
 	}
-	var resolvedHome string
-	if home, err := os.UserHomeDir(); err == nil {
-		if real, err := filepath.EvalSymlinks(home); err == nil {
-			home = real
-		}
-		if reason := homeReason(abs, home); reason != "" {
+	home, resolvedHome := "", ""
+	if h, err := os.UserHomeDir(); err == nil {
+		home, resolvedHome = h, ResolveHome(h)
+		if reason := homeReason(abs, resolvedHome); reason != "" {
 			return reason, nil
 		}
-		resolvedHome = home
 	}
 	// System and credential folders (#343). DataDir stays empty: the protected
 	// list below already covers CuliBox's data.
-	if reason := wsroots.Refusal(abs, wsroots.Env{Home: resolvedHome}); reason != "" {
+	if reason := wsroots.Refusal(abs, wsroots.Env{Home: resolvedHome, AsSpelled: true}); reason != "" {
 		return reason, nil
 	}
-	if reason := protectedOverlapResolved(abs, protected); reason != "" {
+	// Those folders again with CuliBox's own, by what the disk says (#474).
+	if reason := protectedOverlapResolved(abs, append(HostFolders(home), protected...)); reason != "" {
 		return reason, nil
 	}
 	if view != nil {
@@ -1286,9 +1284,20 @@ func refuseUnboxable(cwd, reason string, serr error) error {
 	return UnboxableError(cwd, reason)
 }
 
+// ResolveHome is home with symlinks resolved, or home when that fails or its disk
+// does not answer in time. The checks look at it again (HostFolders), and that is
+// a refusal then.
+func ResolveHome(home string) string {
+	real, err := lookInTime(ToolReads, home, func() (string, error) { return diskEvalSymlinks(home) })
+	if err != nil {
+		return filepath.Clean(home)
+	}
+	return real
+}
+
 // homeReason reports why abs (absolute, symlinks resolved) cannot be mounted
 // because it is, or is an ancestor of, home (also resolved), or "" when it is
-// neither.
+// neither. It knows the paths only; HostFolders has home for the rest.
 func homeReason(abs, home string) string {
 	if abs == filepath.Clean(home) {
 		return "it is your home directory, so the box would mount everything in it"

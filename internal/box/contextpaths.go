@@ -1,6 +1,7 @@
 package box
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -725,29 +726,37 @@ func CheckContextPathID(p, home string, protected []ProtectedDir, view *ShareVie
 	if reason := MountUnsafe(p); reason != "" {
 		return nil, ctxPathRefuse(PathBadChar, p, "%s", reason)
 	}
+	dirs := ReadOnlyUse(protected)
 	if home != "" {
-		if real, err := filepath.EvalSymlinks(home); err == nil {
-			home = real
-		}
-		if reason := homeReason(p, home); reason != "" {
+		real := ResolveHome(home)
+		if reason := homeReason(p, real); reason != "" {
 			rule := PathHoldsHome
-			if p == filepath.Clean(home) {
+			if p == filepath.Clean(real) {
 				rule = PathHome
 			}
 			return nil, ctxPathRefuse(rule, p, "%s", reason)
 		}
+		// The same folders again below, by what the disk says of them.
+		byName := []ProtectedDir{homeProtected(home)}
 		for _, name := range hostSocketDirs {
-			d := filepath.Join(home, name)
+			d := filepath.Join(real, name)
 			if pathWithin(p, d, runtime.GOOS == "darwin") {
 				return nil, ctxPathRefuse(PathHostSecrets, p, "inside %s, which holds host sockets or credentials", d)
 			}
+			byName = append(byName, ProtectedDir{Path: d, What: "the folder", Why: "holds host sockets or credentials", Inside: true, rule: PathHostSecrets})
 		}
+		dirs = append(byName, dirs...)
 	}
-	if reason, hint := ProtectedOverlapHint(p, ReadOnlyUse(protected)); reason != "" {
-		if hint != "" {
-			reason += "; " + hint
+	if hit := findProtected(resolveExisting(p), dirs, runtime.GOOS == "darwin", ReadHostMounts); hit.reason != "" {
+		rule := cmp.Or(hit.dir.rule, PathProtected)
+		if rule == PathHome && hit.how == "it contains" {
+			rule = PathHoldsHome
 		}
-		return nil, ctxPathRefuse(PathProtected, p, "%s", reason)
+		reason := hit.reason
+		if hit.dir.ContextHint != "" {
+			reason += "; " + hit.dir.ContextHint
+		}
+		return nil, ctxPathRefuse(rule, p, "%s", reason)
 	}
 	if view != nil {
 		// A context path is mounted read-only: a read-only share suffices.
