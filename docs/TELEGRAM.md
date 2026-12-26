@@ -75,6 +75,7 @@ Most apps that are on in a project can send three things: a run failed, its appr
 - **The reason itself and the report stay in CuliBox.** A reason can hold a piece of a program's error output, and a secret that was cut in half there would not be masked. So Telegram gets only CuliBox's own words. Open CuliBox to read the rest.
 - A trial run sends nothing. A skipped run sends nothing either, except in the case below.
 - There is nothing to answer.
+- When CuliBox cannot reach Telegram for more than 24 hours, a message is dropped and not sent again. The app's card in CuliBox still shows what needs you.
 
 ### An app that speaks only when needed
 
