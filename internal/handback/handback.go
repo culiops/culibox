@@ -54,6 +54,10 @@ type Report struct {
 	Inspected  int    `json:"inspected"`
 	Truncated  string `json:"truncated,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
+	// ExecAll says an in-place walk held back the flags of files with no "#!"
+	// line, because the disk gives every file the exec bit (see execall.go). It is
+	// a line to show beside other flags, never a reason to list a record.
+	ExecAll bool `json:"exec_all,omitempty"`
 	// Edited lists the paths a branch scan held back from Flags because the base
 	// tip already has them as plain "#!" scripts and the box only edited them (#420).
 	// Raw, sorted, once each. Not stored in records; MergeScan ignores it.

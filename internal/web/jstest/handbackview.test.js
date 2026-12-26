@@ -122,6 +122,15 @@ test("the group of files with no #! line says what they are, beside the program 
   assert.strictEqual(body.querySelectorAll(".hb-file").length, 27);
 });
 
+test("the exec-bit line is on the record beside its flags, and alone lists nothing (#423)", async () => {
+  const pg = page();
+  pg.state.records = [REC({ exec_all: true, flags: [flag("tool", ["executable"])] }), REC({ id: "b".repeat(32), exec_all: true })];
+  await pg.ctx.openHandback();
+  const body = pg.byId["hb-body"];
+  assert.strictEqual(body.querySelectorAll(".hb-rec").length, 1);
+  assert.strictEqual(body.querySelectorAll(".hb-foot").filter((n) => n.textContent.includes("exec bit")).length, 1);
+});
+
 test("Mark reviewed POSTs, drops the section, refreshes the list and the profiles", async () => {
   const pg = page();
   pg.state.records = [REC({ flags: [flag("x", ["archive"])] })];

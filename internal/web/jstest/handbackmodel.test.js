@@ -109,6 +109,14 @@ test("handbackFooter: clone, in-place and cut short", () => {
     ["This is not a malware scan.", "These files have been on the host since the agent wrote them.", "t"]);
 });
 
+test("handbackFooter: the line for a disk that gives every file the exec bit (#423)", () => {
+  const line = "This folder is on a disk that gives every file the exec bit. Text files with no #! line are not flagged here, since the bit does not say what can run. Programs, archives and #! scripts are still flagged.";
+  assert.deepStrictEqual(hb.handbackFooter(rec([], { kind: "in-place", exec_all: true, truncated: "t" })),
+    ["This is not a malware scan.", "These files have been on the host since the agent wrote them.", line, "t"]);
+  assert.deepStrictEqual(hb.handbackFooter(rec([], { kind: "in-place", exec_all: false })),
+    ["This is not a malware scan.", "These files have been on the host since the agent wrote them."]);
+});
+
 test("handbackEmptyText and the window sentence", () => {
   assert.strictEqual(hb.handbackEmptyText(), "Nothing flagged. This is not a malware scan.");
   assert.match(hb.handbackWindowText(rec([], { kind: "in-place" })), /^Files created or changed while the session ran\.$/);

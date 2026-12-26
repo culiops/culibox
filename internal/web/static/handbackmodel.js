@@ -14,6 +14,9 @@ const HANDBACK_TITLE = "Flagged for your review";
 const HANDBACK_NOT_A_SCAN = "This is not a malware scan.";
 const HANDBACK_IN_PLACE_LINE = "These files have been on the host since the agent wrote them.";
 const HANDBACK_CUT_SHORT = "Not everything was checked — open the review";
+// Said once on a record whose folder is on a disk that sets the exec bit on everything (NTFS, exFAT, a network share):
+// the daemon then holds back the flags the bit alone would raise (#423).
+const HANDBACK_EXEC_ALL_LINE = "This folder is on a disk that gives every file the exec bit. Text files with no #! line are not flagged here, since the bit does not say what can run. Programs, archives and #! scripts are still flagged.";
 const HANDBACK_ALREADY = "Already marked reviewed.";
 const HANDBACK_CHANGED = "This list changed since you opened it. Review it, then mark reviewed again.";
 // More than this many weaker flags in one directory collapse into one group row.
@@ -90,11 +93,13 @@ function handbackWindowText(record) {
 }
 
 // handbackFooter: the lines under the list. The scan disclaimer always; the
-// in-place line for a folder; the cut-short sentence when the scan did not finish.
+// in-place line for a folder; the exec-bit line when the daemon held flags back
+// for it; the cut-short sentence when the scan did not finish.
 function handbackFooter(record) {
   const r = record || {};
   const out = [HANDBACK_NOT_A_SCAN];
   if (r.kind === "in-place") out.push(HANDBACK_IN_PLACE_LINE);
+  if (r.exec_all === true) out.push(HANDBACK_EXEC_ALL_LINE);
   if (typeof r.truncated === "string" && r.truncated !== "") out.push(r.truncated);
   return out;
 }
