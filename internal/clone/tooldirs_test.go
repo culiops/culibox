@@ -345,7 +345,7 @@ func (x *mergeFx) boxRunnable(rel, body string) {
 
 func (x *mergeFx) runTools(a *auditRec, dirs ...string) *MergeResult {
 	x.t.Helper()
-	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
+	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, TempDir: x.t.TempDir(), Audit: a.fn, CloneTips: x.tips(), ToolDirs: dirs})
 }
 
 // The sentence a person reads, typed here. The page shows it with the paths
@@ -475,7 +475,7 @@ func TestMergeHomeRefusesToolFolderChanges(t *testing.T) {
 	x.box("main", map[string]string{"tools/bin/run": "r"})
 	link := filepath.Join(t.TempDir(), "link")
 	symlink(t, x.of, link)
-	req := MergeRequest{Of: link, Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: []string{filepath.Join(resolvedDir(x.of), "tools")}}
+	req := MergeRequest{Of: link, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: []string{filepath.Join(resolvedDir(x.of), "tools")}}
 	wantMergeReason(t, MergeHome(context.Background(), newRec(t), req), MergeGuarded)
 	req.ToolDirs = nil
 	wantMerged(t, MergeHome(context.Background(), newRec(t), req))
@@ -627,7 +627,7 @@ func TestToolDirsErrIsTheReason(t *testing.T) {
 	x.boxRunnable("src/deploy.sh", "x\n")
 	cause := errors.New("library.json is cut")
 	merge := func(dirs ...string) *MergeResult {
-		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: dirs, ToolDirsErr: cause})
+		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips(), ToolDirs: dirs, ToolDirsErr: cause})
 	}
 	for _, dirs := range [][]string{{"/"}, nil} {
 		got := merge(dirs...)

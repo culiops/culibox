@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -69,12 +68,14 @@ type MergeResult struct {
 
 // MergeRequest is one MergeHome call.
 type MergeRequest struct {
-	Of    string          // the host repo (clone_of)
-	Home  string          // the user's home, for their global git config; "" skips it
-	Lim   handback.Limits // for the handback inspection of the range
-	Prev  *MergeResult    // the last persisted result, for the retry rule
-	Audit func(action, detail string) error
-	Now   func() time.Time // nil: time.Now
+	Of string // the host repo (clone_of)
+	// TempDir is FetchDir of the data root: the git config of the merge is made there.
+	TempDir string
+	Home    string          // the user's home, for their global git config; "" skips it
+	Lim     handback.Limits // for the handback inspection of the range
+	Prev    *MergeResult    // the last persisted result, for the retry rule
+	Audit   func(action, detail string) error
+	Now     func() time.Time // nil: time.Now
 	// CloneTips is this clone's own listing, branch name -> commit. box/X in
 	// r.Of is shared by every clone of the repo and written by `culibox clone
 	// fetch` too, so only a box/X at this clone's tip for X is merged: another
@@ -198,6 +199,10 @@ func MergeFlaggedFound(detail string) bool { return strings.HasPrefix(detail, me
 // clean and the guard passes. It returns nil when there is nothing to do or
 // report: no box/X, a box/X this clone did not write, or box/X not ahead of X.
 //
+// The status and the merge itself run on a git config CuliBox wrote (openHostRepo),
+// so nothing the repo's config names can run on the files (#456, #457), and the
+// merge writes through no link (#455).
+//
 // Every git call is the hardened one in r.Of with CleanEnv (no replace refs,
 // grafts or commit-graph), so the checks and the merge read the same objects the
 // handback inspection reads (a refs/replace/ entry cannot make the merge check
@@ -210,6 +215,9 @@ func MergeHome(ctx context.Context, g Git, r MergeRequest) (res *MergeResult) {
 	}
 	m := &merger{ctx: ctx, g: g, of: r.Of, toolDirs: r.ToolDirs, toolDirsErr: r.ToolDirsErr}
 	defer func() {
+		if m.repo != nil {
+			m.repo.Close()
+		}
 		// Parsing what a box wrote must never take the daemon down; a panic
 		// before the merge call means nothing was merged.
 		if p := recover(); p != nil {
@@ -232,9 +240,9 @@ type merger struct {
 	branch         string // X, as git printed it
 	from, to       string
 	commits, files int
-	pins           []string // filterPins once read; nil before
-	toolDirs       []string // the Library's program folders, for hostRules
-	toolDirsErr    error    // why toolDirs is not all of them
+	repo           *hostRepo // of on CuliBox's own git config, for the calls that touch files
+	toolDirs       []string  // the Library's program folders, for hostRules
+	toolDirsErr    error     // why toolDirs is not all of them
 }
 
 // env is the environment of every auto-merge git call: CleanEnv, with
@@ -278,30 +286,17 @@ func (m *merger) workTreeHere() *MergeResult {
 	return nil
 }
 
-// filterPins are the -c pairs that turn off every filter driver the repo's
-// config names (see filterPins in gitexec.go), read once per merge, for the
-// calls that read or write work tree files: the status of clean() and the merge itself. The
-// merge refuses a change to a path with a filter attribute (4b), so turning
-// the drivers off changes nothing it writes; status would otherwise run a
-// clean filter on any tracked file whose times changed (#422). The user's
-// global config is not read by either call (CleanEnv), so this only reaches
-// the repo's own settings, as before for every other driver.
-func (m *merger) filterPins() ([]string, error) {
-	if m.pins != nil {
-		return m.pins, nil
-	}
-	out, err := m.run(m.env(), "config", "-z", "--name-only", "--get-regexp", `^filter\.`)
-	if code, ok := exitCode(err); ok && code == 1 && len(out) == 0 {
-		m.pins = []string{} // no filter key
-		return m.pins, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if m.pins, err = filterPins(out); err == nil && m.pins == nil {
-		m.pins = []string{}
-	}
-	return m.pins, err
+// fileEnv is the environment of the two calls that read or write work tree
+// files, the status and the merge: env without GIT_DIR, which hostRepo adds
+// together with the config CuliBox wrote. No filter driver exists there. The merge
+// refuses a change to a path with a filter attribute (4b), so that changes nothing
+// it writes; the status would otherwise run a clean filter on any tracked file
+// whose times changed (#422).
+func (m *merger) fileEnv() []string { return append(CleanEnv(), "GIT_WORK_TREE="+m.of) }
+
+// writes are the places in .git the fast-forward of X writes.
+func (m *merger) writes() gitWrites {
+	return gitWrites{refs: []string{"refs/heads/" + m.branch}, follows: true, merge: true}
 }
 
 func (m *merger) run(env []string, args ...string) ([]byte, error) {
@@ -612,6 +607,12 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	if res := m.workTreeHere(); res != nil {
 		return res
 	}
+	if m.repo, err = openHostRepo(m.ctx, m.g, m.of, r.TempDir); err != nil {
+		return m.failed("cannot merge", err)
+	}
+	if err := m.repo.refuseLinks(m.writes()); err != nil {
+		return m.failed("cannot merge", err)
+	}
 	if res := m.clean(); res != nil {
 		return res
 	}
@@ -726,14 +727,13 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	// through a checkout, with its own cap.
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(m.ctx), mergeTimeout)
 	defer cancel()
-	pins, err := m.filterPins()
-	if err != nil {
-		return m.failed("cannot read git config (filter drivers)", err)
-	}
-	_, err = m.g.Run(mctx, m.of, append(m.env(), mergeReflog),
-		hardened(append(slices.Clip(pins), "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-stat", "-q", m.to)...)...)
+	_, err = m.repo.write(mctx, m.g, m.writes(), append(m.fileEnv(), mergeReflog),
+		"-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-stat", "-q", m.to)
 	if err != nil {
 		_ = r.Audit("clone_merge_home_failed", detail)
+		if errors.Is(err, ErrBoxRefsLinked) { // git did not run
+			return m.failed("cannot merge", err)
+		}
 		// ExecGit names the subcommand ("merge", past the -c pairs of hardenFlags) in its error.
 		res := m.result(MergeFailed, "git merge: "+strings.TrimPrefix(err.Error(), "git merge: "), nil)
 		res.Attempted = true
@@ -898,11 +898,7 @@ func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 // merge never touches a submodule (the guard refuses a gitlink change, and
 // submodule.recurse is off), so such edits cannot be overwritten.
 func (m *merger) clean() *MergeResult {
-	pins, err := m.filterPins()
-	if err != nil {
-		return m.failed("cannot read git config (filter drivers)", err)
-	}
-	out, err := m.run(append(m.env(), "GIT_OPTIONAL_LOCKS=0"), append(slices.Clip(pins), "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")...)
+	out, err := m.run(m.repo.env(append(m.fileEnv(), "GIT_OPTIONAL_LOCKS=0")), "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=dirty")
 	if err != nil {
 		return m.failed("cannot read the work tree's status", err)
 	}
