@@ -360,6 +360,7 @@
      buttons in a wrapping row (kit .banner-acts) at the tap height, amber lines in the Library's amber. */
   #pf-apps-block { margin-top: 14px; }
   #app-enable-modal .appen-term label { min-height: var(--tap); padding: 0; }
+  #app-enable-modal :is(.appgh, .appen-lead) .btn { min-height: var(--tap); }
   #pf-apps-block > .flab { display: block; margin-bottom: 6px; }
   #pf-apps-block .pfapp-app { display: grid; gap: 4px; min-width: 0; padding: 10px 0; }
   #pf-apps-block .pfapp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
