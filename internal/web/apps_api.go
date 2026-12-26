@@ -1468,19 +1468,10 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (open *int, n
 // unanswered counts those of ids that the person has not answered yet; nil when the
 // answers cannot be read.
 func (e *AppsEngine) unanswered(in store.Instance, ids []string) *int {
-	n := len(ids)
-	if n == 0 {
-		return &n
-	}
-	answers, err := e.Store.FeedbackFor(in.ID, feedbackLimit)
+	n, err := e.Store.Unanswered(in.ID, ids)
 	if err != nil {
 		log.Printf("apps: answers of %s/%s: %v", in.Project, in.App, err)
 		return nil
-	}
-	for _, id := range ids {
-		if slices.ContainsFunc(answers, func(a store.Feedback) bool { return a.FindingID == id }) {
-			n--
-		}
 	}
 	return &n
 }

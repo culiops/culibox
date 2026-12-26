@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -60,6 +61,22 @@ func (s *Store) FeedbackFor(instanceID string, limit int) ([]Feedback, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// Unanswered is how many of these findings of an instance have no answer. ids are
+// those of one report: each once, and no more than a report may list.
+func (s *Store) Unanswered(instanceID string, ids []string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	args := []any{instanceID}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	var answered int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM feedback WHERE instance_id = ? AND finding_id IN (?`+
+		strings.Repeat(",?", len(ids)-1)+`)`, args...).Scan(&answered)
+	return len(ids) - answered, err
 }
 
 // KeepRun marks a run of the instance kept: retention never removes a kept
