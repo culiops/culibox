@@ -1,0 +1,88 @@
+{
+  "findings": [
+    {
+      "id": "net-935bf0ba6de89540",
+      "group": "internet",
+      "title": "Is acme/shop-web on the internet? Found: a workflow that deploys, a website address.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "on_internet",
+          "label": "On the internet"
+        },
+        {
+          "id": "not_on_internet",
+          "label": "Not on the internet"
+        }
+      ]
+    },
+    {
+      "id": "net-221bcca5a386d36b",
+      "group": "internet",
+      "title": "Is acme/docs-site on the internet? No sign of it was found.",
+      "collapsed": true,
+      "needs_you": false,
+      "options": [
+        {
+          "id": "on_internet",
+          "label": "On the internet"
+        },
+        {
+          "id": "not_on_internet",
+          "label": "Not on the internet"
+        }
+      ]
+    },
+    {
+      "id": "net-867f7ca180c7c956",
+      "group": "internet",
+      "title": "Is acme/shop-api on the internet? Found: a workflow that deploys.",
+      "collapsed": true,
+      "needs_you": false,
+      "options": [
+        {
+          "id": "on_internet",
+          "label": "On the internet"
+        },
+        {
+          "id": "not_on_internet",
+          "label": "Not on the internet"
+        }
+      ]
+    },
+    {
+      "id": "fix-7d6626128c51e3d1-1",
+      "group": "fix",
+      "title": "acme/shop-api: 1 alert, attackers use one now. Update golang.org/x/net.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ]
+    },
+    {
+      "id": "fix-bda5077f6d2b801e-1",
+      "group": "fix",
+      "title": "acme/shop-web (web): 2 alerts, 1 critical. Update left-pad and 1 more.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "at": "2026-12-20T21:17:00Z",
+    "open_alerts": 4,
+    "needs_you": 3,
+    "findings": 5,
+    "listed": 5
+  }
+}

@@ -19,6 +19,8 @@ package main
 //	CULIBOX_APPS_FIXTURE=two      a small world whose app reads two AWS connections
 //	CULIBOX_APPS_FIXTURE=unattended  a small world for running without a sign-in, with a made-up AWS account
 //	                              (appsfixture_unattended.go), and for a limit AWS no longer gives
+//	CULIBOX_APPS_FIXTURE=github   the shipped app that reads GitHub, in made-up projects that are saved in the
+//	                              data folder like any other (appsfixture_github.go)
 //
 // The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
@@ -63,6 +65,8 @@ func init() {
 	switch os.Getenv(appsFixtureEnv) {
 	case "1", "catalog", "hosts", "two", "unattended":
 		appsFixture = newAppsFixture(os.Getenv(appsFixtureEnv))
+	case "github":
+		appsFixture = newGitHubFixture()
 	}
 }
 
