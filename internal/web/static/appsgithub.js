@@ -8,7 +8,7 @@
 //   - the repositories of other projects it does not cover: "Add them" posts …/add-repos with the ones that can be added, at the preview's rev;
 //   - what GitHub says (POST …/github-check): asked when the dialog opens and on "Check again". It never stops Turn on.
 // Every press widens what the project may reach, so it is bound to the project as it is on screen: one that was changed meanwhile is refused, and
-// the preview is read again, with one line that says so. The confirm of added repositories names them here too.
+// the preview is read again, with one line that says so. A confirm says here what the answer on screen has and the approval does not.
 //
 // appsenable.js asks appsGhBlocked, appsGhTrim and appsGhOwn; pfv-appsenable.js draws appsGhNodes and appsGhConfirmNodes and asks appsGhCheck;
 // pfv-apps.js says appsGhWaits after a save of the project. An app that reads no GitHub has nothing of it.
@@ -39,11 +39,18 @@ const appsGhCap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 const appsGhSaid = (s) => (s === "" ? "" : appsGhCap(s.replace(/[.\s]+$/, "")) + ".");
 const appsGhJoin = (list) => (list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list.join(""));
 
-// appsGhNew: this part's state in the dialog's (appsEnNew's `gh`). repos: the repositories a confirm is about. busy: the press that is out.
-// locked: the server said that the project cannot be changed. see: which lists are open. check: what GitHub said.
-function appsGhNew(repos) {
-  return { repos: appsGhStrs(repos), busy: "", locked: false, see: { reads: false, elsewhere: false, repos: false }, check: { state: "none", owners: [] } };
+// appsGhNew: this part's state in the dialog's (appsEnNew's `gh`). o.repos: the repositories the card asks a confirm for; o.approved: the targets
+// of its approval, null when it has none. busy: the press that is out. locked: the server said that the project cannot be changed. see: which lists
+// are open. check: what GitHub said, about these owners and Apps (appsGhAbout).
+function appsGhNew(o) {
+  const x = o && typeof o === "object" ? o : {};
+  return {
+    repos: appsGhStrs(x.repos), approved: Array.isArray(x.approved) ? appsGhObjs(x.approved).filter(appsGhTarget) : null, busy: "", locked: false,
+    see: { reads: false, elsewhere: false, repos: false }, check: { state: "none", about: "", owners: [] },
+  };
 }
+
+const appsGhTarget = (t) => t.provider === "github";
 
 const appsGhOf = (r) => (r && typeof r === "object" && r.github && typeof r.github === "object" ? r.github : null);
 const appsGhOwners = (g) => appsGhObjs(g.owners).filter((o) => appsGhStr(o.owner) !== "");
@@ -90,7 +97,7 @@ function appsGhBlocked(r) {
 // appsGhList: what stands behind the See of the reads: the preview's own targets, which the press is bound to. Without a digest it has none: then
 // what the project has, with no word on how the token is limited. Who it signs in as has a line of its own in the dialog.
 function appsGhList(r, g) {
-  let see = appsSeeList({ targets: appsGhObjs(r.targets).filter((t) => t.provider === "github") });
+  let see = appsSeeList({ targets: appsGhObjs(r.targets).filter(appsGhTarget) });
   if (!see.groups.length) {
     const actions = appsGhObjs(g.permissions).map((p) => appsGhStr(p.key));
     see = appsSeeList({ targets: appsGhOwners(g).map((o) => ({ provider: "github", account: o.owner, repos: o.repos, actions })) });
@@ -110,27 +117,55 @@ function appsGhSkipped(r, g) {
 // appsGhLink: an address of GitHub's own pages, "" for any other: it comes from an answer of GitHub, and becomes a link.
 const appsGhLink = (url) => (appsGhStr(url).startsWith("https://github.com/") ? url : "");
 
-// appsGhCheckView: what GitHub said, owner by owner: {asking, ok, lines: [{text, link: {label, url} | null}], again}. The same words are said once.
-function appsGhCheckView(check, g) {
-  const out = { asking: check.state === "asking", ok: false, lines: [], again: check.state === "done" || check.state === "failed" };
-  if (check.state === "failed") out.lines.push({ text: APPS_GH_NOT_ASKED, link: null });
-  if (check.state !== "done") return out;
-  const appOf = new Map(appsGhOwners(g).map((o) => [o.owner.toLowerCase(), appsGhStr(o.app)]));
-  for (const c of check.owners) {
-    if (c.state === "ok") continue;
-    const owner = appsGhStr(c.owner);
-    const app = appOf.get(owner.toLowerCase()) || "";
-    const the = app ? 'The GitHub App "' + app + '"' : "The GitHub App of " + owner;
-    const missing = appsGhJoin(appsGhStrs(c.missing)) || "what this app reads";
-    let text = appsGhSaid(appsGhStr(c.text)) || APPS_GH_NOT_ASKED;
-    let label = "";
-    if (c.state === "app_lacks") [text, label] = [the + " does not ask for " + missing + " yet.", "Open its settings"];
-    else if (c.state === "not_accepted") [text, label] = [the + " asks for " + missing + ". " + owner + " has not accepted it yet.", "Open on GitHub"];
-    else if (c.state === "not_installed") [text, label] = [the + " is not installed on " + owner + ".", "Install it on GitHub"];
+// appsGhAbout: whom a check asks about: each owner on screen with its App.
+const appsGhAbout = (g) => appsGhOwners(g).map((o) => o.owner.toLowerCase() + " " + appsGhStr(o.app)).sort().join("\n");
+
+// appsGhNames: the server's words say whose they are: they name an owner as "for acme".
+const appsGhNames = (text, owner) => text.toLowerCase().split("for " + owner.toLowerCase()).slice(1).some((rest) => !/^[a-z0-9-]/.test(rest));
+
+// appsGhCheckLine: what is not well with one owner: {text, link: {label, url} | null, named: the text says whose it is}. c: GitHub's answer for it,
+// undefined when there is none.
+function appsGhCheckLine(o, c) {
+  const app = appsGhStr(o.app);
+  const the = app ? 'The GitHub App "' + app + '"' : "The GitHub App of " + o.owner;
+  const missing = appsGhJoin(appsGhStrs(c && c.missing)) || "what this app reads";
+  const line = (text, named, label) => {
     const url = label ? appsGhLink(c.url) : "";
-    if (!out.lines.some((l) => l.text === text)) out.lines.push({ text, link: url ? { label, url } : null });
+    return { text, named, link: url ? { label, url } : null };
+  };
+  const state = c ? c.state : "";
+  if (state === "app_lacks") return line(the + " does not ask for " + missing + " yet.", !app, "Open its settings");
+  if (state === "not_accepted") return line(the + " asks for " + missing + ". " + o.owner + " has not accepted it yet.", true, "Open on GitHub");
+  if (state === "not_installed") return line(the + " is not installed on " + o.owner + ".", true, "Install it on GitHub");
+  const text = appsGhStr(c && c.text);
+  return line(appsGhSaid(text) || APPS_GH_NOT_ASKED, appsGhNames(text, o.owner), "");
+}
+
+// appsGhCheckView: what GitHub said of the owners on screen: {asking, ok, lines: [{text, link: {label, url} | null}], again}. An answer about other
+// owners, or another App of one, is none; an owner without an answer was not asked. With more than one owner a line says whose it is, and the same
+// words are said once, for all it is true of. The check looks at the permissions of the App only, not at the repositories, and ok says no more than
+// that; it is "" while the project itself still lacks something (lacks): the app cannot read then, whatever GitHub gives.
+function appsGhCheckView(check, g, lacks) {
+  const out = { asking: false, ok: "", lines: [], again: false };
+  if (check.about !== appsGhAbout(g)) return out;
+  out.asking = check.state === "asking";
+  if (check.state !== "done" && check.state !== "failed") return out;
+  const owners = appsGhOwners(g);
+  const answers = new Map(check.owners.map((c) => [appsGhStr(c.owner).toLowerCase(), c]));
+  const lines = new Map();
+  for (const o of owners) {
+    const c = answers.get(o.owner.toLowerCase());
+    if (c && c.state === "ok") continue;
+    const line = appsGhCheckLine(o, c);
+    const id = line.text + "\n" + (line.link ? line.link.url : "");
+    if (!lines.has(id)) lines.set(id, Object.assign(line, { of: [] }));
+    lines.get(id).of.push(o.owner);
   }
-  out.ok = check.owners.length > 0 && out.lines.length === 0;
+  out.lines = [...lines.values()].map((l) => ({ text: (owners.length > 1 && !l.named ? appsGhJoin(l.of) + ": " : "") + l.text, link: l.link }));
+  if (!out.lines.length && !lacks) {
+    out.ok = new Set(owners.map((o) => appsGhStr(o.app))).size > 1 ? "The GitHub Apps have the permissions this app needs." : "The GitHub App has the permissions this app needs.";
+  }
+  out.again = out.ok !== "" || out.lines.length > 0;
   return out;
 }
 
@@ -147,7 +182,7 @@ function appsGhView(st, profile) {
   const v = {
     reads: reads ? { text: reads + ".", see: appsGhList(r, g), open: st.gh.see.reads } : null,
     alerts: reads && appsGhObjs(g.permissions).some((p) => p.key === APPS_GH_ALERTS_KEY) ? APPS_GH_ALERTS : "",
-    skipped: appsGhSkipped(r, g), needs: [], elsewhere: null, check: appsGhCheckView(st.gh.check, g),
+    skipped: appsGhSkipped(r, g), needs: [], elsewhere: null, check: appsGhCheckView(st.gh.check, g, appsGhObjs(r.unmet).length > 0),
   };
   for (const u of appsGhObjs(r.unmet).filter((x) => appsGhOwn(r, x))) {
     const host = u.kind === "egress" ? appsGhStr(u.host) : "";
@@ -173,18 +208,54 @@ function appsGhView(st, profile) {
   return v;
 }
 
-// appsGhConfirm: the words of a confirm for repositories that were added, null for any other. {lead, items: the names behind See (none when the
-// sentence has them), open, wait}. "No new trial" only where the server says that the approval goes on.
+// appsGhGrown: what the answer on screen has and the approval does not, over all owners and without letter case: {repos: ["owner/repository"],
+// lines: what else is new}. It is the preview's own list, the one the press is bound to; without a digest that has none, and the repositories
+// the project has now stand for it.
+function appsGhGrown(r, g, approved) {
+  const same = (s) => appsGhStr(s).toLowerCase();
+  let now = appsGhObjs(r.targets).filter(appsGhTarget);
+  if (!now.length) now = appsGhOwners(g).map((o) => ({ account: o.owner, repos: o.repos }));
+  const repos = [], owners = [], signs = [], perms = [];
+  for (const t of now) {
+    const was = approved.filter((a) => same(a.account) === same(t.account));
+    const had = (list) => new Set(was.flatMap((a) => appsGhStrs(a[list]).map(same)));
+    const read = had("repos"), may = had("actions");
+    repos.push(...appsGhStrs(t.repos).filter((n) => !read.has(same(n))).map((n) => t.account + "/" + n));
+    if (!was.length) {
+      owners.push(t.account);
+      continue;
+    }
+    if (t.identity !== undefined && !was.some((a) => a.identity === t.identity)) signs.push(appsGitHubSigning(was[0], t, "before"));
+    perms.push(...appsGhStrs(t.actions).filter((p) => !may.has(same(p))));
+  }
+  const asks = [...new Set(perms)];
+  return {
+    repos: [...new Set(repos)],
+    lines: [
+      owners.length ? appsGhJoin(owners) + (owners.length === 1 ? " is a new owner" : " are new owners") + ": this app was not allowed to read anything there yet." : "",
+      ...signs, asks.length ? "It asks for " + (asks.length === 1 ? "a new permission" : "new permissions") + " too: " + appsGitHubList(asks) + "." : "",
+    ].filter(Boolean),
+  };
+}
+
+// appsGhConfirm: what a confirm says of GitHub, null when there is nothing to say: {lead, items: the names behind See (none when the sentence has
+// them), open, more: what else is new, wait}. The names are worked out from the answer on screen, never kept from the card: "Add them", a refused
+// press and a card that was read earlier all give the press more to approve than the card names. Only before the first answer, when nothing can be
+// confirmed, they are the card's. "No new trial" only where the server says that the approval goes on.
 function appsGhConfirm(st) {
-  const repos = st.gh.repos;
-  if (st.mode !== "reconfirm" || !repos.length) return null;
+  if (st.mode !== "reconfirm") return null;
   const r = st.shown ? st.shown.reply : null;
+  const g = appsGhOf(r);
+  const asked = st.gh.repos.length > 0;
+  if (r ? !g || (!asked && !st.gh.approved) : !asked) return null;
+  const { repos, lines } = r ? appsGhGrown(r, g, st.gh.approved || []) : { repos: st.gh.repos, lines: [] };
+  if (!repos.length && !lines.length && !asked) return null;
   const named = repos.length <= APPS_GH_NAMED;
   const goesOn = !!r && r.keeps_approval === true && appsGhStr(r.power_digest) !== "";
   return {
-    lead: "This project has " + (repos.length === 1 ? "a repository" : repos.length + " repositories") + " this app was not allowed to read yet" + (named ? ": " + appsGhJoin(repos) + "." : "."),
-    items: named ? [] : repos.slice(), open: st.gh.see.repos,
-    wait: "Nothing is watched until you confirm." + (goesOn ? " No new trial is needed." : ""),
+    lead: !repos.length ? "" : "This project has " + (repos.length === 1 ? "a repository" : repos.length + " repositories") + " this app was not allowed to read yet" + (named ? ": " + appsGhJoin(repos) + "." : "."),
+    items: named ? [] : repos.slice(), open: st.gh.see.repos, more: lines,
+    wait: repos.length ? "Nothing is watched until you confirm." + (goesOn ? " No new trial is needed." : "") : "",
   };
 }
 
@@ -260,11 +331,14 @@ async function appsGhAllowHost(st, host, rev) {
   await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
 }
 
-// appsGhCheck: ask GitHub. Only the newest question's answer is drawn, and only in the dialog that asked. again: Check again was pressed.
+// appsGhCheck: ask GitHub, once for the owners on screen and their Apps, and again when a preview has others. Only the newest question's answer is
+// drawn, and only in the dialog that asked. again: Check again was pressed.
 async function appsGhCheck(st, again) {
   const g = appsGhOf(st.shown && st.shown.reply);
-  if (!g || !appsGhOwners(g).length || st.gh.check.state === "asking" || (st.gh.check.state !== "none" && !again)) return;
-  const check = { state: "asking", owners: [] };
+  if (!g || !appsGhOwners(g).length) return;
+  const about = appsGhAbout(g);
+  if (st.gh.check.about === about && (st.gh.check.state === "asking" || !again)) return;
+  const check = { state: "asking", about, owners: [] };
   st.gh.check = check;
   pfappenPaint();
   try {
@@ -355,9 +429,9 @@ function appsGhCheckNode(st, c) {
   box.setAttribute("role", "status");
   const again = c.again ? [appsGhBtn(st, { id: "check", label: "Check again", out: "" }, () => appsGhCheck(st, true))] : [];
   // Beside the one line there is, when that has no link of its own; else under the lines.
-  const beside = c.ok || (c.lines.length === 1 && !c.lines[0].link);
+  const beside = c.ok !== "" || (c.lines.length === 1 && !c.lines[0].link);
   if (c.asking) box.append(pfappenMk("p", "appgh-asking muted t-sm", "Asking GitHub…"));
-  if (c.ok) box.append(appsGhRow(pfappenMk("p", "appgh-check-ok muted t-sm", "Checked on GitHub: it can read all of this."), ...again));
+  if (c.ok) box.append(appsGhRow(pfappenMk("p", "appgh-check-ok muted t-sm", c.ok), ...again));
   for (const l of c.lines) {
     const btns = beside ? again : [];
     if (l.link) {
@@ -395,24 +469,26 @@ function appsGhNodes(st) {
   return { reads: some(reads), rest: some(rest) };
 }
 
-// appsGhConfirmNodes: the head of a confirm for added repositories, null for any other confirm.
+// appsGhConfirmNodes: what a confirm says of GitHub, null for one that has nothing of it.
 function appsGhConfirmNodes(st) {
   const c = appsGhConfirm(st);
   if (!c) return null;
-  const lead = pfappenMk("p", "appen-lead c-amber t-sm", c.lead);
-  const out = [c.items.length ? appsGhRow(lead, appsGhSee(st, "repos", "the repositories that were added")) : lead];
-  if (c.items.length) {
-    if (c.open) out.push(appsGhLines("appgh-new", c.items, (n) => [appsGhRepo(n)]));
+  const out = [];
+  if (c.lead) {
+    const lead = pfappenMk("p", "appen-lead c-amber t-sm", c.lead);
+    out.push(c.items.length ? appsGhRow(lead, appsGhSee(st, "repos", "the repositories that were added")) : lead);
+    if (c.items.length && c.open) out.push(appsGhLines("appgh-new", c.items, (n) => [appsGhRepo(n)]));
   }
-  out.push(pfappenMk("p", "appgh-wait t-sm", c.wait));
+  for (const line of c.more) out.push(pfappenMk("p", "appgh-more c-amber t-sm", line));
+  if (c.wait) out.push(pfappenMk("p", "appgh-wait t-sm", c.wait));
   return out;
 }
 
 if (typeof module !== "undefined" && module.exports) {
   // Under node these are appsmodel.js's (the page reads them bare).
   if (typeof appsSeeList === "undefined") {
-    const { appsSeeList, appsGitHubLocked, appsAddHostLocked } = require("./appsmodel.js");
-    Object.assign(globalThis, { appsSeeList, appsGitHubLocked, appsAddHostLocked });
+    const { appsSeeList, appsGitHubLocked, appsAddHostLocked, appsGitHubSigning, appsGitHubList } = require("./appsmodel.js");
+    Object.assign(globalThis, { appsSeeList, appsGitHubLocked, appsAddHostLocked, appsGitHubSigning, appsGitHubList });
   }
   module.exports = { appsGhNew, appsGhView, appsGhConfirm, appsGhTrim, appsGhOwn, appsGhBlocked, appsGhCheck, appsGhNodes, appsGhConfirmNodes, appsGhWaits, APPS_GH_CHANGED };
 }

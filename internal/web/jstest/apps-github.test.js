@@ -95,9 +95,11 @@ const summary = (t) => body(t).all("li", []).filter((n) => n.parent.className.in
 const press = async (t, label) => { const b = btn(t, label); assert.ok(b, label + " is there"); b.onclick(); await tick(); };
 const answer = async (t, r) => { t.box.previews[t.box.previews.length - 1].res(r); await tick(); };
 const turnOn = async (r, over) => { const t = page(over); t.box.hooks.enable("shop", "watch"); await tick(); await answer(t, r || reply()); return t; };
+// The card a confirm is opened from: approved is what its record allows.
+const approved = (...targets) => ({ approval: { state: "approved", targets } });
 const confirm = async (problem, r, over, card) => {
   const t = page(over);
-  t.box.hooks.confirm(Object.assign({ project: "shop", app: "watch", state_text: problem.text }, card), problem);
+  t.box.hooks.confirm(Object.assign({ project: "shop", app: "watch", state_text: problem.text }, approved(target()), card), problem);
   await tick();
   await answer(t, r || reply());
   return t;
@@ -343,6 +345,8 @@ test("a repository that was refused: the reason, and the list as it is now", asy
 
 const SETTINGS = "https://github.com/organizations/acme/settings/apps/main/permissions";
 const said = (t) => texts(body(t), "appgh-check-t");
+const HAS = "The GitHub App has the permissions this app needs.";
+const TWO = [{ owner: "acme", app: "main", repos: ["old-tool", "shop-api", "shop-web"] }, { owner: "acme-labs", app: "main", repos: ["docs-site"] }];
 
 test("GitHub is asked when the dialog opens and on Check again, and what it says never stops Turn on", async () => {
   let done;
@@ -359,8 +363,101 @@ test("GitHub is asked when the dialog opens and on Check again, and what it says
   await press(t, "Check again");
   assert.strictEqual(t.box.checks.length, 2);
   assert.deepStrictEqual(said(t), []);
-  assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), ["Checked on GitHub: it can read all of this."]);
+  assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), [HAS]);
   assert.strictEqual(links(t).length, 0);
+});
+
+test("all well is said only when each owner on screen has all, and the project itself lacks nothing", async () => {
+  const none = (t, why) => {
+    assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), [], why);
+    assert.deepStrictEqual(said(t), [], why);
+    assert.strictEqual(btn(t, "Check again"), undefined, why + ": no button by itself");
+  };
+  for (const u of [PERMISSION, HOST]) none(await turnOn(reply({ unmet: [u] })), u.kind);
+  // The answer is kept for the moment the project lacks nothing more.
+  const t = await turnOn(reply({ unmet: [PERMISSION] }));
+  await press(t, "Allow for apps");
+  await answer(t, reply());
+  assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), [HAS]);
+  assert.strictEqual(t.box.checks.length, 1);
+  // An owner the answer does not have, and an answer that has none.
+  const two = await turnOn(reply({ github: github({ owners: TWO }) }));
+  assert.deepStrictEqual(texts(body(two), "appgh-check-ok"), []);
+  assert.deepStrictEqual(said(two), ["acme-labs: GitHub could not be asked now."]);
+  const empty = await turnOn(reply(), { check: { owners: [] } });
+  assert.deepStrictEqual(said(empty), ["GitHub could not be asked now."]);
+  assert.deepStrictEqual(texts(body(empty), "appgh-check-ok"), []);
+});
+
+test("all well with several owners: one App, or more than one", async () => {
+  const check = { owners: [{ owner: "Acme", state: "ok", missing: [], url: "" }, { owner: "acme-labs", state: "ok", missing: [], url: "" }] };
+  const one = await turnOn(reply({ github: github({ owners: TWO }) }), { check });
+  assert.deepStrictEqual(texts(body(one), "appgh-check-ok"), [HAS]);
+  const more = await turnOn(reply({ github: github({ owners: [TWO[0], Object.assign({}, TWO[1], { app: "labs" })] }) }), { check });
+  assert.deepStrictEqual(texts(body(more), "appgh-check-ok"), ["The GitHub Apps have the permissions this app needs."]);
+});
+
+test("a preview with another owner, or another App of one, asks again; what was said of the others is thrown away", async () => {
+  const lacks = { owners: [{ owner: "acme", state: "app_lacks", missing: ["Dependabot alerts"], url: SETTINGS }] };
+  const elsewhere = [{ repo: "acme-labs/docs-site", projects: ["docs"], can_add: true }];
+  for (const owners of [TWO, [Object.assign({}, TWO[0], { app: "other" })]]) {
+    const t = await turnOn(reply({ github: github({ elsewhere }) }), { check: lacks });
+    assert.strictEqual(said(t).length, 1);
+    let done;
+    t.box.hold = { check: new Promise((r) => { done = r; }) };
+    t.box.check = { owners: owners.map((o) => ({ owner: o.owner, state: "ok", missing: [], url: "" })) };
+    await press(t, "Add them");
+    await answer(t, reply({ github: github({ owners }) }));
+    assert.strictEqual(t.box.checks.length, 2);
+    assert.deepStrictEqual(said(t), [], "nothing of the answer for other owners");
+    assert.deepStrictEqual(texts(body(t), "appgh-asking"), ["Asking GitHub…"]);
+    done();
+    await tick();
+    assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), [HAS]);
+  }
+  // The same owners, in another order and other letters: what was said still stands.
+  const same = await turnOn(reply({ github: github({ owners: TWO, elsewhere }) }));
+  await press(same, "Add them");
+  await answer(same, reply({ github: github({ owners: [TWO[1], Object.assign({}, TWO[0], { owner: "ACME" })] }) }));
+  assert.strictEqual(same.box.checks.length, 1);
+});
+
+test("owners that change while GitHub is being asked: only the answer for those on screen is drawn", async () => {
+  let first;
+  const t = await turnOn(reply({ github: github({ elsewhere: [{ repo: "acme-labs/docs-site", projects: ["docs"], can_add: true }] }) }), { hold: { check: new Promise((r) => { first = r; }) }, check: OK });
+  let second;
+  t.box.hold = { check: new Promise((r) => { second = r; }) };
+  await press(t, "Add them");
+  await answer(t, reply({ github: github({ owners: TWO }) }));
+  assert.strictEqual(t.box.checks.length, 2, "asked for the owners of now at once");
+  first();
+  await tick();
+  assert.deepStrictEqual([texts(body(t), "appgh-check-ok"), said(t), texts(body(t), "appgh-asking")], [[], [], ["Asking GitHub…"]]);
+  t.box.check = { owners: TWO.map((o) => ({ owner: o.owner, state: "ok", missing: [], url: "" })) };
+  second();
+  await tick();
+  assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), [HAS]);
+});
+
+test("with more than one owner a line that names none says whose it is, and owners fold only by name", async () => {
+  const lacks = (owner) => ({ owner, state: "app_lacks", missing: ["Dependabot alerts"], url: SETTINGS });
+  const not = (owner, text) => ({ owner, state: "unknown", missing: [], url: "", text });
+  const ASKED = "GitHub could not be asked now", BUSY = "too many GitHub calls just now";
+  const lines = async (owners, check) => said(await turnOn(reply({ github: github({ owners: owners.map((owner) => ({ owner, app: "main", repos: ["docs-site"] })) }) }), { check }));
+  const both = ["acme", "acme-labs"];
+  assert.deepStrictEqual(await lines(both, { owners: [not("acme", ASKED), not("acme-labs", BUSY)] }), ["acme: GitHub could not be asked now.", "acme-labs: Too many GitHub calls just now."]);
+  assert.deepStrictEqual(await lines(both, { owners: both.map((o) => not(o, ASKED)) }), ["acme and acme-labs: GitHub could not be asked now."]);
+  assert.deepStrictEqual(await lines(both, { owners: both.map(lacks) }), ['acme and acme-labs: The GitHub App "main" does not ask for Dependabot alerts yet.']);
+  assert.deepStrictEqual(await lines(both, apiErr("x", 502, "")), ["acme and acme-labs: GitHub could not be asked now."], "a check that failed as a whole");
+  // One that names its owner is said as it is; the name of another owner is not its own.
+  const gone = "the GitHub App main, used for acme, is no longer set up in CuliBox: add it again";
+  assert.deepStrictEqual(await lines(both, { owners: [not("acme", gone), { owner: "acme-labs", state: "ok" }] }), ["The GitHub App main, used for acme, is no longer set up in CuliBox: add it again."]);
+  assert.deepStrictEqual(await lines(["acme", "acme-labs"], { owners: [{ owner: "acme", state: "ok" }, not("acme-labs", gone)] }), ["acme-labs: The GitHub App main, used for acme, is no longer set up in CuliBox: add it again."]);
+  assert.deepStrictEqual(await lines(["github", "acme"], { owners: [not("github", ASKED), { owner: "acme", state: "ok" }] }), ["github: GitHub could not be asked now."], "a word of the sentence is no name");
+  // One owner needs no name.
+  assert.deepStrictEqual(await lines(["acme"], { owners: [not("acme", BUSY)] }), ["Too many GitHub calls just now."]);
+  // An owner that is not on screen has no line.
+  assert.deepStrictEqual(await lines(["acme"], { owners: [{ owner: "acme", state: "ok" }, lacks("acme-old")] }), []);
 });
 
 test("each state of an owner has its line and its one link", async () => {
@@ -373,7 +470,7 @@ test("each state of an owner has its line and its one link", async () => {
   ] };
   const owners = ["acme", "acme-labs", "acme-old", "acme-old2", "acme-tools"].map((owner) => ({ owner, app: "main", repos: ["x"] }));
   const t = await turnOn(reply({ github: github({ owners }) }), { check });
-  assert.deepStrictEqual(said(t), ['The GitHub App "main" asks for Dependabot alerts. acme has not accepted it yet.', 'The GitHub App "main" is not installed on acme-labs.', "GitHub could not be asked now."], "one line for the same words");
+  assert.deepStrictEqual(said(t), ['The GitHub App "main" asks for Dependabot alerts. acme has not accepted it yet.', 'The GitHub App "main" is not installed on acme-labs.', "acme-old and acme-old2: GitHub could not be asked now."], "one line for the same words, with both names");
   assert.deepStrictEqual(links(t).map((a) => a.textContent), ["Open on GitHub", "Install it on GitHub"]);
   assert.deepStrictEqual(texts(body(t), "appgh-check-ok"), []);
 });
@@ -389,7 +486,7 @@ test("Check again stands beside a line that has no link of its own, and under th
   const beside = (t) => btn(t, "Check again").parent.parent.all("p", []).map((p) => p.textContent);
   const lacks = { owner: "acme", state: "app_lacks", missing: ["Dependabot alerts"], url: SETTINGS };
   for (const [check, want] of [
-    [OK, ["Checked on GitHub: it can read all of this."]],
+    [OK, [HAS]],
     [apiErr("x", 502, ""), ["GitHub could not be asked now."]],
   ]) {
     const t = await turnOn(reply(), { check });
@@ -397,7 +494,7 @@ test("Check again stands beside a line that has no link of its own, and under th
     assert.deepStrictEqual(beside(t), want);
   }
   for (const owners of [[lacks], [lacks, { owner: "acme-labs", state: "unknown", missing: [], url: "", text: "GitHub could not be asked now" }]]) {
-    const t = await turnOn(reply(), { check: { owners } });
+    const t = await turnOn(reply({ github: github({ owners: TWO.slice(0, owners.length) }) }), { check: { owners } });
     assert.strictEqual(btn(t, "Check again").parent.className, "appgh-check");
   }
 });
@@ -435,27 +532,115 @@ test("an answer of a check that a closed dialog asked draws nothing in the next 
 
 const ADDED = { kind: "need_reconfirm", fix: "reconfirm", text: "Paused: This project has repositories this app was not allowed to read yet: confirm it (acme/docs-site)", repos: ["acme/docs-site"] };
 
+const MORE = ["docs-site", "old-tool", "shop-api", "shop-web"];
+const added = (over) => reply(Object.assign({ existing: true, enabled: true, keeps_approval: true, targets: [target({ repos: MORE })] }, over));
+const lead = (t) => texts(body(t), "appen-lead");
+const wait = (t) => texts(body(t), "appgh-wait");
+const more = (t) => texts(body(t), "appgh-more");
+const LABS = target({ connection: "github:acme-labs", account: "acme-labs", repos: ["docs-site"] });
+
 test("a confirm for added repositories names them, and says that nothing is watched until it is given and that no trial is needed", async () => {
-  const t = await confirm(ADDED, reply({ existing: true, enabled: true, keeps_approval: true }));
+  const t = await confirm(ADDED, added());
   assert.strictEqual(t.els["appen-title"].textContent, "Confirm watch again");
-  assert.deepStrictEqual(texts(body(t), "appen-lead"), ["This project has a repository this app was not allowed to read yet: acme/docs-site."]);
-  assert.deepStrictEqual(texts(body(t), "appgh-wait"), ["Nothing is watched until you confirm. No new trial is needed."]);
+  assert.deepStrictEqual(lead(t), ["This project has a repository this app was not allowed to read yet: acme/docs-site."]);
+  assert.deepStrictEqual(more(t), []);
+  assert.deepStrictEqual(wait(t), ["Nothing is watched until you confirm. No new trial is needed."]);
   assert.strictEqual(go(t).disabled, false);
   await go(t).onclick();
   assert.strictEqual(t.box.posts[0][0], "/api/projects/shop/apps/watch/reconfirm");
   // An approval that does not go on: the note that says so stays, and this line promises nothing.
-  const again = await confirm(ADDED, reply({ existing: true, enabled: true, keeps_approval: false }));
-  assert.deepStrictEqual(texts(body(again), "appgh-wait"), ["Nothing is watched until you confirm."]);
+  const again = await confirm(ADDED, added({ keeps_approval: false }));
+  assert.deepStrictEqual(wait(again), ["Nothing is watched until you confirm."]);
   assert.deepStrictEqual(texts(body(again), "appen-note"), ["It needs a new trial after this, and your approval of what it did."]);
 });
 
 test("many added repositories: the count, and the names behind See", async () => {
-  const repos = ["acme/docs-site", "acme/old-tool", "acme/shop-api", "acme/shop-web"];
-  const t = await confirm(Object.assign({}, ADDED, { repos }), reply({ existing: true, enabled: true, keeps_approval: true }));
-  assert.deepStrictEqual(texts(body(t), "appen-lead"), ["This project has 4 repositories this app was not allowed to read yet."]);
+  const t = await confirm(ADDED, added(), {}, approved(target({ repos: ["x"] })));
+  assert.deepStrictEqual(lead(t), ["This project has 4 repositories this app was not allowed to read yet."]);
   buttons(t).find((b) => b.textContent === "See").onclick();
   await tick();
-  assert.deepStrictEqual(texts(byCls(body(t), "appgh-new-list")[0], "appgh-new-item"), repos);
+  assert.deepStrictEqual(texts(byCls(body(t), "appgh-new-list")[0], "appgh-new-item"), MORE.map((n) => "acme/" + n));
+});
+
+test("Add them in a confirm: its sentence names what the press approves now", async () => {
+  const start = [target({ repos: ["shop-web"] })];
+  const t = await confirm(ADDED, added({ targets: [target({ repos: ["docs-site", "shop-web"] })], github: github({ elsewhere: [{ repo: "acme/old-tool", projects: ["docs"], can_add: true }, { repo: "acme/shop-api", projects: ["docs"], can_add: true }] }) }), {}, approved(...start));
+  assert.deepStrictEqual(lead(t), ["This project has a repository this app was not allowed to read yet: acme/docs-site."]);
+  await press(t, "Add them");
+  await answer(t, added({ power_digest: "d2" }));
+  assert.deepStrictEqual(lead(t), ["This project has 3 repositories this app was not allowed to read yet: acme/docs-site, acme/old-tool and acme/shop-api."]);
+  await go(t).onclick();
+  assert.strictEqual(t.box.posts[1][1].power_digest, "d2");
+});
+
+test("a confirm refused because more changed: the sentence is of the new preview, with the owner that is new, and promises no approval that ends", async () => {
+  const t = await confirm(ADDED, added(), { fail: { reconfirm: apiErr("what this app asks for changed", 409, "needs_changed") } });
+  await go(t).onclick();
+  await tick();
+  t.box.fail = {};
+  await answer(t, added({ power_digest: "d2", keeps_approval: false, targets: [target({ repos: MORE }), LABS], github: github({ owners: TWO }) }));
+  assert.deepStrictEqual(lead(t), ["This project has 2 repositories this app was not allowed to read yet: acme/docs-site and acme-labs/docs-site."]);
+  assert.deepStrictEqual(more(t), ["acme-labs is a new owner: this app was not allowed to read anything there yet."]);
+  assert.deepStrictEqual(wait(t), ["Nothing is watched until you confirm."]);
+  assert.strictEqual(go(t).disabled, false);
+  await go(t).onclick();
+  assert.strictEqual(t.box.posts[1][1].power_digest, "d2");
+});
+
+test("a card that is older than the preview: the names are the preview's, over all owners and without letter case", async () => {
+  const t = await confirm(ADDED, added({ targets: [target({ account: "acme", repos: MORE }), LABS] }), {}, approved(target({ account: "Acme", repos: ["Shop-Web", "shop-api"] }), LABS));
+  assert.deepStrictEqual(lead(t), ["This project has 2 repositories this app was not allowed to read yet: acme/docs-site and acme/old-tool."]);
+  assert.deepStrictEqual(more(t), []);
+  const many = await confirm(ADDED, added({ targets: [target({ repos: MORE }), LABS, target({ account: "acme-old", repos: ["x"] })], keeps_approval: false }));
+  assert.deepStrictEqual(more(many), ["acme-labs and acme-old are new owners: this app was not allowed to read anything there yet."]);
+});
+
+test("more than repositories changed: another App and another permission are said too", async () => {
+  const t = await confirm(ADDED, added({ keeps_approval: false, targets: [target({ repos: MORE, identity: "github-app:other:Iv1.def", app: "other", actions: ["contents:write", "metadata:read", "vulnerability_alerts:read"] })] }), {}, approved(target({ actions: ["Contents:read", "metadata:read"] })));
+  assert.deepStrictEqual(lead(t), ["This project has a repository this app was not allowed to read yet: acme/docs-site."]);
+  assert.deepStrictEqual(more(t), [
+    'It signed in to acme as the GitHub App "main" before, and signs in as the GitHub App "other" now.',
+    "It asks for new permissions too: Dependabot alerts and code (write).",
+  ]);
+  assert.deepStrictEqual(wait(t), ["Nothing is watched until you confirm."]);
+  const one = await confirm(ADDED, added({ keeps_approval: false }), {}, approved(target({ actions: ["contents:read", "metadata:read"] })));
+  assert.deepStrictEqual(more(one), ["It asks for a new permission too: Dependabot alerts."]);
+});
+
+test("a confirm that was asked for another reason keeps that reason, and names the repositories that came with it", async () => {
+  const problem = { kind: "need_reconfirm", fix: "reconfirm", text: "Paused: The GitHub App of this project changed since you approved it: confirm it again" };
+  const t = await confirm(problem, added({ keeps_approval: false, targets: [target({ repos: MORE, identity: "github-app:other:Iv1.def", app: "other" })] }));
+  assert.deepStrictEqual(lead(t), [problem.text, "This project has a repository this app was not allowed to read yet: acme/docs-site."]);
+  assert.strictEqual(more(t).length, 1);
+  const only = await confirm(problem, added({ keeps_approval: false, targets: [target({ identity: "github-app:other:Iv1.def", app: "other" })] }));
+  assert.deepStrictEqual(lead(only), [problem.text]);
+  assert.strictEqual(more(only).length, 1);
+  assert.deepStrictEqual(wait(only), []);
+  // Nothing to compare: the card's words alone.
+  for (const card of [{ approval: null }, {}]) {
+    const plainly = await confirm(problem, added({ targets: [target()] }), {}, card);
+    assert.deepStrictEqual([lead(plainly), more(plainly), wait(plainly)], [[problem.text], [], []]);
+  }
+});
+
+test("repositories that are gone from the project again are not named", async () => {
+  const t = await confirm(ADDED, added({ targets: [target()] }));
+  assert.deepStrictEqual([lead(t), more(t), wait(t)], [[], [], []]);
+});
+
+test("without what the press would approve, the names are those the project has now", async () => {
+  const owners = [{ owner: "acme", app: "main", repos: MORE.concat("x") }];
+  const t = await confirm(ADDED, added({ power_digest: "", targets: undefined, unmet: [PERMISSION], github: github({ owners }) }));
+  assert.deepStrictEqual(lead(t), ["This project has 2 repositories this app was not allowed to read yet: acme/docs-site and acme/x."]);
+  assert.deepStrictEqual([more(t), wait(t), go(t).disabled], [[], ["Nothing is watched until you confirm."], true]);
+});
+
+test("while the first preview is out a confirm names what the card has", async () => {
+  const t = page();
+  t.box.hooks.confirm(Object.assign({ project: "shop", app: "watch", state_text: ADDED.text }, approved(target())), ADDED);
+  await tick();
+  assert.deepStrictEqual(lead(t), ["This project has a repository this app was not allowed to read yet: acme/docs-site."]);
+  assert.strictEqual(go(t).disabled, true);
 });
 
 test("a confirm shows what its own press is bound to: the preview's list, not the card's of now", async () => {

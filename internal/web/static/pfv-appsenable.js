@@ -64,15 +64,15 @@ function pfappenWire(d) {
   if (go) go.onclick = () => (pfappenRe ? pfappenRenew() : pfappenGo());
 }
 
-// pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked, repos the repositories it is
-// asked for. true when shown.
-function pfappenOpen(mode, project, app, lead, repos) {
+// pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked, gh what the card says of
+// GitHub (appsGhNew). true when shown.
+function pfappenOpen(mode, project, app, lead, gh) {
   if (typeof document === "undefined" || typeof api !== "function") return false;
   const d = document.getElementById(PFAPPEN_ID);
   if (!d || typeof project !== "string" || project === "" || typeof app !== "string" || app === "") return false;
   pfappenWire(d);
   pfappenRe = null;
-  pfappenSt = appsEnNew({ mode, project, app, lead, repos });
+  pfappenSt = appsEnNew({ mode, project, app, lead, gh });
   pfappenPaint();
   if (!d.open) d.showModal();
   pfappenPreview();
@@ -376,8 +376,9 @@ function pfappenPaint() {
   const github = appsGhNodes(st);
   const added = appsGhConfirmNodes(st);
   const kids = [];
+  // A confirm that was asked for added repositories names those of now instead of the card's words.
+  if (v.lead && !(added && st.gh.repos.length)) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
   if (added) kids.push(...added);
-  else if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
   // On top: the body scrolls on a phone, and the button is always in view.
   for (const line of v.own) kids.push(pfappenMk("p", "appen-own c-amber t-sm", line));
   for (const line of v.changed) kids.push(pfappenMk("p", "appen-changed c-amber t-sm", line));
@@ -490,6 +491,7 @@ if (typeof pfappRegisterHook === "function") {
     const c = card && typeof card === "object" ? card : {};
     const said = problem && typeof problem.text === "string" ? problem.text : "";
     const state = typeof c.state_text === "string" ? c.state_text : "";
-    return pfappenOpen("reconfirm", c.project, c.app, said || (state ? state.charAt(0).toUpperCase() + state.slice(1) : ""), problem && problem.repos);
+    return pfappenOpen("reconfirm", c.project, c.app, said || (state ? state.charAt(0).toUpperCase() + state.slice(1) : ""),
+      { repos: problem && problem.repos, approved: c.approval && c.approval.targets });
   });
 }

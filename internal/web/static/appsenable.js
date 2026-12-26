@@ -53,14 +53,14 @@ const appsEnStr = (v) => (typeof v === "string" ? v : "");
 const appsEnArr = (v) => (Array.isArray(v) ? v : []);
 const appsEnCap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
-// appsEnNew: a dialog for o.mode ("enable" | "reconfirm") of o.app in o.project. o.lead: why a confirm-again is asked (the card's words); o.repos:
-// the repositories it is asked for.
+// appsEnNew: a dialog for o.mode ("enable" | "reconfirm") of o.app in o.project. o.lead: why a confirm-again is asked (the card's words); o.gh:
+// what the card says of GitHub (appsGhNew).
 function appsEnNew(o) {
   const x = o && typeof o === "object" ? o : {};
   return {
     mode: x.mode === "reconfirm" ? "reconfirm" : "enable", project: appsEnStr(x.project), app: appsEnStr(x.app), lead: appsEnStr(x.lead),
     picks: {}, pickOptions: {}, acked: {}, params: {}, term: "90d", seq: 0, inflight: false, shown: null, err: "", posting: false,
-    gh: appsGhNew(x.repos),
+    gh: appsGhNew(x.gh),
   };
 }
 
