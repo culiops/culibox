@@ -90,6 +90,10 @@ func NewExecGit() (ExecGit, error) {
 // GIT_NO_REPLACE_OBJECTS does not turn grafts off (measured, git 2.39.5).
 // Every host call reads the real history; hardenFlags' core.commitGraph=false
 // does the same for a planted commit-graph.
+//
+// GIT_AUTHOR_* and GIT_COMMITTER_*: git writes the committer into every reflog
+// line. Without these it is the name in the repo's own config, text a box may
+// have chosen (#455); with them a reflog says which lines are CuliBox's.
 func CleanEnv() []string {
 	return []string{
 		"PATH=/usr/bin:/bin",
@@ -103,8 +107,18 @@ func CleanEnv() []string {
 		"GIT_ALLOW_PROTOCOL=",
 		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_GRAFT_FILE=" + noGraftFile,
+		"GIT_AUTHOR_NAME=" + gitName,
+		"GIT_AUTHOR_EMAIL=" + gitEmail,
+		"GIT_COMMITTER_NAME=" + gitName,
+		"GIT_COMMITTER_EMAIL=" + gitEmail,
 	}
 }
+
+// gitName and gitEmail are who CuliBox's own git calls say they are.
+const (
+	gitName  = "CuliBox"
+	gitEmail = "culibox@localhost"
+)
 
 // noGraftFile is where CleanEnv points GIT_GRAFT_FILE: a path that is not there.
 const noGraftFile = "/nonexistent/grafts"
