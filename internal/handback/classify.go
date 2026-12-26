@@ -107,9 +107,9 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 	return classes, detail
 }
 
-// shellText reports whether a shell would run a file with this head as a
-// script when the kernel refuses to (ENOEXEC): POSIX execvp and every shell hand
-// such a file to /bin/sh, so it needs no "#!" line.
+// shellText reports whether a file with this head would be run as a script when
+// the kernel refuses it (ENOEXEC): bash and dash run it themselves, zsh and
+// POSIX execvp hand it to /bin/sh. So it needs no "#!" line.
 //
 // An empty file is not: /bin/sh runs nothing from it. A NUL byte early in the
 // first line is what a shell itself takes for a binary. Nothing else is, so no

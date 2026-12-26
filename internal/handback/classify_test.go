@@ -331,8 +331,9 @@ func TestEditedScript(t *testing.T) {
 	}
 }
 
-// A file with the exec bit that the kernel refuses is handed to /bin/sh (POSIX
-// execvp, and every shell), so a text file needs no "#!" line to run (#423).
+// A file with the exec bit that the kernel refuses is still run: by bash and
+// dash themselves, and by /bin/sh for zsh and POSIX execvp. So a text file needs
+// no "#!" line to run (#423).
 func TestClassifyExecWithoutShebang(t *testing.T) {
 	const why = "exec bit and no #! line: a shell runs it as a script"
 	line := func(nulAt int) []byte { // a comment line with a NUL at index nulAt, then a command
