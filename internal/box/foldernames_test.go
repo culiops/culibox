@@ -141,6 +141,32 @@ func TestSystemMountInTheWorkspace(t *testing.T) {
 	}
 }
 
+// One file of a system folder mounted in the workspace (/dev/null over a file no
+// tool should read, /etc/hosts in a chroot) shows no more of it than a copy would. A
+// single credential file is still one too many.
+func TestSystemFileMountedInTheWorkspace(t *testing.T) {
+	base := ctxTmp(t)
+	ws, creds := filepath.Join(base, "ws"), filepath.Join(base, "creds")
+	mkdirs(t, ws, creds)
+	key := filepath.Join(creds, "key")
+	for _, f := range []string{key, filepath.Join(ws, ".env"), filepath.Join(ws, "hosts")} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct{ table, at, of, want string }{
+		{mountLine(2, 1, "0:5", "/", "/dev") + mountLine(3, 1, "0:5", "/null", filepath.Join(ws, ".env")), ".env", "/dev/null", ""},
+		{mountLine(2, 1, "8:1", "/etc/hosts", filepath.Join(ws, "hosts")), "hosts", "/etc/hosts", ""},
+		{mountLine(2, 1, "8:1", key, filepath.Join(ws, ".env")), ".env", key, "it contains"},
+	} {
+		withMountInfo(t, rootMount+c.table, nil, binds(map[string]string{filepath.Join(ws, c.at): c.of}))
+		got := protectedOverlapResolved(ws, append(HostFolders(""), ProtectedDir{Path: creds, What: "a credential folder", Inside: true}))
+		if c.want == "" && got != "" || !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.of, got, c.want)
+		}
+	}
+}
+
 // One folder mounted in CuliBox's own and in the workspace. The disk confirms what
 // the table says, or nothing is refused: a network mount can give the same root for
 // two folders. A Library folder is refused on the table alone, as before.

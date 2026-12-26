@@ -335,8 +335,10 @@ func (h HostMounts) showsAt(x, dir string, strict, own bool) (bool, error) {
 // partOf reports whether something mounted below the folder in shows a part of
 // the folder of, one of which is d at dir. For a Strict d the table alone decides,
 // for any other the disk confirms it, as in showsAt. A d without Inside holds what
-// matters directly in it, so there only a file of its own counts. (With OwnFiles
-// it is asked only about what the workspace shows of d.)
+// matters directly in it, so there only a file of its own counts. With OwnFiles it
+// is asked only about what the workspace shows of d, and one file is not counted:
+// people mount /dev/null over a file no tool should read, and /etc/hosts in a
+// chroot.
 func (h HostMounts) partOf(of, in string, d ProtectedDir, dir string) (bool, error) {
 	if !d.Inside && d.OwnFiles {
 		return false, nil
@@ -355,6 +357,8 @@ func (h HostMounts) partOf(of, in string, d ProtectedDir, dir string) (bool, err
 			return true
 		case d.OwnFiles && p.other:
 			return false
+		case d.OwnFiles && singleFile(inDir):
+			return false
 		case !d.Inside && filepath.Dir(inDir) != dir:
 			return false
 		case !d.Inside:
@@ -364,6 +368,13 @@ func (h HostMounts) partOf(of, in string, d ProtectedDir, dir string) (bool, err
 		}
 		return sameHostDir(p.of, p.in)
 	}), nil
+}
+
+// singleFile is whether p is a plain file or a character device (/dev/null). A
+// socket is not one: what listens on it is reached through any name of it.
+func singleFile(p string) bool {
+	fi, err := diskLstat(p)
+	return err == nil && (fi.Mode().IsRegular() || fi.Mode()&os.ModeCharDevice != 0)
 }
 
 // PartMountedIn reports whether something mounted below the folder ws shows a

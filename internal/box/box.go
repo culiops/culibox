@@ -212,11 +212,11 @@ func Overlaps(a, b string) bool {
 // OverlapsAny reports whether dir overlaps one of others (Overlaps). All are looked
 // at together, so the ones on disks that do not answer cost one time limit.
 func OverlapsAny(dir string, others []string) bool {
-	return slices.Contains(overlapping(dir, others), true)
+	return slices.Contains(OverlapsEach(dir, others), true)
 }
 
-// overlapping is Overlaps of dir with each of others.
-func overlapping(dir string, others []string) []bool {
+// OverlapsEach is Overlaps of dir with each of others, all in one time limit.
+func OverlapsEach(dir string, others []string) []bool {
 	out := make([]bool, len(others))
 	apart := false
 	for i, o := range others {
@@ -2389,7 +2389,7 @@ func overlapsWith(cwd string, folders []string) func(ws string) bool {
 			known = append(known, f)
 		}
 	}
-	for i, hit := range overlapping(cwd, known) {
+	for i, hit := range OverlapsEach(cwd, known) {
 		over[known[i]] = hit
 	}
 	return func(ws string) bool { return over[ws] }
@@ -2714,7 +2714,7 @@ func overlapJudge(cwd string) judge {
 		if err != nil {
 			return "", nil, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
 		}
-		return real, func(ws []string) []bool { return overlapping(real, ws) }, nil
+		return real, func(ws []string) []bool { return OverlapsEach(real, ws) }, nil
 	}
 }
 

@@ -69,6 +69,12 @@ func TestOverlapsThroughBindMount(t *testing.T) {
 	if Overlaps(a, b) || !Overlaps(a, filepath.Join(a, "sub")) {
 		t.Error("without the table the paths do not decide")
 	}
+	nfc, nfd := filepath.Join(base, "caf\u00e9"), filepath.Join(base, "cafe\u0301")
+	mkdirs(t, nfc)
+	oneFolderTwoNames(t, nfc, nfd)
+	if !Overlaps(nfc, nfd) {
+		t.Error("without the table one folder under two names is not seen")
+	}
 }
 
 // A path that is not absolute is not a place on the disk.
@@ -118,6 +124,34 @@ func TestClaimsSeeAnotherName(t *testing.T) {
 	}
 }
 
+// The same for what is left of a session that ended, and for a Host session, which
+// have no box in the list.
+func TestHoldsSeeAnotherName(t *testing.T) {
+	base := ctxTmp(t)
+	nfc, nfd := filepath.Join(base, "caf\u00e9"), filepath.Join(base, "cafe\u0301")
+	mkdirs(t, filepath.Join(nfc, "ws"), filepath.Join(nfc, "other"))
+	oneFolderTwoNames(t, nfc, nfd)
+	for _, kind := range []string{"ended", "host"} {
+		for ws, held := range map[string]bool{"ws": true, "": true, "other": false} {
+			t.Run(kind+" "+ws, func(t *testing.T) {
+				m, _ := boundMgr(t)
+				at := filepath.Join(nfd, ws)
+				if kind == "host" {
+					m.SetHostHolds(func() []HostHold { return []HostHold{{Workspace: at, Why: "a window is open"}} })
+				} else {
+					newHoldSet(m).set("gone-1", "its credentials stay valid")
+					m.mu.Lock()
+					m.ended["ab-box-gone"] = endedHold{sid: "gone-1", ws: at}
+					m.mu.Unlock()
+				}
+				if _, _, err := wrapPlain(m, filepath.Join(nfc, "ws"), "sh-1"); errors.Is(err, ErrWorkspaceHeld) != held || !held && err != nil {
+					t.Errorf("Wrap = %v, want held %v", err, held)
+				}
+			})
+		}
+	}
+}
+
 // The programs of a folder are written by a box that holds it, not by one in a
 // folder of it or beside it.
 func TestClaimCoveringSeesAnotherName(t *testing.T) {
@@ -156,6 +190,25 @@ func TestHungWorkspaceOfAnotherBox(t *testing.T) {
 	soon(t, "the comparison", func() {
 		if !Overlaps(filepath.Join(net, "a"), filepath.Join(net, "a", "sub")) || Overlaps(filepath.Join(net, "a"), ws) || Overlaps(ws, filepath.Join(net, "a")) {
 			t.Error("the paths do not decide")
+		}
+	})
+}
+
+// Many folders are compared in one time limit, each with an answer of its own.
+func TestOverlapsEach(t *testing.T) {
+	base := ctxTmp(t)
+	net, ws := filepath.Join(base, "net"), filepath.Join(base, "ws")
+	mkdirs(t, net, filepath.Join(ws, "sub"))
+	hangDisk(t, net)
+	others := []string{filepath.Join(ws, "sub"), base + "/x"}
+	for i := range 20 {
+		others = append(others, filepath.Join(net, "p"+strconv.Itoa(i)))
+	}
+	soon(t, "the comparison", func() {
+		for i, hit := range OverlapsEach(ws, others) {
+			if hit != (i == 0) {
+				t.Errorf("%s: %v", others[i], hit)
+			}
 		}
 	})
 }
