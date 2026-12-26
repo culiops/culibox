@@ -207,7 +207,8 @@ func (s *Server) checkFolder(in string) folderCheck {
 	// A covered path is already reachable: the refusal line applies only to a
 	// folder that would have to become a root.
 	if c.root == "" {
-		c.refused = wsroots.Refusal(c.addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir)})
+		// As Service.Add will, so the page does not offer what the add refuses.
+		c.refused = wsroots.Refusal(c.addRoot, wsroots.Env{Home: resolvedOrClean(s.Home), DataDir: resolvedOrClean(s.DataDir), OnDisk: box.HostFolderRefusal})
 	}
 	return c
 }

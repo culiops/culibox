@@ -151,3 +151,59 @@ func TestRefusalResolvesSystemBasesOnce(t *testing.T) {
 		t.Fatalf("10 calls resolved %d paths, want %d (per-Env folders only)", n, want)
 	}
 }
+
+// A caller that compares by more than the path gets every folder of the rule.
+func TestFoldersAreTheRule(t *testing.T) {
+	const home = "/home/u"
+	credentials := 0
+	for _, f := range Folders(home) {
+		if f.Credentials {
+			credentials++
+		}
+		env := Env{Home: home}
+		if Refusal(f.Path, env) == "" {
+			t.Errorf("%s is listed and not refused", f.Path)
+		}
+		if got := Refusal(filepath.Join(f.Path, "x"), env) != ""; got != f.Inside {
+			t.Errorf("a folder in %s is refused: %v, Inside says %v", f.Path, got, f.Inside)
+		}
+	}
+	if credentials != len(credentialDirs) || len(Folders(home)) != len(systemWhole)+len(systemIsOrContains)+len(credentialDirs) {
+		t.Errorf("Folders = %v", Folders(home))
+	}
+	if n := len(Folders("")); n != len(systemWhole)+len(systemIsOrContains) {
+		t.Errorf("without a home there are %d folders", n)
+	}
+}
+
+// OnDisk is asked only about a folder whose path says nothing, and its word stands.
+func TestRefusalAsksTheDiskLast(t *testing.T) {
+	var asked []string
+	env := Env{Home: "/home/u", DataDir: "/data", OnDisk: func(abs, home, dataDir string) string {
+		asked = append(asked, abs+" "+home+" "+dataDir)
+		return "it is that"
+	}}
+	if got := Refusal("/etc", env); got != "it is a system folder" || len(asked) != 0 {
+		t.Errorf("Refusal(/etc) = %q, asked %v", got, asked)
+	}
+	if got := Refusal("/srv/x", env); got != "it is that" || len(asked) != 1 || asked[0] != "/srv/x /home/u /data" {
+		t.Errorf("Refusal(/srv/x) = %q, asked %v", got, asked)
+	}
+}
+
+// AsSpelled reads nothing of a credential folder: its disk may not answer.
+func TestRefusalAsSpelled(t *testing.T) {
+	home, creds := realDir(t), realDir(t)
+	if err := os.Symlink(creds, filepath.Join(home, ".aws")); err != nil {
+		t.Fatal(err)
+	}
+	if got := Refusal(creds, Env{Home: home}); got != "it holds credentials" {
+		t.Errorf("where the link leads = %q", got)
+	}
+	if got := Refusal(creds, Env{Home: home, AsSpelled: true}); got != "" {
+		t.Errorf("as spelled, where the link leads = %q", got)
+	}
+	if got := Refusal(filepath.Join(home, ".aws"), Env{Home: home, AsSpelled: true}); got != "it holds credentials" {
+		t.Errorf("as spelled, the link itself = %q", got)
+	}
+}

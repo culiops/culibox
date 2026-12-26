@@ -330,9 +330,10 @@ func TestWorkspacePickerReadsTheMountTableOnce(t *testing.T) {
 	if reads != 1 {
 		t.Errorf("without a mount table: %d reads, want 1", reads)
 	}
-	reads = 0
+	// The home and the credential folders are compared so too.
+	reads, fail = 0, nil
 	listWorkspaces(home, nil, nil)
-	if reads != 0 {
-		t.Errorf("without a %s: %d reads", box.ToolFolderKind, reads)
+	if reads != 1 {
+		t.Errorf("without a %s: %d reads, want 1", box.ToolFolderKind, reads)
 	}
 }
