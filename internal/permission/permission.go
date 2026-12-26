@@ -3,7 +3,8 @@
 //
 // It knows no cloud and no tool: a provider's own words (an account, an
 // identity, an action) are compared, never understood. What a provider or an
-// app adds lives outside, so the package imports only the standard library.
+// app adds lives outside, so the package imports only the standard library. Of
+// GitHub it knows one thing more: its targets name repositories.
 //
 // Every rule fails closed: a case it does not name is no approval.
 package permission
@@ -61,8 +62,12 @@ const (
 	TermUntilStopped Term = "until_stopped"
 )
 
-// ProviderAWS is the Target.Provider of an AWS connection.
-const ProviderAWS = "aws"
+// ProviderAWS is the Target.Provider of an AWS connection, ProviderGitHub of the
+// repositories of one owner on GitHub (GitHubTarget).
+const (
+	ProviderAWS    = "aws"
+	ProviderGitHub = "github"
+)
 
 // ReadFormat is the Power.Format of what a reading app may do.
 const ReadFormat = "culibox.read/1"
@@ -91,6 +96,26 @@ type Target struct {
 	Region     string    `json:"region,omitempty"` // shown, never compared
 	NarrowedBy Narrowing `json:"narrowed_by"`
 	Actions    []string  `json:"actions,omitempty"`
+	// Repos are the repositories of a GitHub target, bare names, sorted and in
+	// lower case. A GitHub target without one, and any other target with one, is
+	// never covered.
+	Repos []string `json:"repos,omitempty"`
+}
+
+// GitHubTarget is what a GitHub App may do in the named repositories of one
+// owner, the actions as "contents:read". GitHub does not tell owners and
+// repositories apart by letter case. No AWS connection has a ":" in its name, so
+// none is taken for an owner. An App that is not known, or whose name or client
+// id has a ":" (its identity could be read as another App's), gives a target that
+// nothing covers.
+func GitHubTarget(owner, app, clientID string, repos, actions []string) Target {
+	owner = fold(owner)
+	t := Target{Provider: ProviderGitHub, Connection: "github:" + owner, Account: owner, NarrowedBy: PerTask,
+		Actions: sortedUnique(actions), Repos: sortedUnique(foldAll(repos))}
+	if app != "" && clientID != "" && !strings.Contains(app+clientID, ":") {
+		t.Identity = "github-app:" + app + ":" + clientID
+	}
+	return t
 }
 
 // PaidAPI is an API that costs money for each request, and its limits.
@@ -181,6 +206,10 @@ func Covers(approved, live Power) (ok bool, why string) {
 // connection, account, identity and narrowing, and no action p does not name.
 // An account or identity that is not known, and a credential that names no
 // action, are never covered. The region is not compared.
+//
+// The actions of an AWS connection may be approved in several targets. A GitHub
+// credential needs one target that names all of its actions and repositories:
+// put together, "write on a" and "read on b" would be "write on b".
 func (p Power) CoversTarget(t Target) (ok bool, why string) {
 	switch {
 	case t.Provider == "":
@@ -195,6 +224,12 @@ func (p Power) CoversTarget(t Target) (ok bool, why string) {
 		return false, fmt.Sprintf("it is not known how the connection %q is narrowed", t.Connection)
 	case len(t.Actions) == 0:
 		return false, fmt.Sprintf("no action is named for the connection %q", t.Connection)
+	case t.Provider == ProviderGitHub && len(t.Repos) == 0:
+		return false, fmt.Sprintf("no repository is named for the connection %q", t.Connection)
+	case slices.Contains(t.Repos, ""):
+		return false, fmt.Sprintf("a repository of the connection %q has no name", t.Connection)
+	case t.Provider != ProviderGitHub && len(t.Repos) > 0:
+		return false, fmt.Sprintf("the connection %q is not GitHub's and names repositories", t.Connection)
 	}
 	var approved []string
 	found := false
@@ -210,20 +245,73 @@ func (p Power) CoversTarget(t Target) (ok bool, why string) {
 			why = fmt.Sprintf("the connection %q has another identity than the approved one", t.Connection)
 		case a.NarrowedBy != t.NarrowedBy:
 			why = fmt.Sprintf("the connection %q is narrowed in another way than the approved one", t.Connection)
+		case t.Provider == ProviderGitHub:
+			action, repo := notNamed(a.Actions, t.Actions), notNamed(a.Repos, t.Repos)
+			switch {
+			case len(action) > 0:
+				why = fmt.Sprintf("the approval does not name the action %q on the connection %q", action[0], t.Connection)
+			case len(repo) > 0:
+				why = fmt.Sprintf("the approval does not name the repository %q on the connection %q", repo[0], t.Connection)
+			default:
+				return true, ""
+			}
+		case len(a.Repos) > 0:
+			why = fmt.Sprintf("the connection %q is not GitHub's and its approval names repositories", t.Connection)
 		default:
 			found = true
-			approved = append(approved, foldAll(a.Actions)...)
+			approved = append(approved, a.Actions...)
 		}
 	}
 	if !found {
 		return false, why
 	}
-	for _, a := range t.Actions {
-		if !slices.Contains(approved, fold(a)) {
-			return false, fmt.Sprintf("the approval does not name the action %q on the connection %q", a, t.Connection)
-		}
+	if more := notNamed(approved, t.Actions); len(more) > 0 {
+		return false, fmt.Sprintf("the approval does not name the action %q on the connection %q", more[0], t.Connection)
 	}
 	return true, ""
+}
+
+// notNamed are the entries of live that approved does not have, as live spells
+// them. The letter case does not count.
+func notNamed(approved, live []string) []string {
+	have := foldAll(approved)
+	return slices.DeleteFunc(slices.Clone(live), func(s string) bool { return slices.Contains(have, fold(s)) })
+}
+
+// OnlyMoreRepos says whether live is what was approved and more repositories of
+// owners that were approved, to read: with those left out approved covers live,
+// and every action of a target that has them is a read. A person then has the
+// repositories to look at and nothing else. It is false when nothing is added, and
+// when an owner has none of the approved ones left. added names them as
+// owner/repository, also when they are not all that changed.
+func OnlyMoreRepos(approved, live Power) (added []string, ok bool) {
+	rest, reads := live, true
+	rest.Targets = slices.Clone(live.Targets)
+	for i, t := range live.Targets {
+		if covered, _ := approved.CoversTarget(t); covered || t.Provider != ProviderGitHub {
+			continue
+		}
+		var more []string
+		found := false
+		for _, a := range approved.Targets {
+			if a.Provider != t.Provider || a.Connection != t.Connection || a.Account != t.Account || a.Identity != t.Identity || a.NarrowedBy != t.NarrowedBy {
+				continue
+			}
+			if m := notNamed(a.Repos, t.Repos); !found || len(m) < len(more) {
+				more, found = m, true
+			}
+		}
+		if len(more) == 0 {
+			continue // another App or owner, or an action
+		}
+		rest.Targets[i].Repos = notNamed(more, t.Repos)
+		reads = reads && !slices.ContainsFunc(t.Actions, func(a string) bool { return !strings.HasSuffix(fold(a), ":read") })
+		for _, r := range more {
+			added = append(added, t.Account+"/"+fold(r))
+		}
+	}
+	covered, _ := Covers(approved, rest)
+	return sortedUnique(added), covered && reads && len(added) > 0
 }
 
 func (n Narrowing) known() bool { return n == PerTask || n == PremadeRole || n == NotNarrowed }
@@ -321,6 +409,7 @@ func (p Power) Digest() string {
 	type target struct {
 		Provider, Connection, Account, Identity, NarrowedBy string
 		Actions                                             []string
+		Repos                                               []string `json:",omitempty"` // absent without: the digest of an AWS approval is as it was
 	}
 	type paid struct{ Name, USDPerRequest, PerMonthUSD, PerRunRequests string }
 	doc := struct {
@@ -334,11 +423,12 @@ func (p Power) Digest() string {
 
 	for _, t := range p.Targets {
 		n := target{Provider: strconv.Quote(t.Provider), Connection: strconv.Quote(t.Connection), Account: strconv.Quote(t.Account),
-			Identity: strconv.Quote(t.Identity), NarrowedBy: strconv.Quote(string(t.NarrowedBy))}
+			Identity: strconv.Quote(t.Identity), NarrowedBy: strconv.Quote(string(t.NarrowedBy)), Repos: quoteAll(sortedUnique(foldAll(t.Repos)))}
 		// Actions of one target written in two parts are one list, as in CoversTarget.
+		// With other repositories it is another target.
 		at := slices.IndexFunc(doc.Targets, func(o target) bool {
 			return o.Provider == n.Provider && o.Connection == n.Connection && o.Account == n.Account &&
-				o.Identity == n.Identity && o.NarrowedBy == n.NarrowedBy
+				o.Identity == n.Identity && o.NarrowedBy == n.NarrowedBy && slices.Equal(o.Repos, n.Repos)
 		})
 		if at < 0 {
 			at = len(doc.Targets)
@@ -351,7 +441,7 @@ func (p Power) Digest() string {
 	}
 	slices.SortFunc(doc.Targets, func(a, b target) int {
 		return cmp.Or(cmp.Compare(a.Provider, b.Provider), cmp.Compare(a.Connection, b.Connection), cmp.Compare(a.Account, b.Account),
-			cmp.Compare(a.Identity, b.Identity), cmp.Compare(a.NarrowedBy, b.NarrowedBy))
+			cmp.Compare(a.Identity, b.Identity), cmp.Compare(a.NarrowedBy, b.NarrowedBy), slices.Compare(a.Repos, b.Repos))
 	})
 	for _, a := range sortedPaid(p.PaidAPIs) {
 		doc.Paid = append(doc.Paid, paid{strconv.Quote(a.Name), number(a.USDPerRequest), number(a.PerMonthUSD), strconv.Itoa(a.PerRunRequests)})
