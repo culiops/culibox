@@ -51,6 +51,8 @@ type RunStore interface {
 	GetRun(id string) (store.Run, error)
 	SetPausedIfClear(id, paused, reason string) (bool, error)
 	SetStateVersion(id, version string) error
+	// NoteNeedsYou records the findings of a run that need the person.
+	NoteNeedsYou(instanceID, runID string, ids []string, now time.Time) error
 }
 
 // RunBox is the step box runner with the run's own cleanup. *stepbox.Runner is
@@ -232,6 +234,9 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		hosts: map[string][]string{}, aws: map[string][]StepAWS{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
 	}
 	fatal := x.steps()
+	if fatal == nil {
+		x.noteNeedsYou() // before the run row can say succeeded
+	}
 	if err := r.cfg.Box.RemoveRun(row.ID); err != nil {
 		log.Printf("apps: removing the step folders of run %s: %v", row.ID, err)
 	}

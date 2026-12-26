@@ -98,6 +98,10 @@ func TestGitHubSource(t *testing.T) {
 		{"agent step takes all", func(t *testing.T, m *Manifest) { step(t, m, "think").Sources = "all" },
 			[]string{`step "think"`, "sources", "none"}},
 
+		{"notify needs_you with no report.json", func(t *testing.T, m *Manifest) {
+			m.Notify = NotifyNeedsYou
+			step(t, m, "report").Files = []string{"report.md"}
+		}, []string{"app.yaml: notify", NotifyNeedsYou, "report.json", "files"}},
 		{"notify always", func(t *testing.T, m *Manifest) { m.Notify = "always" }, []string{"app.yaml: notify", `"always"`, NotifyNeedsYou}},
 		{"notify in other letter case", func(t *testing.T, m *Manifest) { m.Notify = "Needs_You" }, []string{"app.yaml: notify"}},
 	}

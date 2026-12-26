@@ -160,6 +160,10 @@ func (v *validator) header() {
 	if m.Notify != "" && m.Notify != NotifyNeedsYou {
 		v.add("app.yaml", "notify", "%q must be %s, or left out", m.Notify, NotifyNeedsYou)
 	}
+	// The runner fails a run of such an app that leaves no report.json.
+	if m.Notify == NotifyNeedsYou && !slices.ContainsFunc(m.Steps, func(s Step) bool { return slices.Contains(s.Files, "report.json") }) {
+		v.add("app.yaml", "notify", "%s needs a step that lists report.json in its files: that is where the app says what needs the person", NotifyNeedsYou)
+	}
 }
 
 func (v *validator) schedule() {

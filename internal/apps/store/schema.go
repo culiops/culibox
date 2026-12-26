@@ -157,3 +157,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS permission_requests_one_live ON permission_req
 CREATE INDEX IF NOT EXISTS permission_requests_open_writes ON permission_requests(instance_id)
   WHERE mode = 'single_use' AND state IN ('waiting', 'approved');
 `
+
+// schemaTold is what an app that speaks only when something needs the person
+// (notify: needs_you) has told: one row per finding of an instance, with the
+// run that noted it. Like schemaFeedback it is no part of schemaV1 and the
+// version stays 1. seen_at is unix seconds.
+const schemaTold = `
+CREATE TABLE IF NOT EXISTS told_findings (
+  instance_id TEXT NOT NULL,
+  finding_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  seen_at INTEGER NOT NULL,
+  PRIMARY KEY(instance_id, finding_id)
+);
+CREATE INDEX IF NOT EXISTS told_findings_by_run ON told_findings(run_id);
+`

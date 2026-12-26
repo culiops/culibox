@@ -134,7 +134,7 @@ class Chain(unittest.TestCase):
         return self.db.conn.execute(sql, args).fetchall()
 
 
-# ---- the contract report.json must meet: what internal/web/apps_findings.go checks, written again here ----
+# ---- the contract report.json must meet: what internal/apps/findings checks, written again here ----
 
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # used with fullmatch: Go's regexp has no "$ before a final newline"
 GROUP_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
