@@ -21,9 +21,10 @@ import (
 //
 // #420 is about "#!" scripts. A file with no "#!" line is also flagged when it
 // has the exec bit (#423), and a repo from a mount that sets the bit on
-// everything has it on every file. So an edit of one the base already has at
-// 100755, as a script of either kind, is held back too: it is neither flagged
-// nor listed, as before the flag existed.
+// everything has it on every file. So an edit of a base 0755 text file with no
+// "#!" line before and none after stays quiet, neither flagged nor listed, as
+// before the flag existed. Gaining or losing the "#!" line is always a flag: it
+// changes what runs the file.
 
 // logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
 // can be measured (no paths: they are box-written). source is a fixed word, "return" or "merge", so the
@@ -221,7 +222,7 @@ func (s *branchScan) keepInBase(base string) bool {
 
 // settleHeld splits the entries held back by done() in three: the paths of "#!"
 // scripts the base tip already has as such (edited: raw, sorted, once each), the
-// entries with no "#!" line whose path the base has as a script of either kind
+// entries with no "#!" line whose path the base has as a script with none either
 // (dropped), and the held entries to flag as before (rest). Any failure, or no
 // time left, puts every held entry in rest and returns the error.
 func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, err error) {
@@ -266,7 +267,7 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 	for _, h := range s.held {
 		p := s.entries[h.i].path
 		switch shebang, ok := have[p]; {
-		case !ok || (h.shebang && !shebang):
+		case !ok || h.shebang != shebang:
 			rest = append(rest, h)
 		case h.shebang && !listed[p]:
 			listed[p] = true

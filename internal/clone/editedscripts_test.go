@@ -604,15 +604,14 @@ func TestInspectBranchNewExecWithoutShebangIsAFlag(t *testing.T) {
 	}
 }
 
-// What the base has with the exec bit, a box only edited: not a new file coming
-// home, whichever way the "#!" line went. It is not counted either: the count
-// and its list are #420's, for "#!" scripts.
+// A file the base has with the exec bit and no "#!" line, that a box edited and
+// left without one: not a new file coming home. It is not counted either: the
+// count and its list are #420's, for "#!" scripts.
 func TestInspectBranchEditOfAnExecFileWithoutShebangIsQuiet(t *testing.T) {
 	t.Parallel()
 	x := newBareFx(t)
 	x.write("run", bareScript+"echo more\n", 0o755)
 	x.write("README.md", "# title\nmore\n", 0o755)
-	x.write("scripts/x.sh", "echo the shebang is gone\n", 0o755)
 	x.commit("edit")
 	rep := x.inspect(handback.DefaultLimits())
 	if len(rep.Flags) != 0 || len(rep.Edited) != 0 || rep.Truncated != "" {
@@ -630,6 +629,8 @@ func TestInspectBranchExecWithoutShebangStaysAFlagInDoubt(t *testing.T) {
 		"base is a program":         {"bin/tool", bareScript},
 		"base is data":              {"data.bin", bareScript},
 		"gained a shebang":          {"run", shScript},
+		"lost its shebang":          {"scripts/x.sh", "echo the shebang is gone\n"},
+		"a BOM before the shebang":  {"scripts/x.sh", "\xef\xbb\xbf" + shScript},
 		"a path the base never had": {"run2", bareScript},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -639,6 +640,9 @@ func TestInspectBranchExecWithoutShebangStaysAFlagInDoubt(t *testing.T) {
 			rep := x.inspect(handback.DefaultLimits())
 			if f, ok := flagFor(rep, tc.path); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
 				t.Fatalf("flags = %+v edited %q, want %s flagged", rep.Flags, rep.Edited, tc.path)
+			}
+			if l := x.list(); l.Error != "" || l.Count != 0 {
+				t.Fatalf("list = %+v, want the file in no list of edited scripts", l)
 			}
 		})
 	}

@@ -779,6 +779,24 @@ func TestMergeHomeExecWithoutShebang(t *testing.T) {
 			t.Fatalf("Paths = %q, tip moved %v", got.Paths, x.tip() != before)
 		}
 	})
+	// Dropping the "#!" line of a script is not a quiet edit of it.
+	for name, payload := range map[string]string{
+		"lost its shebang":         "echo more\n",
+		"a BOM before the shebang": "\xef\xbb\xbf#!/bin/sh\necho more\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newMergeFx(t, "main")
+			mkExec(x, "tool")
+			x.commit("host tool", map[string]string{"tool": "#!/bin/sh\necho hi\n"})
+			before := x.tip()
+			x.box("main", map[string]string{"tool": payload})
+			got := x.run(newRec(t), &auditRec{})
+			wantMergeReason(t, got, MergeFlagged)
+			if !slices.Contains(got.Paths, "tool") || x.tip() != before {
+				t.Fatalf("Paths = %q, tip moved %v", got.Paths, x.tip() != before)
+			}
+		})
+	}
 	t.Run("edited", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		mkExec(x, "tool")
