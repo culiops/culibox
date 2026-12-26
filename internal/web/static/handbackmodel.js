@@ -14,6 +14,9 @@ const HANDBACK_TITLE = "Flagged for your review";
 const HANDBACK_NOT_A_SCAN = "This is not a malware scan.";
 const HANDBACK_IN_PLACE_LINE = "These files have been on the host since the agent wrote them.";
 const HANDBACK_CUT_SHORT = "Not everything was checked — open the review";
+// Said once on a record whose folder is on a disk that sets the exec bit on everything (NTFS, exFAT, a network share):
+// the daemon then holds back the flags the bit alone would raise (#423).
+const HANDBACK_EXEC_ALL_LINE = "This folder was checked on a disk that gives every file the exec bit, where the bit does not say what can run. Text files with no #! line can be missing from this list. Programs, archives and #! scripts are still flagged.";
 const HANDBACK_ALREADY = "Already marked reviewed.";
 const HANDBACK_CHANGED = "This list changed since you opened it. Review it, then mark reviewed again.";
 // More than this many weaker flags in one directory collapse into one group row.
@@ -90,11 +93,13 @@ function handbackWindowText(record) {
 }
 
 // handbackFooter: the lines under the list. The scan disclaimer always; the
-// in-place line for a folder; the cut-short sentence when the scan did not finish.
+// in-place line for a folder; the exec-bit line when the daemon held flags back
+// for it; the cut-short sentence when the scan did not finish.
 function handbackFooter(record) {
   const r = record || {};
   const out = [HANDBACK_NOT_A_SCAN];
   if (r.kind === "in-place") out.push(HANDBACK_IN_PLACE_LINE);
+  if (r.exec_all === true) out.push(HANDBACK_EXEC_ALL_LINE);
   if (typeof r.truncated === "string" && r.truncated !== "") out.push(r.truncated);
   return out;
 }
@@ -106,7 +111,7 @@ function handbackDirOf(path) {
 }
 
 function handbackFileRow(f) {
-  return {
+  const row = {
     kind: "file",
     path: String(f.path == null ? "" : f.path),
     classes: Array.isArray(f.classes) ? f.classes.map(String) : [],
@@ -115,13 +120,19 @@ function handbackFileRow(f) {
     hashNote: String(f.hash_note == null ? "" : f.hash_note),
     target: String(f.target == null ? "" : f.target),
   };
+  // no_shebang: a script only by its exec bit, with no "#!" line (#423). The daemon marks it.
+  if (f.no_shebang === true) row.noShebang = true;
+  return row;
 }
 
 // handbackRows: a record's flags as panel rows. A flag with an extension
 // mismatch, a set-id bit or an outside symlink is always its own row and comes
 // first. The rest keep their order, except that a directory with more than 20 of
 // them becomes one group row (at the place of its first file) with a count per
-// class, so a node_modules does not bury the file that matters.
+// class, so a node_modules does not bury the file that matters. Files with no
+// "#!" line are counted and grouped apart (#423): a disk that gives every file the
+// exec bit makes many of them, and they must not fold a program or a "#!" script
+// out of sight.
 function handbackRows(record) {
   const flags = record && Array.isArray(record.flags) ? record.flags.filter((f) => f && typeof f === "object") : [];
   const strong = [];
@@ -130,26 +141,35 @@ function handbackRows(record) {
     const row = handbackFileRow(f);
     (row.classes.some((c) => HANDBACK_STRONG.includes(c)) ? strong : weak).push(row);
   }
-  const perDir = new Map();
-  for (const row of weak) {
-    const d = handbackDirOf(row.path);
-    perDir.set(d, (perDir.get(d) || 0) + 1);
-  }
+  // A folder's name per kind: the kind is one character and comes first, so no path can pass for the other kind.
+  const keyOf = (row) => (row.noShebang ? "n" : "r") + handbackDirOf(row.path);
+  const perKey = new Map();
+  for (const row of weak) perKey.set(keyOf(row), (perKey.get(keyOf(row)) || 0) + 1);
   const rows = strong.slice();
   const groups = new Map();
   for (const row of weak) {
-    const d = handbackDirOf(row.path);
-    if (perDir.get(d) <= HANDBACK_GROUP_OVER) { rows.push(row); continue; }
-    let g = groups.get(d);
+    const k = keyOf(row);
+    if (perKey.get(k) <= HANDBACK_GROUP_OVER) { rows.push(row); continue; }
+    let g = groups.get(k);
     if (!g) {
-      g = { kind: "group", dir: d, counts: { executable: 0, "exec-script": 0, archive: 0 }, files: [] };
-      groups.set(d, g);
+      g = { kind: "group", dir: handbackDirOf(row.path), counts: { executable: 0, "exec-script": 0, archive: 0 }, files: [] };
+      if (row.noShebang) g.noShebang = true;
+      groups.set(k, g);
       rows.push(g);
     }
     g.files.push(row);
     for (const c of HANDBACK_GROUPED) if (row.classes.includes(c)) g.counts[c]++;
   }
   return rows;
+}
+
+// handbackGroupText: one group row's summary line.
+function handbackGroupText(g) {
+  const head = g.dir + " — " + g.files.length + " files";
+  if (g.noShebang) return head + " with the exec bit and no #! line";
+  const parts = [];
+  for (const c of HANDBACK_GROUPED) if (g.counts[c] > 0) parts.push(g.counts[c] + " " + handbackClassText(c).toLowerCase());
+  return head + " (" + parts.join(", ") + ")";
 }
 
 // --- the guard's list: files host tools run by themselves (#405) ---------------------------------
@@ -261,7 +281,7 @@ function changesModel(ch) {
 // 200), count is the full number.
 
 const EDITED_TITLE = "Scripts edited";
-const EDITED_SUBLINE = "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.";
+const EDITED_SUBLINE = "Scripts and other files with the exec bit that main already has and the box only changed. They are not flagged. Open one to see its change.";
 
 // editedRows: the section's body from a review's `edited`. null when there is nothing to say (absent, or none and no error).
 // count: the full number; shown: the first 20 paths; rest: the others, folded behind moreText ("and N more", counting the
@@ -451,5 +471,5 @@ function handbackDue(lastAt, now, minMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { CHANGES_TITLE, CHANGES_SHOW, changesStatusText, changesModel, HANDBACK_LEAD, HANDBACK_CUT_SHORT, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
+  module.exports = { CHANGES_TITLE, CHANGES_SHOW, changesStatusText, changesModel, HANDBACK_LEAD, HANDBACK_CUT_SHORT, HANDBACK_REASON, handbackReasonText, EDITED_TITLE, EDITED_SUBLINE, editedRows, HOSTFILE_TITLE, HOSTFILE_SUBLINE, HOSTFILE_EMPTY, HOSTFILE_KIND_TEXT, hostFileKindText, hostFileRows, HANDBACK_TITLE, HANDBACK_GROUP_OVER, handbackClassText, handbackCountText, handbackEmptyText, handbackAlreadyText, handbackChangedText, handbackWindowText, handbackFooter, handbackRows, handbackGroupText, handbackNoteIds, handbackNoteText, handbackPending, handbackSidebarText, handbackKeptText, hostRunCountText, handbackSelect, handbackProfileSel, handbackSessionNotes, handbackSessionText, handbackNews, handbackDue, handbackHostRunModel };
 }

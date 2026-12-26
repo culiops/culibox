@@ -573,3 +573,106 @@ func countArg(calls []string, want string) int {
 	}
 	return n
 }
+
+const bareScript = "echo hi\n"
+
+// newBareFx is newScriptFx with a main that also holds what a repo from a mount
+// with the exec bit on everything looks like: text files at 0755, no "#!" line.
+func newBareFx(t *testing.T) *branchFx {
+	t.Helper()
+	x := newScriptFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	x.write("run", bareScript, 0o755)
+	x.write("README.md", "# title\n", 0o755)
+	x.write("data.bin", "\x00\x01", 0o755)
+	x.commit("exec files with no #!")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	return x
+}
+
+func TestInspectBranchNewExecWithoutShebangIsAFlag(t *testing.T) {
+	t.Parallel()
+	x := newBareFx(t)
+	x.write("tools/new", bareScript, 0o755)
+	x.write("tools/empty", "", 0o755)
+	x.write("tools/quiet", bareScript, 0o644)
+	x.commit("add")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "tools/new"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Flags) != 1 || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q, want tools/new alone", rep.Flags, rep.Edited)
+	}
+}
+
+// A file the base has with the exec bit and no "#!" line, that a box edited and
+// left without one, is not a new file coming home. It is not a flag, and it is
+// counted and listed with the edited scripts, like a "#!" one (founder decision
+// on #423): not silent.
+func TestInspectBranchEditOfAnExecFileWithoutShebangIsListedNotFlagged(t *testing.T) {
+	t.Parallel()
+	x := newBareFx(t)
+	x.write("run", bareScript+"echo more\n", 0o755)
+	x.write("README.md", "# title\nmore\n", 0o755)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
+	x.commit("edit")
+	rep := x.inspect(handback.DefaultLimits())
+	want := []string{"README.md", "run", "scripts/x.sh"}
+	if len(rep.Flags) != 0 || !slices.Equal(rep.Edited, want) || rep.Truncated != "" {
+		t.Fatalf("flags = %+v edited %q truncated %q, want none flagged and %q edited", rep.Flags, rep.Edited, rep.Truncated, want)
+	}
+	if l := x.list(); l.Error != "" || l.Count != 3 || !slices.Equal(l.Paths, want) {
+		t.Fatalf("list = %+v, want the same three", l)
+	}
+}
+
+func TestInspectBranchExecWithoutShebangStaysAFlagInDoubt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ path, content string }{
+		"gained the exec bit":       {"notes.txt", bareScript},
+		"base is a program":         {"bin/tool", bareScript},
+		"base is data":              {"data.bin", bareScript},
+		"gained a shebang":          {"run", shScript},
+		"lost its shebang":          {"scripts/x.sh", "echo the shebang is gone\n"},
+		"a BOM before the shebang":  {"scripts/x.sh", "\xef\xbb\xbf" + shScript},
+		"a path the base never had": {"run2", bareScript},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newBareFx(t)
+			x.write(tc.path, tc.content, 0o755)
+			x.commit("change")
+			rep := x.inspect(handback.DefaultLimits())
+			if f, ok := flagFor(rep, tc.path); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+				t.Fatalf("flags = %+v edited %q, want %s flagged", rep.Flags, rep.Edited, tc.path)
+			}
+			if l := x.list(); l.Error != "" || l.Count != 0 {
+				t.Fatalf("list = %+v, want the file in no list of edited scripts", l)
+			}
+		})
+	}
+	t.Run("the base lookup fails", func(t *testing.T) {
+		x := newBareFx(t)
+		x.write("run", bareScript+"echo more\n", 0o755)
+		x.commit("edit")
+		rep := InspectBranch(context.Background(), lsTreeFailsGit{x.g}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+		if f, ok := flagFor(rep, "run"); !ok || !hasClass(f, handback.ClassScript) {
+			t.Fatalf("flags = %+v, want the flag kept", rep.Flags)
+		}
+	})
+}
+
+func TestInspectBranchExecWithoutShebangRanksLast(t *testing.T) {
+	t.Parallel()
+	x := newScriptFx(t)
+	for i := range 5 {
+		x.write(fmt.Sprintf("a%d", i), bareScript, 0o755)
+	}
+	x.write("z.sh", shScript, 0o755)
+	x.write("z.zip", "PK\x03\x04\x14\x00", 0o644)
+	x.commit("flood")
+	lim := handback.DefaultLimits()
+	lim.MaxFlags = 2
+	rep := x.inspect(lim)
+	if len(rep.Flags) != 2 || rep.Flags[0].Path != "z.sh" || rep.Flags[1].Path != "z.zip" {
+		t.Fatalf("flags = %+v, want the #! script and the archive", rep.Flags)
+	}
+}

@@ -17,7 +17,12 @@ import (
 // only edited, is not a new file coming home (#420). The scan (InspectBranch)
 // holds its flag back and the live list (ListEditedScripts) shows exactly that
 // set. Both judge the same input: the base..tip raw log against the base tip's
-// tree, through settleHeld and baseScripts below. Every doubt ends as a flag.
+// tree, through settleHeld below. Every doubt ends as a flag.
+//
+// A script here is any file a shell would run as one: with a "#!" line, or with
+// the exec bit and none (#423). Both are listed and counted as edited. Gaining or losing the "#!" line is always a flag: it
+// changes what runs the file. A base script that is empty or binary data after the
+// edit runs nothing and is neither flagged nor listed.
 
 // logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
 // can be measured (no paths: they are box-written). source is a fixed word, "return" or "merge", so the
@@ -31,7 +36,8 @@ func logEdited(rep handback.Report, ref, source string) {
 // MaxEditedRows is how many edited-script paths ListEditedScripts keeps; Count is the full number.
 const MaxEditedRows = 200
 
-// EditedScripts is the live list of the scripts a box only edited.
+// EditedScripts is the live list of the scripts a box only edited, with and
+// without a "#!" line.
 type EditedScripts struct {
 	Paths []string // raw (the key the file viewer looks up), sorted, at most MaxEditedRows
 	Count int      // how many in all
@@ -91,7 +97,8 @@ func baseTree(ctx context.Context, sg StreamGit, of, base string, paths []string
 }
 
 // baseHeads returns which of the paths in tree (path -> blob id of a 100755
-// blob) hold a handback.PlainScript. A blob larger than maxBytes (the scan's
+// blob) hold a handback.RunsAsScript, mapped to whether it is a
+// handback.PlainScript. A blob larger than maxBytes (the scan's
 // per-file read cap) is not read and counts as absent: its size comes from one
 // `cat-file --batch-check` of these ids only, its head from one
 // `cat-file --batch` of the rest. An error means the lookup failed.
@@ -132,8 +139,8 @@ func baseHeads(ctx context.Context, sg StreamGit, of string, tree map[string]str
 	}
 	judge := func(id string, head []byte) {
 		for _, bp := range idPaths[id] {
-			if handback.PlainScript(path.Base(bp), 0o755, head) {
-				out[bp] = true
+			if name := path.Base(bp); handback.RunsAsScript(name, 0o755, head) {
+				out[bp] = handback.PlainScript(name, 0o755, head)
 			}
 		}
 	}
@@ -186,18 +193,6 @@ func headOnly(ctx context.Context, sg StreamGit, of, id string) ([]byte, error) 
 	return head, nil
 }
 
-// baseScripts returns which of paths the base tip's tree holds as a regular
-// 100755 blob that is a handback.PlainScript (baseTree, then baseHeads). A path
-// it cannot place is simply absent from the result; an error means the lookup
-// failed and the caller must treat every path as absent.
-func baseScripts(ctx context.Context, sg StreamGit, of, base string, paths []string, maxBytes int64) (map[string]bool, error) {
-	tree, err := baseTree(ctx, sg, of, base, paths)
-	if err != nil {
-		return nil, err
-	}
-	return baseHeads(ctx, sg, of, tree, maxBytes)
-}
-
 // keepInBase is the live list's first step: of the 0o755 entries it keeps only
 // those whose path the base tip holds as a 100755 blob, because no other entry
 // can be held back. The scan reads every head; the list reads only these. It
@@ -224,10 +219,11 @@ func (s *branchScan) keepInBase(base string) bool {
 	return true
 }
 
-// settleHeld splits the entries held back by done() in two: the paths the base
-// tip already has as plain scripts (edited: raw, sorted, once each) and the
-// held entries to flag as before (rest). Any failure, or no time left, puts
-// every held entry in rest and returns the error.
+// settleHeld splits the entries held back by done() in two: the paths of the
+// scripts the base tip already has in the same form, with a "#!" line or with
+// none (edited: raw, sorted, once each), and the held entries to flag as before
+// (rest). Any failure, or no time left, puts every held entry in rest and
+// returns the error.
 func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, err error) {
 	if len(s.held) == 0 {
 		return nil, nil, nil
@@ -266,13 +262,14 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 		}
 		return nil, s.held, err
 	}
+	listed := map[string]bool{}
 	for _, h := range s.held {
-		if !have[s.entries[h.i].path] {
+		p := s.entries[h.i].path
+		switch shebang, ok := have[p]; {
+		case !ok || h.shebang != shebang:
 			rest = append(rest, h)
-		}
-	}
-	for _, p := range paths {
-		if have[p] {
+		case !listed[p]:
+			listed[p] = true
 			edited = append(edited, p)
 		}
 	}

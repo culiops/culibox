@@ -49,6 +49,9 @@ const readBatch = 1024
 // strongest flags win: a new flag evicts the weakest kept one, and Truncated
 // says how many were left out.
 //
+// On a disk that gives every file the exec bit, files with no "#!" line are not
+// flagged and Report.ExecAll says so (execall.go).
+//
 // The error is non-nil only when root cannot be opened. Inspected counts the
 // files whose head was read plus the symlinks examined.
 func InspectDir(ctx context.Context, root string, since time.Time, lim Limits) (Report, error) {
@@ -65,9 +68,15 @@ func InspectDir(ctx context.Context, root string, since time.Time, lim Limits) (
 func InspectRoot(ctx context.Context, r *os.Root, since time.Time, lim Limits) (Report, error) {
 	lim = withDefaults(lim)
 	s := &scanner{ctx: ctx, r: r, lim: lim, since: since, start: time.Now(), hashLeft: lim.HashTotal, flags: NewFlagSet(lim.MaxFlags)}
+	s.lookUpRoot()
 	s.walkDir(".", 0, false)
 
 	rep := Report{Flags: []Flag{}, Inspected: s.inspected}
+	// Held flags are settled before the dropped ones are counted.
+	rep.ExecAll = s.execAll && len(s.held) > 0
+	if !rep.ExecAll {
+		s.offerHeld()
+	}
 	reasons := s.reasons
 	if s.tooDeep > 0 {
 		reasons = append(reasons, fmt.Sprintf("depth cap of %d levels reached; directories at that depth were not read (%d)", lim.Depth, s.tooDeep))
@@ -165,6 +174,12 @@ type scanner struct {
 	entries, candidates, inspected int
 	tooDeep, unreadable            int
 	headsCapped, stopped           bool
+
+	// execAll: the root's disk may give every file the exec bit, and no file seen
+	// on rootDev has said otherwise. held waits for the end of the walk.
+	execAll bool
+	rootDev uint64
+	held    []heldFile
 }
 
 func (s *scanner) stop(why string) {
@@ -309,6 +324,7 @@ func (s *scanner) entry(parent string, d fs.DirEntry, depth int, changed bool) {
 		s.unreadable++
 		return
 	}
+	s.noteMode(lst) // a file from before the window says as much about the disk
 	if !s.inWindow(lst) {
 		return
 	}
@@ -370,7 +386,7 @@ func (s *scanner) regular(p string, lst fs.FileInfo) {
 	defer f.Close()
 	s.inspected++
 	classes, detail := Classify(base, mode, head)
-	if len(classes) == 0 {
+	if len(classes) == 0 || s.hold(p, lst, classes, detail) {
 		return
 	}
 	// The head is already read, so hash head + rest of the same open file.

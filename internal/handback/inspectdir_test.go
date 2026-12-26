@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -118,6 +119,50 @@ func TestInspectDirFlagsNewFiles(t *testing.T) {
 	// Mismatch sorts first.
 	if len(rep.Flags) == 0 || rep.Flags[0].Path != "report.pdf" {
 		t.Errorf("flags not sorted, first = %+v", rep.Flags)
+	}
+}
+
+// The walker applies the same rule as the clone scan to a file with the exec bit
+// and no "#!" line (#423).
+func TestInspectDirFlagsExecWithoutShebang(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "run", []byte("echo hi\n"), 0o755)
+	put(t, root, "selfextract", []byte("echo hi\nexit 0\n\x00\x00"), 0o755)
+	put(t, root, "quiet", []byte("echo hi\n"), 0o644)
+	put(t, root, "empty", nil, 0o755)
+	put(t, root, "data", []byte("\x00\x01\x02"), 0o755)
+
+	rep := scan(t, root, time.Now().Add(-time.Minute), DefaultLimits())
+	if rep.Truncated != "" || len(rep.Flags) != 2 {
+		t.Fatalf("flags = %+v truncated %q, want run and selfextract only", rep.Flags, rep.Truncated)
+	}
+	for _, name := range []string{"run", "selfextract"} {
+		f, ok := flagFor(rep, name)
+		if !ok || !hasClass(f, ClassScript) || !sha256Hex.MatchString(f.SHA256) {
+			t.Errorf("%s flag = %+v ok=%v, want a hashed exec-script", name, f, ok)
+		}
+	}
+}
+
+// On a mount that sets the exec bit on every file, every text file is such a
+// flag. They must not push a "#!" script or an archive out of a full record.
+func TestInspectDirExecWithoutShebangRanksLast(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 20; i++ {
+		put(t, root, "a"+strconv.Itoa(i), []byte("text\n"), 0o755)
+	}
+	put(t, root, "z.sh", []byte("#!/bin/sh\n"), 0o755)
+	put(t, root, "z.zip", pad([]byte("PK\x03\x04\x14\x00"), 64), 0o755)
+
+	lim := DefaultLimits()
+	lim.MaxFlags = 3
+	rep := scan(t, root, time.Now().Add(-time.Minute), lim)
+	var got []string
+	for _, f := range rep.Flags {
+		got = append(got, f.Path)
+	}
+	if want := []string{"z.sh", "z.zip", "a0"}; !slices.Equal(got, want) {
+		t.Fatalf("flags = %q, want %q", got, want)
 	}
 }
 

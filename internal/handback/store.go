@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -141,6 +142,8 @@ type Record struct {
 	Flags            []Flag `json:"flags"`
 	Inspected        int    `json:"inspected"`
 	Truncated        string `json:"truncated,omitempty"`
+	// ExecAll is Report.ExecAll of a scan since the last review.
+	ExecAll bool `json:"exec_all,omitempty"`
 	// ReviewedFP holds the Fingerprint of every flag the user cleared, oldest
 	// first and bounded by MaxReviewed, so a file already reviewed is not
 	// flagged again when it is handed back unchanged. Pending leaves it out.
@@ -218,6 +221,11 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 		rec.Truncated = joinNote(rec.Truncated, replacedNote)
 	}
 
+	// The line stays until the review: what an earlier scan held back is still not
+	// on the list. On a record with nothing to review nobody could clear it, so
+	// there this scan alone decides.
+	rec.ExecAll = r.ExecAll || rec.ExecAll && (len(before.Flags) > 0 || before.Truncated != "")
+
 	byPath := make(map[string]Flag, len(rec.Flags)+len(r.Flags))
 	for _, f := range rec.Flags {
 		byPath[f.Path] = f
@@ -226,15 +234,21 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 	for _, fp := range rec.ReviewedFP {
 		reviewed[fp] = true
 	}
-	fresh := 0
+	// This scan replaces what an earlier one said of a path. Within the scan a path
+	// can come twice (two commits of a branch, or two names that are the same once
+	// cleaned): the stronger flag stands, so text does not hide a program.
+	now := make(map[string]Flag, len(r.Flags))
 	for _, f := range r.Flags {
 		f = cleanFlag(f)
 		if fp := Fingerprint(f); fp != "" && reviewed[fp] {
 			continue
 		}
-		fresh++
-		byPath[f.Path] = f
+		if was, twice := now[f.Path]; !twice || bestRank(f) <= bestRank(was) {
+			now[f.Path] = f
+		}
 	}
+	fresh := len(now)
+	maps.Copy(byPath, now)
 	set := NewFlagSet(DefaultLimits().MaxFlags)
 	for _, f := range byPath {
 		set.Offer(f, nil)
@@ -255,11 +269,11 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 }
 
 // sameListing reports whether two records list the same thing to the user: the
-// same flags in the same order and the same note.
+// same flags in the same order and the same notes.
 func sameListing(a, b Record) bool {
-	return a.Truncated == b.Truncated && slices.EqualFunc(a.Flags, b.Flags, func(x, y Flag) bool {
+	return a.Truncated == b.Truncated && a.ExecAll == b.ExecAll && slices.EqualFunc(a.Flags, b.Flags, func(x, y Flag) bool {
 		return x.Path == y.Path && x.Detail == y.Detail && x.SHA256 == y.SHA256 && x.HashNote == y.HashNote &&
-			x.Target == y.Target && slices.Equal(x.Classes, y.Classes)
+			x.Target == y.Target && x.NoShebang == y.NoShebang && slices.Equal(x.Classes, y.Classes)
 	})
 }
 
@@ -414,6 +428,7 @@ func (s Store) Reviewed(id string, revision int64, audit func(Record) error) err
 	}
 	rec.Flags = []Flag{}
 	rec.Truncated = ""
+	rec.ExecAll = false
 	rec.Revision++
 	_, err = writeRecordIn(dir, rec)
 	return err
@@ -538,6 +553,7 @@ func cleanFlag(f Flag) Flag {
 		classes[i] = Class(SanitizePath(string(c)))
 	}
 	f.Classes = classes
+	f.NoShebang = noShebangFlag(f)
 	return f
 }
 

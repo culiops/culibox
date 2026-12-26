@@ -173,10 +173,11 @@ type branchScan struct {
 // heldFlag is a held-back entry: its index in entries, and what the flag it
 // would have raised needs from the blob read (the entry itself has the rest).
 type heldFlag struct {
-	i      int
-	detail string
-	sum    string
-	note   string
+	i       int
+	detail  string
+	sum     string
+	note    string
+	shebang bool // has a "#!" line; the base's file must match to count as edited
 }
 
 // flagOfHeld is the flag the entry would have raised: a held entry is always exactly [exec-script].
@@ -190,12 +191,12 @@ func (s *branchScan) flagOfHeld(h heldFlag) handback.Flag {
 }
 
 // heldCandidate reports whether e is a script the base tip may already have:
-// handback.PlainScript on the box's version (mode exactly 0o755, classified
+// handback.RunsAsScript on the box's version (mode exactly 0o755, classified
 // exactly [exec-script]) and a path that is the real one (a cut path is a
 // guess, so it is always a flag). Everything that is not a candidate is
 // flagged as before.
 func heldCandidate(e branchEntry, head []byte) bool {
-	return !e.cut && handback.PlainScript(path.Base(e.path), e.mode, head)
+	return !e.cut && handback.RunsAsScript(path.Base(e.path), e.mode, head)
 }
 
 // stream runs one hardened host git in of, handing stdout to w.
@@ -572,7 +573,8 @@ func (s *branchScan) done(bi *blobInfo, head []byte, sum string) {
 			continue
 		}
 		if heldCandidate(e, head) {
-			s.held = append(s.held, heldFlag{i: i, detail: detail, sum: sum, note: bi.note})
+			s.held = append(s.held, heldFlag{i: i, detail: detail, sum: sum, note: bi.note,
+				shebang: handback.PlainScript(path.Base(e.path), e.mode, head)})
 			continue
 		}
 		if s.listOnly {
