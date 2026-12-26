@@ -111,9 +111,15 @@ class FindingTests(Case):
         self.put_repo(WEB, handled_by="Web")
         md, _ = self.run_both()
         self.assertIn("\n\nLists as of: CISA 2026-12-26 14:17.\n", md)
-        self.put_repo(API, status="failed")
-        md, _ = self.run_both()
-        self.assertIn("Lists as of: GitHub 2026-12-26 14:17, CISA 2026-12-26 14:17.", md)
+        for status in ("failed", "unreadable", "alerts_off", "archived"):
+            self.put_repo(API, status=status)
+            md, _ = self.run_both()
+            self.assertIn("\n\nLists as of: CISA 2026-12-26 14:17.\n", md, status)
+        for status in ("ok", "cut"):  # one repository read, one refused
+            self.put_repo(API, status=status)
+            self.put_repo(DOCS, status="unreadable")
+            md, _ = self.run_both()
+            self.assertIn("Lists as of: GitHub 2026-12-26 14:17, CISA 2026-12-26 14:17.", md, status)
 
     def test_nothing_collected_is_not_a_report(self):
         self.write("delete from meta where key = 'collected_at'")
