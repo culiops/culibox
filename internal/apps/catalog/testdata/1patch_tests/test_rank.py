@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 
 import helpers
 import rank
@@ -167,6 +168,88 @@ class CisaTests(RankCase):
             proxy.wait()
         self.assertTrue(proxy.heads[0].startswith(b"CONNECT www.cisa.gov:443 "), proxy.heads)
         self.assertIn("the proxy answered 403", self.said)
+
+
+class NewestListTests(RankCase):
+    """What is marked is what CISA's newest accepted list holds: a wrong answer is put right by the next good one."""
+
+    def setUp(self):
+        super().setUp()
+        self.put_repo(WEB)
+        self.put_alert(WEB, cve="CVE-2026-0007")
+
+    def known(self):
+        return [c for c, in self.query("select cve from exploited order by cve")]
+
+    def dates(self):
+        return self.query("select key, value from meta where key in ('cisa_at', 'cisa_read') order by key")
+
+    def fix_id(self):
+        conn = sp_db.connect(os.path.join("state", "state.db"))
+        try:
+            return rank.fixes(conn)[0]["id"]
+        finally:
+            conn.close()
+
+    def many(self, n):
+        return ["CVE-2026-%07d" % i for i in range(1000000, 1000000 + n)]
+
+    def test_a_list_of_more_than_20000_ids_is_not_read(self):
+        self.on_cisa("CVE-2026-0007")
+        self.rank()
+        before = (self.known(), self.fix_id())
+        self.later()
+        self.on_cisa(*self.many(20001))
+        self.rank()
+        self.assertEqual((self.known(), self.fix_id()), before)
+        self.assertEqual(self.dates(), [("cisa_at", json.dumps(NOW)), ("cisa_read", "false")])
+        self.assertIn("CISA's list was not read (the answer lists more than 20000 vulnerabilities)", self.said)
+        md, _ = self.report()
+        self.assertIn("Attackers use this hole now", md)
+        self.assertIn("CISA 2026-12-26 14:17 (not read this time)", md)
+
+    def test_a_list_of_20000_ids_is_read(self):
+        self.on_cisa(*self.many(20000))
+        self.rank()
+        self.assertEqual(len(self.known()), 20000)
+
+    def test_a_hole_that_leaves_the_list_loses_its_mark_and_is_not_new_when_it_comes_back(self):
+        self.on_cisa("CVE-2026-0007", "CVE-2026-0008")
+        md, _ = self.run_both()
+        self.assertIn("Attackers use this hole now", md)
+        marked = self.fix_id()
+        self.later()
+        self.on_cisa("CVE-2026-0008")
+        md, got = self.run_both()
+        self.assertEqual(self.known(), ["CVE-2026-0008"])
+        self.assertNotIn("Attackers use this hole now", md)
+        self.assertNotIn("attackers use", got[marked]["title"])
+        self.later()
+        self.on_cisa("CVE-2026-0007", "CVE-2026-0008")
+        md, got = self.run_both()
+        self.assertIn("Attackers use this hole now", md)
+        self.assertEqual(self.group("fix"), [marked])
+
+    def test_the_first_good_list_cleans_what_older_lists_left(self):
+        for cve in ("CVE-2026-0007", "CVE-2026-9998", "CVE-2026-9999"):
+            self.write("insert into exploited(cve) values (?)", cve)
+        self.cisa_down()
+        self.rank()
+        self.assertEqual(self.known(), ["CVE-2026-0007", "CVE-2026-9998", "CVE-2026-9999"])
+        self.on_cisa("CVE-2026-0008")
+        self.rank()
+        self.assertEqual(self.known(), ["CVE-2026-0008"])
+
+    def test_a_run_that_breaks_keeps_the_last_list_whole(self):
+        self.on_cisa("CVE-2026-0007")
+        self.rank()
+        before = (self.known(), self.dates())
+        self.later()
+        self.on_cisa("CVE-2026-0008")
+        with mock.patch.object(rank, "_number", side_effect=RuntimeError("broke")):
+            with self.assertRaises(RuntimeError):
+                self.rank()
+        self.assertEqual((self.known(), self.dates()), before)
 
 
 class IdTests(RankCase):

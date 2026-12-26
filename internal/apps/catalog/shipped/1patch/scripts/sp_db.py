@@ -5,7 +5,7 @@ repo: one row per repository; status_at is since when it is not ok (or is ok), f
 or are cut (null otherwise), listed_at when its alerts were last read.
 alert: what GitHub listed; aliases is JSON; closed_at is set once a whole list no longer holds it.
 fix: one row per repository, manifest folder and ecosystem; known is JSON, gen goes up when something new comes.
-exploited: every CVE ever seen on CISA's list. meta: everything else, by name."""
+exploited: the CVEs of the last list of CISA that was accepted. meta: everything else, by name."""
 import re
 import sqlite3
 

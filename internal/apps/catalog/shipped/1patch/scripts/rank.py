@@ -19,12 +19,15 @@ CISA_PATH = "/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 TEST_CISA_ENV = "SP_TEST_CISA_API"
 
 _CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,19}")
+# Far above the real list's size: what is longer is not that list, and the state file keeps what is read.
+MAX_CISA_IDS = 20000
 # Confirmed on the internet, then not answered, then "no".
 _INTERNET = {sp_rules.ON_INTERNET: 0, None: 1, sp_rules.NOT_ON_INTERNET: 2}
 
 
 def cisa_list(base):
-    """The CVE ids on CISA's list. Raises sp_io.Unavailable when there is no usable list, an empty one too."""
+    """The CVE ids on CISA's list. Raises sp_io.Unavailable when there is no usable list, an empty or a far too
+    long one too."""
     status, _, raw = sp_io.request(base, CISA_PATH, headers={"User-Agent": "CuliBox-app"}, limit=20 << 20,
                                    timeout=60, through=sp_io.proxy() if base == CISA else "")
     if status != 200:
@@ -36,6 +39,8 @@ def cisa_list(base):
         listed = set()
     if not listed:
         raise sp_io.Unavailable("the answer is not a list of vulnerabilities")
+    if len(listed) > MAX_CISA_IDS:
+        raise sp_io.Unavailable("the answer lists more than %d vulnerabilities" % MAX_CISA_IDS)
     return listed
 
 
@@ -77,7 +82,7 @@ def fixes(conn):
     repository that left the project stay in the table, open, and are never reached from here.
 
     Each is {key, id, gen, repo (its row), folder, ecosystem, alerts}; an alert also has exploited: those of its
-    CVEs that were ever on CISA's list."""
+    CVEs that are on CISA's list, the last one that was accepted."""
     listed = {cve for cve, in conn.execute("select cve from exploited")}
     found = {}
     for repo in sp_rules.repos(conn):
@@ -157,7 +162,9 @@ def main(clock=time.time):
         try:
             # cisa_at: the last read. cisa_failed_at: the first try that failed since then, or ever.
             if listed is not None:
-                conn.executemany("insert or ignore into exploited(cve) values (?)", [(c,) for c in sorted(listed)])
+                # The newest list only, so that a wrong one is put right by the next. One transaction with the rest.
+                conn.execute("delete from exploited")
+                conn.executemany("insert into exploited(cve) values (?)", [(c,) for c in sorted(listed)])
                 sp_rules.set_meta(conn, "cisa_at", now)
                 sp_rules.set_meta(conn, "cisa_failed_at", None)
             elif sp_rules.get_meta(conn, "cisa_failed_at") is None:
