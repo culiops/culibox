@@ -88,6 +88,23 @@ def send(handler, status, body=b"", headers=()):
     handler.wfile.write(body)
 
 
+def drop(req, handler):
+    """No answer at all: the connection closes under the client."""
+
+
+def cut_short(req, handler):
+    """An answer that ends before the length it gave."""
+    handler.send_response(200)
+    handler.send_header("Content-Length", "100")
+    handler.end_headers()
+    handler.wfile.write(b'{"token": "ghs_test"')
+
+
+def never(req, handler):
+    """No answer while the client is there."""
+    handler.server.fake.done.wait(30)
+
+
 class FakeGitHub(_Fake):
     """Answers by path and query, exactly as sent. An unknown path is GitHub's 404."""
 
@@ -129,11 +146,16 @@ class FakeBroker(_Fake):
         self.queued = []
 
     def queue(self, status, body=b"", headers=()):
+        """status may be call(request, handler) instead, which writes the whole answer itself."""
         self.queued.append((status, body, headers))
 
     def answer(self, req, handler):
         if self.queued:
-            send(handler, *self.queued.pop(0))
+            status, body, headers = self.queued.pop(0)
+            if callable(status):
+                status(req, handler)
+            else:
+                send(handler, status, body, headers)
             return
         if req.path != "/v1/github/token" or req.method != "POST":
             send(handler, 404, {"error": "no such route"})

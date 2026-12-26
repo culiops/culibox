@@ -7,7 +7,7 @@ from unittest import mock
 
 import helpers
 import sp_github
-from fake_github import FakeBroker, FakeGitHub, FakeProxy
+from fake_github import FakeBroker, FakeGitHub, FakeProxy, cut_short, drop, never
 
 
 class Case(unittest.TestCase):
@@ -92,6 +92,57 @@ class BrokerTests(Case):
             with self.assertRaises(sp_github.Unavailable, msg=(status, body)) as cm:
                 sp_github.token("acme")
             self.assert_silent(cm.exception)
+
+    def ask(self, *answers, timeout=30):
+        """(broker, waits, ask) with answers queued before the broker's own."""
+        broker = self.fake(FakeBroker())
+        self.env(broker=broker)
+        for answer in answers:
+            broker.queue(*answer)
+        waits = []
+        return broker, waits, lambda: sp_github.token("acme", sleep=waits.append, timeout=timeout)
+
+    def test_a_lost_reply_is_asked_for_once_more(self):
+        # The time limit holds for the second request too, so it is not too short for a loaded machine.
+        for lost, timeout in ((drop, 30), (cut_short, 30), (never, 2)):
+            broker, waits, ask = self.ask((lost,), timeout=timeout)
+            self.assertEqual(ask(), ("ghs_test", []), lost.__name__)
+            self.assertEqual((waits, len(broker.requests)), ([2], 2), lost.__name__)
+
+    def test_a_reply_lost_twice_is_unavailable(self):
+        broker, waits, ask = self.ask((drop,), (cut_short,))
+        with self.assertRaises(sp_github.Unavailable) as cm:
+            ask()
+        self.assert_silent(cm.exception)
+        self.assertEqual((waits, len(broker.requests)), ([2], 2))
+
+    def test_a_lost_reply_and_a_429_are_three_requests_at_most(self):
+        slow = (429, b"", {"Retry-After": "7"})
+        for answers, waited, good in (((slow, (drop,)), [7, 2], True), (((drop,), slow), [2, 7], True),
+                                      ((slow, (drop,), (drop,)), [7, 2], False),
+                                      (((drop,), slow, slow), [2, 7], False)):
+            broker, waits, ask = self.ask(*answers)
+            if good:
+                self.assertEqual(ask(), ("ghs_test", []), waited)
+            else:
+                with self.assertRaises(sp_github.Unavailable, msg=waited):
+                    ask()
+            self.assertEqual((waits, len(broker.requests)), (waited, 3))
+
+    def test_an_answer_that_came_is_not_asked_for_again(self):
+        for answer in ((403,), (502, {"error": "x"}), (200, b"not json"), (200, {"token": ""}),
+                       (200, b" " * ((1 << 20) + 1))):
+            broker, waits, ask = self.ask(answer)
+            with self.assertRaises((sp_github.Refused, sp_github.Unavailable), msg=answer[0]):
+                ask()
+            self.assertEqual((waits, len(broker.requests)), ([], 1), answer[:1])
+
+    def test_nobody_listening_is_not_asked_again(self):
+        self.env(broker="http://127.0.0.1:1")
+        waits = []
+        with self.assertRaises(sp_github.Unavailable):
+            sp_github.token("acme", sleep=waits.append)
+        self.assertEqual(waits, [])
 
     def test_nobody_listening_is_unavailable(self):
         for url in ("unix:///nonexistent/broker.sock", "http://127.0.0.1:1", "https://127.0.0.1:1", "ftp://x",

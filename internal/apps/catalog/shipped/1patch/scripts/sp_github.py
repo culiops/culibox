@@ -17,6 +17,7 @@ GITHUB = "https://api.github.com"
 TEST_API_ENV = "SP_TEST_GITHUB_API"
 
 _MAX_WAIT = 60
+_AGAIN_WAIT = 2
 _MAX_REDIRECTS = 3
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -51,16 +52,25 @@ def _seconds(value):
 def token(owner, sleep=time.sleep, timeout=30):
     """(value, missing) for an owner's approved repositories; missing names those GitHub's App does not reach.
 
-    The broker is asked with the step's own bearer and never through the proxy. Raises Refused or Unavailable."""
+    The broker is asked with the step's own bearer and never through the proxy. It is asked once more after a 429,
+    and once after a lost reply: it keeps the token it made and gives the same one again.
+    Raises Refused or Unavailable."""
     broker, bearer = os.environ.get("AGENTBOX_BROKER", ""), os.environ.get("AGENTBOX_BROKER_TOKEN", "")
     if not broker.startswith(("unix://", "http://")) or not bearer:
         raise Unavailable("this step was not given CuliBox's broker")
     headers = {"Authorization": "Bearer " + bearer, "Content-Type": "application/json"}
     body = json.dumps({"owner": owner}).encode("utf-8")
-    waited = False
+    waited = asked_again = False
     while True:
-        status, said, data = sp_io.request(broker, "/v1/github/token", "POST", headers, body, limit=1 << 20,
-                                           timeout=timeout)
+        try:
+            status, said, data = sp_io.request(broker, "/v1/github/token", "POST", headers, body, limit=1 << 20,
+                                               timeout=timeout)
+        except sp_io.Lost:
+            if asked_again:
+                raise
+            asked_again = True
+            sleep(_AGAIN_WAIT)
+            continue
         if status != 429 or waited:
             break
         waited = True
