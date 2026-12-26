@@ -98,6 +98,10 @@ func TestHostFoldersThroughBindMount(t *testing.T) {
 	home, data, ws := filepath.Join(base, "home"), filepath.Join(base, "data"), filepath.Join(base, "ws")
 	mkdirs(t, filepath.Join(home, ".aws", "sso"), filepath.Join(home, "proj"), filepath.Join(data, "u", "proj"), filepath.Join(ws, "in"))
 	aws := filepath.Join(home, ".aws")
+	etc, err := filepath.EvalSymlinks("/etc") // macOS: /private/etc
+	if err != nil {
+		t.Fatal(err)
+	}
 	const is, holds, inside = "it is, through a bind mount, ", "it contains, through a bind mount, ", "it is inside, through a bind mount, "
 	for _, c := range []struct {
 		name, of, at string // of is mounted at at
@@ -109,8 +113,8 @@ func TestHostFoldersThroughBindMount(t *testing.T) {
 		{"a part of one", filepath.Join(aws, "sso"), ws, ws, inside + "one of your credential"},
 		{"one in a folder of it", aws, filepath.Join(ws, "in"), ws, holds + "one of your credential"},
 		{"a part of one in a folder of it", filepath.Join(aws, "sso"), filepath.Join(ws, "in"), ws, holds + "one of your credential"},
-		{"a system folder", "/etc", ws, ws, is + "a system folder (/etc)"},
-		{"a system folder in a folder of it", "/etc", filepath.Join(ws, "in"), ws, holds + "a system folder (/etc)"},
+		{"a system folder", etc, ws, ws, is + "a system folder (/etc)"},
+		{"a system folder in a folder of it", etc, filepath.Join(ws, "in"), ws, holds + "a system folder (/etc)"},
 		// The home is itself a mount: what it is mounted from is the home too.
 		{"what the home is mounted from", filepath.Join(data, "u"), home, filepath.Join(data, "u"), is + "your home"},
 		{"what holds that", filepath.Join(data, "u"), home, data, holds + "your home"},

@@ -10,7 +10,8 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
-const inPlaceRepo = "/home/u/repo"
+// Not under /home: on macOS that is a link into /System, which no box gets.
+const inPlaceRepo = "/srv/u/repo"
 
 // inPlacePM is a manager on box whose record has a folder history for
 // inPlaceRepo (an entry recorded before the in-place flag existed) and audits.
@@ -103,7 +104,7 @@ func profileOf(t *testing.T, pm *ProfileManager, name string) config.AgentConfig
 func TestSaveChangedCloneOfOnUnknownHistoryNeedsAck(t *testing.T) {
 	pm, st, rec, _ := inPlacePM(t)
 	old := cloneProfile("")
-	old.CloneOf = "/home/u/other"
+	old.CloneOf = "/srv/u/other"
 	if err := st.Save(old); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestSaveChangedCloneOfOnUnknownHistoryNeedsAck(t *testing.T) {
 	if _, err := pm.Update(p, rev); !errors.As(err, &ih) {
 		t.Fatalf("a changed clone_of onto an unknown history: %v", err)
 	}
-	if got := profileOf(t, pm, "cl"); got.CloneOf != "/home/u/other" {
+	if got := profileOf(t, pm, "cl"); got.CloneOf != "/srv/u/other" {
 		t.Fatalf("stored despite the refusal: %+v", got)
 	}
 	if _, err := pm.UpdateWith(p, rev, SaveOpts{AckInPlaceHistory: true}); err != nil {
@@ -128,8 +129,8 @@ func TestSaveChangedCloneOfOnUnknownHistoryNeedsAck(t *testing.T) {
 // An ack nobody needed leaves no row, and a folder with no history never asks.
 func TestSaveAckOnlyAuditedWhenNeeded(t *testing.T) {
 	pm, _, rec, _ := inPlacePM(t)
-	p := cloneProfile("") // clone_of /home/u/repo = inPlaceRepo, so use a clean one
-	p.CloneOf = "/home/u/clean"
+	p := cloneProfile("") // clone_of /srv/u/repo = inPlaceRepo, so use a clean one
+	p.CloneOf = "/srv/u/clean"
 	if _, err := pm.CreateWith(p, SaveOpts{AckInPlaceHistory: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +140,7 @@ func TestSaveAckOnlyAuditedWhenNeeded(t *testing.T) {
 	// And without the hook installed nothing is asked.
 	pm.SetInPlaceHistoryCheck(nil)
 	q := p
-	q.Name, q.CloneOf, q.DefaultCwd = "q", inPlaceRepo, "/home/u/clones/q"
+	q.Name, q.CloneOf, q.DefaultCwd = "q", inPlaceRepo, "/srv/u/clones/q"
 	if _, err := pm.Create(q); err != nil {
 		t.Fatalf("no hook: %v", err)
 	}
@@ -164,7 +165,7 @@ func TestSaveAckRefusedWhenTheAuditFails(t *testing.T) {
 func TestProfileAPIInPlaceHistory(t *testing.T) {
 	pm, st, rec, _ := inPlacePM(t)
 	s := &Server{Profiles: pm}
-	body := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"` + inPlaceRepo + `","default_cwd":"/home/u/clones/repo"`
+	body := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"` + inPlaceRepo + `","default_cwd":"/srv/u/clones/repo"`
 	r := postProfile(s, body+`}`)
 	if r.Code != 400 || apiCode(t, r) != "inplace_history" {
 		t.Fatalf("POST without ack: %d %s", r.Code, r.Body)
@@ -188,11 +189,11 @@ func TestProfileAPIInPlaceHistory(t *testing.T) {
 	}
 
 	// PUT: a different clone_of onto the history asks, the ack saves.
-	other := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/home/u/other","default_cwd":"/home/u/clones/repo"}`
+	other := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/srv/u/other","default_cwd":"/srv/u/clones/repo"}`
 	if r := putProfile(t, s, "cl", other); r.Code != 200 {
 		t.Fatalf("PUT to a clean folder: %d %s", r.Code, r.Body)
 	}
-	back := strings.Replace(other, "/home/u/other", inPlaceRepo, 1)
+	back := strings.Replace(other, "/srv/u/other", inPlaceRepo, 1)
 	if r := putProfile(t, s, "cl", back); r.Code != 400 || apiCode(t, r) != "inplace_history" {
 		t.Fatalf("PUT onto the history: %d %s", r.Code, r.Body)
 	}

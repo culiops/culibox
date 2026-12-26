@@ -170,18 +170,18 @@ func TestMergeHomeAckOnTurnOnOnly(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := pm.Create(mergeHomeProfile(false, "/home/u/repo")); err != nil {
+	if _, err := pm.Create(mergeHomeProfile(false, "/srv/u/repo")); err != nil {
 		t.Fatal(err)
 	}
 
 	// false -> true asks, and nothing changes.
-	if err := update(mergeHomeProfile(true, "/home/u/repo"), SaveOpts{}); !errors.As(err, &ack) {
+	if err := update(mergeHomeProfile(true, "/srv/u/repo"), SaveOpts{}); !errors.As(err, &ack) {
 		t.Fatalf("false->true without ack = %v, want *MergeHomeAckError", err)
 	}
 	if profileOf(t, pm, "cl").CloneMergeHome {
 		t.Fatal("stored despite the refusal")
 	}
-	if err := update(mergeHomeProfile(true, "/home/u/repo"), SaveOpts{AckMergeHome: true}); err != nil {
+	if err := update(mergeHomeProfile(true, "/srv/u/repo"), SaveOpts{AckMergeHome: true}); err != nil {
 		t.Fatalf("false->true with ack: %v", err)
 	}
 	if acks() != 1 {
@@ -189,7 +189,7 @@ func TestMergeHomeAckOnTurnOnOnly(t *testing.T) {
 	}
 
 	// true -> true, unchanged clone_of: nothing to ask, no row.
-	same := mergeHomeProfile(true, "/home/u/repo")
+	same := mergeHomeProfile(true, "/srv/u/repo")
 	same.Args = []string{"--x"}
 	if err := update(same, SaveOpts{}); err != nil {
 		t.Fatalf("true->true: %v", err)
@@ -204,32 +204,32 @@ func TestMergeHomeAckOnTurnOnOnly(t *testing.T) {
 	}
 
 	// clone_of changed while on: asks again.
-	if err := update(mergeHomeProfile(true, "/home/u/other"), SaveOpts{}); !errors.As(err, &ack) {
+	if err := update(mergeHomeProfile(true, "/srv/u/other"), SaveOpts{}); !errors.As(err, &ack) {
 		t.Fatalf("clone_of changed while on, no ack = %v", err)
 	}
-	if got := profileOf(t, pm, "cl"); got.CloneOf != "/home/u/repo" {
+	if got := profileOf(t, pm, "cl"); got.CloneOf != "/srv/u/repo" {
 		t.Fatalf("stored despite the refusal: %+v", got)
 	}
-	if err := update(mergeHomeProfile(true, "/home/u/other"), SaveOpts{AckMergeHome: true}); err != nil {
+	if err := update(mergeHomeProfile(true, "/srv/u/other"), SaveOpts{AckMergeHome: true}); err != nil {
 		t.Fatal(err)
 	}
 	if acks() != 2 {
 		t.Fatalf("ack rows = %d: %v", acks(), rec.actions())
 	}
 	last := rec.events[len(rec.events)-2]
-	if last.Action != "clone_ack_merge_home" || last.Detail != "clone_of /home/u/other" || last.Name != "cl" {
+	if last.Action != "clone_ack_merge_home" || last.Detail != "clone_of /srv/u/other" || last.Name != "cl" {
 		t.Fatalf("ack row = %+v", last)
 	}
 
 	// true -> false needs none.
-	if err := update(mergeHomeProfile(false, "/home/u/other"), SaveOpts{}); err != nil {
+	if err := update(mergeHomeProfile(false, "/srv/u/other"), SaveOpts{}); err != nil {
 		t.Fatalf("true->false: %v", err)
 	}
 	if acks() != 2 {
 		t.Fatalf("ack rows = %d: %v", acks(), rec.actions())
 	}
 	// A profile stored with it on before this build (no ack ever given) is not asked on a resave.
-	old := mergeHomeProfile(true, "/home/u/other")
+	old := mergeHomeProfile(true, "/srv/u/other")
 	old.Name = "old"
 	if err := st.Save(old); err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestMergeHomeAckOnTurnOnOnly(t *testing.T) {
 func TestMergeHomeAckAuditFailsClosed(t *testing.T) {
 	pm, st, rec := mergeHomePM(t)
 	rec.err = errors.New("disk full")
-	if _, err := pm.CreateWith(mergeHomeProfile(true, "/home/u/repo"), SaveOpts{AckMergeHome: true}); err == nil {
+	if _, err := pm.CreateWith(mergeHomeProfile(true, "/srv/u/repo"), SaveOpts{AckMergeHome: true}); err == nil {
 		t.Fatal("saved without its ack row")
 	}
 	if _, ok := st.Get("cl"); ok {
