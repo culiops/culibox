@@ -81,8 +81,9 @@ func TestAppAccess(t *testing.T) {
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("AppAccess = %+v, want %+v", got, tc.want)
 			}
-			if want := []string{"GET /app", "GET /app/installations"}; !reflect.DeepEqual(f.reqs, want) {
-				t.Errorf("requests = %v, want %v", f.reqs, want)
+			want := []string{"GET /app", "GET /app/installations"}
+			if reqs := f.requests(); !reflect.DeepEqual(reqs, want) {
+				t.Errorf("requests = %v, want %v", reqs, want)
 			}
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -149,7 +150,7 @@ func TestAppAccessNotInstalled(t *testing.T) {
 			t.Fatalf("slug %q: err = %v (%+v)", slug, err, ni)
 		}
 		if !reflect.DeepEqual(got, AppAccess{}) || f.total() != 2 {
-			t.Fatalf("slug %q: got %+v, requests %v", slug, got, f.reqs)
+			t.Fatalf("slug %q: got %+v, requests %v", slug, got, f.requests())
 		}
 	}
 }
@@ -182,7 +183,7 @@ func TestAppAccessThatCannotCheckIsAnError(t *testing.T) {
 			if !errors.As(err, &ae) || errors.Is(err, ErrNotInstalled) || !reflect.DeepEqual(got, AppAccess{}) {
 				t.Fatalf("got %+v, err = %v", got, err)
 			}
-			jwt := strings.TrimPrefix(f.bearers["GET /app"], "Bearer ")
+			jwt := strings.TrimPrefix(f.bearer("GET /app"), "Bearer ")
 			if jwt == "" || strings.Contains(err.Error(), jwt) {
 				t.Fatalf("the error holds the JWT, or none was sent: %v", err)
 			}
@@ -255,7 +256,7 @@ func TestAppAccessStopsWithTheContext(t *testing.T) {
 		t.Fatal("a cancelled check must be an error")
 	}
 	if n := f.total(); n != 1 {
-		t.Fatalf("requests = %v", f.reqs)
+		t.Fatalf("requests = %v", f.requests())
 	}
 }
 
@@ -316,6 +317,6 @@ func TestMintOnASuspendedInstallationStillAsksForTheToken(t *testing.T) {
 		AppStep: true, ClientID: "cid", Permissions: map[string]string{"vulnerability_alerts": "read"}})
 	var ae *APIError
 	if !errors.As(err, &ae) || ae.Status != 403 || f.count("POST /app/installations/9/access_tokens") != 1 {
-		t.Fatalf("err = %v, requests = %v", err, f.reqs)
+		t.Fatalf("err = %v, requests = %v", err, f.requests())
 	}
 }
