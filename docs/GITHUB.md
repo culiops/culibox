@@ -2,7 +2,7 @@
 
 A boxed profile can carry a `github` binding. The credential broker then mints short-lived GitHub App installation tokens for the repositories you list, read-only unless you allow write on contents, pull requests or issues, so the agent can `git clone`, `git fetch`, `git push` (when write is allowed) and use `gh` without a personal access token in the box. A profile with the binding cannot be saved as host by default (`runtime: "host"`), but a session of it started on Host (from New session, or the API with `host_drops_bindings: true`) gets it as the default credentials, not a limit: the broker serves that session over its own unix socket, and the Git and `gh` commands use it for the repositories you list. The session keeps your full access to this machine, so nothing stops it using other logins you have. To keep it on the binding without touching your files, the session resets your Git credential helpers for `github.com` (CuliBox's helper answers instead), rewrites `git@github.com:` and `ssh://git@github.com/` remotes to HTTPS, and points `GH_CONFIG_DIR` at a per-session folder, so your personal `gh` login is hidden; your own Git config and `~/.config/gh` are not edited. Your shell's rc files can still export `GH_TOKEN` or `GITHUB_TOKEN`, and a Git rule of your own such as `url."git@github.com:".insteadOf=https://github.com/` still sends HTTPS remotes over your SSH key. There is no `GH_REPO` default on Host, and egress entries do not apply. Without `node` on the session's PATH the session starts without the binding and says why (see [Security](SECURITY.md#known-limits)). On macOS its box goes through the same websites list as on Linux (the list is verified on a Mac; minting GitHub tokens there is not yet), and an existing VM needs `culibox box setup -recreate` once (see [docs/MACOS.md](MACOS.md#every-box)).
 
-**1. Create the GitHub App.** The in-app guide (**How to create the App**, under Settings › Credentials › Add credential › Add GitHub › GitHub App) lists the permissions to tick. Give it read access, and add write on Contents, Pull requests and Issues only if agents should push and open PRs. Make it public ("Any account") if you will install it on more than its owner account; otherwise create it under the org that owns the repos. Install it on each owner you want to reach and select the repositories. Generate a private key and note the App's client id.
+**1. Create the GitHub App.** The in-app guide (**How to create the App**, under Settings › Credentials › Add credential › Add GitHub › GitHub App) lists the permissions to tick. Give it read access, and add write on Contents, Pull requests and Issues only if agents should push and open PRs. For an app that watches security alerts, tick one more permission ([Apps that read GitHub](#apps-that-read-github)). Make it public ("Any account") if you will install it on more than its owner account; otherwise create it under the org that owns the repos. Install it on each owner you want to reach and select the repositories. Generate a private key and note the App's client id.
 
 **2. Add the App to CuliBox.** On the same screen, give the App a name, enter its client id and paste the private key (the whole `.pem`, BEGIN and END lines included). The key goes into the [encrypted store](STORE.md) as `gh-<name>-key` and is never shown again; if there is no store yet the screen offers to create it. The App takes effect at once: no restart is needed. (Choosing **Personal access token** on the same screen is the simpler, less safe route; see the GitHub personal access tokens paragraph in [Static tokens for agents](STATIC-TOKENS.md).)
 
@@ -36,6 +36,7 @@ The key is never copied into a box. For a key file, CuliBox reads it once per da
 | `owners[].repos` | The repositories a token may reach (up to 100 per owner). |
 | `permissions` | Optional. The default is `actions`, `checks`, `contents`, `pull_requests`, `issues` and `metadata`, all `"read"`; `statuses` can be added. `contents`, `pull_requests` and `issues` may be `"write"`; every other key is `"read"` only, and any other value is refused. |
 | `egress_allow` | Optional extra websites for this binding's boxes, on top of the GitHub hosts below. |
+| `app_permissions` | Optional. What apps of the project may read on top of `permissions`. Sessions never get it. See [Configuration](CONFIG.md#github-permissions-for-apps). |
 
 The box image must include `gh`: use the image `culibox box setup` builds, or `ghcr.io/culiops/culibox` pinned by digest, and set `box_image` to it (see `box setup` in [From source (manual)](INSTALL.md#from-source-manual)).
 
@@ -79,3 +80,24 @@ A broker refusal on Host gets the same pointer. A box never pushes through your 
 - The real controls are the one-hour lifetime, the repo and permission scope, the egress lock, the per-mint audit and revocation when the session ends.
 - **Workflow files.** GitHub refuses a push that touches `.github/workflows/` unless the token has the Workflows permission. An App token cannot edit `.github/workflows/` (CuliBox does not request Workflows); a PAT can if you granted it. Either way, a pushed branch runs your existing push and pull-request workflows on the agent's code, with whatever secrets those workflows get. Keep secrets in protected environments or branches, or require approval for workflow runs.
 - **Residual: exfiltration through `github.com`.** It is open to every bound box, so an agent could push data to a repository it controls, using credentials it brought itself. This is not new and not fixed here.
+
+## Apps that read GitHub
+
+An app can read GitHub through the project's GitHub App. Apps only read. The one app that does so now is the [security patch app](FEATURES.md#security-patch-app), which is not tested on real GitHub yet.
+
+**On GitHub.** Open the settings of your GitHub App. Under **Repository permissions**, set **Dependabot alerts: Read-only**. The app also needs **Contents: Read-only** and **Metadata: Read-only**, which step 1 above already gives. Then accept the new permission for each owner the App is installed on.
+
+**In CuliBox.** Press **Allow for apps** in the app's dialog or on its card. This lets apps of this project read Dependabot alerts. The sessions of the project do not get them. If the project's `permissions` leave out code or metadata, the press allows those for apps too, and the line in the dialog names them. To take it back, find the line that starts **Apps may also read** in the GitHub part of the project page, press **Remove**, then save the project. Until you save, apps can still read them.
+
+The dialog checks each owner and says which step is missing. Press **Check again** after you changed something on GitHub.
+
+| It says | Press |
+|---|---|
+| `The GitHub App "main" does not ask for Dependabot alerts yet.` | **Open its settings** |
+| `The GitHub App "main" asks for Dependabot alerts. acme has not accepted it yet.` | **Open on GitHub** |
+| `The GitHub App "main" is not installed on acme.` | **Install it on GitHub** |
+| A line with `GitHub could not be asked now` | **Check again**, later |
+
+Other lines say what is wrong, for example that the App is suspended.
+
+An app reads the repositories of the project's GitHub connection, for the owners that use a GitHub App. It does not use a personal access token, because CuliBox cannot narrow one. What an app is given and for how long: [Security](SECURITY.md#apps-and-their-github-access).
