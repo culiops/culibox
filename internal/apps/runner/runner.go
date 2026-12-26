@@ -73,7 +73,7 @@ type Config struct {
 	// (NewServiceEgress). nil: no egress service, so every step is refused
 	// as need_unmet (R23).
 	Egress StepEgress
-	// Broker gives each code step that uses AWS its own broker principal
+	// Broker gives each code step that uses AWS or GitHub its own broker principal
 	// (NewServiceBroker, D4). nil: every such step is refused as need_unmet.
 	Broker StepBroker
 	// App returns the catalog's app of this name.
@@ -231,7 +231,7 @@ func (r *Runner) Run(ctx context.Context, req Request) (store.Run, error) {
 		ends: map[string]stepEnd{}, attempts: map[string]int{}, schemas: map[string]*SchemaCache{}, retried: map[string]bool{},
 		lastRow: map[string]store.Step{},
 		paid:    map[string]int{}, prompts: map[string]string{},
-		hosts: map[string][]string{}, aws: map[string][]StepAWS{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
+		needs: map[string]stepNeeds{}, tunnels: map[string]int{}, containment: &ContainmentCheck{},
 	}
 	fatal := x.steps()
 	if fatal == nil {
@@ -338,8 +338,7 @@ type run struct {
 	charged  map[string]bool       // paid sources with a ledger row at run start (R14)
 	lastRow  map[string]store.Step // by agent step, its last attempt's row
 	paid     map[string]int        // by source, what the run was charged (R14)
-	hosts    map[string][]string   // by code step, the hosts its principal allows (D2)
-	aws      map[string][]StepAWS  // by code step, what its broker principal may mint (D4)
+	needs    map[string]stepNeeds  // by code step, what its principals allow
 	tunnels  map[string]int        // by host, the tunnels of every step principal (D16)
 	// containment is the run's one containment check (I1).
 	containment *ContainmentCheck
@@ -485,7 +484,7 @@ func (x *run) step(st manifest.Step) error {
 			return x.record(st, store.StateSkipped, "", why)
 		}
 	}
-	reason, hosts, aws, err := x.unmet(st)
+	reason, gets, err := x.unmet(st)
 	if err != nil {
 		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
 		why := "this project's settings could not be read"
@@ -498,7 +497,7 @@ func (x *run) step(st manifest.Step) error {
 		x.fail(st.ID, ClassNeedUnmet, reason)
 		return x.record(st, store.StateFailed, ClassNeedUnmet, reason)
 	}
-	x.hosts[st.ID], x.aws[st.ID] = hosts, aws
+	x.needs[st.ID] = gets
 	// Dependants see only inputs that finished: a skipped step left nothing and
 	// an answer the checks refused is not handed on (§6.3, the code-only part).
 	st.Inputs = slices.DeleteFunc(slices.Clone(st.Inputs), func(d string) bool { return !x.ends[d].hasOutput() })
@@ -599,10 +598,11 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 	for k, v := range x.paid {
 		soFar[k] = v
 	}
+	gets := x.needs[st.ID] // nothing for the migration
 	res, err := x.r.code.Run(x.ctx, CodeStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
 		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
-		Hosts: x.hosts[st.ID], AWS: x.aws[st.ID], Containment: x.containment, Approval: x.approval,
+		Hosts: gets.hosts, AWS: gets.aws, GitHub: gets.github, Containment: x.containment, Approval: x.approval,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -886,40 +886,49 @@ func (x *run) readKept(step string) ([]byte, error) {
 // readable JSON.
 var errChoices = apps.ErrStoredChoices
 
+// stepNeeds is what a code step gets of the project: the hosts its box may reach
+// (D2) and what its broker principal may mint, on AWS (D4) and on GitHub. All of
+// it comes from the same sources (stepSources): a step that has the credential of
+// one also has its hosts, and no step has only one of the two.
+type stepNeeds struct {
+	hosts  []string
+	aws    []StepAWS
+	github []StepGitHub
+}
+
 // unmet checks, just before the step, that the project still provides what
 // the person confirmed and this step uses. It returns the reason when not;
-// else, for a code step, the hosts its box may reach (D2): the declared hosts
-// of the sources it uses, each covered by the project's ceiling (an uncovered
-// one is already a reason), and what its broker principal may mint (D4): each
-// connection those sources resolved to, with their declared actions. An agent
-// step's hosts are the agent API's, which its executor takes itself; it never
-// gets AWS.
-func (x *run) unmet(st manifest.Step) (string, []string, []StepAWS, error) {
+// else, for a code step, what it gets: the declared hosts of the sources it uses,
+// each covered by the project's ceiling (an uncovered one is already a reason),
+// each connection those sources resolved to, with their declared actions, and the
+// owners on GitHub. An agent step's hosts are the agent API's, which its executor
+// takes itself; it never gets a credential here.
+func (x *run) unmet(st manifest.Step) (reason string, gets stepNeeds, err error) {
 	if x.r.cfg.Project == nil {
-		return "", nil, nil, errors.New("no project reader")
+		return "", stepNeeds{}, errors.New("no project reader")
 	}
 	p, err := x.r.cfg.Project(x.in.Project)
 	if errors.Is(err, apps.ErrNoProject) {
-		return "this project no longer exists", nil, nil, nil
+		return "this project no longer exists", stepNeeds{}, nil
 	}
 	if err != nil {
-		return "", nil, nil, err
+		return "", stepNeeds{}, err
 	}
 	// Stored choices that cannot be read never fail open (no source, no cap).
 	res, same, err := apps.LiveNeeds(x.app.Manifest, p, x.in)
 	if err != nil {
-		return "", nil, nil, err
+		return "", stepNeeds{}, err
 	}
 	// The sources the person turned on, as stored: one whose connection is
 	// gone is still the step's, so its unmet stops the step.
 	var on []string
 	if err := json.Unmarshal([]byte(x.in.SourcesOn), &on); err != nil {
-		return "", nil, nil, fmt.Errorf("%w: sources on: %v", errChoices, err)
+		return "", stepNeeds{}, fmt.Errorf("%w: sources on: %v", errChoices, err)
 	}
 	used := stepSources(st, on)
 	for _, u := range res.Unmet {
 		if unmetFor(x.app.Manifest, st, used, u) {
-			return u.Text, nil, nil, nil
+			return u.Text, stepNeeds{}, nil
 		}
 	}
 	// Met, but not what the person confirmed (I1): the same connection name
@@ -929,18 +938,18 @@ func (x *run) unmet(st manifest.Step) (string, []string, []StepAWS, error) {
 	// confirm.
 	if !same {
 		x.pause(apps.PausedNeedReconfirm, apps.ReasonProjectChanged)
-		return apps.ReasonProjectChanged, nil, nil, nil
+		return apps.ReasonProjectChanged, stepNeeds{}, nil
 	}
-	var hosts []string
 	for _, s := range used {
 		for _, h := range x.app.Manifest.Sources[s].Egress {
-			if p.EffectiveEgress.Covers(h) && !slices.Contains(hosts, h) {
-				hosts = append(hosts, h)
+			if p.EffectiveEgress.Covers(h) && !slices.Contains(gets.hosts, h) {
+				gets.hosts = append(gets.hosts, h)
 			}
 		}
 	}
-	slices.Sort(hosts)
-	return "", hosts, stepAWS(x.app.Manifest, res, used), nil
+	slices.Sort(gets.hosts)
+	gets.aws, gets.github = stepAWS(x.app.Manifest, res, used), stepGitHub(res, used)
+	return "", gets, nil
 }
 
 // stepAWS is what a code step's broker principal may mint: for each source it
@@ -990,14 +999,16 @@ func stepSources(st manifest.Step, on []string) (used []string) {
 // unmetFor says whether u stops this step. An unread account stops every
 // step: the needs hash then differs from the confirmed one, so a step that
 // went on would pause the instance for a reconfirm, which a config fix alone
-// would never end (E5 fix round 1).
+// would never end (E5 fix round 1). An owner on GitHub that is not served stops
+// every step of its source, also for the owners beside it: a step that read only
+// those would leave the others out in silence.
 func unmetFor(m *manifest.Manifest, st manifest.Step, used []string, u needs.Unmet) bool {
 	switch u.Kind {
 	case needs.UnmetAccountUnread:
 		return true
 	case needs.UnmetAccount:
 		return st.Kind == "agent"
-	case needs.UnmetConnection:
+	case needs.UnmetConnection, needs.UnmetGitHub, needs.UnmetGitHubToken, needs.UnmetGitHubPermission:
 		return slices.Contains(used, u.Source)
 	case needs.UnmetEgress:
 		if st.Kind == "agent" {

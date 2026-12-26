@@ -134,8 +134,11 @@ type CodeStep struct {
 	Containment *ContainmentCheck
 	// AWS is what the step's broker principal may mint (D4): the
 	// connection(s) its sources resolved to and their declared actions. None
-	// = no broker principal, no AWS credentials.
+	// = no AWS credentials.
 	AWS []StepAWS
+	// GitHub is what that principal may read on GitHub: the owners its source
+	// resolved to. None = no token; with no AWS either, no broker principal.
+	GitHub []StepGitHub
 	// Approval is what the run was claimed under: the broker checks every
 	// credential of the step against it.
 	Approval broker.StepApproval
@@ -469,16 +472,16 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		e.closeNet(ctx, sn)
 		return crash("the step could not be recorded", err)
 	}
-	// And its own broker principal when it uses AWS, bound to the same name (D4).
+	// And its own broker principal when it uses AWS or GitHub, bound to the same
+	// name (D4). From here on runBox ends it.
 	ba, brokerID, refused, ok := e.openBroker(cs, sn.name, timeout)
 	if !ok {
 		e.closeNet(ctx, sn)
 		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
 	}
-	res, runErr := e.box.Run(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
-		Broker: ba, Timeout: timeout})
+	res, creds, runErr := e.runBox(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
+		Broker: ba, Timeout: timeout}, brokerID)
 	// The box is gone once Run returns (docker run --rm, or removed by name).
-	signedOut, notAllowed, notLimited := e.closeBroker(brokerID)
 	tunnels := e.closeNet(ctx, sn)
 	if runErr != nil {
 		// Refused before any box started: nothing ran, so nothing is charged.
@@ -510,7 +513,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	default:
 		o = ClassifyCode(res.ExitCode, false, cs.Step.Files, out)
 	}
-	result := CodeResult{Outcome: o, Stdout: res.Stdout, Tunnels: tunnels, NotLimited: notLimited}
+	result := CodeResult{Outcome: o, Stdout: res.Stdout, Tunnels: tunnels, NotLimited: creds.notLimited}
 
 	var ledgerErr error
 	if res.NeverStarted {
@@ -527,7 +530,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		// cancelled) is not a refused answer (R19): it keeps its own class even
 		// with a connection signed out, or a credential the approval refused.
 		if ledgerErr == nil && !res.Stopped && ctx.Err() == nil {
-			result.Outcome = signedOutOutcome(refusedOutcome(result.Outcome, notAllowed, cs.Approval.Ends), signedOut)
+			result.Outcome = signedOutOutcome(refusedOutcome(result.Outcome, creds.refused, cs.Approval.Ends), creds.signedOut)
 		}
 	}
 	if ledgerErr != nil {

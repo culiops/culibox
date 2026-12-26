@@ -963,3 +963,19 @@ func TestFitsGitHub(t *testing.T) {
 		}
 	}
 }
+
+// GitHub gave the app no token: the words name the owner and what helps, and no
+// page or answer of GitHub.
+func TestRefusedByGitHub(t *testing.T) {
+	for kind, want := range map[string]string{
+		broker.GitHubNotGranted: "GitHub did not give this app the access it needs to acme: allow it on the GitHub App and accept it for acme, " +
+			"or take a repository the App is not installed on out of this project",
+		broker.GitHubNotInstalled: "The GitHub App of this project is not installed on acme, so this app got no access to it: install it there, then run the app again",
+	} {
+		err := &broker.GitHubGrantError{Owner: "acme", Kind: kind, InstallURL: "https://github.com/apps/acme-app/installations/new", Err: errors.New("GitHub's words")}
+		var ref *Refusal
+		if got := Refused(err, time.Time{}); !errors.As(got, &ref) || ref.Words != want || !errors.Is(got, err) {
+			t.Errorf("%s: %v", kind, got)
+		}
+	}
+}

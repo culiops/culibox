@@ -203,7 +203,8 @@ func appsEgress(l *boxLayer, eg *egressService) runner.StepEgress {
 }
 
 // appsBroker is the runner's broker seam, nil when the broker is not running:
-// then every step that uses AWS is refused. scoped is the setting apps_scoped_sso.
+// then every step that uses AWS or GitHub is refused. scoped is the setting
+// apps_scoped_sso.
 func appsBroker(b *brokerService, pj appsProjects, scoped bool) runner.StepBroker {
 	if b == nil {
 		return nil
