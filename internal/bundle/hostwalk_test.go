@@ -94,7 +94,7 @@ func TestHostWalkOpenChildRefusesASwap(t *testing.T) {
 	sub := filepath.Join(skill, "sub")
 	swap := func(t *testing.T, plant func() error) {
 		t.Helper()
-		r, err := w.resolve(skill)
+		r, err := w.resolve(heldDir{}, skill)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -149,7 +149,7 @@ func TestHostWalkOpenChildRefusesASwap(t *testing.T) {
 	})
 	// A folder swapped for another real folder is the changed error.
 	t.Run("other-folder", func(t *testing.T) {
-		r, err := w.resolve(skill)
+		r, err := w.resolve(heldDir{}, skill)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +193,7 @@ func TestHostWalkResolve(t *testing.T) {
 		home + "/tosub/../SKILL.md":                   filepath.Join(skill, "SKILL.md"),
 		filepath.Join(home, "tosub"):                  filepath.Join(skill, "sub"),
 	} {
-		r, err := w.resolve(in)
+		r, err := w.resolve(heldDir{}, in)
 		if err != nil {
 			t.Fatalf("%s: %v", in, err)
 		}
@@ -218,7 +218,7 @@ func TestHostWalkResolve(t *testing.T) {
 		filepath.Join(home, "loop1"):           syscall.ELOOP,
 		filepath.Join(home, "nothing", "x"):    os.ErrNotExist,
 	} {
-		if _, err := w.resolve(in); !errors.Is(err, want) {
+		if _, err := w.resolve(heldDir{}, in); !errors.Is(err, want) {
 			t.Errorf("%s: err = %v, want %v", in, err, want)
 		}
 	}

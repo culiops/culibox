@@ -208,14 +208,17 @@ func (g *HostGuard) LinkRefused(target string) (string, bool) {
 // ReachRefused is LinkRefused for a path a copy starts from (or a listing
 // reads): its resolved place is held to the same rule whether or not a link
 // leads there, so a start folder under a credential folder, CuliBox's data or
-// outside the home is refused like a link there. One that does not resolve is
-// refused.
+// outside the home is refused like a link there, and so is a link that goes through such a place on
+// its way elsewhere. One that does not resolve is refused.
 func (g *HostGuard) ReachRefused(p string) (string, bool) {
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "does not resolve", true
 	}
-	return g.LinkRefused(real)
+	if reason, bad := g.LinkRefused(real); bad {
+		return reason, true
+	}
+	return g.wayRefused(p)
 }
 
 // FileDenied is true when fi is a deny path itself: a hard link to a
@@ -456,13 +459,12 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 				}
 				continue
 			}
-			if reason, bad := g.LinkRefused(target); bad {
-				s.Refused = reason
-				out = append(out, s)
-				continue
+			reason, bad := g.ReachRefused(p)
+			if !bad && HasGitStep(target) {
+				reason, bad = ReasonLinkIntoGit, true
 			}
-			if HasGitStep(target) {
-				s.Refused = ReasonLinkIntoGit // the copy's walk refuses it too
+			if bad { // the copy's walk refuses it too
+				s.Refused = reason
 				out = append(out, s)
 				continue
 			}

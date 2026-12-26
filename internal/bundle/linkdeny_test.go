@@ -1066,6 +1066,167 @@ func TestBundlePlaceThatIsALinkInAnotherHome(t *testing.T) {
 	}
 }
 
+// A place that is a link, or lies under a folder that is one, is known by the
+// name it is asked for, not only by where it ends.
+func TestBundlePlaceIsToldByItsNameToo(t *testing.T) {
+	home, src, m := linkSource(t)
+	base := filepath.Dir(home)
+	other := filepath.Join(base, "disk", "me")
+	impWrite(t, filepath.Join(other, "dot", "claude", ".credentials.json"), "sekret\n")
+	impWrite(t, filepath.Join(other, "dot", "claude", "projects", "p", "s.jsonl"), "sekret\n")
+	impWrite(t, filepath.Join(other, "dot", "claude", "agents", "a.md"), "a\n")
+	impWrite(t, filepath.Join(other, "dot", "cfg", "gh", "hosts.yml"), "sekret\n")
+	symlink(t, "projects/p/s.jsonl", filepath.Join(other, "dot", "claude", "last"))
+	symlink(t, "dot/claude", filepath.Join(other, ".claude"))
+	symlink(t, "dot/cfg", filepath.Join(other, ".config"))
+	symlink(t, "me", filepath.Join(base, "disk", "again"))
+	run := filepath.Join(base, "run")
+	impWrite(t, filepath.Join(run, "secrets.d", "1", "db"), "sekret\n")
+	symlink(t, "secrets.d/1", filepath.Join(run, "secrets"))
+	impWrite(t, filepath.Join(run, "ok.md"), "ok\n")
+	old := systemPlaces
+	systemPlaces = []string{filepath.Join(run, "secrets")}
+	defer func() { systemPlaces = old }()
+
+	want := map[string]string{}
+	for i, p := range []string{".claude/.credentials.json", ".claude/projects", ".claude/projects/p/s.jsonl", ".claude/last", ".config/gh", ".config/gh/hosts.yml",
+		"../again/.claude/projects/p"} {
+		n := fmt.Sprintf("commands/n%d", i)
+		symlink(t, other+"/"+p, filepath.Join(src, filepath.FromSlash(n)))
+		want[n] = ReasonLinkDenied
+	}
+	symlink(t, filepath.Join(run, "secrets"), filepath.Join(src, "commands", "dir"))
+	symlink(t, filepath.Join(run, "secrets", "db"), filepath.Join(src, "commands", "db"))
+	want["commands/dir"], want["commands/db"] = ReasonLinkSystem, ReasonLinkSystem
+	symlink(t, run, filepath.Join(src, "commands", "run"))
+	want["commands/run"] = ReasonLinkSystem
+	symlink(t, filepath.Join(run, "ok.md"), filepath.Join(src, "commands", "ok.md"))
+	symlink(t, filepath.Join(other, ".claude", "agents"), filepath.Join(src, "agents", "theirs"))
+	symlink(t, filepath.Join(other, ".claude"), filepath.Join(src, "agents", "all"))
+	for _, n := range []string{".credentials.json", "projects", "last"} {
+		want["agents/all/"+n] = ReasonLinkDenied
+	}
+	b := ensure(t, m)
+	noSecret(t, b)
+	for n, reason := range want {
+		if got := dropReason(b, n); got != reason {
+			t.Errorf("%s: reason %q, want %q", n, got, reason)
+		}
+	}
+	wantFile(t, b, "agents/theirs/a.md", "a\n")
+	wantFile(t, b, "commands/ok.md", "ok\n")
+}
+
+func TestSystemPlacesOfSecretManagers(t *testing.T) {
+	for _, p := range []string{"/run/secrets.d/1/db", "/run/agenix", "/run/agenix/key", "/run/agenix.d/3/key"} {
+		if !systemPlace(p) {
+			t.Errorf("%s is no system place", p)
+		}
+	}
+}
+
+// Codex's shared entries kept by a tool that has a .codex folder of its own
+// outside the home: home-manager's store, a stow repo.
+func TestBundleCodexSharedFilesFromAnotherCodexFolder(t *testing.T) {
+	home, src, m := linkSource(t)
+	repo := filepath.Join(filepath.Dir(home), "store", "files", ".codex")
+	impWrite(t, filepath.Join(filepath.Dir(home), "store", "x-AGENTS.md"), "rules\n")
+	symlink(t, "../../x-AGENTS.md", filepath.Join(repo, "AGENTS.md"))
+	impWrite(t, filepath.Join(repo, "prompts", "p.md"), "p\n")
+	impWrite(t, filepath.Join(repo, "auth.json"), "sekret\n")
+	codex := filepath.Join(home, ".codex")
+	symlink(t, filepath.Join(repo, "AGENTS.md"), filepath.Join(codex, "AGENTS.md"))
+	symlink(t, filepath.Join(repo, "prompts"), filepath.Join(codex, "prompts"))
+	symlink(t, filepath.Join(repo, "auth.json"), filepath.Join(codex, "auth.json"))
+	if err := os.Remove(filepath.Join(src, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "../.codex/AGENTS.md", filepath.Join(src, "CLAUDE.md"))
+	symlink(t, filepath.Join(codex, "prompts"), filepath.Join(src, "commands", "codex"))
+	symlink(t, filepath.Join(codex, "auth.json"), filepath.Join(src, "commands", "auth"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "CLAUDE.md", "rules\n")
+	wantFile(t, b, "commands/codex/p.md", "p\n")
+	if got := dropReason(b, "commands/auth"); got != ReasonLinkOtherAgent {
+		t.Errorf("the login: %q", got)
+	}
+}
+
+func TestBundleCodexLoginUnderASharedName(t *testing.T) {
+	home, src, m := linkSource(t)
+	codex := filepath.Join(home, ".codex")
+	impWrite(t, filepath.Join(codex, "auth.json"), "sekret\n")
+	if err := os.Link(filepath.Join(codex, "auth.json"), filepath.Join(codex, "AGENTS.md")); err != nil {
+		t.Skip(err)
+	}
+	if err := os.Remove(filepath.Join(src, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "../.codex/AGENTS.md", filepath.Join(src, "CLAUDE.md"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	if dropReason(b, "CLAUDE.md") == "" {
+		t.Error("nothing says CLAUDE.md is left out")
+	}
+}
+
+// The folders a link itself lies in are not a way it takes: a config folder in
+// a listed place can link out of it by a relative path too.
+func TestBundleRelativeLinkOutOfAConfigFolderInAListedPlace(t *testing.T) {
+	home, _, _ := linkSource(t)
+	src := filepath.Join(home, ".var", "app", "x", "cfg")
+	impWrite(t, filepath.Join(src, "CLAUDE.md"), "# r\n")
+	impWrite(t, filepath.Join(home, "dotfiles", "n.md"), "n\n")
+	symlink(t, "../../../../../dotfiles/n.md", filepath.Join(src, "agents", "rel.md"))
+	symlink(t, "../../../f", filepath.Join(src, "agents", "in.md"))
+	m, err := New(Options{Source: src, Root: filepath.Join(filepath.Dir(home), "bundles2"), HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/rel.md", "n\n")
+	if got := dropReason(b, "agents/in.md"); got != ReasonLinkDenied {
+		t.Errorf("a link into the place: %q", got)
+	}
+}
+
+// A .git folder that is a link, or one named on the way.
+func TestBundleLinkThroughGitIsLeftOut(t *testing.T) {
+	home, src, m := linkSource(t)
+	impWrite(t, filepath.Join(home, "gitdirs", "r", "config"), "sekret\n")
+	symlink(t, "../../gitdirs/r", filepath.Join(home, "code", "r", ".git"))
+	symlink(t, filepath.Join(home, "code", "r", ".git"), filepath.Join(src, "commands", "g"))
+	symlink(t, filepath.Join(home, "code", "r", ".git", "config"), filepath.Join(src, "commands", "c"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	for _, n := range []string{"commands/g", "commands/c"} {
+		if got := dropReason(b, n); got != ReasonLinkIntoGit {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+	if err := walkWithLink(t, home, "git", filepath.Join(home, "code", "r", ".git", "config"), m.HostGuard()); !errors.Is(err, ErrLinkRefused) {
+		t.Errorf("a copy from this machine: %v", err)
+	}
+}
+
+// The list of this machine's skills says what the copy will refuse.
+func TestHostSkillThroughAListedPlaceIsRefusedInTheList(t *testing.T) {
+	home, src, m := linkSource(t)
+	impWrite(t, filepath.Join(home, "dotfiles", "sk", "SKILL.md"), "---\nname: sk\n---\n")
+	symlink(t, filepath.Join(home, "dotfiles", "sk"), filepath.Join(home, ".codex", "skills", "sk"))
+	symlink(t, filepath.Join(home, ".codex", "skills", "sk"), filepath.Join(src, "skills", "sk"))
+	symlink(t, filepath.Join(home, "dotfiles", "sk"), filepath.Join(src, "skills", "ok"))
+	got := map[string]string{}
+	for _, s := range m.HostSetup().Skills {
+		got[s.Name] = s.Refused
+	}
+	if got["sk"] == "" || got["ok"] != "" || len(got) != 2 {
+		t.Errorf("refused = %q", got)
+	}
+}
+
 // A copy from this machine follows links by the same steps.
 func TestHostGuardDeniedFileThatIsALinkIsRefused(t *testing.T) {
 	home, _, m := linkSource(t)

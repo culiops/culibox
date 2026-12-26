@@ -400,7 +400,8 @@ var homeCredentialPaths = []string{
 	// another agent's folder whole.
 	".claude/projects", ".claude/history.jsonl",
 	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
-	codexFolder, ".local/share/opencode/auth.json",
+	// (its login by itself too: a second name of it is refused in every case)
+	codexFolder, codexFolder + "/auth.json", ".local/share/opencode/auth.json",
 	// Flatpak app data: each app's own home, browsers' profiles included.
 	".var/app",
 	// Browser profiles (cookies and saved logins), Linux then macOS.
