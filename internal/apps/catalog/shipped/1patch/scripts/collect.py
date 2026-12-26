@@ -31,6 +31,8 @@ _NAME = re.compile(r"[A-Za-z0-9-]{1,39}/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}")
 _WORKFLOW = re.compile(r"\.github/workflows/[^/]+\.ya?ml")
 _WRANGLER = ("wrangler.toml", "wrangler.json", "wrangler.jsonc")
 _DEPLOY = re.compile("deploy", re.IGNORECASE)
+# The signs that take a request of their own, which can fail.
+_LOOKED_UP = ("deploy_workflow", "wrangler", "release")
 
 
 def _listing():
@@ -185,8 +187,10 @@ def _keep(conn, name, got, now):
     if not listed:
         return
     signs = got["signs"]
-    if signs["missed"] and old_signs:  # what could not be looked at this time is not gone
-        signs = {"found": {**json.loads(old_signs)["found"], **signs["found"]}, "missed": True}
+    if signs["missed"] and old_signs:
+        # What could not be looked up this time is not gone. homepage and pages came with the repository itself.
+        kept = {sign: found for sign, found in json.loads(old_signs)["found"].items() if sign in _LOOKED_UP}
+        signs = {"found": {**kept, **signs["found"]}, "missed": True}
     conn.execute("update repo set signs = ? where repo = ?",
                  (json.dumps(signs, ensure_ascii=False, sort_keys=True), name))
     seen = set(signs["found"])

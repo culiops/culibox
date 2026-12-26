@@ -456,6 +456,15 @@ class SignTests(Case):
         self.run_step([WEB])
         self.assertEqual(self.signs(), {"found": {}, "missed": False})
 
+    def test_a_homepage_or_pages_that_was_removed_goes_when_a_look_failed(self):
+        self.repo(WEB, [alert(1)], files=["wrangler.toml"], homepage="https://shop.example", has_pages=True)
+        self.run_step([WEB])
+        self.later()
+        self.repo(WEB, [alert(1)])  # both are told with the repository itself, on every read
+        self.put("/repos/%s/git/trees/main?recursive=1" % WEB, {"message": "boom"}, 500)
+        self.run_step([WEB])
+        self.assertEqual(self.signs(), {"found": {"wrangler": "wrangler.toml"}, "missed": True})
+
     def test_a_rate_limit_at_the_last_signs_is_no_owner_that_failed(self):
         self.repo(API)
         self.repo(WEB, [alert(1)])
