@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -220,14 +221,10 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 		rec.Truncated = joinNote(rec.Truncated, replacedNote)
 	}
 
-	// The line stays until the review, unless a later scan flags a file the line
-	// says is not flagged: the disk then gives a bit that means something.
-	switch {
-	case r.ExecAll:
-		rec.ExecAll = true
-	case slices.ContainsFunc(r.Flags, noShebangFlag):
-		rec.ExecAll = false
-	}
+	// The line stays until the review: what an earlier scan held back is still not
+	// on the list. On a record with nothing to review nobody could clear it, so
+	// there this scan alone decides.
+	rec.ExecAll = r.ExecAll || rec.ExecAll && (len(before.Flags) > 0 || before.Truncated != "")
 
 	byPath := make(map[string]Flag, len(rec.Flags)+len(r.Flags))
 	for _, f := range rec.Flags {
@@ -237,15 +234,21 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 	for _, fp := range rec.ReviewedFP {
 		reviewed[fp] = true
 	}
-	fresh := 0
+	// This scan replaces what an earlier one said of a path. Within the scan a path
+	// can come twice (two commits of a branch, or two names that are the same once
+	// cleaned): the stronger flag stands, so text does not hide a program.
+	now := make(map[string]Flag, len(r.Flags))
 	for _, f := range r.Flags {
 		f = cleanFlag(f)
 		if fp := Fingerprint(f); fp != "" && reviewed[fp] {
 			continue
 		}
-		fresh++
-		byPath[f.Path] = f
+		if was, twice := now[f.Path]; !twice || bestRank(f) <= bestRank(was) {
+			now[f.Path] = f
+		}
 	}
+	fresh := len(now)
+	maps.Copy(byPath, now)
 	set := NewFlagSet(DefaultLimits().MaxFlags)
 	for _, f := range byPath {
 		set.Offer(f, nil)

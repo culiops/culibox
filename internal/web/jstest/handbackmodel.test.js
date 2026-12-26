@@ -110,7 +110,7 @@ test("handbackFooter: clone, in-place and cut short", () => {
 });
 
 test("handbackFooter: the line for a disk that gives every file the exec bit (#423)", () => {
-  const line = "This folder is on a disk that gives every file the exec bit. Text files with no #! line are not flagged here, since the bit does not say what can run. Programs, archives and #! scripts are still flagged.";
+  const line = "This folder was checked on a disk that gives every file the exec bit, where the bit does not say what can run. Text files with no #! line can be missing from this list. Programs, archives and #! scripts are still flagged.";
   assert.deepStrictEqual(hb.handbackFooter(rec([], { kind: "in-place", exec_all: true, truncated: "t" })),
     ["This is not a malware scan.", "These files have been on the host since the agent wrote them.", line, "t"]);
   assert.deepStrictEqual(hb.handbackFooter(rec([], { kind: "in-place", exec_all: false })),
@@ -381,7 +381,7 @@ test("handbackReasonText picks the strongest class", () => {
 test("the lead and the edited copy are the spec's words", () => {
   assert.strictEqual(hb.HANDBACK_LEAD, "Files a box brought back that can run as a program or are not what their name says. Open one to see its change.");
   assert.strictEqual(hb.EDITED_TITLE, "Scripts edited");
-  assert.strictEqual(hb.EDITED_SUBLINE, "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.");
+  assert.strictEqual(hb.EDITED_SUBLINE, "Scripts and other files with the exec bit that main already has and the box only changed. They are not flagged. Open one to see its change.");
 });
 
 test("editedRows: null when absent or empty, rows split at 20, an error is a sentence", () => {

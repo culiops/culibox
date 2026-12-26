@@ -1174,7 +1174,7 @@ test("an edited section lists each path as a button that opens its diff", async 
   const sec = pg.byId["hb-body"].querySelector(".hb-edited");
   assert.ok(sec);
   assert.strictEqual(sec.querySelector(".hb-host-h").textContent, "Scripts edited: 2");
-  assert.strictEqual(sec.querySelector(".hb-host-sub").textContent, "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.");
+  assert.strictEqual(sec.querySelector(".hb-host-sub").textContent, "Scripts and other files with the exec bit that main already has and the box only changed. They are not flagged. Open one to see its change.");
   const btns = sec.querySelectorAll("button");
   assert.deepStrictEqual(btns.map((b) => b.textContent), ["scripts/<b>.sh", "run.sh"]);
   btns[0].onclick();

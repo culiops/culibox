@@ -45,6 +45,7 @@ var deviceOf = func(fi fs.FileInfo) (uint64, bool) {
 // walk has ended: its raw path and what lstat saw.
 type heldFile struct {
 	path string
+	name string // the path as the record shows it (offerHeld)
 	lst  fs.FileInfo
 }
 
@@ -91,11 +92,12 @@ func (s *scanner) hold(p string, lst fs.FileInfo, classes []Class, detail string
 // They go in path order, their order among themselves, so the set counts what
 // does not fit as it does during the walk.
 func (s *scanner) offerHeld() {
-	slices.SortFunc(s.held, func(a, b heldFile) int {
-		return strings.Compare(SanitizePath(a.path), SanitizePath(b.path))
-	})
+	for i := range s.held {
+		s.held[i].name = SanitizePath(s.held[i].path) // once: a sort asks many times
+	}
+	slices.SortFunc(s.held, func(a, b heldFile) int { return strings.Compare(a.name, b.name) })
 	for _, h := range s.held {
-		s.flags.Offer(Flag{Path: SanitizePath(h.path), Classes: []Class{ClassScript}, Detail: noShebangDetail},
+		s.flags.Offer(Flag{Path: h.name, Classes: []Class{ClassScript}, Detail: noShebangDetail},
 			func(fl *Flag) { s.hashHeld(fl, h) })
 	}
 }

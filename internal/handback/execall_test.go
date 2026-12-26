@@ -257,10 +257,86 @@ func TestStoreExecAllLine(t *testing.T) {
 	if after.Revision != before.Revision+1 {
 		t.Errorf("revision %d -> %d, want a bump when the line appears", before.Revision, after.Revision)
 	}
-	// A scan that flags such a file shows that the line is no longer true.
+	// Flags of a later scan do not take it away: what was held back before is
+	// still missing from the list.
 	bare := Flag{Path: "run", Classes: []Class{ClassScript}, Detail: noShebangDetail}
-	if rec := merge(Report{Flags: []Flag{bare}}); rec.ExecAll {
-		t.Error("the line stays beside a file it says is not flagged")
+	if rec := merge(Report{Flags: []Flag{bare}}); !rec.ExecAll {
+		t.Error("the line is gone while the list is not reviewed")
+	}
+}
+
+// A line that stood on a record with nothing to look at does not outlive the
+// disk it was about: nobody could clear it.
+func TestStoreExecAllLineOfAnEmptyRecordIsNotKept(t *testing.T) {
+	s := newStore(t)
+	base := Record{Kind: KindInPlace, Workspace: "/w"}
+	for _, r := range []Report{{ExecAll: true}, {Flags: []Flag{fl("tool", ClassExecutable)}}} {
+		rec, err := s.Merge(InPlaceKey("/w"), base, time.Now(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.ExecAll != r.ExecAll {
+			t.Errorf("exec_all = %v after a scan with %v", rec.ExecAll, r.ExecAll)
+		}
+	}
+}
+
+// One scan can flag a path twice: two commits of a branch, or two names that
+// read the same once cleaned. The weaker flag must not stand for the stronger.
+func TestStoreWeakerFlagOfOneScanDoesNotReplaceAStronger(t *testing.T) {
+	elf := Flag{Path: "tool", Classes: []Class{ClassExecutable}, Detail: "ELF executable", SHA256: strings.Repeat("a", 64)}
+	script := Flag{Path: "tool", Classes: []Class{ClassScript}, Detail: "script with exec bit", SHA256: strings.Repeat("b", 64)}
+	bare := Flag{Path: "tool", Classes: []Class{ClassScript}, Detail: noShebangDetail, SHA256: strings.Repeat("c", 64)}
+	for name, flags := range map[string][]Flag{"text": {elf, bare}, "text first": {bare, elf}, "script": {elf, script, bare}} {
+		t.Run(name, func(t *testing.T) {
+			s, key := newStore(t), CloneKey("/of", "box/a")
+			rec, fresh, err := s.MergeScan(key, Record{Kind: KindClone}, time.Now(), Report{Flags: flags})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fresh != 1 || len(rec.Flags) != 1 || rec.Flags[0].SHA256 != elf.SHA256 {
+				t.Fatalf("fresh %d, flags %+v, want the program alone", fresh, rec.Flags)
+			}
+			// A program the user has reviewed does not hide the other one.
+			if err := s.Reviewed(rec.ID, rec.Revision, okAudit); err != nil {
+				t.Fatal(err)
+			}
+			rec, fresh, err = s.MergeScan(key, Record{Kind: KindClone}, time.Now(), Report{Flags: flags})
+			if err != nil || fresh != 1 || len(rec.Flags) != 1 || rec.Flags[0].SHA256 == elf.SHA256 {
+				t.Fatalf("after review: fresh %d, flags %+v, %v", fresh, rec.Flags, err)
+			}
+			// A later scan still replaces what an earlier one said.
+			rec, _, err = s.MergeScan(key, Record{Kind: KindClone}, time.Now(), Report{Flags: []Flag{bare}})
+			if err != nil || len(rec.Flags) != 1 || rec.Flags[0].SHA256 != bare.SHA256 {
+				t.Fatalf("a later scan: %+v, %v", rec.Flags, err)
+			}
+		})
+	}
+}
+
+// Held flags that are offered after all are sorted once each, whatever the
+// length of their paths: the walk's time budget does not cover this part.
+func TestOfferHeldOfManyLongPathsIsQuick(t *testing.T) {
+	r, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // no file is read
+	s := &scanner{ctx: ctx, r: r, lim: DefaultLimits(), start: time.Now(), flags: NewFlagSet(10)}
+	long := strings.Repeat(strings.Repeat("d", 240)+"/", 8)
+	for i := range 20_000 {
+		s.held = append(s.held, heldFile{path: long + strconv.Itoa(i*7919%20_000)})
+	}
+	start := time.Now()
+	s.offerHeld()
+	if got := s.flags.Dropped(); got != 20_000-10 {
+		t.Errorf("dropped = %d", got)
+	}
+	t.Logf("took %s", time.Since(start))
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("took %s", d)
 	}
 }
 

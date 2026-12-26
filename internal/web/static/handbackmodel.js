@@ -16,7 +16,7 @@ const HANDBACK_IN_PLACE_LINE = "These files have been on the host since the agen
 const HANDBACK_CUT_SHORT = "Not everything was checked — open the review";
 // Said once on a record whose folder is on a disk that sets the exec bit on everything (NTFS, exFAT, a network share):
 // the daemon then holds back the flags the bit alone would raise (#423).
-const HANDBACK_EXEC_ALL_LINE = "This folder is on a disk that gives every file the exec bit. Text files with no #! line are not flagged here, since the bit does not say what can run. Programs, archives and #! scripts are still flagged.";
+const HANDBACK_EXEC_ALL_LINE = "This folder was checked on a disk that gives every file the exec bit, where the bit does not say what can run. Text files with no #! line can be missing from this list. Programs, archives and #! scripts are still flagged.";
 const HANDBACK_ALREADY = "Already marked reviewed.";
 const HANDBACK_CHANGED = "This list changed since you opened it. Review it, then mark reviewed again.";
 // More than this many weaker flags in one directory collapse into one group row.
@@ -281,7 +281,7 @@ function changesModel(ch) {
 // 200), count is the full number.
 
 const EDITED_TITLE = "Scripts edited";
-const EDITED_SUBLINE = "Scripts main already has that the box only changed. They are not flagged. Open one to see its change.";
+const EDITED_SUBLINE = "Scripts and other files with the exec bit that main already has and the box only changed. They are not flagged. Open one to see its change.";
 
 // editedRows: the section's body from a review's `edited`. null when there is nothing to say (absent, or none and no error).
 // count: the full number; shown: the first 20 paths; rest: the others, folded behind moreText ("and N more", counting the
