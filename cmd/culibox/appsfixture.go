@@ -364,6 +364,14 @@ func (f *fxProjects) Unreadable() error { return f.real.Unreadable() }
 
 func (f *fxProjects) GitHubAppClientIDs() map[string]string { return f.real.GitHubAppClientIDs() }
 
+func (f *fxProjects) ReadOnly(name string) bool {
+	return f.byName[name] != nil || f.real.ReadOnly(name)
+}
+
+func (f *fxProjects) ChangeGitHub(name, rev string, change func(*config.GitHubBinding, []config.AgentConfig) (string, error)) (string, error) {
+	return f.real.ChangeGitHub(name, rev, change)
+}
+
 func (f *fxProjects) All() []config.AgentConfig {
 	out := slices.DeleteFunc(f.real.All(), func(p config.AgentConfig) bool { return f.byName[p.Name] != nil })
 	for name := range f.byName {

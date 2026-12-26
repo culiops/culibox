@@ -80,12 +80,7 @@ var errNoBoxLayer = &runner.Unready{Words: "apps run in boxes, and boxes do not 
 type appsProjects interface {
 	GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool)
 	SetDeleteGuard(f func(name string) error)
-	// Unreadable is why the stored projects could not be read, nil when they were.
-	Unreadable() error
-	// All is every project, GitHubAppClientIDs the client id of each GitHub App
-	// that is set up, by its name.
-	All() []config.AgentConfig
-	GitHubAppClientIDs() map[string]string
+	web.AppsProjects
 }
 
 // appsProjectsReadable is an error while the projects file is damaged or was
@@ -382,15 +377,17 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 // when the store could not be opened, and then every apps endpoint answers
 // "apps unavailable"), the one project adapter with the headless token read
 // (R13; the card's problems), the VM-off mark (F5), the credential rows of
-// the step principals (mints, broker.Audit.StepRows) and the names of the
-// connections that sign in through IAM Identity Center (founder F2 line).
+// the step principals (mints, broker.Audit.StepRows), the names of the
+// connections that sign in through IAM Identity Center (founder F2 line), and the
+// projects themselves for the GitHub presses.
 func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit int) ([]broker.Row, error)) *web.AppsEngine {
 	if e == nil {
 		return &web.AppsEngine{}
 	}
 	d := e.deps
 	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.headless),
-		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn)}
+		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn),
+		Projects: d.projects, ReposElsewhere: webReposElsewhere}
 	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
 	if e.Svc != nil {
 		w.Store = e.Store

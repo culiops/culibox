@@ -27,6 +27,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // fakeAppsProjects is the project store as the apps engine reads it: a fixed
@@ -53,6 +54,12 @@ func (f *fakeAppsProjects) GitHubAppClientIDs() map[string]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return maps.Clone(f.clients)
+}
+
+func (f *fakeAppsProjects) ReadOnly(string) bool { return true }
+
+func (f *fakeAppsProjects) ChangeGitHub(string, string, func(*config.GitHubBinding, []config.AgentConfig) (string, error)) (string, error) {
+	return "", errors.New("these projects cannot be changed")
 }
 
 func (f *fakeAppsProjects) set(p config.AgentConfig) {
@@ -1101,6 +1108,9 @@ func TestAppsWebFromTheEngine(t *testing.T) {
 	if w.Svc != eng.Svc || w.Sched != eng.Sched || w.Store != eng.Store || w.DataDir != d.dataDir ||
 		w.Audit == nil || w.Project == nil || w.VMOffByHand == nil || w.StepMints == nil || w.SSOConns == nil {
 		t.Fatalf("web engine %+v", w)
+	}
+	if w.Projects != web.AppsProjects(pj) || w.ReposElsewhere == nil {
+		t.Fatalf("the projects of the GitHub presses: %v", w.Projects)
 	}
 	if w.VMOffByHand(context.Background()) {
 		t.Fatal("VM off by hand without a box layer")

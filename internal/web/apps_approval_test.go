@@ -554,7 +554,7 @@ func TestAppsCardApproval(t *testing.T) {
 	target := map[string]any{"provider": "aws", "connection": "prod", "account": "123456789012", "identity": "arn:aws:iam::123456789012:role/reader",
 		"narrowed_by": "per_task", "actions": []any{"ce:GetCostAndUsage", "ce:GetTags"}}
 	want := map[string]any{"id": q.ID, "state": "approved", "term": "90d", "ends": rfc(q.EndsAt), "renew": false, "approved_at": rfc(q.ApprovedAt),
-		"approved_where": "CuliBox", "power_digest": q.Power.Digest(), "targets": []any{target}, "hosts": a["hosts"], "paid": a["paid"]}
+		"approved_where": "CuliBox", "power_digest": q.Power.Digest(), "targets": []any{target}, "live_targets": []any{target}, "hosts": a["hosts"], "paid": a["paid"]}
 	if x, y := fields(a), fields(want); x != y {
 		t.Fatalf("approval\n%s\nwant\n%s", x, y)
 	}

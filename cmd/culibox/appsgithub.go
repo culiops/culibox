@@ -17,6 +17,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/web"
 )
 
 const (
@@ -128,6 +129,18 @@ func (e repoElsewhere) forApp() runner.ElsewhereRepo {
 		return runner.ElsewhereRepo{Repo: e.repo, Projects: e.others, Why: runner.RepoNotListed}
 	}
 	return runner.ElsewhereRepo{Repo: e.repo, Projects: e.onToken, Why: runner.RepoOnToken}
+}
+
+// webReposElsewhere is web.AppsEngine.ReposElsewhere: those of appsReposElsewhere that
+// another project has. It is called under the projects' lock, so it reads nothing.
+func webReposElsewhere(all []config.AgentConfig, project string) []web.AppRepoElsewhere {
+	var out []web.AppRepoElsewhere
+	for _, e := range appsReposElsewhere(all, project) {
+		if len(e.others) > 0 {
+			out = append(out, web.AppRepoElsewhere{Repo: e.repo, Projects: e.others, OnToken: e.forApp().Why == runner.RepoOnToken, Apps: e.apps})
+		}
+	}
+	return out
 }
 
 // appsRuns is what appsGitHubRepos reads of the apps store; *store.Store is the

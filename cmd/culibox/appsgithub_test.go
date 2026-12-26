@@ -22,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/web"
 )
 
 func ghApp(owner, app string, repos ...string) config.GitHubOwner {
@@ -547,4 +548,22 @@ func TestStepBoxFindsTheListOfRepositories(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-ended
+}
+
+// What the page may offer to add: only what another project has, with who has it and
+// through which App. A repository of this project's token alone is no other project's.
+func TestAppsWebReposElsewhere(t *testing.T) {
+	all := []config.AgentConfig{
+		ghProject("proj", ghApp("acme", "main", "shop-web"), ghToken("acme-ops", "old-tool", "docs-site")),
+		ghProject("shop", ghApp("Acme", "main", "Shop-Web", "Shop-Api"), ghApp("acme-ops", "other", "docs-site")),
+		ghProject("docs", ghApp("acme", "other", "shop-api"), ghToken("acme", "docs-site")),
+	}
+	want := []web.AppRepoElsewhere{
+		{Repo: "acme-ops/docs-site", Projects: []string{"shop"}, OnToken: true, Apps: []string{"other"}},
+		{Repo: "acme/docs-site", Projects: []string{"docs"}, OnToken: true},
+		{Repo: "acme/shop-api", Projects: []string{"docs", "shop"}, Apps: []string{"other", "main"}},
+	}
+	if got := webReposElsewhere(all, "proj"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("%+v; want %+v", got, want)
+	}
 }
