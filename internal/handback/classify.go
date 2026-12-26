@@ -73,7 +73,7 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 		// still falls to the text check: a real one has a NUL early on.
 		if kind := archiveKind(head); kind != "" && !(kind == "zip" && zipByDesign[ext]) {
 			content, what = ClassArchive, kind+" archive"
-		} else if mode&0o111 != 0 && shellText(head) {
+		} else if mode&0o111 != 0 && shellText(head) && !namedBinary(ext, head) {
 			content, what, noShebang = ClassScript, noShebangDetail, true
 		}
 	}
@@ -129,6 +129,23 @@ func shellText(head []byte) bool {
 	}
 	line, _, _ := bytes.Cut(head[:min(len(head), shellSample)], []byte("\n"))
 	return bytes.IndexByte(line, 0) < 0
+}
+
+// namedBinary reports whether the extension and the signature agree that head is
+// a PNG (the signature, then the IHDR chunk and its length) or a PDF. Such a file
+// is data, so its exec bit does not make it a script, though its first line has
+// no NUL. Both must agree: a name alone is the box's choice. Only these two:
+// SVG, CSV and other text formats are run by a shell like any text.
+//
+// What this gives up: shell commands written after such a start are not flagged.
+func namedBinary(ext string, head []byte) bool {
+	switch ext {
+	case "png":
+		return bytes.HasPrefix(head, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"))
+	case "pdf":
+		return bytes.HasPrefix(head, []byte("%PDF-"))
+	}
+	return false
 }
 
 // RunsAsScript reports whether a file is a regular 0o755 file (so no

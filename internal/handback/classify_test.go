@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io/fs"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -443,5 +444,51 @@ func TestEditedScriptAndTheShebangLine(t *testing.T) {
 		if no {
 			t.Errorf("RunsAsScript(%s) = true", name)
 		}
+	}
+}
+
+// A PNG or a PDF that says so twice, by signature and by name, is data: an exec
+// bit on it (a disk or an archive that sets it on everything) is not worth a
+// flag. Nothing else is taken on a name or a signature alone: SVG and CSV are
+// text a shell does run, and a name is the box's choice.
+func TestClassifyNamedBinaryWithExecBit(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00")
+	pdf := []byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj\n")
+	cases := []struct {
+		name string
+		file string
+		head []byte
+		want bool // flagged as a script a shell runs
+	}{
+		{"PNG", "a.png", png, false},
+		{"PNG, name in capitals", "A.PNG", png, false},
+		{"PNG, trailing dot and space", "a.png. ", png, false},
+		{"PDF", "a.pdf", pdf, false},
+		{"PNG under another name", "a.txt", png, true},
+		{"PNG with no extension", "run", png, true},
+		{"PNG named pdf", "a.pdf", png, true},
+		{"PDF named png", "a.png", pdf, true},
+		{"PDF under another name", "run.sh", pdf, true},
+		{"text named png", "a.png", []byte("echo hi\n"), true},
+		{"text named pdf", "a.pdf", []byte("echo hi\n"), true},
+		{"PNG signature, no IHDR", "a.png", []byte("\x89PNG\r\n\x1a\necho hi\n"), true},
+		{"PNG signature and IHDR of another length", "a.png", []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\x0eIHDR\necho hi\n"), true},
+		{"PNG signature cut short", "a.png", png[:15], true},
+		{"a signature that does not start the file", "a.pdf", append([]byte("\n"), pdf...), true},
+		{"PDF without the dash", "a.pdf", []byte("%PDF\necho hi\n"), true},
+		{"SVG", "a.svg", []byte("<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n"), true},
+		{"CSV", "a.csv", []byte("a,b\n1,2\n"), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classes, detail := Classify(tc.file, 0o755, tc.head)
+			if got := slices.Equal(classes, []Class{ClassScript}); got != tc.want || (!tc.want && (classes != nil || detail != "")) {
+				t.Errorf("Classify = %v %q, want flagged %v", classes, detail, tc.want)
+			}
+		})
+	}
+	// A set-id bit on such a file is still its own reason.
+	if classes, _ := Classify("a.png", fs.ModeSetuid|0o755, png); !reflect.DeepEqual(classes, []Class{ClassSetID}) {
+		t.Errorf("setuid PNG = %v, want the set-id class alone", classes)
 	}
 }
