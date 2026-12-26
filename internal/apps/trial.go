@@ -103,7 +103,10 @@ type Live struct {
 	PowerKnown bool
 	// Unmet: the project lacks something the app needs now. The gate does not
 	// look at it, since nothing that was approved changed; the runner refuses the
-	// step that uses it, so the run fails.
+	// step that uses it, so the run fails. false says nothing while Hash is "": what
+	// the project lacks was not worked out. The scheduler's Live is read without the
+	// check of the agent's account, so there it is true for every app with an agent
+	// step, whatever the account has.
 	Unmet bool
 	// Request is the app's newest record, nil for none or one that cannot be read.
 	Request *permission.Request

@@ -82,7 +82,9 @@ type appApprovalPaid struct {
 // appApprovalView is the app's newest approval record: targets, hosts and paid
 // are what it allows. PowerDigest is of what the app may do now, which approve and
 // renew post back; "" when that cannot be read. LiveTargets are the targets of that
-// one: what a press approves, where Targets are what was approved.
+// one: what approve and renew approve, where Targets are what was approved. Both are of
+// the confirmed version. A confirm approves what the newest version asks for, so it
+// shows the targets of the preview whose digest it posts.
 type appApprovalView struct {
 	ID            string            `json:"id"`
 	State         string            `json:"state"` // the record's; ended as soon as its end is past

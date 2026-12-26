@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,6 +44,29 @@ func TestFeedbackForNewestFirstAndLimit(t *testing.T) {
 	}
 	if other, err := s.FeedbackFor("i2", 10); err != nil || len(other) != 0 {
 		t.Fatalf("FeedbackFor of another instance = %+v, %v", other, err)
+	}
+}
+
+func TestUnansweredCountsOnlyTheIdsAskedFor(t *testing.T) {
+	s, _ := openTemp(t)
+	of2 := fb("f3", "real", 100)
+	of2.InstanceID = "i2"
+	for _, f := range []Feedback{fb("f1", "real", 100), fb("f2", "skip", 200), of2} {
+		if err := s.SetFeedback(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for want, ids := range [][]string{nil, {"f1", "f3"}, {"f3", "' OR 1=1 --"}} {
+		if n, err := s.Unanswered("i1", ids); err != nil || n != want {
+			t.Errorf("Unanswered(%q) = %d, %v; want %d", ids, n, err, want)
+		}
+	}
+	many := []string{"f1"}
+	for i := range 500 {
+		many = append(many, fmt.Sprintf("n%d", i))
+	}
+	if n, err := s.Unanswered("i1", many); err != nil || n != 500 {
+		t.Errorf("of 501: %d, %v", n, err)
 	}
 }
 

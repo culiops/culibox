@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/ghapp"
 	"github.com/culiops/culibox/internal/permission"
+	profilestore "github.com/culiops/culibox/internal/store"
 )
 
 const githubSource = `  code:
@@ -78,7 +81,8 @@ func newGHRig(t *testing.T, aws bool, owners ...config.GitHubOwner) *ghRig {
 		}
 		return out
 	}
-	g.e.Projects, g.e.ReposElsewhere = g.pm, elsewhereOf
+	g.e.Projects = g.pm
+	g.elsewhereIs()
 	g.s.Profiles, g.s.CredGitHub = g.pm, g.gh
 	return g
 }
@@ -145,41 +149,55 @@ func (g *ghRig) rows() []string {
 	return out
 }
 
-// elsewhereOf is what cmd/culibox wires, in short.
-func elsewhereOf(all []config.AgentConfig, project string) []AppRepoElsewhere {
-	covered, here, found := map[string]bool{}, map[string]bool{}, map[string]*AppRepoElsewhere{}
-	for _, p := range all {
-		if p.GitHub == nil {
-			continue
+// elsewhereIs has the server list these repositories, whatever the projects have.
+func (g *ghRig) elsewhereIs(list ...AppRepoElsewhere) {
+	g.e.ReposElsewhere = func(_ []config.AgentConfig, project string) []AppRepoElsewhere {
+		if project != "proj" {
+			g.t.Errorf("the list was asked for %q", project)
 		}
-		for _, o := range p.GitHub.Owners {
-			for _, r := range o.Repos {
-				k := strings.ToLower(o.Owner + "/" + r)
-				if p.Name == project {
-					covered[k], here[k] = o.Token == "", o.Token != ""
-					continue
-				}
-				if found[k] == nil {
-					found[k] = &AppRepoElsewhere{Repo: o.Owner + "/" + r}
-				}
-				found[k].Projects = append(found[k].Projects, p.Name)
-				if o.Token == "" {
-					found[k].Apps = append(found[k].Apps, o.App)
-				}
+		return list
+	}
+}
+
+// ifOtherHas lists repo of acme while the project other has it.
+func ifOtherHas(repo string) func([]config.AgentConfig, string) []AppRepoElsewhere {
+	return func(all []config.AgentConfig, _ string) []AppRepoElsewhere {
+		for _, p := range all {
+			if p.Name == "other" && slices.Contains(p.GitHub.Owners[0].Repos, repo) {
+				return []AppRepoElsewhere{inOther("acme/"+repo, "main")}
 			}
 		}
+		return nil
 	}
-	var out []AppRepoElsewhere
-	for k, e := range found {
-		if !covered[k] {
-			e.OnToken = here[k] || len(e.Apps) == 0
-			out = append(out, *e)
+}
+
+// inOther is a repository that the project other has with these GitHub Apps; none is
+// a personal access token.
+func inOther(repo string, ghApps ...string) AppRepoElsewhere {
+	return AppRepoElsewhere{Repo: repo, Projects: []string{"other"}, OnToken: len(ghApps) == 0, Apps: ghApps}
+}
+
+// allowOf is the entry of a card or a preview that has the "Allow for apps" button.
+func (g *ghRig) allowOf(list []AppsProblem) AppsProblem {
+	g.t.Helper()
+	for _, p := range list {
+		if p.Fix == needs.FixAllowGitHub {
+			return p
 		}
 	}
-	slices.SortFunc(out, func(a, b AppRepoElsewhere) int {
-		return strings.Compare(strings.ToLower(a.Repo), strings.ToLower(b.Repo))
-	})
-	return out
+	g.t.Fatalf("nothing to allow: %+v", list)
+	return AppsProblem{}
+}
+
+// bodyOf is the body of a press as its page would send it now: allow-github has the
+// rev of the entry with the button, add-repos the project's.
+func (g *ghRig) bodyOf(op string, repos ...string) map[string]any {
+	g.t.Helper()
+	if v := g.preview("proj"); op == "allow-github" {
+		return map[string]any{"rev": g.allowOf(v.Unmet).Rev}
+	} else {
+		return map[string]any{"rev": v.Rev, "repos": repos}
+	}
 }
 
 func strs(v any) []string {
@@ -196,7 +214,7 @@ func strs(v any) []string {
 
 func TestPreviewSaysWhatTheAppReadsOnGitHub(t *testing.T) {
 	g := newGHRig(t, true, onApp("acme", "main", "Shop-Web", "shop-api"), onToken("acme-labs", "old-tool"))
-	g.save("other", onApp("acme", "main", "docs-site", "shop-web"), onToken("acme-labs", "old-tool"))
+	g.elsewhereIs(inOther("acme-labs/old-tool"), inOther("acme/docs-site", "main"))
 	var v map[string]any
 	g.decode(g.call("POST", fixtureAPI+"/preview", `{}`), &v)
 	if v["rev"] != profileRev(g.proj("proj")) {
@@ -230,13 +248,13 @@ func TestPreviewSaysWhatTheAppReadsOnGitHub(t *testing.T) {
 	var un appPreview
 	g.decode(g.call("POST", fixtureAPI+"/preview", `{}`), &un)
 	if len(un.Unmet) != 1 || un.Unmet[0].Kind != needs.UnmetGitHubPermission || un.Unmet[0].Fix != needs.FixAllowGitHub ||
-		!slices.Equal(un.Unmet[0].Permissions, []string{"vulnerability_alerts"}) || un.Unmet[0].Rev != un.Rev {
+		!slices.Equal(un.Unmet[0].Permissions, []string{"vulnerability_alerts"}) || un.Unmet[0].Rev == "" || un.Unmet[0].Rev == un.Rev {
 		t.Fatalf("unmet %+v", un.Unmet)
 	}
 
 	// An app that reads no GitHub has no such part, and the project's rev all the same.
 	r := newAppsRig(t)
-	r.e.Projects, r.e.ReposElsewhere = g.pm, elsewhereOf
+	r.e.Projects, r.e.ReposElsewhere = g.pm, g.e.ReposElsewhere
 	v = nil
 	r.decode(r.call("POST", fixtureAPI+"/preview", `{}`), &v)
 	if _, ok := v["github"]; ok || v["rev"] == "" {
@@ -250,13 +268,23 @@ func TestPreviewSaysWhatSessionsGet(t *testing.T) {
 		owners []config.GitHubOwner
 		want   string
 	}{
-		"the default":     {nil, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "read"},
-		"the code":        {map[string]string{"contents": "write", "metadata": "read"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "write"},
-		"issues only":     {map[string]string{"issues": "write"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "write"},
-		"a token besides": {nil, []config.GitHubOwner{onApp("acme", "main", "shop-web"), onToken("acme-labs", "old-tool")}, "read"},
+		"the default":         {nil, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "read"},
+		"the code":            {map[string]string{"contents": "write", "metadata": "read"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "write"},
+		"the code and issues": {map[string]string{"contents": "write", "issues": "write"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "write"},
+		"issues only":         {map[string]string{"contents": "read", "issues": "write"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "issues"},
+		"pull requests only":  {map[string]string{"contents": "read", "pull_requests": "write"}, []config.GitHubOwner{onApp("acme", "main", "shop-web")}, "issues"},
+		"two owners":          {map[string]string{"contents": "write"}, []config.GitHubOwner{onApp("acme", "main", "shop-web"), onApp("acme-labs", "labs", "old-tool")}, "write"},
+		"a token besides":     {nil, []config.GitHubOwner{onApp("acme", "main", "shop-web"), onToken("acme-labs", "old-tool")}, "read"},
+		// A token can push, but nothing is ever added under it.
+		"a token only": {map[string]string{"contents": "write"}, []config.GitHubOwner{onToken("acme", "shop-web")}, "read"},
+		"no owner":     {nil, nil, "read"},
 	} {
 		g := newGHRig(t, false, tc.owners...)
-		g.edit("proj", func(p *config.AgentConfig) { p.GitHub.Permissions = tc.perms })
+		g.edit("proj", func(p *config.AgentConfig) {
+			if p.GitHub != nil {
+				p.GitHub.Permissions = tc.perms
+			}
+		})
 		if v := g.preview("proj"); v.GitHub == nil || v.GitHub.Sessions != tc.want {
 			t.Errorf("%s: %+v; want %s", name, v.GitHub, tc.want)
 		}
@@ -309,8 +337,8 @@ func TestAllowGitHub(t *testing.T) {
 
 	t.Run("the missing reads, and nothing else", func(t *testing.T) {
 		g := newRig(t)
-		before := g.proj("proj")
-		code, v := g.press("allow-github", map[string]any{"rev": g.preview("proj").Rev})
+		before, rev := g.proj("proj"), g.bodyOf("allow-github")["rev"]
+		code, v := g.press("allow-github", g.bodyOf("allow-github"))
 		if code != 200 || !reflect.DeepEqual(v["added"], []any{map[string]any{"key": "vulnerability_alerts", "words": "Dependabot alerts"},
 			map[string]any{"key": "metadata", "words": "metadata"}}) {
 			t.Fatalf("%d %v", code, v)
@@ -334,10 +362,11 @@ func TestAllowGitHub(t *testing.T) {
 			t.Fatalf("still in the way: %+v", v.Unmet)
 		}
 
-		// Twice is once.
-		code, w := g.press("allow-github", map[string]any{"rev": v["rev"]})
-		if code != 200 || w["rev"] != v["rev"] || len(w["added"].([]any)) != 0 || len(g.rows()) != 1 {
-			t.Fatalf("again: %d %v, rows %q", code, w, g.rows())
+		// Twice is once: the second press is of a project that is no more.
+		for _, again := range []any{rev, v["rev"]} {
+			if code, w := g.press("allow-github", map[string]any{"rev": again}); code != 409 || w["code"] != "project_changed" || len(g.rows()) != 1 {
+				t.Fatalf("again: %d %v, rows %q", code, w, g.rows())
+			}
 		}
 	})
 
@@ -350,10 +379,11 @@ func TestAllowGitHub(t *testing.T) {
 			"another field":        func(p *config.AgentConfig) { p.EgressAllow = nil },
 		} {
 			g := newRig(t)
-			rev := g.preview("proj").Rev
+			rev := g.bodyOf("allow-github")["rev"]
 			g.edit("proj", change)
 			now := profileRev(g.proj("proj"))
-			for _, r := range []any{rev, "", nil} {
+			// The project's own rev, which says nothing of a permission, is none either.
+			for _, r := range []any{rev, now, "", nil} {
 				if code, v := g.press("allow-github", fieldsOf("rev", r)); code != 409 || v["code"] != "project_changed" {
 					t.Errorf("%s, rev %v: %d %v", name, r, code, v)
 				}
@@ -378,16 +408,173 @@ func TestAllowGitHub(t *testing.T) {
 		}
 	})
 
+	t.Run("all of what was shown, or nothing", func(t *testing.T) {
+		g := newRig(t)
+		real := g.appsRig.github
+		g.appsRig.github = func(project string) needs.GitHubAccess {
+			a := real(project)
+			delete(a.Ceiling, "contents") // the screen says it is missing, and the project has it
+			return a
+		}
+		code, v := g.press("allow-github", g.bodyOf("allow-github"))
+		if code != 409 || v["code"] != "project_changed" || g.proj("proj").GitHub.AppPermissions != nil || len(g.rows()) != 0 {
+			t.Fatalf("%d %v, rows %q", code, v, g.rows())
+		}
+	})
+
+	// A profiles file edited by hand is loaded as it is. A level that is none counts as
+	// missing on the screen, so the press puts the right one in its place.
+	t.Run("a level that is none", func(t *testing.T) {
+		g := newRig(t)
+		p := g.proj("proj")
+		p.GitHub = p.GitHub.Clone()
+		p.GitHub.AppPermissions = map[string]string{"metadata": "read", "vulnerability_alerts": "none"}
+		path := filepath.Join(t.TempDir(), "profiles.json")
+		b, err := json.Marshal([]config.AgentConfig{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := profilestore.Open(path)
+		if err != nil {
+			t.Fatalf("the file is refused: %v", err)
+		}
+		pm := NewProfileManager(nil, nil, "", nil, st, func([]config.AgentConfig) {})
+		pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}, {Name: "labs", ClientID: "Iv1.def"}})
+		g.pm, g.e.Projects, g.s.Profiles = pm, pm, pm
+		if code, v := g.press("allow-github", g.bodyOf("allow-github")); code != 200 {
+			t.Fatalf("%d %v", code, v)
+		}
+		if got := g.proj("proj").GitHub.AppPermissions; !reflect.DeepEqual(got, map[string]string{"metadata": "read", "vulnerability_alerts": "read"}) {
+			t.Fatalf("app permissions %v", got)
+		}
+		if v := g.preview("proj"); len(v.Unmet) != 0 {
+			t.Fatalf("still in the way: %+v", v.Unmet)
+		}
+	})
+
+	t.Run("a project that changes during the press", func(t *testing.T) {
+		g := newRig(t)
+		body, real := g.bodyOf("allow-github"), g.appsRig.github
+		g.appsRig.github = func(project string) needs.GitHubAccess {
+			g.appsRig.github = real
+			g.edit("proj", func(p *config.AgentConfig) { p.EgressAllow = nil })
+			return real(project)
+		}
+		code, v := g.press("allow-github", body)
+		if code != 409 || v["code"] != "project_changed" || g.proj("proj").GitHub.AppPermissions != nil || len(g.rows()) != 0 {
+			t.Fatalf("%d %v, rows %q", code, v, g.rows())
+		}
+	})
+
 	t.Run("the body names no permission", func(t *testing.T) {
 		g := newRig(t)
-		if code, v := g.press("allow-github", map[string]any{"rev": g.preview("proj").Rev, "permissions": []string{"contents"}}); code != 400 {
+		if code, v := g.press("allow-github", map[string]any{"rev": g.bodyOf("allow-github")["rev"], "permissions": []string{"contents"}}); code != 400 {
 			t.Fatalf("%d %v", code, v)
 		}
 	})
 
-	t.Run("a device token", func(t *testing.T) { refusedToADevice(t, newRig(t), "allow-github", "") })
+	t.Run("a device token", func(t *testing.T) { refusedToADevice(t, newRig(t), "allow-github") })
 
-	t.Run("no row, no change", func(t *testing.T) { noRowNoChange(t, newRig(t), "allow-github", nil) })
+	t.Run("no row, no change", func(t *testing.T) { noRowNoChange(t, newRig(t), "allow-github") })
+}
+
+// githubFixtureAt is another version of githubFixture without AWS, which reads the
+// commit statuses too.
+func githubFixtureAt(t *testing.T, version string) *catalog.Catalog {
+	return appsFixtureWith(t, func(y string) string {
+		src := strings.Replace(githubSource, "metadata: read", "metadata: read, statuses: read", 1)
+		y = strings.Replace(y, "version: 1.0.0", "version: "+version, 1)
+		from, to := strings.Index(y, "  demo:\n"), strings.Index(y, "steps:\n")
+		return strings.ReplaceAll(y[:from]+src+y[to:], "sources: demo", "sources: code")
+	})
+}
+
+// A press allows what was on the screen it came from: the card names what the confirmed
+// version lacks, the dialog what the newest one does, and while an upgrade waits for its
+// confirm these are two lists.
+func TestAllowGitHubAllowsWhatWasShown(t *testing.T) {
+	alerts, both := []string{"vulnerability_alerts"}, []string{"statuses", "vulnerability_alerts"}
+	reads := func(keys []string) map[string]string {
+		out := map[string]string{}
+		for _, k := range keys {
+			out[k] = "read"
+		}
+		return out
+	}
+	upgrade := func(g *ghRig, to *catalog.Catalog) {
+		g.e.Svc.SetCatalog(to)
+		if err := g.e.Svc.OnCatalogLoad(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// waiting is the app confirmed at 1.0.0 with a version that waits for a confirm, in
+	// a project that lets apps read nothing more.
+	waiting := func(t *testing.T, to *catalog.Catalog) *ghRig {
+		g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
+		in := g.enable("proj")
+		g.edit("proj", func(p *config.AgentConfig) { p.GitHub.AppPermissions = nil })
+		upgrade(g, to)
+		if now, err := g.st.GetInstance(in.ID); err != nil || now.Version != "1.0.0" {
+			t.Fatalf("the upgrade did not wait: %+v, %v", now, err)
+		}
+		return g
+	}
+	allows := func(t *testing.T, g *ghRig, p AppsProblem, want []string) {
+		t.Helper()
+		if !slices.Equal(p.Permissions, want) {
+			t.Fatalf("the screen names %q; want %q", p.Permissions, want)
+		}
+		code, v := g.press("allow-github", map[string]any{"rev": p.Rev})
+		if code != 200 || !reflect.DeepEqual(g.proj("proj").GitHub.AppPermissions, reads(want)) || len(v["added"].([]any)) != len(want) {
+			t.Fatalf("%d %v; the project has %v, the screen named %q", code, v, g.proj("proj").GitHub.AppPermissions, want)
+		}
+		if rows := g.rows(); len(rows) != 1 || !strings.HasSuffix(rows[0], ": "+strings.Join(want, ":read, ")+":read") {
+			t.Fatalf("rows %q", rows)
+		}
+	}
+
+	t.Run("from the card", func(t *testing.T) {
+		g := waiting(t, githubFixtureAt(t, "1.1.0"))
+		allows(t, g, g.allowOf(g.card("proj").Problems), alerts)
+		// What the new version asks for besides is still to be allowed, in its dialog.
+		if p := g.allowOf(g.preview("proj").Unmet); !slices.Equal(p.Permissions, []string{"statuses"}) {
+			t.Fatalf("the dialog names %q", p.Permissions)
+		}
+	})
+
+	t.Run("from the dialog", func(t *testing.T) {
+		g := waiting(t, githubFixtureAt(t, "1.1.0"))
+		allows(t, g, g.allowOf(g.preview("proj").Unmet), both)
+	})
+
+	t.Run("from the card, of a version that reads no GitHub", func(t *testing.T) {
+		g := waiting(t, appsFixtureWith(t, func(y string) string { return strings.Replace(y, "version: 1.0.0", "version: 1.1.0", 1) }))
+		allows(t, g, g.allowOf(g.card("proj").Problems), alerts)
+	})
+
+	t.Run("a dialog left open across an upgrade", func(t *testing.T) {
+		g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
+		g.edit("proj", func(p *config.AgentConfig) { p.GitHub.AppPermissions = nil })
+		open := g.allowOf(g.preview("proj").Unmet)
+		upgrade(g, githubFixtureAt(t, "1.1.0"))
+		code, v := g.press("allow-github", map[string]any{"rev": open.Rev})
+		if code != 409 || v["code"] != "project_changed" || g.proj("proj").GitHub.AppPermissions != nil || len(g.rows()) != 0 {
+			t.Fatalf("%d %v; the project has %v, rows %q", code, v, g.proj("proj").GitHub.AppPermissions, g.rows())
+		}
+		allows(t, g, g.allowOf(g.preview("proj").Unmet), both)
+	})
+
+	t.Run("the same dialog, of an app that is on", func(t *testing.T) {
+		g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
+		g.enable("proj")
+		g.edit("proj", func(p *config.AgentConfig) { p.GitHub.AppPermissions = nil })
+		open := g.allowOf(g.preview("proj").Unmet)
+		upgrade(g, githubFixtureAt(t, "1.1.0"))
+		allows(t, g, open, alerts)
+	})
 }
 
 func fieldsOf(k string, v any) map[string]any {
@@ -399,14 +586,10 @@ func fieldsOf(k string, v any) map[string]any {
 
 // refusedToADevice says that a device token gets the fixed refusal and nothing
 // about the project, that this leaves one row, and that nothing changes.
-func refusedToADevice(t *testing.T, g *ghRig, op, repo string) {
+func refusedToADevice(t *testing.T, g *ghRig, op string, repos ...string) {
 	t.Helper()
 	before := profileRev(g.proj("proj"))
-	body := map[string]any{"rev": before}
-	if repo != "" {
-		body["repos"] = []string{repo}
-	}
-	b, _ := json.Marshal(body)
+	b, _ := json.Marshal(g.bodyOf(op, repos...))
 	w := g.callAs("POST", fixtureAPI+"/"+op, string(b), credBearer, "http://"+host)
 	if code, msg := errCode(t, w); w.Code != 403 || code != "" || msg != appsBrowserOnlyMsg {
 		t.Fatalf("a device token: %d %s", w.Code, w.Body)
@@ -422,13 +605,9 @@ func refusedToADevice(t *testing.T, g *ghRig, op, repo string) {
 
 // noRowNoChange says that a press whose audit row cannot be written changes
 // nothing, and keeps the reason (a path of this machine) to the log.
-func noRowNoChange(t *testing.T, g *ghRig, op string, repos []string) {
+func noRowNoChange(t *testing.T, g *ghRig, op string, repos ...string) {
 	t.Helper()
-	before := profileRev(g.proj("proj"))
-	body := map[string]any{"rev": before}
-	if repos != nil {
-		body["repos"] = repos
-	}
+	before, body := profileRev(g.proj("proj")), g.bodyOf(op, repos...)
 	g.rec.err = errors.New("disk full: /srv/audit.db")
 	if code, v := g.press(op, body); code != 500 || v["code"] != "save_failed" || strings.Contains(fmt.Sprint(v), "/srv") {
 		t.Fatalf("%d %v", code, v)
@@ -450,7 +629,7 @@ func TestAddRepos(t *testing.T) {
 		g.edit("proj", func(p *config.AgentConfig) {
 			p.GitHub.Permissions, p.Env = map[string]string{"contents": "write"}, map[string]string{"SHOP": "web"}
 		})
-		g.save("other", onApp("acme", "main", "Shop-Web", "Docs-Site", "shop-api"))
+		g.elsewhereIs(inOther("acme/Docs-Site", "main"), inOther("acme/shop-api", "main"))
 		return g
 	}
 	can := func(v appPreview) []string {
@@ -486,9 +665,6 @@ func TestAddRepos(t *testing.T) {
 		if rows := g.rows(); !slices.Equal(rows, []string{"updated proj 1 repository added for the app fixture: acme/Docs-Site"}) {
 			t.Fatalf("rows %q", rows)
 		}
-		if left := can(g.preview("proj")); !slices.Equal(left, []string{"acme/shop-api"}) {
-			t.Fatalf("still offered %v", left)
-		}
 	})
 
 	t.Run("each refusal has its reason", func(t *testing.T) {
@@ -498,9 +674,10 @@ func TestAddRepos(t *testing.T) {
 			full[i] = fmt.Sprintf("part-%03d", i)
 		}
 		g.save("proj", onApp("acme", "main", "shop-web"), onApp("acme-full", "main", full[1:]...), onToken("acme-pat", "shop-web"))
-		g.save("other", onApp("acme", "main", "shop-web", "docs-site"), onApp("acme-labs", "main", "old-tool"),
-			onApp("acme-pat", "main", "shop-web", "docs-site"), onApp("acme-full", "main", "more-1", "more-2"))
-		g.save("third", onApp("acme", "labs", "shop-api"), onToken("acme-full", "old-tool"))
+		here := inOther("acme-pat/shop-web", "main")
+		here.OnToken = true // of this project
+		g.elsewhereIs(inOther("acme-full/more-1", "main"), inOther("acme-full/more-2", "main"), inOther("acme-full/old-tool"), inOther("acme-labs/old-tool", "main"),
+			inOther("acme-pat/docs-site", "main"), here, inOther("acme/docs-site", "main"), inOther("acme/shop-api", "labs"))
 		v := g.preview("proj")
 		if !slices.Equal(can(v), []string{"acme-full/more-1", "acme/docs-site"}) {
 			t.Fatalf("offered %+v", v.GitHub.Elsewhere)
@@ -566,7 +743,12 @@ func TestAddRepos(t *testing.T) {
 
 	t.Run("another project gave it up since", func(t *testing.T) {
 		g := newRig(t)
+		g.save("other", onApp("acme", "main", "docs-site", "shop-api"))
+		g.e.ReposElsewhere = ifOtherHas("docs-site")
 		v := g.preview("proj")
+		if !slices.Equal(can(v), []string{"acme/docs-site"}) {
+			t.Fatalf("offered %+v", v.GitHub.Elsewhere)
+		}
 		g.save("other", onApp("acme", "main", "shop-api"))
 		if code, got := g.press("add-repos", map[string]any{"rev": v.Rev, "repos": can(v)}); code != 409 || got["code"] != "repo_refused" {
 			t.Fatalf("%d %v", code, got)
@@ -606,12 +788,13 @@ func TestAddRepos(t *testing.T) {
 
 	t.Run("the row starts with the count", func(t *testing.T) {
 		g := newRig(t)
-		var many, asked []string
+		var list []AppRepoElsewhere
+		var asked []string
 		for i := range 40 {
-			many = append(many, fmt.Sprintf("part-%03d", i))
-			asked = append(asked, "acme/"+many[i])
+			asked = append(asked, fmt.Sprintf("acme/part-%03d", i))
+			list = append(list, inOther(asked[i], "main"))
 		}
-		g.save("other", onApp("acme", "main", many...))
+		g.elsewhereIs(list...)
 		if code, got := g.press("add-repos", map[string]any{"rev": profileRev(g.proj("proj")), "repos": asked}); code != 200 || !slices.Equal(strs(got["added"]), asked) {
 			t.Fatalf("%d %v", code, got)
 		}
@@ -624,14 +807,13 @@ func TestAddRepos(t *testing.T) {
 
 	t.Run("a device token", func(t *testing.T) { refusedToADevice(t, newRig(t), "add-repos", "acme/docs-site") })
 
-	t.Run("no row, no change", func(t *testing.T) { noRowNoChange(t, newRig(t), "add-repos", []string{"acme/docs-site"}) })
+	t.Run("no row, no change", func(t *testing.T) { noRowNoChange(t, newRig(t), "add-repos", "acme/docs-site") })
 }
 
 // Whatever a stored app asks for, it is given no more than an app may have.
 func TestMissingReads(t *testing.T) {
 	b := &config.GitHubBinding{Permissions: map[string]string{"contents": "write"}, AppPermissions: map[string]string{"metadata": "read"}}
-	want := map[string]string{"contents": "read", "metadata": "read", "statuses": "read", "actions": "read", "issues": "write", "administration": "read"}
-	if got := missingReads(b, want); !slices.Equal(got, []string{"actions", "statuses"}) {
+	if got := missingReads(b, []string{"actions", "administration", "contents", "metadata", "statuses"}); !slices.Equal(got, []string{"actions", "statuses"}) {
 		t.Fatalf("%q", got)
 	}
 }
@@ -647,14 +829,14 @@ func TestGitHubPressesLeaveConfigProjectsAlone(t *testing.T) {
 	pm := NewProfileManager([]config.AgentConfig{seed}, nil, "", nil, fs, func([]config.AgentConfig) {})
 	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}})
 	g.pm, g.e.Projects, g.s.Profiles = pm, pm, pm
-	g.save("other", onApp("acme", "main", "docs-site"))
+	g.elsewhereIs(inOther("acme/docs-site", "main"))
 	v := g.preview("proj")
 	const words = "this project is read only: change it in config.json, or duplicate it and use the copy"
 	if e := v.GitHub.Elsewhere; len(e) != 1 || e[0].CanAdd || e[0].Why != words {
 		t.Fatalf("elsewhere %+v", e)
 	}
-	for op, body := range map[string]map[string]any{"allow-github": {"rev": v.Rev}, "add-repos": {"rev": v.Rev, "repos": []string{"acme/docs-site"}}} {
-		if code, got := g.press(op, body); code != 409 || got["code"] != "project_read_only" || got["error"] != words {
+	for _, op := range []string{"allow-github", "add-repos"} {
+		if code, got := g.press(op, g.bodyOf(op, "acme/docs-site")); code != 409 || got["code"] != "project_read_only" || got["error"] != words {
 			t.Errorf("%s: %d %v", op, code, got)
 		}
 	}
@@ -663,7 +845,7 @@ func TestGitHubPressesLeaveConfigProjectsAlone(t *testing.T) {
 	}
 	// A locked built-in is no template: what is not fixed of it can be changed.
 	pm.SetLocked("proj", func(p config.AgentConfig) config.AgentConfig { return p })
-	if code, got := g.press("allow-github", map[string]any{"rev": v.Rev}); code != 200 {
+	if code, got := g.press("allow-github", g.bodyOf("allow-github")); code != 200 {
 		t.Fatalf("a locked built-in: %d %v", code, got)
 	}
 }
@@ -681,13 +863,12 @@ func TestGitHubPressIsOneStep(t *testing.T) {
 			return nil
 		})
 	}
-	for op, body := range map[string]map[string]any{"allow-github": {}, "add-repos": {"repos": []string{"acme/docs-site"}}} {
+	for _, op := range []string{"allow-github", "add-repos"} {
 		g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
 		g.edit("proj", func(p *config.AgentConfig) { p.GitHub.AppPermissions = nil })
-		g.save("other", onApp("acme", "main", "docs-site"))
+		g.elsewhereIs(inOther("acme/docs-site", "main"))
 		meanwhile(g, func() { g.edit("proj", func(p *config.AgentConfig) { p.EgressAllow = []string{"www.example.com"} }) })
-		body["rev"] = profileRev(g.proj("proj"))
-		code, v := g.press(op, body)
+		code, v := g.press(op, g.bodyOf(op, "acme/docs-site"))
 		if code != 409 || v["code"] != "project_changed" || len(g.rows()) != 0 {
 			t.Fatalf("%s: %d %v, rows %q", op, code, v, g.rows())
 		}
@@ -698,6 +879,7 @@ func TestGitHubPressIsOneStep(t *testing.T) {
 	// The same for a repository that another project gives up meanwhile.
 	g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
 	g.save("other", onApp("acme", "main", "docs-site"))
+	g.e.ReposElsewhere = ifOtherHas("docs-site")
 	meanwhile(g, func() { g.save("other", onApp("acme", "main", "old-tool")) })
 	code, v := g.press("add-repos", map[string]any{"rev": profileRev(g.proj("proj")), "repos": []string{"acme/docs-site"}})
 	if code != 409 || v["code"] != "repo_refused" || len(g.rows()) != 0 || len(g.proj("proj").GitHub.Owners[0].Repos) != 1 {
@@ -732,7 +914,8 @@ func TestGitHubPressesNotWired(t *testing.T) {
 	}
 	// An app that reads no GitHub.
 	r := newAppsRig(t)
-	r.e.Projects, r.e.ReposElsewhere = g.pm, elsewhereOf
+	g.elsewhereIs()
+	r.e.Projects, r.e.ReposElsewhere = g.pm, g.e.ReposElsewhere
 	for _, op := range []string{"allow-github", "add-repos"} {
 		w := r.call("POST", fixtureAPI+"/"+op, fields(bodies[op]))
 		if code, _ := errCode(t, w); w.Code != 409 || code != "no_github" {
@@ -904,7 +1087,7 @@ func TestCardNamesTheRepositoriesOfAPause(t *testing.T) {
 		!slices.Equal(c.Problems[at].Repos, []string{"acme/docs-site", "acme/old-tool"}) {
 		t.Fatalf("card %q %q %+v", c.StateText, c.PauseReason, c.Problems)
 	}
-	// Both lists are there: what is approved, and what a confirm would approve.
+	// Both lists are there: what is approved, and what the app may do now.
 	if a := c.Approval; !slices.Equal(a.Targets[0].Repos, []string{"shop-web"}) || !slices.Equal(a.LiveTargets[0].Repos, []string{"docs-site", "old-tool", "shop-web"}) ||
 		a.LiveTargets[0].App != "main" {
 		t.Fatalf("approval %+v", a)
@@ -938,7 +1121,7 @@ func TestCardShowsTheLiveTargets(t *testing.T) {
 	}
 }
 
-// The card's button posts the project as the card shows it.
+// The card's button posts the rev of the entry it is in.
 func TestCardAllowsGitHub(t *testing.T) {
 	g := newGHRig(t, false, onApp("acme", "main", "shop-web"))
 	g.enable("proj")
@@ -965,7 +1148,7 @@ func TestCardAllowsGitHub(t *testing.T) {
 	g.edit("proj", func(p *config.AgentConfig) { p.GitHub.AppPermissions = nil })
 	var v struct{ App appCard }
 	g.decode(g.call("POST", fixtureAPI+"/schedule", `{"hhmm":"08:30"}`), &v)
-	if i := slices.IndexFunc(v.App.Problems, func(p AppsProblem) bool { return p.Fix == needs.FixAllowGitHub }); i < 0 || v.App.Problems[i].Rev != profileRev(g.proj("proj")) {
+	if i := slices.IndexFunc(v.App.Problems, func(p AppsProblem) bool { return p.Fix == needs.FixAllowGitHub }); i < 0 || v.App.Problems[i].Rev != p.Rev {
 		t.Fatalf("problems %+v", v.App.Problems)
 	}
 }

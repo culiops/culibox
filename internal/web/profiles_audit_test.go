@@ -3,12 +3,15 @@ package web
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/store"
 )
 
 func auditedPM(t *testing.T) (*ProfileManager, *fakeStore, *fakeCredRec) {
@@ -252,5 +255,44 @@ func TestMergeHomeAckAuditFailsClosed(t *testing.T) {
 	}
 	if len(rec.events) != 0 {
 		t.Fatalf("rows: %+v", rec.events)
+	}
+}
+
+// A row says what happened. When the profiles file was edited by hand nothing is
+// saved, so no row may say it was: the file is looked at before the row.
+func TestNoRowWhenTheFileWasEditedByHand(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm := NewProfileManager(nil, nil, config.RuntimeBox, nil, st, func([]config.AgentConfig) {})
+	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}})
+	p := config.AgentConfig{Name: "work", Bin: "claude", Runtime: config.RuntimeBox,
+		GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "main", Repos: []string{"shop-web"}}}}}
+	rev, err := pm.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &fakeCredRec{}
+	pm.SetAudit(rec)
+	if err := os.WriteFile(path, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func() error{
+		"create": func() error { _, err := pm.Create(config.AgentConfig{Name: "more", Bin: "claude"}); return err },
+		"update": func() error { _, err := pm.Update(config.AgentConfig{Name: "work", Bin: "claude"}, rev); return err },
+		"delete": func() error { return pm.Remove("work", rev) },
+		"a press of an app": func() error {
+			_, err := pm.ChangeGitHub("work", rev, func(b *config.GitHubBinding, _ []config.AgentConfig) (string, error) {
+				b.AppPermissions = map[string]string{"vulnerability_alerts": "read"}
+				return "app_permissions", nil
+			})
+			return err
+		},
+	} {
+		if err := change(); !errors.Is(err, store.ErrChangedOnDisk) || len(rec.events) != 0 {
+			t.Errorf("%s: %v, rows %+v", name, err, rec.events)
+		}
 	}
 }

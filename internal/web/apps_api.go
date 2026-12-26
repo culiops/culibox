@@ -14,8 +14,9 @@ package web
 //   - A confirm is bound to what was shown: enable and reconfirm post the
 //     needs hash and the power digest of the preview with the same full-access
 //     ticks, approve and renew post those the card showed (apps_approval.go),
-//     delete posts the facts token, the limit raise posts the amount shown. The
-//     two that change the project (apps_github.go) post its revision.
+//     delete posts the facts token, the limit raise posts the amount shown. Of the
+//     two that change the project (apps_github.go), add-repos posts its revision
+//     and allow-github the rev of the problem it answers.
 //   - A run, step or app named in the URL must belong to the project's
 //     instance; another project's run is "no such run".
 //   - Every file read from an instance or run folder goes through an os.Root
@@ -845,7 +846,8 @@ type AppsProblem struct {
 	RequestID   string `json:"request_id,omitempty"`
 	PowerDigest string `json:"power_digest,omitempty"`
 	// Permissions are the GitHub permissions that needs.FixAllowGitHub allows, and
-	// Rev is what its press posts: the project as this answer has it.
+	// Rev is what its press posts: the project as this answer has it, and them
+	// (allowRev).
 	Permissions []string `json:"permissions,omitempty"`
 	Rev         string   `json:"rev,omitempty"`
 	// Repos are the repositories ("owner/repository") a pause waits for.
@@ -1240,7 +1242,7 @@ func unmetProblem(u needs.Unmet, rev string) AppsProblem {
 	p := AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix, Source: u.Source, Host: u.Host, Connection: u.Connection,
 		Permissions: u.Permissions}
 	if u.Fix == needs.FixAllowGitHub {
-		p.Rev = rev
+		p.Rev = allowRev(rev, u.Permissions)
 	}
 	return p
 }
@@ -1468,19 +1470,10 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (open *int, n
 // unanswered counts those of ids that the person has not answered yet; nil when the
 // answers cannot be read.
 func (e *AppsEngine) unanswered(in store.Instance, ids []string) *int {
-	n := len(ids)
-	if n == 0 {
-		return &n
-	}
-	answers, err := e.Store.FeedbackFor(in.ID, feedbackLimit)
+	n, err := e.Store.Unanswered(in.ID, ids)
 	if err != nil {
 		log.Printf("apps: answers of %s/%s: %v", in.Project, in.App, err)
 		return nil
-	}
-	for _, id := range ids {
-		if slices.ContainsFunc(answers, func(a store.Feedback) bool { return a.FindingID == id }) {
-			n--
-		}
 	}
 	return &n
 }
@@ -2180,7 +2173,7 @@ type appPreview struct {
 	// the press goes on with the approval it has; without it the app starts with a trial again (Service.KeepsApproval).
 	Existing      bool `json:"existing"`
 	KeepsApproval bool `json:"keeps_approval"`
-	// Rev is the project as this answer has it: what the GitHub presses post. GitHub
+	// Rev is the project as this answer has it: what add-repos posts. GitHub
 	// is what the app reads there; absent for an app that reads nothing on GitHub.
 	Rev    string            `json:"rev"`
 	GitHub *appPreviewGitHub `json:"github,omitempty"`
