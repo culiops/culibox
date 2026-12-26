@@ -5675,6 +5675,21 @@ async function refreshPfCreds(known) {
 // The stored binding as loaded: the editor has no field for its extra egress
 // hosts, so they are carried unchanged on save (see ghBindingFromForm).
 let pfLoadedGh = null;
+// What apps of the project may also read on GitHub (the binding's app_permissions) is carried the same way. Remove takes it away with the next
+// Save (pfGhAppsOff); without an owner there is nothing of it to keep, so the line goes with the last one.
+let pfGhAppsOff = false;
+function paintPfGhApps() {
+  const text = appsGitHubAlso(pfLoadedGh && pfLoadedGh.app_permissions);
+  $("pf-gh-apps").hidden = text === "" || readGhRows().length === 0;
+  $("pf-gh-apps-t").textContent = text;
+  $("pf-gh-apps").classList.toggle("gone", pfGhAppsOff);
+  $("pf-gh-apps-rm").textContent = pfGhAppsOff ? "Undo" : "Remove";
+  $("pf-gh-apps-rm").setAttribute("aria-label", (pfGhAppsOff ? "Undo removing: " : "Remove: ") + text);
+}
+function pfGhAppsToggle() {
+  pfGhAppsOff = !pfGhAppsOff;
+  paintPfGhApps();
+}
 let ghRowSeq = 0;
 function ghField(cls, labelText, ctrl) {
   const col = document.createElement("div");
@@ -5816,6 +5831,7 @@ function syncGhWriteWarn() {
   el.textContent = text;
   el.hidden = !text;
 }
+$("pf-gh-apps-rm").addEventListener("click", pfGhAppsToggle);
 $("pf-gh-add").addEventListener("click", () => {
   renderGhOwners([...readGhRows(), { owner: "", app: "", token: "", repos: "" }]);
   syncEditorActions();
@@ -6399,6 +6415,7 @@ function fillForm(p) {
   paintPfAws();
   const gh = p.github || null;
   pfLoadedGh = gh;
+  pfGhAppsOff = false;
   renderGhOwners(((gh && gh.owners) || []).map((o) => ({ owner: o.owner, app: o.app, token: o.token, repos: (o.repos || []).join("\n") })));
   renderGhPerms(ghPermLevels(gh));
   renderStPicker(Array.isArray(p.tokens) ? p.tokens : []);
@@ -6500,6 +6517,7 @@ function syncEditorActions() {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
+  paintPfGhApps();
   // And so does the Tokens block.
   for (const f of $("pf-st-block").querySelectorAll(".fld, .btn, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled);
@@ -6709,7 +6727,10 @@ function readForm() {
   // The inline binding is not edited here: it goes back as loaded unless Remove was pressed.
   const aws = awsInlineToSend(pfInlineAws, pfAwsRemoved);
   if (aws) p.aws = aws;
-  const gh = ghBindingFromForm({ owners: readGhRows(), permissions: readGhPerms(), egress_allow: pfLoadedGh && pfLoadedGh.egress_allow });
+  const gh = ghBindingFromForm({
+    owners: readGhRows(), permissions: readGhPerms(), egress_allow: pfLoadedGh && pfLoadedGh.egress_allow,
+    app_permissions: pfGhAppsOff ? null : pfLoadedGh && pfLoadedGh.app_permissions,
+  });
   if (gh) p.github = gh;
   const tokens = stTokensToSend(readStTicked());
   if (tokens) p.tokens = tokens;
@@ -6919,6 +6940,7 @@ async function saveProfile(keep) {
       $("pf-copy-warn").hidden = true;
       $("pf-copy-err").hidden = true;
       let saved = null;
+      const was = editing && pfLoaded ? pfLoaded.github : null;
       try {
         saved = await cdSendProfile(path, editing ? "PUT" : "POST", withSchema(editing ? withRev(p, pfLoaded) : p, pfSchema.get()));
       } catch (e) {
@@ -6969,9 +6991,9 @@ async function saveProfile(keep) {
         fillForm(await api("/api/profiles/" + encodeURIComponent(p.name)));
       } catch (e) { reloadErr = "Saved, but reloading it failed: " + e.message; }
       // The save moved the project to Box: the note under the form says why, after the refill that shows it (pfMovedLine); it is
-      // no error, so not on the error line, which keeps only a failed reload.
+      // no error, so not on the error line, which keeps only a failed reload. The same place says which apps now wait for a confirm.
       if (reloadErr) setDialogError("settings-modal", reloadErr);
-      pfMovedNote(moved);
+      pfMovedNote([moved].concat(typeof pfappSaved === "function" ? pfappSaved(p.name, was, p.github) : []).filter(Boolean).join(" "));
       renderProfileList();
       // After fillForm, which clears the warning: the save is done, and what the box
       // may read is the user's call, so the warnings stay on the field (a toast would

@@ -1724,6 +1724,10 @@
     .pf-gh-repos { resize: vertical; }
     .pf-gh-rm { min-width: 36px; }
     #pf-gh-add { margin-bottom: 14px; }
+    /* What only apps of the project may read: a line with Remove, struck through once it goes with the next Save. */
+    .pf-gh-apps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 14px; }
+    .pf-gh-apps[hidden] { display: none; }
+    .pf-gh-apps.gone > span { text-decoration: line-through; color: var(--muted); }
     /* The note under a personal-access-token owner takes the row's full width. */
     .pf-gh-owner { flex-wrap: wrap; }
     .pf-gh-pat-note { flex: 1 0 100%; margin: 0 0 4px; }
@@ -2876,7 +2880,7 @@
       #pf-options .fcol:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }
       #pf-options input[type="checkbox"] { width: var(--tap); height: var(--tap); margin: 0; flex: none; }
       .pitem { min-height: var(--tap); }
-      .plist-foot .btn, #pf-env-add, #pf-secret-add, #pf-gh-add, #pf-stale-reload { min-height: var(--tap); }
+      .plist-foot .btn, #pf-env-add, #pf-secret-add, #pf-gh-add, #pf-gh-apps-rm, #pf-stale-reload { min-height: var(--tap); }
       /* GitHub owner rows: the frow stacks, so the card's remove button goes
          full width under its fields instead of hanging off a column. */
       /* The desktop row is align-items:flex-start, which in this column-stacked

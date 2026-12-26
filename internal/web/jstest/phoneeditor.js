@@ -98,9 +98,9 @@ function slice(start, end) {
 
 // The static scripts the editor reads, in page order. They run with no module system, as the page runs them.
 const SCRIPTS = ["fsops.js", "profileview.js", "accounts.js", "envrows.js", "workhome.js", "handbackmodel.js", "workmode.js", "importsmodel.js", "tier.js", "spawnpreview.js", "spawnform.js",
-  "profileform.js", "libraryfolders.js", "librarytools.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js"];
+  "profileform.js", "libraryfolders.js", "librarytools.js", "accessmodel.js", "keephosts.js", "desk.js", "librarymodel.js", "appsmodel.js", "appsgithub.js"];
 // app.js's editor, cut out by name.
-const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms",
+const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms", "paintPfGhApps", "pfGhAppsToggle",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
   "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
   "pfKeepAsk", "optCustomBlock", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "pfPhoneOpenLibrary", "ghField", "renderLibPicker", "drawLibPicker", "libPhoneRefresh", "drawLibRow", "pfLibBase", "drawLibTokens", "syncLibBlock", "syncPfLibHost"];
@@ -131,7 +131,7 @@ function editorPage(o) {
     $: (id) => byId(id),
     profiles: opts.profiles || [], selectedProfile: "", metaLoaded: true, boxRuntime: "runc", cloneUnavailable: "",
     awscEntries: opts.awsc || [], stEntries: [], ghApps: [], optionDefs: [],
-    pfStoredRuntime: "", pfLoaded: null, pfInlineAws: null, pfAwsRemoved: false, pfAwsBusy: false, pfAwsDone: "", pfLoadedGh: null,
+    pfStoredRuntime: "", pfLoaded: null, pfInlineAws: null, pfAwsRemoved: false, pfAwsBusy: false, pfAwsDone: "", pfLoadedGh: null, pfGhAppsOff: false,
     pfEnvRows: [], pfLibPicks: [], pfLibHad: new Set(), pfLibRows: [], pfLibSeq: 0, pfLibLoading: false, pfSavedMode: "folder", pfSavedCopyDir: "", pfMergeAckRepo: "", pfFormSnapshot: null, pfKeep: null, pfKeepSig: "", ghRowSeq: 0,
     PF_LOCK_TEXT: JSON.parse(/const PF_LOCK_TEXT = ("[^"]*");/.exec(APP)[1]),
     accountsCache: [], repliesEnabled: false, pfSchema: { get: () => "s1" },
