@@ -103,7 +103,8 @@ const (
 // the approvals whose end passed. An approval that was replaced or that the
 // person stopped is not one of them, and one is told as soon as its end is
 // past, also before its record is moved to ended. It is asked every few seconds:
-// one query over indexes for every app.
+// one query over indexes for all apps, and more of them only for an app with
+// notify: needs_you.
 //
 // An app with notify: needs_you also gets what silence would hide: its slots
 // that wait for a confirm, and that no run succeeded for 24 hours (Silent). Days
