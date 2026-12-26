@@ -109,7 +109,12 @@ func (m *Manager) HostDeny() (home string, deny []string, ok bool) {
 	if !ok {
 		return "", nil, false
 	}
-	return home, append(m.importDeny(home), box.HostSocketDirs(home)...), true
+	return home, m.hostDeny(home, m.opts.ImportDeny), true
+}
+
+// hostDeny is HostDeny's list with own for CuliBox's own places.
+func (m *Manager) hostDeny(home string, own []string) []string {
+	return append(m.denyWith(home, own), box.HostSocketDirs(home)...)
 }
 
 // HostGuard is the rule a link followed while copying from this machine must
@@ -124,6 +129,11 @@ type HostGuard struct {
 	deny     []string // cleaned, as given and resolved
 	denyIDs  []fs.FileInfo
 	aboveIDs []fs.FileInfo // every folder above a deny path
+
+	// Set for the bundle's walk only (bundleGuard).
+	homeNames []string // places of the list as slash paths below a home, in lower case
+	agentDirs []string // the places that are another agent's folder
+	agentIDs  []fs.FileInfo
 }
 
 // HostGuard builds the guard from this Manager's source and HostDeny. With no

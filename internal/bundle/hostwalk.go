@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -18,8 +19,10 @@ type HostFile struct {
 	Rel string
 	// Info is its Lstat, read through the folder the walk holds open.
 	Info os.FileInfo
-	// Open opens the file through the folder the walk holds open: read-only,
-	// without blocking and without following a last-step link. It is valid
+	// Open opens the file through the folder the walk holds open: read-only and
+	// without blocking. A link put in its place since may be followed when it
+	// stays inside that folder (an os.Root does so whatever the flags), so what
+	// opened must be the file of Info, else it is ErrWalkChanged. It is valid
 	// only while visit runs.
 	Open func() (*os.File, error)
 }
@@ -215,8 +218,8 @@ func (g *HostGuard) Walk(dir string, maxDirs int, visit func(HostFile) error) ([
 // there to fix the folder first. What else differs from Walk, and why:
 //
 //   - A link may lead outside the home: a repo on another disk and a package
-//     store are normal places to keep agents in. Of what lies out there, only
-//     systemPlaces is refused.
+//     store are normal places to keep agents in. Out there it refuses systemPlaces
+//     and what the list names in any other home (anotherHome).
 //   - An ordinary folder (no link) is refused for what it is, not for where it
 //     lies: the config folder is the user's choice, wherever they keep it. The
 //     place a link leads to is held to the whole list.
@@ -460,15 +463,23 @@ func (w *hostWalk) file(parent heldDir, name string, fi fs.FileInfo, rel string)
 	if err := refused(fi); err != nil {
 		return err
 	}
+	if w.lax() {
+		if reason, bad := w.g.anotherHome(filepath.Join(parent.path, name), parent.chain, true); bad {
+			return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
+		}
+	}
 	return w.visit(HostFile{Rel: rel, Info: fi, Open: func() (*os.File, error) {
 		f, err := parent.openFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
-		if err != nil || !w.lax() {
-			return f, err
+		if err != nil {
+			return nil, err
 		}
 		// What opened need not be what the Lstat saw.
 		st, err := f.Stat()
 		if err == nil {
 			err = refused(st)
+		}
+		if err == nil && !os.SameFile(fi, st) {
+			err = ErrWalkChanged
 		}
 		if err != nil {
 			f.Close()
@@ -637,17 +648,58 @@ func (g *HostGuard) heldRefused(p string, chain []fs.FileInfo) (string, bool) {
 
 // systemPlaces are folders a link of the bundle never leads into, and that no
 // rule about the home names: /proc shows what running programs hold
-// (/proc/self/environ is CuliBox's own environment), and /dev/fd, where it is
-// a folder of its own (macOS), the files CuliBox has open.
-var systemPlaces = []string{"/proc", "/dev/fd"}
+// (/proc/self/environ is CuliBox's own environment), /dev/fd, where it is a
+// folder of its own (macOS), the files CuliBox has open, and the three under
+// /run hold the sockets and secrets of the user's session, of containers and
+// of services. Not /run itself: removable disks are under /run/media.
+var systemPlaces = []string{"/proc", "/dev/fd", "/run/user", "/run/secrets", "/run/credentials"}
 
+// systemPlace is true when p is one of systemPlaces, in one or holds one. The
+// letter case is not looked at: a volume that folds it (macOS) takes /DEV/fd.
 func systemPlace(p string) bool {
+	p = strings.ToLower(p)
 	for _, s := range systemPlaces {
+		s = strings.ToLower(s)
 		if within(p, s) || within(s, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// anotherHome is why the held place p, outside the home, is a place of the
+// list in some other home (another user's, a Windows one, a backup disk): its
+// path has the names of one as steps in a row (.aws, .config/gh), in any letter
+// case. With ends they must be its last steps: what the walk reaches without a
+// link is told at the place itself, not by where the config folder lies.
+func (g *HostGuard) anotherHome(p string, chain []fs.FileInfo, ends bool) (string, bool) {
+	at := strings.ToLower(filepath.ToSlash(p)) + "/"
+	for _, n := range g.homeNames {
+		if i := strings.LastIndex(at, "/"+n+"/"); i < 0 || ends && i+len(n)+2 != len(at) {
+			continue
+		}
+		if g.homeID != nil && slices.ContainsFunc(chain, func(fi fs.FileInfo) bool { return os.SameFile(fi, g.homeID) }) {
+			return "", false // the list itself says what is refused in the home
+		}
+		if slices.Contains(otherAgentFolders, n) {
+			return ReasonLinkOtherAgent, true
+		}
+		return ReasonImportDenied, true
+	}
+	return "", false
+}
+
+// inAnotherAgents is true when the held place is another agent's folder of
+// this home, or in one.
+func (g *HostGuard) inAnotherAgents(p string, chain []fs.FileInfo) bool {
+	for _, d := range g.agentDirs {
+		if within(filepath.Clean(p), d) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(chain, func(fi fs.FileInfo) bool {
+		return slices.ContainsFunc(g.agentIDs, func(d fs.FileInfo) bool { return os.SameFile(fi, d) })
+	})
 }
 
 // bundleLinkRefused is heldRefused for a link the bundle's walk follows: the
@@ -658,27 +710,31 @@ func (g *HostGuard) bundleLinkRefused(p string, chain []fs.FileInfo) (string, bo
 		return ReasonLinkUnresolved, true
 	}
 	if reason, bad := g.heldDenied(p, chain); bad {
+		if reason == ReasonImportDenied && g.inAnotherAgents(p, chain) {
+			reason = ReasonLinkOtherAgent
+		}
 		return reason, true
 	}
 	if systemPlace(p) {
 		return ReasonLinkSystem, true
 	}
-	return "", false
+	return g.anotherHome(p, chain, false)
 }
 
 // folderRefused is why the bundle's walk does not enter the held folder d,
 // reached without a link: d is itself a place of the list (a bind mount of
-// one, say) or of systemPlaces.
+// one, say), of systemPlaces, or of the list in another home. Being in one, or
+// holding one, is not refused here: that is where the config folder lies.
 func (g *HostGuard) folderRefused(d heldDir) (string, bool) {
 	for _, id := range g.denyIDs {
 		if os.SameFile(d.chain[len(d.chain)-1], id) {
 			return ReasonImportDenied, true
 		}
 	}
-	if systemPlace(d.path) {
+	if slices.ContainsFunc(systemPlaces, func(s string) bool { return strings.EqualFold(d.path, s) }) {
 		return ReasonLinkSystem, true
 	}
-	return "", false
+	return g.anotherHome(d.path, d.chain, true)
 }
 
 // heldDenied is the part of heldRefused that is not about the home.

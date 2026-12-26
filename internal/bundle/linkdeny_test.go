@@ -131,8 +131,12 @@ func TestBundleLinkIntoTheDenyListIsLeftOut(t *testing.T) {
 		if err := os.Remove(at); err != nil {
 			t.Fatal(err)
 		}
-		if got := dropReason(b, "commands/"+name+"/x"); got != ReasonLinkDenied {
-			t.Errorf("link to ~/%s: reason %q, want %q", rel, got, ReasonLinkDenied)
+		want := ReasonLinkDenied
+		if strings.HasPrefix(rel, codexFolder) {
+			want = ReasonLinkOtherAgent
+		}
+		if got := dropReason(b, "commands/"+name+"/x"); got != want {
+			t.Errorf("link to ~/%s: reason %q, want %q", rel, got, want)
 		}
 		noSecret(t, b)
 		wantFile(t, b, "commands/own.md", "own command\n")
@@ -514,7 +518,7 @@ func TestBundleWalkHoldsFoldersOpen(t *testing.T) {
 	impWrite(t, filepath.Join(repo, "sub", "credentials"), "mine\n")
 	symlink(t, repo, filepath.Join(src, "agents", "r"))
 	got := map[string]string{}
-	err := m.walkAllowed(m.HostGuard(), "agents", func(rel string, f HostFile) error {
+	err := m.walkAllowed(m.bundleGuard(), "agents", func(rel string, f HostFile) error {
 		in, err := f.Open()
 		if err != nil {
 			return err
@@ -570,7 +574,7 @@ func TestBundleKeptFolderIsCheckedAgain(t *testing.T) {
 			symlink(t, filepath.Join(sub, "credentials"), filepath.Join(src, "commands", "b.md"))
 			got := map[string]string{}
 			reason := ""
-			err := m.walkAllowed(m.HostGuard(), "commands", func(rel string, f HostFile) error {
+			err := m.walkAllowed(m.bundleGuard(), "commands", func(rel string, f HostFile) error {
 				in, err := f.Open()
 				if err != nil {
 					return err
@@ -614,7 +618,7 @@ func TestBundleAbsentEntriesAreNoDrops(t *testing.T) {
 	for _, source := range []string{src, filepath.Join(home, "no", "such")} {
 		m.opts.Source = source
 		for _, e := range allowlist {
-			if err := m.walkAllowed(m.HostGuard(), e.rel, func(string, HostFile) error { return nil },
+			if err := m.walkAllowed(m.bundleGuard(), e.rel, func(string, HostFile) error { return nil },
 				func(d Drop) { t.Errorf("%s: drop %+v", source, d) }); err != nil {
 				t.Errorf("%s: %s: %v", source, e.rel, err)
 			}
@@ -629,7 +633,7 @@ func TestBundleOpenChecksWhatItOpened(t *testing.T) {
 	at := filepath.Join(src, "agents", "own.md")
 	seen := false
 	var drops []Drop
-	err := m.walkAllowed(m.HostGuard(), "agents", func(rel string, f HostFile) error {
+	err := m.walkAllowed(m.bundleGuard(), "agents", func(rel string, f HostFile) error {
 		seen = true
 		if err := os.Remove(at); err != nil {
 			t.Fatal(err)
@@ -744,5 +748,260 @@ func TestBundleLinksWithNoHomeKnown(t *testing.T) {
 	wantFile(t, b, "commands/own.md", "own command\n")
 	if got := dropReason(b, "commands/x.md"); got != ReasonLinkUnresolved {
 		t.Errorf("reason %q", got)
+	}
+}
+
+// O_NOFOLLOW alone does not stop it: an os.Root follows a link at the last step
+// that stays inside the folder it holds. What opened must be what was looked at.
+func TestBundleOpenRefusesAFileSwappedSinceTheLook(t *testing.T) {
+	for name, plant := range map[string]func(dir, at string) error{
+		"for-a-link-inside": func(dir, at string) error { return os.Symlink("other.md", at) },
+		"for-another-file":  func(dir, at string) error { return os.Rename(filepath.Join(dir, "other.md"), at) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, src, m := linkSource(t)
+			dir := filepath.Join(src, "agents")
+			at := filepath.Join(dir, "own.md")
+			impWrite(t, filepath.Join(dir, "other.md"), "other\n")
+			var drops []Drop
+			err := m.walkAllowed(m.bundleGuard(), "agents", func(rel string, f HostFile) error {
+				if rel != "agents/own.md" {
+					return nil
+				}
+				if err := os.Remove(at); err != nil {
+					return err
+				}
+				if err := plant(dir, at); err != nil {
+					return err
+				}
+				in, err := f.Open()
+				if err == nil {
+					in.Close()
+					t.Error("the swapped file opened")
+				}
+				return err
+			}, func(d Drop) { drops = append(drops, d) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(drops) != 1 || drops[0].Name != "agents/own.md" || drops[0].Reason != ReasonImportChanged {
+				t.Errorf("drops = %+v", drops)
+			}
+		})
+	}
+}
+
+// Another home (another user's, a Windows one, a backup disk) keeps its
+// credentials under the same names, and no rule about this home sees them.
+func TestBundleLinkIntoAnotherHome(t *testing.T) {
+	home, src, m := linkSource(t)
+	other := filepath.Join(filepath.Dir(home), "disk", "Users", "me")
+	secret := []string{".aws/credentials", ".ssh/id", ".config/gh/hosts.yml", ".npmrc", ".claude/projects/p/s.jsonl",
+		".claude/.credentials.json", ".local/share/culibox/broker.secret", "Library/Keychains/k", ".AWS2/../.Kube/config"}
+	for _, p := range secret {
+		impWrite(t, filepath.Join(other, filepath.FromSlash(p)), "sekret\n")
+	}
+	impWrite(t, filepath.Join(other, "notes", "n.md"), "n\n")
+	want := map[string]string{}
+	for i, p := range []string{".aws", ".aws/credentials", ".ssh/id", ".config/gh", ".config/gh/hosts.yml", ".npmrc",
+		".claude/projects/p", ".claude/.credentials.json", ".local/share/culibox/broker.secret", "Library/Keychains", ".Kube/config"} {
+		n := fmt.Sprintf("l%d", i)
+		symlink(t, filepath.Join(other, filepath.FromSlash(p)), filepath.Join(src, "commands", n))
+		want["commands/"+n] = p
+	}
+	// The home itself, and a folder above a place: the walk gets to the place
+	// through ordinary folders.
+	symlink(t, other, filepath.Join(src, "agents", "all"))
+	symlink(t, filepath.Join(other, ".config"), filepath.Join(src, "commands", "conf"))
+	for _, p := range []string{".aws", ".ssh", ".npmrc", ".claude/projects", ".claude/.credentials.json", ".config/gh", ".Kube"} {
+		want["agents/all/"+p] = p
+	}
+	want["commands/conf/gh"] = ".config/gh"
+	b := ensure(t, m)
+	noSecret(t, b)
+	for name, p := range want {
+		if got := dropReason(b, name); got != ReasonLinkDenied {
+			t.Errorf("%s (%s of another home): reason %q", name, p, got)
+		}
+	}
+	wantFile(t, b, "agents/all/notes/n.md", "n\n")
+}
+
+// What a repo outside the home may hold: its own .claude, folders whose names
+// are only words of the list, and names CuliBox's user chose for a data folder.
+func TestBundleHonestRepoOutsideTheHome(t *testing.T) {
+	home, src, m := linkSource(t)
+	repo := filepath.Join(filepath.Dir(home), "disk", "data", "dotfiles")
+	m.opts.ImportDeny = append(m.opts.ImportDeny, filepath.Join(home, "data"))
+	for _, p := range []string{".claude/agents/a.md", ".claude/commands/projects/c.md", ".claude/CLAUDE.md", ".config/claude/x.md", "aws/y.md", "gh/z.md"} {
+		impWrite(t, filepath.Join(repo, filepath.FromSlash(p)), p)
+	}
+	for _, d := range []string{"agents", "commands", "CLAUDE.md"} {
+		if err := os.RemoveAll(filepath.Join(src, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	impWrite(t, filepath.Join(src, "commands", "k.md"), "k")
+	symlink(t, filepath.Join(repo, ".claude", "agents"), filepath.Join(src, "agents"))
+	symlink(t, filepath.Join(repo, ".claude", "CLAUDE.md"), filepath.Join(src, "CLAUDE.md"))
+	symlink(t, filepath.Join(repo, ".claude", "commands"), filepath.Join(src, "commands", "team"))
+	symlink(t, filepath.Join(repo, ".config", "claude"), filepath.Join(src, "commands", "conf"))
+	symlink(t, filepath.Join(repo, "aws"), filepath.Join(src, "commands", "aws"))
+	symlink(t, filepath.Join(repo, "gh"), filepath.Join(src, "commands", "gh"))
+	b := ensure(t, m)
+	wantFile(t, b, "agents/a.md", ".claude/agents/a.md")
+	wantFile(t, b, "CLAUDE.md", ".claude/CLAUDE.md")
+	wantFile(t, b, "commands/team/projects/c.md", ".claude/commands/projects/c.md")
+	wantFile(t, b, "commands/conf/x.md", ".config/claude/x.md")
+	wantFile(t, b, "commands/aws/y.md", "aws/y.md")
+	wantFile(t, b, "commands/gh/z.md", "gh/z.md")
+	wantNoLinkDrops(t, b)
+}
+
+func TestSystemPlace(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/": true, "/proc": true, "/proc/self/environ": true, "/dev": true, "/dev/fd/7": true, "/DEV/fd/7": true, "/Dev/FD": true,
+		"/run": true, "/run/user": true, "/run/user/1000/keyring": true, "/run/secrets/token": true, "/run/credentials/x.service/k": true,
+		"/run/media/me/disk/repo": false, "/run/users": false, "/process/a": false, "/dev/shm/repo": false, "/srv/run/user/a": false,
+	} {
+		if got := systemPlace(p); got != want {
+			t.Errorf("systemPlace(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
+// CuliBox's config.json kept in a dotfiles repo: the file is denied, the repo's
+// agents, commands and CLAUDE.md are not. What Imports and a copy from this
+// machine refuse stays as it was (ImportDeny).
+func TestBundleConfigFileInADotfilesRepo(t *testing.T) {
+	home, src, m := linkSource(t)
+	repo := filepath.Join(home, "dotfiles")
+	cfg := filepath.Join(home, ".config", "culibox", "config.json")
+	impWrite(t, filepath.Join(repo, "culibox.json"), "sekret\n")
+	symlink(t, filepath.Join(repo, "culibox.json"), cfg)
+	impWrite(t, filepath.Join(filepath.Dir(cfg), "other.json"), "sekret\n")
+	impWrite(t, filepath.Join(repo, "agents", "a.md"), "a\n")
+	symlink(t, filepath.Join(repo, "agents"), filepath.Join(src, "agents", "repo"))
+	symlink(t, filepath.Join(repo, "culibox.json"), filepath.Join(src, "commands", "c1"))
+	symlink(t, cfg, filepath.Join(src, "commands", "c2"))
+	symlink(t, filepath.Join(filepath.Dir(cfg), "other.json"), filepath.Join(src, "commands", "c3"))
+	m.opts.ImportDeny = append(m.opts.ImportDeny, filepath.Dir(cfg), repo)
+	m.opts.BundleDeny = []string{filepath.Join(home, ".local", "share", "culibox"), filepath.Dir(cfg), cfg}
+	b := ensure(t, m)
+	wantFile(t, b, "agents/repo/a.md", "a\n")
+	noSecret(t, b)
+	for _, n := range []string{"commands/c1", "commands/c2", "commands/c3"} {
+		if got := dropReason(b, n); got != ReasonLinkDenied {
+			t.Errorf("%s: reason %q", n, got)
+		}
+	}
+	if reason, bad := m.HostGuard().LinkRefused(filepath.Join(repo, "agents")); !bad || reason != ReasonImportDenied {
+		t.Errorf("a copy from this machine: %v %q, want it refused as before", bad, reason)
+	}
+}
+
+// The user whose CLAUDE.md or commands live in another agent's folder is told
+// that, not that their rules are a credential.
+func TestBundleLinkIntoAnotherAgentsFolder(t *testing.T) {
+	home, src, m := linkSource(t)
+	impWrite(t, filepath.Join(home, ".codex", "AGENTS.md"), "rules\n")
+	impWrite(t, filepath.Join(home, ".codex", "prompts", "p.md"), "p\n")
+	if err := os.Remove(filepath.Join(src, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	symlink(t, "../.codex/AGENTS.md", filepath.Join(src, "CLAUDE.md"))
+	symlink(t, filepath.Join(home, ".codex", "prompts"), filepath.Join(src, "commands", "codex"))
+	symlink(t, filepath.Join(home, ".aws"), filepath.Join(src, "commands", "aws"))
+	b := ensure(t, m)
+	for n, want := range map[string]string{"CLAUDE.md": ReasonLinkOtherAgent, "commands/codex": ReasonLinkOtherAgent, "commands/aws": ReasonLinkDenied} {
+		if got := dropReason(b, n); got != want {
+			t.Errorf("%s: reason %q, want %q", n, got, want)
+		}
+	}
+}
+
+// An ordinary folder among the agents that is itself a place of the list, as a
+// bind mount of one is: simulated by a list entry that is a link to it.
+func TestBundleOrdinaryFolderThatIsADeniedPlace(t *testing.T) {
+	home, src, m := linkSource(t)
+	impWrite(t, filepath.Join(src, "agents", "mounted", "f"), "sekret\n")
+	symlink(t, filepath.Join(src, "agents", "mounted"), filepath.Join(home, "keys"))
+	m.opts.ImportDeny = append(m.opts.ImportDeny, filepath.Join(home, "keys"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/own.md", "own agent\n")
+	if got := dropReason(b, "agents/mounted"); got != ReasonLinkDenied {
+		t.Errorf("reason %q", got)
+	}
+}
+
+func TestBundleOrdinaryFolderThatIsASystemPlace(t *testing.T) {
+	_, src, m := linkSource(t)
+	impWrite(t, filepath.Join(src, "agents", "sys", "f"), "sekret\n")
+	old := systemPlaces
+	systemPlaces = []string{filepath.Join(src, "agents", "sys")}
+	defer func() { systemPlaces = old }()
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/own.md", "own agent\n")
+	if got := dropReason(b, "agents/sys"); got != ReasonLinkSystem {
+		t.Errorf("reason %q", got)
+	}
+}
+
+func TestBundleLinkIntoGitIsLeftOut(t *testing.T) {
+	home, src, m := linkSource(t)
+	git := filepath.Join(home, "code", "r", ".git")
+	impWrite(t, filepath.Join(git, "config"), "sekret\n")
+	symlink(t, git, filepath.Join(src, "agents", "g"))
+	symlink(t, filepath.Join(git, "config"), filepath.Join(src, "commands", "g.md"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	for _, n := range []string{"agents/g", "commands/g.md"} {
+		if got := dropReason(b, n); got != ReasonLinkIntoGit {
+			t.Errorf("%s: reason %q", n, got)
+		}
+	}
+}
+
+func TestBundleDepthLimit(t *testing.T) {
+	_, src, m := linkSource(t)
+	at := func(n int) string { return "agents/" + strings.Repeat("d/", n-1) + "f.md" }
+	for _, n := range []int{maxLinkDepth, maxLinkDepth + 1} {
+		impWrite(t, filepath.Join(src, filepath.FromSlash(at(n))), "x")
+	}
+	b := ensure(t, m)
+	wantFile(t, b, at(maxLinkDepth), "x")
+	if _, err := os.Lstat(filepath.Join(b.Dir, filepath.FromSlash(at(maxLinkDepth+1)))); !os.IsNotExist(err) {
+		t.Errorf("a file past the limit is in the bundle: %v", err)
+	}
+}
+
+// A second spelling of a denied place (a bind mount, a macOS firmlink) is known
+// by what it is: simulated by a guard that knows no spelling of the list.
+func TestBundleLinkIsToldByIdentity(t *testing.T) {
+	home, src, m := linkSource(t)
+	impWrite(t, filepath.Join(home, "vault", "keys", "k"), "sekret\n")
+	m.opts.ImportDeny = append(m.opts.ImportDeny, filepath.Join(home, "vault", "keys"))
+	symlink(t, filepath.Join(home, "vault", "keys"), filepath.Join(src, "commands", "is"))
+	symlink(t, filepath.Join(home, "vault", "keys", "k"), filepath.Join(src, "commands", "in"))
+	symlink(t, filepath.Join(home, "vault"), filepath.Join(src, "commands", "above"))
+	g := m.bundleGuard()
+	g.deny = nil
+	got := map[string]string{}
+	err := m.walkAllowed(g, "commands", func(rel string, f HostFile) error {
+		got[rel] = "visited"
+		return nil
+	}, func(d Drop) { got[d.Name] = d.Reason })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"is", "in", "above"} {
+		if got["commands/"+n] != ReasonLinkDenied {
+			t.Errorf("%s: %q", n, got["commands/"+n])
+		}
+	}
+	if len(got) != 4 || got["commands/own.md"] != "visited" {
+		t.Errorf("walk = %v", got)
 	}
 }

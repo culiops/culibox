@@ -70,7 +70,8 @@ const (
 // ReasonImportChanged. Fixed strings: never where the link leads.
 const (
 	ReasonLinkDenied     = "leads to credentials, keys, agent transcripts or CuliBox's own files, or to a folder that holds some"
-	ReasonLinkSystem     = "leads into a system folder that shows what running programs hold"
+	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so a box gets nothing from there; keep the file in a folder of its own and link to it from both"
+	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
 	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
 	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
 	ReasonMoreLeftOut    = "holds more that is left out than is listed here"
@@ -203,6 +204,11 @@ type Options struct {
 	// data and state). Imports are also denied by the resolver's built-in list
 	// and Claude Code's credentials file.
 	ImportDeny []string
+	// BundleDeny is ImportDeny for the bundle's own walk of CLAUDE.md, agents/ and
+	// commands/ (bundleGuard); nil means ImportDeny. It names a file CuliBox reads
+	// from a folder that is not its own (a config.json kept in a dotfiles repo) by
+	// itself: ImportDeny has that whole folder, and the repo's agents with it.
+	BundleDeny []string
 }
 
 // Manager builds and caches bundles.
@@ -277,12 +283,54 @@ func (m *Manager) hostHome() (string, bool) {
 	return h, true
 }
 
+// bundleGuard is HostGuard for the bundle's own walk: the same list, but with
+// Options.BundleDeny for ImportDeny, and with what that walk needs because it
+// has no home rule: the places of the list by the names they have in any home,
+// and which of them are another agent's.
+func (m *Manager) bundleGuard() *HostGuard {
+	home, ok := m.hostHome()
+	if !ok {
+		return &HostGuard{source: m.opts.Source}
+	}
+	own := m.opts.BundleDeny
+	if own == nil {
+		own = m.opts.ImportDeny
+	}
+	deny := m.hostDeny(home, own)
+	g := newHostGuard(m.opts.Source, home, deny)
+	for _, d := range deny {
+		rel, err := filepath.Rel(home, d)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		// Only names a program chose: a hidden folder, or one of the fixed list.
+		// A folder the user named (a data_dir ~/data) means nothing elsewhere.
+		if strings.HasPrefix(rel, ".") && !strings.HasPrefix(rel, "..") && rel != "." || slices.Contains(homeCredentialPaths, rel) {
+			g.homeNames = append(g.homeNames, strings.ToLower(rel))
+		}
+	}
+	for _, d := range otherAgentFolders {
+		p := filepath.Join(home, d)
+		g.agentDirs = append(g.agentDirs, p)
+		if fi, err := os.Stat(p); err == nil {
+			g.agentIDs = append(g.agentIDs, fi)
+		}
+	}
+	return g
+}
+
 // importDeny is the deny list Imports hands the resolver (which adds
 // box.HostSocketDirs itself): Options.ImportDeny (CuliBox's data and state),
 // the files the bundle sanitizes or replaces, the agent's transcripts, and the
 // credential stores. HostDeny holds a copy from this machine to the same list.
 func (m *Manager) importDeny(home string) []string {
-	deny := slices.Clone(m.opts.ImportDeny)
+	return m.denyWith(home, m.opts.ImportDeny)
+}
+
+// denyWith is importDeny with own for CuliBox's own places.
+func (m *Manager) denyWith(home string, own []string) []string {
+	deny := slices.Clone(own)
 	if m.opts.MCPFile != "" {
 		deny = append(deny, m.opts.MCPFile)
 	}
@@ -308,6 +356,13 @@ func (m *Manager) importDeny(home string) []string {
 // state file.
 var agentSessionData = []string{"file-history", "session-env", "sessions", "shell-snapshots", "backups"}
 
+// codexFolder is another coding agent's folder: its login, its transcripts and
+// its settings. otherAgentFolders are the entries of homeCredentialPaths that
+// are one, for the words about a link into them (ReasonLinkOtherAgent).
+const codexFolder = ".codex"
+
+var otherAgentFolders = []string{codexFolder}
+
 // homeCredentialPaths are credential stores (and other places that hold a
 // secret) under the home that are not already covered by box.HostSocketDirs
 // (which holds .ssh, .docker and the like). They are slash paths. A CLAUDE.md
@@ -328,7 +383,7 @@ var homeCredentialPaths = []string{
 	// another agent's folder whole.
 	".claude/projects", ".claude/history.jsonl",
 	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
-	".codex",
+	codexFolder,
 	// Flatpak app data: each app's own home, browsers' profiles included.
 	".var/app",
 	// Browser profiles (cookies and saved logins), Linux then macOS.
@@ -426,7 +481,7 @@ func (m *Manager) sourceHash(mcp mcpSource, imports ImportSet, entryCmds []strin
 		}
 		fmt.Fprintf(h, "image\x00%s\n", imageID)
 	}
-	guard := m.HostGuard()
+	guard := m.bundleGuard()
 	for _, e := range allowlist {
 		_ = m.walkAllowed(guard, e.rel, func(rel string, f HostFile) error {
 			fmt.Fprintf(h, "%s\x00%d\x00%d\n", rel, f.Info.Size(), f.Info.ModTime().UnixNano())
@@ -490,7 +545,7 @@ func (m *Manager) entryCommands() []string {
 // walkAllowed visits the regular files of the allowlisted entry rel, following
 // links, and tells drop what it leaves out and why. A link may lead almost
 // anywhere, but never into the deny list a copy from this machine is held to,
-// nor to a folder that holds a place of it: guard is that list (HostGuard), and
+// nor to a folder that holds a place of it: guard is that list (bundleGuard), and
 // the walk is its held one, so a folder swapped for a link while it runs leads
 // nowhere else (walkBundle says where the two differ). One bad file never costs
 // the rest of an entry. A link to nothing, a file that cannot be read, a target
@@ -601,7 +656,7 @@ func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, import
 
 	// Built again, not kept from the hash: probing the image can take a while,
 	// and a credential file saved meanwhile is a new file.
-	guard := m.HostGuard()
+	guard := m.bundleGuard()
 	for _, e := range allowlist {
 		if _, err := os.Lstat(filepath.Join(m.opts.Source, e.rel)); err != nil {
 			continue // absent entries are normal, not errors
