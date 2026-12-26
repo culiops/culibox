@@ -225,6 +225,8 @@ type profileStore interface {
 	Save(config.AgentConfig) error
 	Delete(name string) error
 	Unreadable() error
+	// Writable is why Save and Delete would refuse now.
+	Writable() error
 }
 
 // ProfileManager merges read-only config seeds with the editable runtime store,
@@ -983,6 +985,7 @@ func (s staticStore) Get(name string) (config.AgentConfig, bool) {
 func (staticStore) Save(config.AgentConfig) error { return errors.New("read-only profile list") }
 func (staticStore) Delete(string) error           { return errors.New("read-only profile list") }
 func (staticStore) Unreadable() error             { return nil }
+func (staticStore) Writable() error               { return errors.New("read-only profile list") }
 
 // MergeProfiles is the effective profile set for config seeds and stored
 // profiles without a running manager (the CLI): the same merge and option
@@ -1600,6 +1603,10 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if turnsOff && (!existed || profileRev(cur) != profileRev(was)) {
 		return "", ErrProfileChanged
 	}
+	// Before the first row, which would say that something was saved.
+	if err := m.store.Writable(); err != nil {
+		return "", profileStoreErr(err)
+	}
 	action, detail := "created", ""
 	if existed {
 		action, detail = "updated", changedFields(cur, m.scopeOptions(p))
@@ -1915,6 +1922,9 @@ func (m *ProfileManager) remove(name string, rev *string, actor string) (left, e
 		if err := m.deleteGuard(name); err != nil {
 			return nil, err
 		}
+	}
+	if err := m.store.Writable(); err != nil {
+		return nil, profileStoreErr(err)
 	}
 	if err := m.recordLocked("deleted", name, ""); err != nil {
 		return nil, err

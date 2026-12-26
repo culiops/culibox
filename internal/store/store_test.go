@@ -484,3 +484,40 @@ func TestRewriteKeepsFutureVersion(t *testing.T) {
 		t.Errorf("older build: Open = %v, want ErrNewer", err)
 	}
 }
+
+// Writable answers what Save and Delete would refuse, and writes nothing.
+func TestWritable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Writable(); err != nil {
+		t.Fatalf("no file yet: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("it wrote the file: %v", err)
+	}
+	if err := s.Save(config.AgentConfig{Name: "a", Bin: "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Writable(); err != nil {
+		t.Fatalf("its own write: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`[{"name":"a","bin":"bash"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Writable(); !errors.Is(err, ErrChangedOnDisk) {
+		t.Fatalf("a hand-edited file: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	broken, _, err := OpenOrReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broken.Writable(); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("a file that does not parse: %v", err)
+	}
+}
