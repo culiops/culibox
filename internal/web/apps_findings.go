@@ -2,32 +2,22 @@ package web
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
 	"log"
 	"net/http"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/apps/findings"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 )
 
-// The findings contract v1: an app writes findings into its report.json and
-// CuliBox reads only this. Anything the contract refuses makes the whole
-// list unreadable: there are never partial buttons.
+// The findings contract itself is internal/apps/findings; these are the names
+// the web side knows it by.
 const (
-	maxReportFindings = 500
-	maxFindingOptions = 4
-	maxFindingTitle   = 200 // runes
-	maxOptionLabel    = 24  // runes
-
 	appsFindingsSub = "findings"
 	appsFeedbackSub = "feedback"
 
@@ -41,177 +31,23 @@ const (
 	appsFeedbackFailed     = "the answer could not be saved; the CuliBox log has the reason"
 )
 
-var (
-	findingIDRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	findingGroupRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	findingOptRe   = findingGroupRe
-)
-
 // ReportOption is one button of a finding.
-type ReportOption struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
+type ReportOption = findings.Option
 
 // ReportFinding is one finding of a report.json.
-type ReportFinding struct {
-	ID        string         `json:"id"`
-	Group     string         `json:"group"`
-	Title     string         `json:"title"`
-	Collapsed bool           `json:"collapsed"`
-	Options   []ReportOption `json:"options"`
-}
+type ReportFinding = findings.Finding
 
-var errBadFindings = errors.New("the findings do not follow the contract")
+var errBadFindings = findings.ErrBad
 
-// parseReportFindings reads the findings of a report.json. No "findings" key
-// is an empty list; a list that is not an array, or any entry the contract
-// refuses, is errBadFindings. Unknown keys are ignored.
+// parseReportFindings reads the findings of a report.json (findings.Parse).
 func parseReportFindings(b []byte) ([]ReportFinding, error) {
 	return parseFindingsStream(bytes.NewReader(b))
 }
 
-// optionList is a finding's options as decoded: more than maxFindingOptions
-// is refused while reading, so a hostile list is never held whole.
-type optionList []ReportOption
-
-func (o *optionList) UnmarshalJSON(b []byte) error {
-	*o = (*o)[:0] // a repeated key replaces the list, as json.Unmarshal's last key does
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
-		return errBadFindings
-	}
-	for dec.More() {
-		if len(*o) == maxFindingOptions {
-			return errBadFindings
-		}
-		var x ReportOption
-		if err := dec.Decode(&x); err != nil {
-			return errBadFindings
-		}
-		*o = append(*o, x)
-	}
-	return nil
-}
-
-// streamFinding is ReportFinding as decoded (options bounded as they are read).
-type streamFinding struct {
-	ID        string     `json:"id"`
-	Group     string     `json:"group"`
-	Title     string     `json:"title"`
-	Collapsed bool       `json:"collapsed"`
-	Options   optionList `json:"options"`
-}
-
-// parseFindingsStream is parseReportFindings over a reader: the document is
-// read as a stream, the "findings" array is checked entry by entry, and the
-// 501st entry is refused before it is decoded, so a hostile document costs
-// what its first 500 entries do. Every "findings" key must hold a valid list
-// (a second one does not rescue a bad first); anything after the closing
-// brace is an error.
-func parseFindingsStream(r io.Reader) ([]ReportFinding, error) {
-	dec := json.NewDecoder(r)
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, errBadFindings
-	}
-	out := []ReportFinding{}
-	for dec.More() {
-		kt, err := dec.Token()
-		key, ok := kt.(string)
-		if err != nil || !ok {
-			return nil, errBadFindings
-		}
-		if !strings.EqualFold(key, "findings") {
-			var skip json.RawMessage
-			if dec.Decode(&skip) != nil {
-				return nil, errBadFindings
-			}
-			continue
-		}
-		list, err := decodeFindingsArray(dec)
-		if err != nil {
-			return nil, err
-		}
-		out = list
-	}
-	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return nil, errBadFindings
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errBadFindings
-	}
-	return out, nil
-}
-
-// decodeFindingsArray reads the value of a "findings" key: an array of at most
-// maxReportFindings valid, distinct findings.
-func decodeFindingsArray(dec *json.Decoder) ([]ReportFinding, error) {
-	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
-		return nil, errBadFindings
-	}
-	out := []ReportFinding{}
-	seen := map[string]bool{}
-	for dec.More() {
-		if len(out) == maxReportFindings {
-			return nil, errBadFindings // the 501st, not decoded
-		}
-		var sf streamFinding
-		if dec.Decode(&sf) != nil {
-			return nil, errBadFindings
-		}
-		f := ReportFinding{ID: sf.ID, Group: sf.Group, Title: sf.Title, Collapsed: sf.Collapsed, Options: sf.Options}
-		if !validFinding(f) || seen[f.ID] {
-			return nil, errBadFindings
-		}
-		seen[f.ID] = true
-		out = append(out, f)
-	}
-	if t, err := dec.Token(); err != nil || t != json.Delim(']') {
-		return nil, errBadFindings
-	}
-	return out, nil
-}
-
-func validFinding(f ReportFinding) bool {
-	if !findingIDRe.MatchString(f.ID) || !findingGroupRe.MatchString(f.Group) || !plainText(f.Title, maxFindingTitle) ||
-		len(f.Options) < 1 || len(f.Options) > maxFindingOptions {
-		return false
-	}
-	ids := map[string]bool{}
-	for _, o := range f.Options {
-		if !findingOptRe.MatchString(o.ID) || ids[o.ID] || !plainText(o.Label, maxOptionLabel) {
-			return false
-		}
-		ids[o.ID] = true
-	}
-	return true
-}
-
-// plainText: valid UTF-8, 1..max runes, with no control (Cc), format (Cf: zero-width, bidi, tag characters, the byte order mark) or
-// line and paragraph separator (Zl, Zp) character, which could hide, reorder or break up what a title or a button says.
-func plainText(s string, max int) bool {
-	n := utf8.RuneCountInString(s)
-	if !utf8.ValidString(s) || n < 1 || n > max {
-		return false
-	}
-	for _, r := range s {
-		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
-			return false
-		}
-	}
-	return true
-}
+func parseFindingsStream(r io.Reader) ([]ReportFinding, error) { return findings.Parse(r) }
 
 // openFindingCount is the findings that are not set aside.
-func openFindingCount(list []ReportFinding) int {
-	n := 0
-	for _, f := range list {
-		if !f.Collapsed {
-			n++
-		}
-	}
-	return n
-}
+func openFindingCount(list []ReportFinding) int { return findings.OpenCount(list) }
 
 // runFindings reads and parses the run's kept report.json (the newest step
 // that has one) through the bounded safe open. fs.ErrNotExist: the run kept
