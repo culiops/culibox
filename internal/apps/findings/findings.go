@@ -93,37 +93,44 @@ type streamFinding struct {
 // (a second one does not rescue a bad first); anything after the closing
 // brace is an error.
 func Parse(r io.Reader) ([]Finding, error) {
+	list, _, err := ParseListed(r)
+	return list, err
+}
+
+// ParseListed is Parse that also says whether the document has a "findings"
+// key, for a caller that must not take no list for an empty one.
+func ParseListed(r io.Reader) (list []Finding, listed bool, err error) {
 	dec := json.NewDecoder(r)
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, ErrBad
+		return nil, false, ErrBad
 	}
 	out := []Finding{}
 	for dec.More() {
 		kt, err := dec.Token()
 		key, ok := kt.(string)
 		if err != nil || !ok {
-			return nil, ErrBad
+			return nil, false, ErrBad
 		}
 		if !strings.EqualFold(key, "findings") {
 			var skip json.RawMessage
 			if dec.Decode(&skip) != nil {
-				return nil, ErrBad
+				return nil, false, ErrBad
 			}
 			continue
 		}
-		list, err := decodeFindingsArray(dec)
+		next, err := decodeFindingsArray(dec)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		out = list
+		out, listed = next, true
 	}
 	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return nil, ErrBad
+		return nil, false, ErrBad
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return nil, ErrBad
+		return nil, false, ErrBad
 	}
-	return out, nil
+	return out, listed, nil
 }
 
 // decodeFindingsArray reads the value of a "findings" key: an array of at most

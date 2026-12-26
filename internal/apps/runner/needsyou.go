@@ -23,6 +23,8 @@ const (
 	reasonFindingsUnnoted = "what needs you in this run could not be recorded"
 )
 
+var errNoList = errors.New(`report.json has no "findings" list`)
+
 // noteNeedsYou notes the findings of the run that need the person, and fails
 // the run when it cannot. A run that already failed notes nothing, so what it
 // found is told by a later one.
@@ -43,16 +45,14 @@ func (x *run) noteNeedsYou() {
 }
 
 // readFindings reads the list the web shows for the run: the kept report.json
-// of the last step that has one, through the same safe open and size cap. An app
-// whose manifest names no report.json has no list; one that names it and left
-// none is an error.
+// of the last step that has one, through the same safe open and size cap. No
+// such file, also because the manifest names none, or one with no "findings"
+// key, is an error: none of them says that nothing needs the person.
 func (x *run) readFindings() ([]findings.Finding, error) {
-	var named bool
 	for _, st := range slices.Backward(x.app.Manifest.Steps) {
 		if !slices.Contains(st.Files, "report.json") {
 			continue
 		}
-		named = true
 		b, err := x.readReport(st.ID)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -60,12 +60,13 @@ func (x *run) readFindings() ([]findings.Finding, error) {
 		if err != nil {
 			return nil, err
 		}
-		return findings.Parse(bytes.NewReader(b))
+		list, listed, err := findings.ParseListed(bytes.NewReader(b))
+		if err == nil && !listed {
+			err = errNoList
+		}
+		return list, err
 	}
-	if named {
-		return nil, fs.ErrNotExist
-	}
-	return nil, nil
+	return nil, fs.ErrNotExist
 }
 
 // readReport reads runs/<run>/<step>/report.json from the instance folder: a

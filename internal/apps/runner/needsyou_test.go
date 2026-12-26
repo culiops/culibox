@@ -136,7 +136,11 @@ func TestRunNotesBeforeItEnds(t *testing.T) {
 		"refused": func(r *runRig) {
 			r.reports(`{"findings":[` + findingJSON("a", `"needs_you":true,`) + `,` + findingJSON("Odd id", ``) + `]}`)
 		},
-		"not JSON": func(r *runRig) { r.reports(`nothing`) },
+		"not JSON":        func(r *runRig) { r.reports(`nothing`) },
+		"no findings key": func(r *runRig) { r.reports(`{}`) },
+		"a misspelled findings key": func(r *runRig) {
+			r.reports(`{"finding":[` + findingJSON("a", `"needs_you":true,`) + `]}`)
+		},
 		"over the size the web reads": func(r *runRig) {
 			r.reports(`{"findings":[],"pad":"` + strings.Repeat("x", findings.MaxBytes) + `"}`)
 		},
@@ -206,11 +210,18 @@ func TestRunNotesBeforeItEnds(t *testing.T) {
 		}
 	})
 
-	t.Run("an app that names no report.json has no list to read", func(t *testing.T) {
+	// The manifest check refuses such an app, but a confirmed manifest is not
+	// checked again.
+	t.Run("an app that names no report.json has no list, so it is never green", func(t *testing.T) {
 		r := newNeedsYouRig(t)
+		r.reports(twoNeedYou)
 		r.app.Manifest.Steps[3].Files = []string{"report.md"}
 		r.confirm()
-		wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+		row := r.runNow()
+		wantRun(t, row, store.StateFailed, ClassCrash)
+		if row.Reason != unreadableFindings {
+			t.Fatalf("reason %q", row.Reason)
+		}
 	})
 
 	t.Run("a run that failed notes nothing", func(t *testing.T) {
