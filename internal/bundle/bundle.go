@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -44,17 +45,40 @@ const (
 	// attribution-off settings, so a cached v5 bundle must not outlive the upgrade.
 	// v7 leaves the host's skills, MCP servers and plugins out (Library slice
 	// 2: they come from the Library), so no cached bundle keeps carrying them.
+	// v8 holds the links of CLAUDE.md, agents and commands to the deny list a
+	// copy from this machine has, so no bundle made without it is used again.
 	// Bundle hashes are not part of the box key, so no box is recreated by that.
-	layoutMarker = "layout\x00v7\n"
+	layoutMarker = "layout\x00v8\n"
 	// maxLinkDepth bounds symlink following. A cycle must terminate rather than
 	// hang the daemon before a spawn.
 	maxLinkDepth = 8
-	// Bounds on what a link may drag in. Skills legitimately symlink into
-	// sibling repositories, so "outside the config directory" cannot be the
-	// rejection rule — it would skip the very case dereferencing exists for.
-	// These caps bound the damage instead.
+	// Bounds on what a link may drag in. Agents and commands legitimately
+	// symlink into sibling repositories, so "outside the config directory" cannot
+	// be the rejection rule — it would skip the very case dereferencing exists
+	// for. The deny list says where a link never leads; these caps bound the rest.
 	maxBundleFiles = 4000
 	maxBundleBytes = 64 << 20
+	// maxWalkDrops is how many things left out of one entry are named. A linked
+	// repo can be one a box writes, and what it plants there must not grow the
+	// lock, and the session record the drops are copied to, without limit.
+	maxWalkDrops = 64
+)
+
+// Why the bundle's walk leaves something of CLAUDE.md, agents/ or commands/
+// out, as the user reads it after its name ("commands/x — ..."), beside the
+// words of pathologicalTarget, ReasonLinkIntoGit, ReasonImportNotRegular and
+// ReasonImportChanged. Fixed strings: never where the link leads.
+const (
+	ReasonLinkDenied     = "leads to credentials, keys, agent transcripts or CuliBox's own files, or to a folder that holds some"
+	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so nothing but Codex's AGENTS.md and prompts reaches a box from there; keep the file in a folder of its own and link to it from both"
+	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
+	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
+	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
+	ReasonOverCaps       = "holds more files than a box's copy of your setup takes (4000 in all), so the rest is left out; a link in it probably leads to a large folder"
+	ReasonOverCap        = "is larger than what a box's copy of your setup has room for (64 MB in all), so it and what comes after it are left out"
+	ReasonAfterCap       = "is left out, because the copy of your setup had reached its limit (64 MB, 4000 files) before it"
+	ReasonNotCopied      = "could not be copied whole, so it is left out; save it again to have the next new box try"
+	ReasonMoreLeftOut    = "holds more that is left out than is listed here"
 )
 
 // allowlist is every entry that may enter a bundle, and how it is treated.
@@ -89,7 +113,9 @@ type entry struct {
 // Drop records something deliberately left out, so losing it is a named
 // decision rather than a silent degradation.
 type Drop struct {
-	Kind   string `json:"kind"` // "mcp" | "settings" | "symlink" | "plugins" | "bundle" | "import"
+	// Kind is "mcp" | "settings" | "symlink" (what the walk of CLAUDE.md, agents/
+	// and commands/ left out, links or not) | "plugins" | "bundle" | "import".
+	Kind   string `json:"kind"`
 	Name   string `json:"name"`
 	Reason string `json:"reason"`
 	// Host, Port, Code and Allowable are set only on a remote MCP server left out
@@ -182,6 +208,11 @@ type Options struct {
 	// data and state). Imports are also denied by the resolver's built-in list
 	// and Claude Code's credentials file.
 	ImportDeny []string
+	// BundleDeny is ImportDeny for the bundle's own walk of CLAUDE.md, agents/ and
+	// commands/ (bundleGuard); nil means ImportDeny. It names a file CuliBox reads
+	// from a folder that is not its own (a config.json kept in a dotfiles repo) by
+	// itself: ImportDeny has that whole folder, and the repo's agents with it.
+	BundleDeny []string
 }
 
 // Manager builds and caches bundles.
@@ -256,12 +287,62 @@ func (m *Manager) hostHome() (string, bool) {
 	return h, true
 }
 
+// bundleGuard is HostGuard for the bundle's own walk: the same list, but with
+// Options.BundleDeny for ImportDeny, and with what that walk needs because it
+// has no home rule: the places of the list by the names they have in any home,
+// and which of them are another agent's.
+func (m *Manager) bundleGuard() *HostGuard {
+	home, ok := m.hostHome()
+	if !ok {
+		return &HostGuard{source: resolvedSource(m.opts.Source)}
+	}
+	own := m.opts.BundleDeny
+	if own == nil {
+		own = m.opts.ImportDeny
+	}
+	deny := m.hostDeny(home, own)
+	g := newHostGuard(m.opts.Source, home, deny)
+	g.homeNames, g.nameStart = map[string][]string{}, map[string]bool{}
+	for _, d := range deny {
+		rel, err := filepath.Rel(home, d)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		// Only names a program chose: a hidden folder, or one of the fixed list.
+		// A folder the user named (a data_dir ~/data) means nothing elsewhere.
+		if strings.HasPrefix(rel, ".") && !strings.HasPrefix(rel, "..") && rel != "." || slices.Contains(homeCredentialPaths, rel) {
+			n := "/" + strings.ToLower(rel)
+			g.homeNames[path.Base(n)] = append(g.homeNames[path.Base(n)], n)
+			for at := n; at != "/"; at = path.Dir(at) {
+				g.nameStart[at] = true
+			}
+		}
+	}
+	for _, d := range otherAgentFolders {
+		p := filepath.Join(home, d)
+		g.agentDirs = append(g.agentDirs, p)
+		if fi, err := os.Stat(p); err == nil {
+			g.agentIDs = append(g.agentIDs, fi)
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				g.agentDirs = append(g.agentDirs, r)
+			}
+		}
+	}
+	return g
+}
+
 // importDeny is the deny list Imports hands the resolver (which adds
 // box.HostSocketDirs itself): Options.ImportDeny (CuliBox's data and state),
 // the files the bundle sanitizes or replaces, the agent's transcripts, and the
 // credential stores. HostDeny holds a copy from this machine to the same list.
 func (m *Manager) importDeny(home string) []string {
-	deny := slices.Clone(m.opts.ImportDeny)
+	return m.denyWith(home, m.opts.ImportDeny)
+}
+
+// denyWith is importDeny with own for CuliBox's own places.
+func (m *Manager) denyWith(home string, own []string) []string {
+	deny := slices.Clone(own)
 	if m.opts.MCPFile != "" {
 		deny = append(deny, m.opts.MCPFile)
 	}
@@ -287,6 +368,21 @@ func (m *Manager) importDeny(home string) []string {
 // state file.
 var agentSessionData = []string{"file-history", "session-env", "sessions", "shell-snapshots", "backups"}
 
+// codexFolder is another coding agent's folder: its login, its transcripts and
+// its settings. otherAgentFolders are the entries of homeCredentialPaths that
+// are one, for the words about a link into them (ReasonLinkOtherAgent).
+const codexFolder = ".codex"
+
+var otherAgentFolders = []string{codexFolder}
+
+// codexShared are the two entries of codexFolder that hold no login and that
+// people share with Claude Code by a link, the file and the folder: the
+// bundle's walk follows a link to them (founder, 2026-12-26).
+const (
+	codexSharedFile   = "AGENTS.md"
+	codexSharedFolder = "prompts"
+)
+
 // homeCredentialPaths are credential stores (and other places that hold a
 // secret) under the home that are not already covered by box.HostSocketDirs
 // (which holds .ssh, .docker and the like). They are slash paths. A CLAUDE.md
@@ -298,7 +394,7 @@ var homeCredentialPaths = []string{
 	".config/op", ".oci", ".config/doctl", ".pgpass",
 	// Git and package-registry tokens.
 	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml", ".m2/settings.xml",
-	".gem/credentials",
+	".gem/credentials", ".config/git/credentials", ".cargo/credentials", ".config/containers/auth.json",
 	// Secret stores and keyrings (Linux and macOS).
 	".gnupg", ".vault-token", ".password-store", ".local/share/keyrings", ".local/share/kwalletd",
 	"Library/Keychains",
@@ -307,7 +403,8 @@ var homeCredentialPaths = []string{
 	// another agent's folder whole.
 	".claude/projects", ".claude/history.jsonl",
 	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
-	".codex",
+	// (its login by itself too: a second name of it is refused in every case)
+	codexFolder, codexFolder + "/auth.json", ".local/share/opencode/auth.json",
 	// Flatpak app data: each app's own home, browsers' profiles included.
 	".var/app",
 	// Browser profiles (cookies and saved logins), Linux then macOS.
@@ -405,12 +502,15 @@ func (m *Manager) sourceHash(mcp mcpSource, imports ImportSet, entryCmds []strin
 		}
 		fmt.Fprintf(h, "image\x00%s\n", imageID)
 	}
+	guard := m.bundleGuard()
 	for _, e := range allowlist {
-		src := filepath.Join(m.opts.Source, e.rel)
-		_ = m.walkAllowed(src, e.rel, 0, map[string]bool{}, func(rel string, fi os.FileInfo) error {
-			fmt.Fprintf(h, "%s\x00%d\x00%d\n", rel, fi.Size(), fi.ModTime().UnixNano())
+		_ = m.walkAllowed(guard, e.rel, func(rel string, f HostFile) error {
+			fmt.Fprintf(h, "%s\x00%d\x00%d\n", rel, f.Info.Size(), f.Info.ModTime().UnixNano())
 			return nil
-		}, nil)
+		}, func(d Drop) {
+			// What is left out is in the lock, and no file above shows it.
+			fmt.Fprintf(h, "left\x00%s\x00%s\n", d.Name, d.Reason)
+		})
 	}
 	// The MCP file lives outside the source dir; fold it in so a change there
 	// rebuilds too. By content, not mtime: see mcpFingerprint.
@@ -463,67 +563,52 @@ func (m *Manager) entryCommands() []string {
 	return slices.Compact(out)
 }
 
-// walkAllowed visits regular files under one allowlisted entry, following
-// symlinks with a depth cap and a visited set, and skipping any link that
-// resolves outside the source root.
-func (m *Manager) walkAllowed(path, rel string, depth int, seen map[string]bool,
-	visit func(rel string, fi os.FileInfo) error, drop func(Drop)) error {
-	w := linkWalk{
-		refuse: func(target string) (string, bool) { return pathologicalTarget(m.opts.Source, target) },
-		visit:  func(rel, _ string, fi os.FileInfo) error { return visit(rel, fi) },
-		drop:   drop,
-	}
-	return w.walk(path, rel, depth, seen)
-}
-
-// linkWalk is the bundle's link-following walk (walkAllowed). refuse is the
-// rule a link target must pass. It skips what it cannot follow and ignores a
-// child's error, so one bad file never costs the rest of an entry; it skips a
-// link to nothing and a target already visited. A copy into the Library walks
-// with HostGuard.Walk instead (hostwalk.go), which holds every folder open.
-type linkWalk struct {
-	refuse func(target string) (string, bool)
-	visit  func(rel, path string, fi os.FileInfo) error
-	drop   func(Drop)
-}
-
-func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error {
-	if depth > maxLinkDepth {
-		return nil
-	}
-	fi, err := os.Lstat(path)
+// walkAllowed visits the regular files of the allowlisted entry rel, following
+// links, and tells drop what it leaves out and why. A link may lead almost
+// anywhere, but never into the deny list a copy from this machine is held to,
+// nor to a folder that holds a place of it: guard is that list (bundleGuard), and
+// the walk is its held one, so a folder swapped for a link while it runs leads
+// nowhere else (walkBundle says where the two differ). One bad file never costs
+// the rest of an entry. A link to nothing, a file that cannot be read, a target
+// already visited and what is nested deeper than maxLinkDepth are skipped
+// without a word, as is a .git.
+func (m *Manager) walkAllowed(guard *HostGuard, rel string, visit func(rel string, f HostFile) error, drop func(Drop)) error {
+	src, err := filepath.Abs(filepath.Join(m.opts.Source, rel))
 	if err != nil {
 		return err
 	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		target, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return nil
+	name := func(sub string) string { return path.Join(rel, sub) }
+	dropped := 0
+	return guard.walkBundle(src, func(f HostFile) error { return visit(name(f.Rel), f) }, func(sub string, err error) {
+		reason := walkDropReason(err)
+		if reason == "" {
+			return
 		}
-		if reason, bad := w.refuse(target); bad {
-			if w.drop != nil {
-				w.drop(Drop{Kind: "symlink", Name: filepath.ToSlash(rel), Reason: reason})
-			}
-			return nil
+		switch dropped++; {
+		case dropped <= maxWalkDrops:
+			drop(Drop{Kind: "symlink", Name: name(sub), Reason: reason})
+		case dropped == maxWalkDrops+1:
+			drop(Drop{Kind: "symlink", Name: rel, Reason: ReasonMoreLeftOut})
 		}
-		if seen[target] {
-			return nil
+	})
+}
+
+// walkDropReason is the words for an entry the bundle's walk left out, or ""
+// for one it skips without a word.
+func walkDropReason(err error) string {
+	var le *LinkError
+	switch {
+	case errors.Is(err, ErrWalkChanged):
+		return ReasonImportChanged
+	case errors.Is(err, ErrLinkUnresolved):
+		return ReasonLinkUnresolved // Reason is an error text, with a path in it
+	case errors.As(err, &le) && errors.Is(err, ErrLinkRefused):
+		if le.Reason == ReasonImportDenied {
+			return ReasonLinkDenied
 		}
-		seen[target] = true
-		return w.walk(target, rel, depth+1, seen)
+		return le.Reason
 	}
-	if !fi.IsDir() {
-		return w.visit(rel, path, fi)
-	}
-	ents, err := os.ReadDir(path)
-	if err != nil {
-		return err
-	}
-	sort.Slice(ents, func(i, j int) bool { return ents[i].Name() < ents[j].Name() })
-	for _, ent := range ents {
-		_ = w.walk(filepath.Join(path, ent.Name()), filepath.Join(rel, ent.Name()), depth+1, seen)
-	}
-	return nil
+	return ""
 }
 
 // pathologicalTarget rejects link targets that would pull in a whole home or
@@ -531,16 +616,26 @@ func (w *linkWalk) walk(path, rel string, depth int, seen map[string]bool) error
 // that is how skills are shared between projects — so the test is not "outside
 // the config directory" but "is this an enclosing tree".
 func pathologicalTarget(source, target string) (string, bool) {
+	return enclosingTree(resolvedSource(source), target)
+}
+
+// resolvedSource is the config folder's real path (as given when it has none).
+func resolvedSource(source string) string {
+	if src, err := filepath.EvalSymlinks(source); err == nil {
+		return src
+	}
+	return source
+}
+
+// enclosingTree is pathologicalTarget for a config folder that is resolved: a
+// guard resolves it once, not for each of thousands of links.
+func enclosingTree(src, target string) (string, bool) {
 	clean := filepath.Clean(target)
 	if clean == string(filepath.Separator) {
 		return "link resolves to the filesystem root", true
 	}
 	if home, err := os.UserHomeDir(); err == nil && filepath.Clean(home) == clean {
 		return "link resolves to the home directory; following it would copy the whole home into a directory mounted in the box", true
-	}
-	src, err := filepath.EvalSymlinks(source)
-	if err != nil {
-		src = source
 	}
 	if rel, err := filepath.Rel(clean, src); err == nil && rel != "." &&
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
@@ -586,34 +681,24 @@ func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, import
 		lock.EntryResolves = prober.Resolves(entryCmds)
 	}
 	addDrop := func(d Drop) { lock.Dropped = append(lock.Dropped, d) }
-	var files int
-	var bytes int64
-	capped := false
+	files := &bundleCopy{to: tmp, max: maxBundleBytes, sums: lock.Files}
 
+	// Built again, not kept from the hash: probing the image can take a while,
+	// and a credential file saved meanwhile is a new file.
+	guard := m.bundleGuard()
+	full := false
 	for _, e := range allowlist {
-		src := filepath.Join(m.opts.Source, e.rel)
-		if _, err := os.Lstat(src); err != nil {
+		if _, err := os.Lstat(filepath.Join(m.opts.Source, e.rel)); err != nil {
 			continue // absent entries are normal, not errors
 		}
-		err := m.walkAllowed(src, e.rel, 0, map[string]bool{}, func(rel string, fi os.FileInfo) error {
-			files++
-			bytes += fi.Size()
-			if files > maxBundleFiles || bytes > maxBundleBytes {
-				if !capped {
-					capped = true
-					addDrop(Drop{Kind: "symlink", Name: filepath.ToSlash(e.rel),
-						Reason: "bundle exceeded its size cap; a symlink is probably pulling in an unexpected tree"})
-				}
-				return nil
-			}
-			sum, err := copyFile(m.resolveIn(rel), filepath.Join(tmp, rel))
-			if err != nil {
-				return err
-			}
-			lock.Files[filepath.ToSlash(rel)] = sum
-			return nil
+		if full {
+			addDrop(Drop{Kind: "symlink", Name: filepath.ToSlash(e.rel), Reason: ReasonAfterCap})
+			continue
+		}
+		err := m.walkAllowed(guard, e.rel, func(rel string, f HostFile) error {
+			return files.add(e.rel, rel, f, addDrop)
 		}, addDrop)
-		if err != nil {
+		if full = errors.Is(err, errBundleFull); err != nil && !full {
 			return nil, err
 		}
 	}
@@ -679,39 +764,6 @@ func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, import
 		return nil, fmt.Errorf("bundle: publishing %s: %w", final, err)
 	}
 	return &Built{Dir: final, Hash: hash, Lock: lock}, nil
-}
-
-// resolveIn maps a bundle-relative path back to the file to read, following any
-// symlink in the chain (a dereferenced skill lives outside the config dir).
-func (m *Manager) resolveIn(rel string) string {
-	p := filepath.Join(m.opts.Source, rel)
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
-	}
-	return p
-}
-
-// copyFile copies with a fixed 0600/0700 mode: source modes are irrelevant in
-// the box and a restrictive host mode would make the file unreadable there.
-func copyFile(from, to string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return "", err
-	}
-	in, err := os.Open(from)
-	if err != nil {
-		return "", err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", err
-	}
-	defer out.Close()
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func writeJSON(path string, v any) (string, error) {

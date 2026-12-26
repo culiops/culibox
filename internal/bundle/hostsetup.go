@@ -109,7 +109,12 @@ func (m *Manager) HostDeny() (home string, deny []string, ok bool) {
 	if !ok {
 		return "", nil, false
 	}
-	return home, append(m.importDeny(home), box.HostSocketDirs(home)...), true
+	return home, m.hostDeny(home, m.opts.ImportDeny), true
+}
+
+// hostDeny is HostDeny's list with own for CuliBox's own places.
+func (m *Manager) hostDeny(home string, own []string) []string {
+	return append(m.denyWith(home, own), box.HostSocketDirs(home)...)
 }
 
 // HostGuard is the rule a link followed while copying from this machine must
@@ -118,12 +123,18 @@ func (m *Manager) HostDeny() (home string, deny []string, ok bool) {
 // Paths are compared by spelling and, where they exist, by identity, so a
 // case-folding file system or a second spelling of a folder changes nothing.
 type HostGuard struct {
-	source   string
+	source   string   // the config folder, resolved
 	homes    []string // the home as given and resolved
 	homeID   fs.FileInfo
 	deny     []string // cleaned, as given and resolved
 	denyIDs  []fs.FileInfo
 	aboveIDs []fs.FileInfo // every folder above a deny path
+
+	// Set for the bundle's walk only (bundleGuard).
+	homeNames map[string][]string // places of the list, in lower case: last name -> "/" + slash path below a home
+	nameStart map[string]bool     // every start of one: /.config, /.config/gh
+	agentDirs []string            // the places that are another agent's folder, as given and resolved
+	agentIDs  []fs.FileInfo
 }
 
 // HostGuard builds the guard from this Manager's source and HostDeny. With no
@@ -131,13 +142,13 @@ type HostGuard struct {
 func (m *Manager) HostGuard() *HostGuard {
 	home, deny, ok := m.HostDeny()
 	if !ok {
-		return &HostGuard{source: m.opts.Source}
+		return &HostGuard{source: resolvedSource(m.opts.Source)}
 	}
 	return newHostGuard(m.opts.Source, home, deny)
 }
 
 func newHostGuard(source, home string, deny []string) *HostGuard {
-	g := &HostGuard{source: source}
+	g := &HostGuard{source: resolvedSource(source)}
 	addSpelling := func(list []string, p string) []string {
 		p = filepath.Clean(p)
 		for _, q := range list {
@@ -153,27 +164,29 @@ func newHostGuard(source, home string, deny []string) *HostGuard {
 		deny = append(deny, box.HostSocketDirs(r)...)
 	}
 	g.homeID, _ = os.Stat(home)
+	// The deny paths share nearly every folder above them, and the guard is
+	// built at each spawn (sourceHash), so each folder is looked at once.
+	climbed := map[string]bool{}
 	for _, d := range deny {
 		g.deny = addSpelling(g.deny, d)
 		spellings := []string{filepath.Clean(d)}
-		if r, err := filepath.EvalSymlinks(d); err == nil {
-			g.deny = addSpelling(g.deny, r)
-			if r != spellings[0] {
-				spellings = append(spellings, r)
-			}
-		}
+		// A path that is not there has nothing to resolve or to identify.
 		if fi, err := os.Stat(d); err == nil {
 			g.denyIDs = append(g.denyIDs, fi)
+			if r, err := filepath.EvalSymlinks(d); err == nil {
+				g.deny = addSpelling(g.deny, r)
+				if r != spellings[0] {
+					spellings = append(spellings, r)
+				}
+			}
 		}
 		// Every folder above the deny path as given and as resolved (a link
 		// in its path puts it under other folders), by identity.
 		for _, sp := range spellings {
-			for up := filepath.Dir(sp); ; up = filepath.Dir(up) {
+			for up := filepath.Dir(sp); !climbed[up]; up = filepath.Dir(up) {
+				climbed[up] = true
 				if fi, err := os.Stat(up); err == nil {
 					g.aboveIDs = append(g.aboveIDs, fi)
-				}
-				if up == filepath.Dir(up) {
-					break
 				}
 			}
 		}
@@ -187,7 +200,7 @@ func (g *HostGuard) LinkRefused(target string) (string, bool) {
 	if g == nil {
 		return ReasonImportOutsideHome, true
 	}
-	if reason, bad := pathologicalTarget(g.source, target); bad {
+	if reason, bad := enclosingTree(g.source, target); bad {
 		return reason, true
 	}
 	return g.placeRefused(target)
@@ -196,14 +209,17 @@ func (g *HostGuard) LinkRefused(target string) (string, bool) {
 // ReachRefused is LinkRefused for a path a copy starts from (or a listing
 // reads): its resolved place is held to the same rule whether or not a link
 // leads there, so a start folder under a credential folder, CuliBox's data or
-// outside the home is refused like a link there. One that does not resolve is
-// refused.
+// outside the home is refused like a link there, and so is a link that goes through such a place on
+// its way elsewhere. One that does not resolve is refused.
 func (g *HostGuard) ReachRefused(p string) (string, bool) {
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return "does not resolve", true
 	}
-	return g.LinkRefused(real)
+	if reason, bad := g.LinkRefused(real); bad {
+		return reason, true
+	}
+	return g.wayRefused(p)
 }
 
 // FileDenied is true when fi is a deny path itself: a hard link to a
@@ -263,7 +279,8 @@ func (g *HostGuard) placeRefused(p string) (string, bool) {
 
 // within is true when p is dir or below it, by spelling.
 func within(p, dir string) bool {
-	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
+	dir = strings.TrimSuffix(dir, string(filepath.Separator))
+	return strings.HasPrefix(p, dir) && (len(p) == len(dir) || p[len(dir)] == filepath.Separator)
 }
 
 // homeRel is p as "~/<rel>" against one of the guard's home spellings, or ""
@@ -443,13 +460,12 @@ func hostSkills(source string, g *HostGuard) ([]HostSkill, string) {
 				}
 				continue
 			}
-			if reason, bad := g.LinkRefused(target); bad {
-				s.Refused = reason
-				out = append(out, s)
-				continue
+			reason, bad := g.ReachRefused(p)
+			if !bad && HasGitStep(target) {
+				reason, bad = ReasonLinkIntoGit, true
 			}
-			if HasGitStep(target) {
-				s.Refused = ReasonLinkIntoGit // the copy's walk refuses it too
+			if bad { // the copy's walk refuses it too
+				s.Refused = reason
 				out = append(out, s)
 				continue
 			}

@@ -62,6 +62,11 @@ var widenedDeny = []struct {
 	{".m2/settings.xml", true},
 	{".gem/credentials", true},
 	{".var/app", false},
+	// Second host review of #452: more logins in a file of their own.
+	{".local/share/opencode/auth.json", true},
+	{".config/git/credentials", true},
+	{".cargo/credentials", true},
+	{".config/containers/auth.json", true},
 }
 
 // denyHome is a home with a config folder, a plugin cache, and every
