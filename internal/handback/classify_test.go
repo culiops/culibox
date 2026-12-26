@@ -30,6 +30,14 @@ func elfHead(order binary.ByteOrder, etype uint16) []byte {
 	return h
 }
 
+// elfIdent sets the e_ident bytes at the given offsets of h to v.
+func elfIdent(h []byte, v byte, at ...int) []byte {
+	for _, i := range at {
+		h[i] = v
+	}
+	return h
+}
+
 func machoHead(magicLE bool, magic, ftype uint32) []byte {
 	h := make([]byte, 32)
 	if magicLE {
@@ -99,7 +107,17 @@ func TestClassify(t *testing.T) {
 		{name: "ELF ET_REL", file: "a.out", mode: 0o644, head: elfHead(le, 1), want: []Class{ex}, detailHas: "ELF"},
 		{name: "ELF big-endian", file: "a.out", mode: 0o644, head: elfHead(be, 2), want: []Class{ex}, detailHas: "ELF"},
 		{name: "ELF ET_CORE is not flagged", file: "core", mode: 0o644, head: elfHead(le, 4), want: nil},
-		{name: "ELF bad data byte", file: "a.out", mode: 0o644, head: func() []byte { h := elfHead(le, 2); h[5] = 9; return h }(), want: nil},
+		// Linux reads e_type in its own byte order and none of e_ident after the
+		// magic (measured: a copy of echo runs with any value in bytes 4 to 15), so
+		// neither does the flag.
+		{name: "ELF byte-order byte 0", file: "a.out", mode: 0o644, head: elfIdent(elfHead(le, 2), 0, 5), want: []Class{ex}, detailWant: "ELF executable"},
+		{name: "ELF byte-order byte says big-endian", file: "a.out", mode: 0o644, head: elfIdent(elfHead(le, 2), 2, 5), want: []Class{ex}, detailWant: "ELF executable"},
+		{name: "ELF byte-order byte junk", file: "a.out", mode: 0o644, head: elfIdent(elfHead(le, 3), 255, 5), want: []Class{ex}, detailWant: "ELF shared object"},
+		{name: "ELF every ident byte junk", file: "a.out", mode: 0o755, head: elfIdent(elfHead(le, 2), 255, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), want: []Class{ex}, detailWant: "ELF executable"},
+		{name: "big-endian ELF that says little-endian", file: "a.out", mode: 0o644, head: elfIdent(elfHead(be, 2), 1, 5), want: []Class{ex}, detailWant: "ELF executable"},
+		{name: "ELF junk byte-order byte as pdf", file: "report.pdf", mode: 0o644, head: elfIdent(elfHead(le, 2), 0, 5), want: []Class{mm, ex}, detailWant: "ELF executable, extension says PDF"},
+		{name: "ELF ET_CORE with a junk byte-order byte", file: "core", mode: 0o644, head: elfIdent(elfHead(le, 4), 0, 5), want: nil},
+		{name: "ELF ET_NONE", file: "a.out", mode: 0o644, head: elfHead(le, 0), want: nil},
 		{name: "ELF cut short", file: "a.out", mode: 0o644, head: []byte("\x7fELF\x02\x01"), want: nil},
 		{name: "ELF as pdf", file: "report.pdf", mode: 0o644, head: elfHead(le, 2), want: []Class{mm, ex}, detailWant: "ELF executable, extension says PDF"},
 		{name: "ELF as pdf with trailing space", file: "report.pdf ", mode: 0o644, head: elfHead(le, 2), want: []Class{mm, ex}, detailWant: "ELF executable, extension says PDF"},

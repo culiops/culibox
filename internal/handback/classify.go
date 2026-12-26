@@ -168,26 +168,24 @@ func executableKind(head []byte) string {
 	return peKind(head)
 }
 
+// elfKind names the ELF type of head, or "" for a type no loader starts. Only
+// what the loader reads may decide: Linux checks the magic, reads e_type in its
+// own byte order (little-endian on every host CuliBox supports) and never looks
+// at the rest of e_ident, the byte-order byte included. Big-endian is tried too,
+// for a binary run through an emulator; no type reads as one in both orders.
 func elfKind(head []byte) string {
 	if len(head) < 18 { // e_type ends at offset 18
 		return ""
 	}
-	var order binary.ByteOrder
-	switch elf.Data(head[elf.EI_DATA]) {
-	case elf.ELFDATA2LSB:
-		order = binary.LittleEndian
-	case elf.ELFDATA2MSB:
-		order = binary.BigEndian
-	default:
-		return ""
-	}
-	switch elf.Type(order.Uint16(head[16:18])) {
-	case elf.ET_EXEC:
-		return "ELF executable"
-	case elf.ET_DYN:
-		return "ELF shared object"
-	case elf.ET_REL:
-		return "ELF relocatable object"
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		switch elf.Type(order.Uint16(head[16:18])) {
+		case elf.ET_EXEC:
+			return "ELF executable"
+		case elf.ET_DYN:
+			return "ELF shared object"
+		case elf.ET_REL:
+			return "ELF relocatable object"
+		}
 	}
 	return ""
 }
