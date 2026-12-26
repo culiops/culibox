@@ -250,6 +250,16 @@ class NotReadTests(Case):
         self.assertIn("acme/shop-web", needs)
         self.assertIn("acme/shop-api", needs)
 
+    def test_a_refused_owner_is_told_what_to_do(self):
+        self.put_repo(WEB, status="unreadable")
+        self.meta("owners", {"acme": {"owner": "Ac\u202eme\n<b>", "status": "refused", "since": NOW}})
+        md, _ = self.one()
+        line, = [l for l in section(md, "Needs you").split("\n") if l.startswith("- CuliBox got no GitHub access")]
+        self.assertIn(" On GitHub, check that the App of this project is installed for Acme\\<b\\> and may read "
+                      "Dependabot alerts, code and metadata. First seen 2026-12-26 14:17. Not read: acme/shop-web.",
+                      line)
+        self.assertNotIn("GitHub connection", md)
+
     def test_not_read_for_24_hours_is_a_finding(self):
         self.put_repo(WEB, status="failed", listed_at="2026-12-25T10:00:00Z")
         self.put_repo(API, status="cut")
