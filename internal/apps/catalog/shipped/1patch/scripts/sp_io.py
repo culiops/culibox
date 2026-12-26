@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import threading
 from urllib.parse import unquote, urlsplit
 
@@ -19,6 +20,17 @@ class Unavailable(Exception):
 
 class TooBig(Unavailable):
     """The answer is over its size limit."""
+
+
+class Lost(Unavailable):
+    """The connection dropped, the time limit passed or the answer ended early: the server may have done what
+    was asked."""
+
+
+# RemoteDisconnected is a ConnectionResetError; the two of ssl are a drop inside TLS, its handshake too. A refused
+# connection is none of these: nothing was asked.
+_LOST = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, http.client.IncompleteRead,
+         ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
 
 def read_input(step, name="output.json"):
@@ -154,7 +166,7 @@ def request(base, path, method="GET", headers=None, body=None, limit=10 << 20, t
     machine's proxy settings are not read here. The whole request takes at most timeout seconds, the answer at most limit bytes."""
     deadline = _Deadline(timeout)
     conn = None
-    data, failed, big = bytearray(), "", False
+    data, failed, lost, big = bytearray(), "", False, False
     try:
         conn = _connection(base, through, timeout, deadline)
         conn.request(method, path, body=body, headers=headers or {})
@@ -166,19 +178,20 @@ def request(base, path, method="GET", headers=None, body=None, limit=10 << 20, t
             data += chunk
             big = len(data) > limit
         if not big and resp.length:
-            failed = "the answer was cut short"
+            failed, lost = "the answer was cut short", True
     except Exception as e:  # what an error says can quote what was sent: only its kind is passed on
         said = re.match(r"Tunnel connection failed: (\d{3})", str(e))
         failed = "the proxy answered %s" % said.group(1) if said else type(e).__name__
+        lost = isinstance(e, _LOST)
     finally:
         if conn is not None:
             conn.close()
         deadline.close()
     # Raised out here, so the error that was caught is not kept behind this one.
     if deadline.passed:
-        failed = "timed out"
+        failed, lost = "timed out", True
     if failed:
-        raise Unavailable("no answer from %s: %s" % (base, failed))
+        raise (Lost if lost else Unavailable)("no answer from %s: %s" % (base, failed))
     if big:
         raise TooBig("the answer from %s is over %d bytes" % (base, limit))
     return resp.status, resp.headers, bytes(data)

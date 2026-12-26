@@ -16,7 +16,7 @@ import collect
 import report
 import sp_db
 import sp_rules
-from fake_github import FakeBroker, FakeGitHub, send
+from fake_github import FakeBroker, FakeGitHub, drop, send
 
 STATE = os.path.join("state", "state.db")
 WEB, API, DOCS, OLD = "acme/shop-web", "acme/shop-api", "acme/docs-site", "acme/old-tool"
@@ -283,6 +283,25 @@ class ReadingTests(Case):
             self.put("/repos/" + name, {"message": "boom"}, 502)
         self.run_step([WEB, API], code=1)
         self.assertEqual([self.row(n)["status"] for n in (WEB, API)], ["failed", "failed"])
+
+    def test_one_dropped_read_of_github_loses_nothing(self):
+        for path in ("/repos/" + WEB, alerts_path(WEB)):
+            self.repo(WEB, [alert(1)])
+            answer, = self.gh.routes[path]
+            self.gh.on_call(path, drop)
+            self.gh.routes[path].append(answer)
+            del self.waits[:]
+            self.run_step([WEB])
+            self.assertEqual((self.row(WEB)["status"], self.waits), ("ok", [2]), path)
+            self.later()
+
+    def test_a_read_dropped_twice_fails_that_repository_alone(self):
+        self.repo(WEB, [alert(1)])
+        self.repo(API)
+        self.gh.on_call("/repos/" + API, drop)  # every time
+        self.run_step([API, WEB])
+        self.assertEqual([self.row(n)["status"] for n in (API, WEB)], ["failed", "ok"])
+        self.assertEqual(self.gh.paths().count("/repos/" + API), 2)
 
     def test_one_strange_repository_does_not_hide_the_others(self):
         self.repo(WEB, [alert(1)])
