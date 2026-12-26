@@ -116,7 +116,8 @@ func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSCo
 // StepAccess resolves each connection by name in the project's config, read
 // now. A connection that is gone, or whose kind or account is not the one the
 // step's needs were resolved with, is refused (stepConns). An owner on GitHub is
-// not read again: the approval and the App's client id are asked at every token.
+// not read again here: the project was read for this attempt (run.readNeeds), and the
+// approval and the App's client id are asked at every token.
 func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
 	owners, err := brokerGitHub(g.GitHub)
 	if err != nil {
@@ -177,8 +178,9 @@ func (e *SignedOutError) Error() string {
 }
 
 // ApprovalError: the approval of the app does not let a step start, or does not let
-// it have a credential. The run ends need_unmet with Reason, which is for the
-// person; there is no retry, since only the person can change the answer.
+// it have a credential, or GitHub gave it none. The run ends need_unmet with Reason,
+// which is for the person; there is no retry, since only the person can change the
+// answer.
 type ApprovalError struct {
 	Reason string
 	Err    error // why, for errors.Is and the log
@@ -189,7 +191,7 @@ func (e *ApprovalError) Error() string {
 	if e.Err != nil {
 		why = e.Err.Error()
 	}
-	return "runner: refused by the app's approval: " + why
+	return fmt.Sprintf("runner: the step was refused: %q", why) // quoted: it can hold what AWS or GitHub answered
 }
 
 func (e *ApprovalError) Unwrap() error { return e.Err }

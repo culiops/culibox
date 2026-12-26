@@ -51,7 +51,9 @@ func acmeGitHub() StepGitHub {
 }
 
 // newGitHubRig is a run rig whose app has the source "code", which reads GitHub,
-// for the named steps, in a project with these owners. It is confirmed and approved.
+// for the named steps, in a project with these owners. Its check reads a public list
+// (the source "lists": a website and nothing else) unless it is named. The app is
+// confirmed and approved.
 func newGitHubRig(t *testing.T, owners []needs.GitHubOwner, steps ...string) *runRig {
 	t.Helper()
 	r := newRunRig(t)
@@ -59,10 +61,13 @@ func newGitHubRig(t *testing.T, owners []needs.GitHubOwner, steps ...string) *ru
 	m.Sources = maps.Clone(m.Sources)
 	m.Sources["code"] = manifest.Source{Label: "GitHub", Egress: slices.Clone(manifest.GitHubHosts),
 		GitHub: &manifest.GitHubNeed{Permissions: map[string]string{"contents": "read", "vulnerability_alerts": "read"}}}
+	m.Sources["lists"] = manifest.Source{Label: "Public list", Egress: []string{"www.cisa.gov"}}
 	m.Steps = slices.Clone(m.Steps)
 	for i, st := range m.Steps {
 		if slices.Contains(steps, st.ID) {
 			m.Steps[i].Sources = "code"
+		} else if st.ID == "check" {
+			m.Steps[i].Sources = "lists"
 		}
 	}
 	app := *r.app
@@ -72,7 +77,7 @@ func newGitHubRig(t *testing.T, owners []needs.GitHubOwner, steps ...string) *ru
 	r.setProject(func(p *needs.Project) {
 		p.GitHub = needs.GitHubAccess{Owners: owners, Ceiling: map[string]string{"contents": "write", "vulnerability_alerts": "read"}}
 	})
-	r.sourcesOn(`["code","demo"]`)
+	r.sourcesOn(`["code","demo","lists"]`)
 	if slices.Contains(steps, "collect") {
 		r.play["collect"] = r.collectWith(`{"count":3}`) // no paid source of its own then
 	}
@@ -111,6 +116,8 @@ func TestGitHubGrant(t *testing.T) {
 	if len(steps) != 5 {
 		t.Fatalf("steps %v, want the migration and four", slices.Collect(maps.Keys(steps)))
 	}
+	hosts := map[string][]string{"collect": {"ce.us-east-1.amazonaws.com", "sts.us-east-1.amazonaws.com"},
+		"check": {"www.cisa.gov"}, "report": {"api.github.com"}} // the row of an agent step names no principal
 	for id, rows := range steps {
 		g, has := r.grantOf(rows[0])
 		switch id {
@@ -127,14 +134,17 @@ func TestGitHubGrant(t *testing.T) {
 				t.Errorf("%s: a GitHub token is always limited: %+v", id, rows[0])
 			}
 		default:
-			if has {
-				t.Errorf("%s: a broker principal %+v for a step with no source", id, g)
+			if has { // check has a source, with a website only
+				t.Errorf("%s: a broker principal %+v for a step that needs no credential", id, g)
 			}
 		}
 		// GitHub and its host come together, or not at all.
-		at := slices.IndexFunc(r.eg.grantList(), func(e egress.StepGrant) bool { return e.ID == rows[0].Principal })
-		if hosts := at >= 0 && slices.Contains(r.eg.grantList()[at].Hosts, "api.github.com"); hosts != (len(g.GitHub) > 0) {
-			t.Errorf("%s: reaches GitHub %v, may read it %v", id, hosts, len(g.GitHub) > 0)
+		var reaches []string
+		if at := slices.IndexFunc(r.eg.grantList(), func(e egress.StepGrant) bool { return e.ID == rows[0].Principal }); at >= 0 {
+			reaches = r.eg.grantList()[at].Hosts
+		}
+		if !slices.Equal(reaches, hosts[id]) {
+			t.Errorf("%s: reaches %v, want %v", id, reaches, hosts[id])
 		}
 	}
 	for _, s := range r.box.steps {
@@ -245,6 +255,64 @@ func TestGitHubGoneSinceTheConfirm(t *testing.T) {
 	})
 }
 
+// A checker that asks for another answer runs again minutes after the project was
+// read for it. What was taken away in between is gone for its second run too.
+func TestGitHubGrantOfACheckersSecondRun(t *testing.T) {
+	const alerts = "this project does not let apps read Dependabot alerts yet"
+	all, left := acmeGitHub(), acmeGitHub()
+	left.Repos = []string{"shop-web"}
+	fewer := func(p *needs.Project) { p.GitHub.Owners[0].Repos = []string{"shop-web"} }
+	for name, tc := range map[string]struct {
+		change func(p *needs.Project)
+		reason string // "": it runs
+		want   []StepGitHub
+	}{
+		"nothing changed":            {func(*needs.Project) {}, "", []StepGitHub{all, all}},
+		"a repository was taken out": {fewer, "", []StepGitHub{all, left}},
+		"the permission was taken, and repositories": {func(p *needs.Project) {
+			fewer(p)
+			delete(p.GitHub.Ceiling, "vulnerability_alerts")
+		}, alerts, []StepGitHub{all}},
+		"the App is not defined any more": {func(p *needs.Project) { p.GitHub.Owners[0].ClientID = "" },
+			"the GitHub App main, used for acme, is no longer set up in CuliBox", []StepGitHub{all}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newGitHubRig(t, []needs.GitHubOwner{acmeOwner()}, "check")
+			r.play["check"] = r.verdicts(`{"check":"retry","message":"again"}`, `{"check":"pass","message":""}`)
+			think := r.play["think"]
+			r.play["think"] = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				if r.callsOf("think") == 2 {
+					r.setProject(tc.change)
+				}
+				return think(f, s)
+			}
+			row := r.runNow()
+			check := r.steps(row.ID)["check"]
+			if len(check) != 2 || r.callsOf("think") != 2 {
+				t.Fatalf("check %+v, think ran %d times; want two rows and two answers", check, r.callsOf("think"))
+			}
+			wantStep(t, check[:1], store.StateSucceeded, ClassOK, "")
+			if tc.reason == "" {
+				wantRun(t, row, store.StateSucceeded, ClassOK)
+				wantStep(t, check, store.StateSucceeded, ClassOK, "")
+			} else {
+				wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+				wantStep(t, check, store.StateFailed, ClassNeedUnmet, tc.reason)
+				if check[1].Principal != "" || !strings.HasPrefix(row.Reason, "step check: "+tc.reason) {
+					t.Errorf("row %+v, run %q", check[1], row.Reason)
+				}
+			}
+			var got []StepGitHub
+			for _, g := range r.br.grantList() {
+				got = append(got, g.GitHub...)
+			}
+			if !reflect.DeepEqual(got, tc.want) || r.callsOf("check") != len(tc.want) {
+				t.Errorf("the check boxes (%d) got %+v, want %+v", r.callsOf("check"), got, tc.want)
+			}
+		})
+	}
+}
+
 // hub plays GitHub for a real broker.
 type hub struct {
 	mu      sync.Mutex
@@ -347,6 +415,29 @@ func TestGitHubRefusalWords(t *testing.T) {
 				wantRun(t, row, store.StateFailed, tc.class)
 			}
 		})
+	}
+}
+
+// The log says who refused, and holds GitHub's words as one quoted text.
+func TestGitHubRefusalInTheLog(t *testing.T) {
+	r := newGitHubRig(t, []needs.GitHubOwner{acmeOwner()}, "collect")
+	ask := r.gitHubBroker(&hub{err: &ghapp.ScopeError{Msg: "not granted\nanother line \x1b[31m"}})
+	r.play["collect"] = func(_ *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		ask(s)
+		return stepbox.Result{ExitCode: 1}, nil
+	}
+	var logged bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logged)
+	wantRun(t, r.runNow(), store.StateFailed, ClassNeedUnmet)
+	var line string
+	for _, l := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(l, "GitHub gave the app no token for acme") {
+			line = l
+		}
+	}
+	if line == "" || strings.Contains(line, "approval") || !strings.Contains(line, `not granted\nanother line \x1b[31m`) || strings.Contains(logged.String(), "\x1b") {
+		t.Errorf("log %q", logged.String())
 	}
 }
 

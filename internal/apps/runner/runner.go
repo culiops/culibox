@@ -484,20 +484,9 @@ func (x *run) step(st manifest.Step) error {
 			return x.record(st, store.StateSkipped, "", why)
 		}
 	}
-	reason, gets, err := x.unmet(st)
-	if err != nil {
-		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
-		why := "this project's settings could not be read"
-		if errors.Is(err, errChoices) {
-			why = "the choices confirmed for this app could not be read"
-		}
-		x.fail(st.ID, ClassCrash, why)
-		return x.record(st, store.StateFailed, ClassCrash, why)
-	} else if reason != "" {
-		x.fail(st.ID, ClassNeedUnmet, reason)
-		return x.record(st, store.StateFailed, ClassNeedUnmet, reason)
+	if ok, err := x.readNeeds(st); !ok {
+		return err
 	}
-	x.needs[st.ID] = gets
 	// Dependants see only inputs that finished: a skipped step left nothing and
 	// an answer the checks refused is not handed on (§6.3, the code-only part).
 	st.Inputs = slices.DeleteFunc(slices.Clone(st.Inputs), func(d string) bool { return !x.ends[d].hasOutput() })
@@ -517,6 +506,28 @@ func (x *run) step(st manifest.Step) error {
 		}
 		return nil
 	}
+}
+
+// readNeeds reads what the project gives st now, for the attempt that comes next
+// (x.needs). ok is false when it is not what the step needs, or cannot be read: the
+// step is recorded as failed then, and nothing was started for it.
+func (x *run) readNeeds(st manifest.Step) (ok bool, err error) {
+	reason, gets, err := x.unmet(st)
+	if err != nil {
+		log.Printf("apps: run %s: reading the project for step %s: %v", x.row.ID, st.ID, err)
+		why := "this project's settings could not be read"
+		if errors.Is(err, errChoices) {
+			why = "the choices confirmed for this app could not be read"
+		}
+		x.fail(st.ID, ClassCrash, why)
+		return false, x.record(st, store.StateFailed, ClassCrash, why)
+	}
+	if reason != "" {
+		x.fail(st.ID, ClassNeedUnmet, reason)
+		return false, x.record(st, store.StateFailed, ClassNeedUnmet, reason)
+	}
+	x.needs[st.ID] = gets
+	return true, nil
 }
 
 // endCode notes how a code step ended.
@@ -791,6 +802,14 @@ func (x *run) checker(chk manifest.Step) error {
 		passed, err := x.agentStep(agentStep, v.Message, false)
 		if err != nil || !passed {
 			return err
+		}
+		// The agent took minutes. A permission or a repository on GitHub that was
+		// taken away meanwhile changes nothing the approval compares, so only the
+		// project can say it. (An AWS connection is read again at its grant.)
+		if len(x.needs[chk.ID].github) > 0 {
+			if ok, err := x.readNeeds(chk); !ok {
+				return err
+			}
 		}
 		res, err := x.runCode(chk)
 		if err != nil {
