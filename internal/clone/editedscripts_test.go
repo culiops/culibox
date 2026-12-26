@@ -656,3 +656,20 @@ func TestInspectBranchExecWithoutShebangStaysAFlagInDoubt(t *testing.T) {
 		}
 	})
 }
+
+func TestInspectBranchExecWithoutShebangRanksLast(t *testing.T) {
+	t.Parallel()
+	x := newScriptFx(t)
+	for i := range 5 {
+		x.write(fmt.Sprintf("a%d", i), bareScript, 0o755)
+	}
+	x.write("z.sh", shScript, 0o755)
+	x.write("z.zip", "PK\x03\x04\x14\x00", 0o644)
+	x.commit("flood")
+	lim := handback.DefaultLimits()
+	lim.MaxFlags = 2
+	rep := x.inspect(lim)
+	if len(rep.Flags) != 2 || rep.Flags[0].Path != "z.sh" || rep.Flags[1].Path != "z.zip" {
+		t.Fatalf("flags = %+v, want the #! script and the archive", rep.Flags)
+	}
+}

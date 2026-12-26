@@ -338,20 +338,33 @@ func rank(c Class) int {
 	case ClassArchive:
 		return 5
 	}
-	return 6
+	return rankUnknown
 }
 
+// A script with no "#!" line comes after every other known class. A mount that
+// sets the exec bit on every file makes each text file one, and they must not
+// push a "#!" script or an archive out of a capped list. It is told by its
+// detail, which the record keeps, because its class is that of any script.
+const (
+	rankNoShebang = 6
+	rankUnknown   = 7
+)
+
 func bestRank(f Flag) int {
-	best := 6
+	best := rankUnknown
 	for _, c := range f.Classes {
-		best = min(best, rank(c))
+		r := rank(c)
+		if c == ClassScript && strings.HasPrefix(f.Detail, noShebangDetail) {
+			r = rankNoShebang
+		}
+		best = min(best, r)
 	}
 	return best
 }
 
 // SortFlags orders flags for display: extension mismatches first, then
 // set-id, outward symlinks, executables, scripts and archives (by each flag's
-// strongest class), then by path.
+// strongest class; scripts with no "#!" line after all of those), then by path.
 func SortFlags(flags []Flag) {
 	slices.SortStableFunc(flags, func(a, b Flag) int {
 		if ra, rb := bestRank(a), bestRank(b); ra != rb {

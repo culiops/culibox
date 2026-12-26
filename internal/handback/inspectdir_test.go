@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,6 +141,28 @@ func TestInspectDirFlagsExecWithoutShebang(t *testing.T) {
 		if !ok || !hasClass(f, ClassScript) || !sha256Hex.MatchString(f.SHA256) {
 			t.Errorf("%s flag = %+v ok=%v, want a hashed exec-script", name, f, ok)
 		}
+	}
+}
+
+// On a mount that sets the exec bit on every file, every text file is such a
+// flag. They must not push a "#!" script or an archive out of a full record.
+func TestInspectDirExecWithoutShebangRanksLast(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 20; i++ {
+		put(t, root, "a"+strconv.Itoa(i), []byte("text\n"), 0o755)
+	}
+	put(t, root, "z.sh", []byte("#!/bin/sh\n"), 0o755)
+	put(t, root, "z.zip", pad([]byte("PK\x03\x04\x14\x00"), 64), 0o755)
+
+	lim := DefaultLimits()
+	lim.MaxFlags = 3
+	rep := scan(t, root, time.Now().Add(-time.Minute), lim)
+	var got []string
+	for _, f := range rep.Flags {
+		got = append(got, f.Path)
+	}
+	if want := []string{"z.sh", "z.zip", "a0"}; !slices.Equal(got, want) {
+		t.Fatalf("flags = %q, want %q", got, want)
 	}
 }
 
