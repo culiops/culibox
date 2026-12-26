@@ -66,6 +66,7 @@ type Service struct {
 	home    string // symlinks resolved when possible
 	audit   AuditFunc
 	now     func() time.Time
+	onDisk  func(abs, home, dataDir string) string // Env.OnDisk of an add
 
 	mu      sync.Mutex
 	loaded  bool
@@ -106,6 +107,9 @@ func NewService(dataDir, home string, audit AuditFunc, now func() time.Time) *Se
 	}
 	return &Service{dataDir: dataDir, home: home, audit: audit, now: now}
 }
+
+// SetOnDisk installs Env.OnDisk for Add. Call once at boot.
+func (s *Service) SetOnDisk(f func(abs, home, dataDir string) string) { s.onDisk = f }
 
 // fileStamp identifies one version of workspace-roots.json.
 type fileStamp struct {
@@ -231,7 +235,7 @@ func (s *Service) Add(abs, actor string) (Root, error) {
 	if s.home != "" && real == s.home {
 		return Root{}, ErrCovered
 	}
-	if reason := Refusal(real, Env{Home: s.home, DataDir: s.dataDir}); reason != "" {
+	if reason := Refusal(real, Env{Home: s.home, DataDir: s.dataDir, OnDisk: s.onDisk}); reason != "" {
 		return Root{}, &RefusedError{Reason: reason}
 	}
 	s.mu.Lock()
