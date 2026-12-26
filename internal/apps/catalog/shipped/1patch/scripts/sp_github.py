@@ -2,7 +2,6 @@
 
 The token stays in memory and goes to one place, api_base(). A redirect or a next page gives only its path:
 the connection is never made to a host named in an answer. No error text holds anything from a request."""
-import ipaddress
 import json
 import os
 import re
@@ -14,8 +13,7 @@ import sp_text
 from sp_io import TooBig, Unavailable
 
 GITHUB = "https://api.github.com"
-# Points the scripts at the fake GitHub of the tests. A step's environment is an allow-list that never passes
-# it, and it is taken only for a loopback address, so no setting of it sends a token off this machine.
+# Points the scripts at the fake GitHub of the tests (sp_io.base_address).
 TEST_API_ENV = "SP_TEST_GITHUB_API"
 
 _MAX_WAIT = 60
@@ -42,19 +40,7 @@ class Status(Exception):
 
 def api_base():
     """GitHub's address; in tests, the fake one."""
-    raw = os.environ.get(TEST_API_ENV, "")
-    if not raw:
-        return GITHUB
-    try:
-        u = urlsplit(raw)
-        address = ipaddress.ip_address(u.hostname or "")
-        host = "[%s]" % address if address.version == 6 else str(address)
-        if (address.is_loopback and u.scheme == "http" and u.netloc == "%s:%d" % (host, u.port)
-                and u.path in ("", "/") and "?" not in raw and "#" not in raw):
-            return "http://" + u.netloc
-    except (TypeError, ValueError):
-        pass
-    raise Unavailable("%s must be http://127.0.0.1:<port>" % TEST_API_ENV)
+    return sp_io.base_address(TEST_API_ENV, GITHUB)
 
 
 def _seconds(value):

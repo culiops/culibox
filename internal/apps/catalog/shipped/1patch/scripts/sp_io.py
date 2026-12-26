@@ -1,6 +1,7 @@
 """A step's inputs and output (in/, out/), and its one way to make an HTTP request."""
 import base64
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -39,6 +40,24 @@ def write_output(obj):
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, os.path.join("out", "output.json"))
+
+
+def base_address(env, real):
+    """real, or the fake server a test names in env. A step's environment is an allow-list that never passes it,
+    and only a loopback address is taken, so no setting of it sends a request off this machine."""
+    raw = os.environ.get(env, "")
+    if not raw:
+        return real
+    try:
+        u = urlsplit(raw)
+        address = ipaddress.ip_address(u.hostname or "")
+        host = "[%s]" % address if address.version == 6 else str(address)
+        if (address.is_loopback and u.scheme == "http" and u.netloc == "%s:%d" % (host, u.port)
+                and u.path in ("", "/") and "?" not in raw and "#" not in raw):
+            return "http://" + u.netloc
+    except (TypeError, ValueError):
+        pass
+    raise Unavailable("%s must be http://127.0.0.1:<port>" % env)
 
 
 def proxy():
