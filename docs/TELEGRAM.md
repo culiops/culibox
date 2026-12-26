@@ -64,17 +64,31 @@ CuliBox says what happened with each answer:
 | `Answers to Host sessions are off.` | **Answer Host sessions too** is not on. |
 | `This message is not the one CuliBox sent.` | The text in the chat was changed after CuliBox sent it. Somebody else may have your bot's token: [make a new one](#if-something-is-wrong). |
 
-**What your phone cannot do:** start a session, write to a session that does not wait, change a setting, approve what an app may do in your cloud, or turn CuliBox on again after a pause.
+**What your phone cannot do:** start a session, write to a session that does not wait, change a setting, approve what an app may do, or turn CuliBox on again after a pause.
 
 ## What your apps can tell you
 
-An app that is on in a project can send three things: a run failed, its approval ended, its report is ready. Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
+An app that is on in a project can send three things: a run failed, its approval ended, its report is ready. The [security patch app](FEATURES.md#security-patch-app) speaks [only when needed](#an-app-that-speaks-only-when-needed). Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
 
 - These messages come at once, also when you are at the desk. You asked for them.
 - At **Name only** you get the app's name and what happened. From **Read** on you also get what kind of failure it was and at which step, or how many findings of the report are open.
 - **The reason itself and the report stay in CuliBox.** A reason can hold a piece of a program's error output, and a secret that was cut in half there would not be masked. So Telegram gets only CuliBox's own words. Open CuliBox to read the rest.
-- A trial run and a skipped run send nothing.
+- A trial run sends nothing. A skipped run sends nothing either, except in the case below.
 - There is nothing to answer.
+
+### An app that speaks only when needed
+
+The security patch app does not say that its report is ready. It sends these:
+
+| It says | When |
+|---|---|
+| `3 things need you`, `1 thing needs you` | A run found something new for you. There is one message for the run, not one for each thing. |
+| `run failed` | A run failed. A failure like the one just before it, on the same day, is not told again. |
+| `waiting for you to confirm it` | The app is paused until you confirm it in CuliBox, so nothing is watched. Told once a day. |
+| `has not looked for 24 hours` | No run succeeded for 24 hours, and no failure or wait told you. It is said again after each further 24 hours. CuliBox first waits half an hour, so that a computer that just woke can catch up. Not said while you have stopped the box VM yourself. |
+| `approval ended` | The same as for other apps. |
+
+From **Read** on, a failed run also says what kind of failure it was and at which step, and an ended approval says when it ended. The other messages only ask you to open CuliBox. No name of a repository or of an alert is sent.
 
 ## What leaves your machine
 
@@ -82,7 +96,7 @@ What CuliBox sends goes to Telegram's servers. Telegram stores it there. Chats w
 
 | Level | What Telegram gets |
 |---|---|
-| **Name only** | The names of the project, the session and the app, and what happened ("Waits for you", "run failed"). |
+| **Name only** | The names of the project, the session and the app, and what happened ("Waits for you", "run failed", "3 things need you"). |
 | **Read** and **Read and answer** | Also the agent's last message, its question with the choices, or the command it wants to run. For an app: the kind of failure and the step, or the number of open findings. A long text is cut in the middle, and **Show all** sends more of it. |
 | All of them | The address of CuliBox, if you set one: it is in the button. |
 

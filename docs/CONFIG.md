@@ -121,6 +121,23 @@ The folders the web UI's Files, git and search can open are your home folder (al
 
 CuliBox writes this file and only on an explicit action: making or repairing Desk, changing the setting, or the first save of an edit to the Desk profile. A start of CuliBox, an upgrade and `culibox doctor` never write it. A write is atomic and goes through the data folder without following a link. Do not edit it by hand while CuliBox runs. A file that does not parse is not rewritten: Desk is shown as needing attention with the reason, and the fix is to correct or delete the file. A file written by a newer CuliBox is not damaged, and the message says to run the CuliBox that wrote it or restore the backup. Deleting a good `desk.json` while the folder stays makes CuliBox lose track of it: with no record, the folder, marker and all, counts as a folder CuliBox did not make, and is refused rather than taken over. The upgrade backup includes `desk.json` ([Upgrading](UPGRADING.md#what-an-upgrade-keeps)).
 
+## GitHub permissions for apps
+
+`app_permissions` is a field of a project's `github` binding ([GitHub access for agents](GITHUB.md)). It names what apps of the project may read on top of `permissions`.
+
+```json
+"github": {
+  "owners": [{ "owner": "acme", "app": "main", "repos": ["shop-web", "shop-api"] }],
+  "app_permissions": { "vulnerability_alerts": "read" }
+}
+```
+
+- The keys are `actions`, `checks`, `contents`, `pull_requests`, `issues`, `metadata`, `statuses` and `vulnerability_alerts` (GitHub's Dependabot alerts).
+- The only value is `"read"`. `"write"`, another key and an empty `{}` are refused.
+- Unset, it adds nothing. An app can then be given only what `permissions` holds, and only to read it. The default `permissions` do not hold Dependabot alerts.
+- Sessions never get what is in it.
+- It is a limit. An app gets only what it asks for and you approve.
+
 ## Trusted link hosts
 
 Links an agent shows open after a confirm dialog (see [Security](SECURITY.md#what-is-protected-and-how)). The hosts you chose to open without it are kept in `link-trust.json` in the data root: `{"version":1,"hosts":[{"actor":"web","host":"github.com","subdomains":false,"added":"2026-11-21T09:00:00Z"}]}`. CuliBox writes this file; it is not a `config.json` key. You add a host from the dialog's "Always open links to …" box (with "and its subdomains" when you want those too) and remove it in Settings › Trusted hosts. At most 200 hosts. A host is a lowercase name with at least one dot; an IP address, an `xn--` name, a port or a trailing dot is refused. If you edit the file by hand while CuliBox runs, CuliBox reads it again on the next request. A file CuliBox cannot parse, or one with an entry it would refuse, trusts nothing: every link asks, Settings says so, and the next change is refused until you fix or delete the file. A file written by a newer CuliBox is not damaged: Settings says so, and the fix is to update CuliBox, not to delete the file.

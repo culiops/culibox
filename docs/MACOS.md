@@ -374,6 +374,8 @@ Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with 
 - Samples are taken every 30 seconds while the session list is visible, and every 5 seconds while Settings › Health or a process list is open. `docker top` runs, through the VM, only for a box at its memory cap and for an open process list.
 - Free space on APFS leaves out purgeable space, which macOS gives back when it needs it. CuliBox can therefore call a disk "low" earlier than Finder does.
 
+An app step that reads GitHub asks the broker through the same relay. This was not verified on a Mac.
+
 ### Every box
 
 Every box, with or without a credential binding (AWS connections, a `github` binding or static tokens), gets a locked-down network,
