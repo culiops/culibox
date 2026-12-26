@@ -374,8 +374,6 @@ Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with 
 - Samples are taken every 30 seconds while the session list is visible, and every 5 seconds while Settings › Health or a process list is open. `docker top` runs, through the VM, only for a box at its memory cap and for an open process list.
 - Free space on APFS leaves out purgeable space, which macOS gives back when it needs it. CuliBox can therefore call a disk "low" earlier than Finder does.
 
-An app step that reads GitHub asks the broker through the same relay. This was not verified on a Mac.
-
 ### Every box
 
 Every box, with or without a credential binding (AWS connections, a `github` binding or static tokens), gets a locked-down network,
@@ -394,6 +392,8 @@ keep every other box off the relay. If those rules are missing or out of order
 (for example a VM set up for other ports),
 CuliBox refuses to start a boxed session and tells you to run
 `culibox box setup -recreate`; it checks them again on every boxed spawn.
+
+An app step that reads GitHub asks the broker through the same relay. This was not verified on a Mac.
 
 Egress control for every macOS box was verified on a Mac (macOS 14, colima 0.8.1) on 2026-11-02: bound and unbound boxes are fenced, a box's proxy token is refused when used from another box, boxes cannot reach each other, and direct, DNS and Mac loopback connections are blocked.
 

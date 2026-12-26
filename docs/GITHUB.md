@@ -83,18 +83,21 @@ A broker refusal on Host gets the same pointer. A box never pushes through your 
 
 ## Apps that read GitHub
 
-An app can read GitHub through the project's GitHub App. Apps only read. The one app that does so now is the [security patch app](FEATURES.md#security-patch-app).
+An app can read GitHub through the project's GitHub App. Apps only read. The one app that does so now is the [security patch app](FEATURES.md#security-patch-app), which is not tested on real GitHub yet.
 
 **On GitHub.** Open the settings of your GitHub App. Under **Repository permissions**, set **Dependabot alerts: Read-only**. The app also needs **Contents: Read-only** and **Metadata: Read-only**, which step 1 above already gives. Then accept the new permission for each owner the App is installed on.
 
-**In CuliBox.** Press **Allow for apps** in the app's dialog or on its card. This lets apps of this project read Dependabot alerts. The sessions of the project do not get them. To take it back, find **Apps may also read: Dependabot alerts** in the GitHub part of the project page and press **Remove**.
+**In CuliBox.** Press **Allow for apps** in the app's dialog or on its card. This lets apps of this project read Dependabot alerts. The sessions of the project do not get them. If the project's `permissions` leave out code or metadata, the press allows those for apps too, and the line in the dialog names them. To take it back, find the line that starts **Apps may also read** in the GitHub part of the project page, press **Remove**, then save the project. Until you save, apps can still read them.
 
-The dialog checks each owner and says which step is missing:
+The dialog checks each owner and says which step is missing. Press **Check again** after you changed something on GitHub.
 
 | It says | Press |
 |---|---|
 | `The GitHub App "main" does not ask for Dependabot alerts yet.` | **Open its settings** |
-| `acme has not accepted it yet.` | **Open on GitHub** |
-| `GitHub could not be asked now.` | Nothing. Look again later. |
+| `The GitHub App "main" asks for Dependabot alerts. acme has not accepted it yet.` | **Open on GitHub** |
+| `The GitHub App "main" is not installed on acme.` | **Install it on GitHub** |
+| A line with `GitHub could not be asked now` | **Check again**, later |
+
+Other lines say what is wrong, for example that the App is suspended.
 
 An app reads the repositories of the project's GitHub connection, for the owners that use a GitHub App. It does not use a personal access token, because CuliBox cannot narrow one. What an app is given and for how long: [Security](SECURITY.md#apps-and-their-github-access).
