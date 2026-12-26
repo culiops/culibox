@@ -70,7 +70,7 @@ const (
 // ReasonImportChanged. Fixed strings: never where the link leads.
 const (
 	ReasonLinkDenied     = "leads to credentials, keys, agent transcripts or CuliBox's own files, or to a folder that holds some"
-	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so nothing but Codex's AGENTS.md and prompts reaches a box from there; keep the file in a folder of its own and link to it from both"
+	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so only ~/.codex/AGENTS.md and ~/.codex/prompts of your own home reach a box; keep the file in a folder of its own and link to it from both"
 	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
 	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
 	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
