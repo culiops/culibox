@@ -132,6 +132,7 @@ type HostGuard struct {
 
 	// Set for the bundle's walk only (bundleGuard).
 	homeNames map[string][]string // places of the list, in lower case: last name -> "/" + slash path below a home
+	nameStart map[string]bool     // every start of one: /.config, /.config/gh
 	agentDirs []string            // the places that are another agent's folder, as given and resolved
 	agentIDs  []fs.FileInfo
 }

@@ -302,7 +302,7 @@ func (m *Manager) bundleGuard() *HostGuard {
 	}
 	deny := m.hostDeny(home, own)
 	g := newHostGuard(m.opts.Source, home, deny)
-	g.homeNames = map[string][]string{}
+	g.homeNames, g.nameStart = map[string][]string{}, map[string]bool{}
 	for _, d := range deny {
 		rel, err := filepath.Rel(home, d)
 		if err != nil {
@@ -314,6 +314,9 @@ func (m *Manager) bundleGuard() *HostGuard {
 		if strings.HasPrefix(rel, ".") && !strings.HasPrefix(rel, "..") && rel != "." || slices.Contains(homeCredentialPaths, rel) {
 			n := "/" + strings.ToLower(rel)
 			g.homeNames[path.Base(n)] = append(g.homeNames[path.Base(n)], n)
+			for at := n; at != "/"; at = path.Dir(at) {
+				g.nameStart[at] = true
+			}
 		}
 	}
 	for _, d := range otherAgentFolders {

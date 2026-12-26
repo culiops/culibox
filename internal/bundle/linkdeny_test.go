@@ -1227,6 +1227,135 @@ func TestHostSkillThroughAListedPlaceIsRefusedInTheList(t *testing.T) {
 	}
 }
 
+// Codex's prompts linked file by file into a store or a repo with a .codex
+// folder of its own: each link in the folder is as good as the folder.
+func TestBundleCodexPromptsLinkedFileByFile(t *testing.T) {
+	home, src, m := linkSource(t)
+	repo := filepath.Join(filepath.Dir(home), "store", ".codex")
+	impWrite(t, filepath.Join(repo, "prompts", "p.md"), "p\n")
+	impWrite(t, filepath.Join(repo, "prompts", "sub", "q.md"), "q\n")
+	impWrite(t, filepath.Join(repo, "auth.json"), "sekret\n")
+	codex := filepath.Join(home, ".codex", "prompts")
+	symlink(t, filepath.Join(repo, "prompts", "p.md"), filepath.Join(codex, "p.md"))
+	symlink(t, "../../../../store/.codex/prompts/sub/q.md", filepath.Join(codex, "sub", "q.md"))
+	symlink(t, filepath.Join(repo, "auth.json"), filepath.Join(codex, "bad.md"))
+	symlink(t, codex, filepath.Join(src, "commands", "codex"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "commands/codex/p.md", "p\n")
+	wantFile(t, b, "commands/codex/sub/q.md", "q\n")
+	if got := dropReason(b, "commands/codex/bad.md"); got != ReasonLinkOtherAgent {
+		t.Errorf("the login: %q", got)
+	}
+}
+
+// A config folder deep in a listed place: a link of it still does not go
+// through that place, only out of it.
+func TestBundleRelativeLinkThroughTheListedPlaceItLiesIn(t *testing.T) {
+	home, _, _ := linkSource(t)
+	src := filepath.Join(home, ".var", "app", "x", "y", ".claude")
+	impWrite(t, filepath.Join(src, "CLAUDE.md"), "# r\n")
+	impWrite(t, filepath.Join(home, "dotfiles", "tok"), "sekret\n")
+	impWrite(t, filepath.Join(home, "dotfiles", "n.md"), "n\n")
+	symlink(t, "../../../dotfiles/tok", filepath.Join(home, ".var", "app", "x", "hop"))
+	symlink(t, "../../../hop", filepath.Join(src, "agents", "hop.md"))
+	symlink(t, "../../../../../../dotfiles/n.md", filepath.Join(src, "agents", "n.md"))
+	m, err := New(Options{Source: src, Root: filepath.Join(filepath.Dir(home), "bundles2"), HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/n.md", "n\n")
+	if got := dropReason(b, "agents/hop.md"); got != ReasonLinkDenied {
+		t.Errorf("reason %q", got)
+	}
+}
+
+// The folders above the one a link lies in keep the names they were reached by.
+func TestBundleNamesAreKeptOnTheWayUp(t *testing.T) {
+	home, src, m := linkSource(t)
+	other := filepath.Join(filepath.Dir(home), "disk", "me")
+	real := filepath.Join(other, "dot", "claude")
+	impWrite(t, filepath.Join(real, ".credentials.json"), "sekret\n")
+	impWrite(t, filepath.Join(real, "projects", "p.jsonl"), "sekret\n")
+	impWrite(t, filepath.Join(real, "agents", "a.md"), "a\n")
+	impWrite(t, filepath.Join(real, "shared", "s.md"), "s\n")
+	symlink(t, "../.credentials.json", filepath.Join(real, "agents", "up.md"))
+	symlink(t, "../projects", filepath.Join(real, "agents", "pr"))
+	symlink(t, "../shared/s.md", filepath.Join(real, "agents", "s.md"))
+	symlink(t, "dot/claude", filepath.Join(other, ".claude"))
+	symlink(t, filepath.Join(other, ".claude", "agents"), filepath.Join(src, "agents", "team"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/team/a.md", "a\n")
+	wantFile(t, b, "agents/team/s.md", "s\n")
+	for _, n := range []string{"agents/team/up.md", "agents/team/pr"} {
+		if got := dropReason(b, n); got != ReasonLinkDenied {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+}
+
+// Whether a name is one of this home or of another is asked of the name, not of
+// where the folder really is.
+func TestBundleWhoseHomeANameIsIn(t *testing.T) {
+	home, src, m := linkSource(t)
+	base := filepath.Dir(home)
+	other := filepath.Join(base, "disk", "me")
+	impWrite(t, filepath.Join(base, "data", "notes", "n.md"), "n\n")
+	symlink(t, filepath.Join(base, "data", "notes"), filepath.Join(home, "code", "p", ".codex"))
+	symlink(t, home, filepath.Join(base, "h"))
+	symlink(t, filepath.Join(home, "code", "p", ".codex", "n.md"), filepath.Join(src, "commands", "n.md"))
+	symlink(t, filepath.Join(base, "h", "code", "p", ".codex"), filepath.Join(src, "commands", "n"))
+	impWrite(t, filepath.Join(home, "cfg", "gh", "hosts.yml"), "sekret\n")
+	symlink(t, filepath.Join(home, "cfg"), filepath.Join(other, ".config"))
+	symlink(t, filepath.Join(other, ".config", "gh", "hosts.yml"), filepath.Join(src, "commands", "gh"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "commands/n.md", "n\n")
+	wantFile(t, b, "commands/n/n.md", "n\n")
+	if got := dropReason(b, "commands/gh"); got != ReasonLinkDenied {
+		t.Errorf("another home's: %q", got)
+	}
+}
+
+func TestBundleSystemPlaceBehindALinkedFolder(t *testing.T) {
+	home, src, m := linkSource(t)
+	base := filepath.Dir(home)
+	impWrite(t, filepath.Join(base, "var", "run", "secrets", "db"), "sekret\n")
+	symlink(t, "var/run", filepath.Join(base, "run"))
+	old := systemPlaces
+	systemPlaces = []string{filepath.Join(base, "run", "secrets")}
+	defer func() { systemPlaces = old }()
+	symlink(t, filepath.Join(base, "run", "secrets", "db"), filepath.Join(src, "commands", "db"))
+	symlink(t, filepath.Join(base, "run"), filepath.Join(src, "commands", "run"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	for _, n := range []string{"commands/db", "commands/run/secrets"} {
+		if got := dropReason(b, n); got != ReasonLinkSystem {
+			t.Errorf("%s: %q", n, got)
+		}
+	}
+}
+
+// Links in links do not run out of names: only what can tell a place counts.
+func TestBundleManyNestedFolderLinks(t *testing.T) {
+	home, src, m := linkSource(t)
+	at := filepath.Join(home, "v")
+	const n = 12
+	p := at
+	for i := 0; i < n; i++ {
+		symlink(t, fmt.Sprintf("r%d", i), filepath.Join(p, "cur"))
+		p = filepath.Join(p, fmt.Sprintf("r%d", i))
+	}
+	impWrite(t, filepath.Join(p, "f.md"), "f\n")
+	symlink(t, filepath.Join(at, strings.Repeat("cur/", n), "f.md"), filepath.Join(src, "commands", "f.md"))
+	b := ensure(t, m)
+	wantFile(t, b, "commands/f.md", "f\n")
+	wantNoLinkDrops(t, b)
+}
+
 // A copy from this machine follows links by the same steps.
 func TestHostGuardDeniedFileThatIsALinkIsRefused(t *testing.T) {
 	home, _, m := linkSource(t)
