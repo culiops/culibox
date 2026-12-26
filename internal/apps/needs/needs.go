@@ -452,7 +452,7 @@ func resolveGitHubSource(st SourceState, name string, want map[string]string, ac
 			// watched and nothing else would say so.
 			gone = true
 			unmet(Unmet{Kind: UnmetGitHub, Fix: FixAddGitHub,
-				Text: "the GitHub App " + o.App + ", used for " + o.Owner + ", is no longer set up in CuliBox: add it again"})
+				Text: AppGoneWords(o.App, o.Owner)})
 		default:
 			o.Repos = uniqueRepos(o.Repos)
 			apps = append(apps, o)
@@ -520,6 +520,11 @@ func hasAgent(m *manifest.Manifest) bool {
 		return false
 	}
 	return slices.ContainsFunc(m.Steps, func(s manifest.Step) bool { return s.Kind == "agent" })
+}
+
+// AppGoneWords says that the GitHub App a project reaches owner with is not set up.
+func AppGoneWords(app, owner string) string {
+	return "the GitHub App " + app + ", used for " + owner + ", is no longer set up in CuliBox: add it again"
 }
 
 func sortedKeys(set map[string]bool) []string {

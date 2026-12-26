@@ -231,7 +231,7 @@ func elsewhereViews(b *config.GitHubBinding, clientIDs map[string]string, list [
 		case o.Token != "":
 			v.Why = "this project reaches " + owner + " with a personal access token: apps need a GitHub App connection"
 		case clientIDs[o.App] == "":
-			v.Why = appGoneWords(o.App, o.Owner)
+			v.Why = needs.AppGoneWords(o.App, o.Owner)
 		case !slices.Contains(x.Apps, o.App):
 			v.Why = "this project reaches " + owner + " with another GitHub App, " + o.App
 		case len(o.Repos)+added[k] >= config.MaxGitHubRepos:
@@ -243,10 +243,6 @@ func elsewhereViews(b *config.GitHubBinding, clientIDs map[string]string, list [
 		out = append(out, v)
 	}
 	return out
-}
-
-func appGoneWords(app, owner string) string {
-	return "the GitHub App " + app + ", used for " + owner + ", is no longer set up in CuliBox: add it again"
 }
 
 // ---- the presses ----
@@ -556,7 +552,7 @@ func (s *Server) checkGitHubOwner(ctx context.Context, o needs.GitHubOwner, want
 	v := appGitHubCheck{Owner: o.Owner, State: "unknown", Missing: []string{}}
 	switch {
 	case o.ClientID == "":
-		v.Text = appGoneWords(o.App, o.Owner)
+		v.Text = needs.AppGoneWords(o.App, o.Owner)
 		return v
 	case s.CredGitHub == nil:
 		v.Text = ghNoApps
