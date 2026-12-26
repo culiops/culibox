@@ -502,12 +502,12 @@ func TestLinkDeniesMatching(t *testing.T) {
 		"docs/agent.md": true, "DOCS/AGENT.MD": true, "docs": true, "tooling/Claude/settings.json": true,
 		"tooling": true, "docs/agent.md.bak": false, "doc": false, "src/a.go": false,
 	} {
-		if got := d.denied(p); got != want {
+		if got := d.denied(foldComps(p)); got != want {
 			t.Errorf("denied(%q) = %v, want %v", p, got, want)
 		}
 	}
 	d.add("") // a link to the repo top: everything
-	if !d.denied("src/a.go") {
+	if !d.denied(foldComps("src/a.go")) {
 		t.Error("a link to the repo top denies nothing")
 	}
 }

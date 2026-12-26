@@ -17,7 +17,7 @@ import (
 // itself, so a box commit that changes one is as trusted by the host's agent as
 // a change to CLAUDE.md, which the merge refuses (#370). This file is the
 // Claude-specific part of the merge guard; merge.go reaches it only through
-// agentImportDenies. importTargets finds them the way Claude Code resolves them, from the host's side only: the start
+// hostRules.agentDenied. importTargets finds them the way Claude Code resolves them, from the host's side only: the start
 // files and every file read are the work tree before the merge, which the box
 // has not written.
 
@@ -32,18 +32,6 @@ var (
 	mergeImportFiles  = 200 // files read per check
 	mergeRulesEntries = 500 // entries per rules folder
 )
-
-// agentImportDenies returns whether a repo-relative path from the range is at,
-// under or a parent of a file a host CLAUDE.md imports (importTargets), with
-// the list of those files for the symlink check. The error is the ls-files
-// call's; the merge then does not happen.
-func (m *merger) agentImportDenies(home string) (func(p string) bool, []string, error) {
-	targets, err := m.importTargets(home)
-	if err != nil {
-		return nil, nil, err
-	}
-	return func(p string) bool { return importDenied(p, targets) }, targets, nil
-}
 
 // importTargets returns the repo-relative (slash-separated) paths of every
 // file inside m.of that a host CLAUDE.md imports, directly or through up to
@@ -279,18 +267,4 @@ func readRegularMax(f *os.File, limit int) ([]byte, error) {
 		return nil, errTooBig
 	}
 	return data, nil
-}
-
-// importDenied reports whether p (a repo-relative path from the range) is at,
-// under or a parent of one of targets: a symlink at a parent re-points the
-// imported file. Case-insensitive, like mergeDenied.
-func importDenied(p string, targets []string) bool {
-	pc := strings.Split(p, "/")
-	for _, t := range targets {
-		tc := strings.Split(t, "/")
-		if foldPrefix(pc, tc) || foldPrefix(tc, pc) {
-			return true
-		}
-	}
-	return false
 }

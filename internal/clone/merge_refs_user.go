@@ -300,7 +300,7 @@ func projectKeys(of string) []string {
 func matchesProject(key string, keys []string) bool {
 	k := filepath.Clean(strings.TrimSpace(key))
 	for _, want := range keys {
-		if strings.EqualFold(k, want) {
+		if foldEq(k, want) {
 			return true
 		}
 	}

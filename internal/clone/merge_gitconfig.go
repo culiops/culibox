@@ -69,7 +69,7 @@ func parseConfigList(out []byte, scoped bool) ([]configEntry, error) {
 // box from changing.
 type gitConfigScan struct {
 	hooks  []string     // repo-relative core.hooksPath directories, as spelled
-	denied []string     // repo-relative files and folders, as importDenied reads them
+	denied []string     // repo-relative files and folders, as foldedPaths.touches reads them
 	plain  plainMatcher // the plain words of the program values, for the paths a range adds
 	// excludesFile is the core.excludesFile value the user's git uses when the
 	// repo sets none: the first of ~/.gitconfig, the XDG (or ~/.config) file and
