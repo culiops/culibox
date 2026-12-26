@@ -14,7 +14,8 @@ import (
 	"github.com/culiops/culibox/internal/store"
 )
 
-const deskTestPath = "/home/u/culibox"
+// Not under /home: on macOS that is a link into /System, which no box gets.
+const deskTestPath = "/srv/u/culibox"
 
 // deskPM is a manager with one config profile and the built-in Desk profile
 // named "desk", locked to deskTestPath. record counts the RecordProfileName hook.
@@ -376,7 +377,7 @@ func TestSaveRefusesAWorkspaceInsideDesksGuides(t *testing.T) {
 	refuse(deskTestPath + "/guides/docs")
 	refuse(deskTestPath + "/notes/../guides/docs")
 	// A clone profile's folder is its default_cwd too.
-	err := pm.Save(config.AgentConfig{Name: "c", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: "/home/u/repo", DefaultCwd: deskTestPath + "/guides/clone"})
+	err := pm.Save(config.AgentConfig{Name: "c", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: "/srv/u/repo", DefaultCwd: deskTestPath + "/guides/clone"})
 	if err == nil || !strings.Contains(err.Error(), "inside Desk's guides folder") {
 		t.Fatalf("clone save = %v", err)
 	}
@@ -386,7 +387,7 @@ func TestSaveRefusesAWorkspaceInsideDesksGuides(t *testing.T) {
 		t.Fatalf("host save = %v", err)
 	}
 	// Neighbours are fine, and so is no Desk wired.
-	for _, ok := range []string{deskTestPath + "/guides2", deskTestPath + "/notes", "/home/u/proj"} {
+	for _, ok := range []string{deskTestPath + "/guides2", deskTestPath + "/notes", "/srv/u/proj"} {
 		if err := pm.Save(config.AgentConfig{Name: "ok", Bin: "bash", Runtime: config.RuntimeHost, DefaultCwd: ok}); err != nil {
 			t.Fatalf("Save(%q) = %v", ok, err)
 		}

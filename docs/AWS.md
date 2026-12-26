@@ -58,7 +58,7 @@ provider "aws" {
 }
 ```
 
-- **No default with two or more connections.** A bare `aws` command fails with `agentbox: several AWS connections are bound — pick one with --profile <name> or AWS_PROFILE; run agentbox-env --list` (the AWS CLI adds its own error text in front). Terraform without a `profile` shows only a generic "No valid credential sources found"; run `agentbox-env --list` to see the names. With exactly one connection bound, `AWS_PROFILE` is set to it, so nothing changes for the agent.
+- **No default with two or more connections.** A bare `aws` command fails with `agentbox: the default AWS profile has no credentials; pick a connection with --profile <name> or AWS_PROFILE; run agentbox-env --list` (the AWS CLI adds its own error text in front). Terraform without a `profile` shows only a generic "No valid credential sources found"; run `agentbox-env --list` to see the names. With exactly one connection bound, `AWS_PROFILE` is set to it, so a bare `aws` command uses it; a command that asks for the default profile by name (`--profile default`) still gets the message above.
 - **Region.** `AWS_REGION` and `AWS_DEFAULT_REGION` are set only when every bound connection shares one region, because they would override each profile's own region. When regions differ they are left unset and each profile supplies its own. Some scripts read only `AWS_REGION`; pass `--region` (or set it for that one command) there.
 
 **Write access.** A connection with `elevate` can be widened to its write role for a fixed window, but only **one connection per session at a time**:

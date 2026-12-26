@@ -232,7 +232,7 @@ func TestHostCallsRunNoRepoConfigProgram(t *testing.T) {
 	if got := x.tip(); got != tip {
 		t.Fatalf("main = %s after the merge, want %s", got, tip)
 	}
-	if _, err := DeleteMergedBoxBranches(ctx, g, x.of, "main", tip,
+	if _, err := DeleteMergedBoxBranches(ctx, g, t.TempDir(), x.of, "main", tip,
 		[]BoxBranch{{Name: "main", Tip: tip}}, nil); err != nil {
 		t.Fatalf("DeleteMergedBoxBranches: %v", err)
 	}
@@ -375,31 +375,6 @@ func TestHardenFlagsPinProgramKeys(t *testing.T) {
 	}
 }
 
-// filterPins turns off every filter driver a repo config names, whatever its
-// name, and refuses a name a -c pair cannot carry.
-func TestFilterPins(t *testing.T) {
-	t.Parallel()
-	got, err := filterPins([]byte("filter.lfs.clean\x00filter.lfs.smudge\x00filter.a.b.process\x00filter.lfs.required\x00"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"-c", "filter.lfs.clean=", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.process=", "-c", "filter.lfs.required=false",
-		"-c", "filter.a.b.clean=", "-c", "filter.a.b.smudge=", "-c", "filter.a.b.process=", "-c", "filter.a.b.required=false",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("filterPins = %q\nwant %q", got, want)
-	}
-	if got, err := filterPins(nil); err != nil || len(got) != 0 {
-		t.Fatalf("no filters: %q, %v", got, err)
-	}
-	for _, bad := range []string{"filter.a=b.clean\x00", "filter.clean\x00", "filter.x.clean"} {
-		if _, err := filterPins([]byte(bad)); err == nil {
-			t.Errorf("filterPins(%q) accepted", bad)
-		}
-	}
-}
-
 // timeAgo is a file time well before the fixture's index was written.
 func timeAgo() time.Time { return time.Now().Add(-48 * time.Hour) }
 
@@ -428,8 +403,8 @@ func TestHardenedSignatureFormatRunsNoProgram(t *testing.T) {
 }
 
 // A checked-out submodule has a config of its own (.git/modules/<name>/config),
-// which filterPins does not read: the auto-merge's status must not look inside
-// it, where git would run that config's filter on a file whose times changed
+// which CuliBox's own config does not stand in for: the auto-merge's status must
+// not look inside it, where git would run that config's filter on a file whose times changed
 // (#422 review, measured on git 2.39.5).
 func TestMergeStatusRunsNoSubmoduleFilter(t *testing.T) {
 	// Not parallel: it runs scripts it has just written (see TestMain).

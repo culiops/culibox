@@ -361,21 +361,16 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 	if len(x.rec.calls) == 0 {
 		t.Fatal("no host git call was recorded")
 	}
-	clean := CleanEnv()
-	imports := 0
+	imports, writes := 0, 0
 	for _, c := range x.rec.calls {
 		if c.dir != x.of {
 			t.Errorf("git %v ran in %q, want only %q", c.args, c.dir, x.of)
 		}
-		// The bundle import alone gets the file transport (#372); every other
-		// call runs with CleanEnv exactly (no replace refs or grafts, #422).
 		if isBundleImport(c.args) {
 			imports++
-			if !slices.Equal(c.env, fileOnlyEnv()) {
-				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
-			}
-		} else if !slices.Equal(c.env, clean) {
-			t.Errorf("git %v: env = %v, want CleanEnv()", c.args, c.env)
+		}
+		if checkCallEnv(t, x.of, x.req.TempDir, c) {
+			writes++
 		}
 		for _, a := range c.args {
 			if a == x.req.Clone.Dir || strings.HasPrefix(a, x.req.Clone.Dir+"/") {
@@ -383,8 +378,8 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 			}
 		}
 	}
-	if imports != 1 {
-		t.Errorf("%d bundle imports recorded, want 1", imports)
+	if imports != 1 || writes != 3 { // the import, box/feat, the quarantine ref's removal
+		t.Errorf("%d bundle imports and %d writing calls recorded, want 1 and 3", imports, writes)
 	}
 }
 
@@ -2423,8 +2418,7 @@ func TestFetchAllowOldHistoryCallsBeforeOverride(t *testing.T) {
 // A refs folder on the way to box/<b> that is a link makes box/<b> another
 // branch (measured, git 2.39.5: with refs/heads/box -> ".", an update of
 // refs/heads/box/feat, --no-deref or not, moves the host's own feat). Every
-// update the daemon makes refuses it before any record or move; the CLI's forced
-// update is unchanged.
+// update refuses it before any record or move.
 func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2455,7 +2449,7 @@ func TestFetchRefusesALinkedBoxRefsFolder(t *testing.T) {
 			tc.set(x, o)
 			_, err = x.fetch()
 			wantReason(t, err, ReasonFailed)
-			if !strings.Contains(err.Error(), "box/feat not moved: a refs folder of "+x.of+" is a link") {
+			if !strings.Contains(err.Error(), "box/feat not moved: .git/refs/heads/box is a link") {
 				t.Errorf("err = %v, want the linked-folder refusal", err)
 			}
 			if got, _ := x.ofRev("refs/heads/feat"); got != hostFeat {

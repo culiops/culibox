@@ -597,10 +597,40 @@ func TestGateRoleARNMustBeTheSSORole(t *testing.T) {
 	}
 }
 
+// A permission set that denies s3:GetObject alone still reads old versions and
+// what is stored with an object, so each of those is reported on its own: the
+// page says "S3 objects" are denied only when all of them are (#487).
+func TestGateReportsEveryObjectContentRead(t *testing.T) {
+	f := newFakeGate(t)
+	f.docs = []string{`{"Statement":{"Effect":"Allow","Action":["s3:Get*","ec2:DescribeInstances"],"Resource":"*"}}`}
+	minters, _ := MintingScreen([]string{"s3:Get*", "ec2:DescribeInstances"})
+	f.docs = append(f.docs, denyDoc(slices.Concat(WriteActions, minters, []string{"s3:GetObject"})...))
+	f.set(SimDecision{Decision: "explicitDeny"}, "s3:GetObject")
+	f.def = gateAllowed
+	f.set(gateImplicit, WriteActions...)
+	f.set(gateImplicit, minters...)
+	r := Gate(context.Background(), f, gateAcct, time.Now())
+	got := map[string]bool{}
+	for _, d := range r.DataReads {
+		got[d.Action] = d.Denied
+	}
+	if !got["s3:GetObject"] {
+		t.Errorf("s3:GetObject is denied, reported %v", r.DataReads)
+	}
+	for _, a := range []string{"s3:GetObjectVersion", "s3:GetObjectAnnotation", "s3:GetObjectVersionAnnotation",
+		"s3:GetObjectVersionAnnotationForReplication", "s3:GetObjectVersionForReplication"} {
+		if denied, ok := got[a]; !ok || denied {
+			t.Errorf("%s: reported %v denied %v, want reported as readable", a, ok, denied)
+		}
+	}
+}
+
 func TestDataReadActions(t *testing.T) {
 	want := []string{"secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath",
 		"ssm:GetParameterHistory", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan", "dynamodb:PartiQLSelect",
-		"dynamodb:GetRecords", "s3:GetDataAccess", "s3:GetObject", "kms:Decrypt"}
+		"dynamodb:GetRecords", "s3:GetDataAccess", "s3:GetObject", "s3:GetObjectVersion", "s3:GetObjectAnnotation",
+		"s3:GetObjectVersionAnnotation", "s3:GetObjectVersionAnnotationForReplication", "s3:GetObjectVersionForReplication",
+		"kms:Decrypt"}
 	if !slices.Equal(DataReadActions, want) {
 		t.Errorf("DataReadActions = %v", DataReadActions)
 	}

@@ -718,6 +718,9 @@ box, and the add step says so. A folder mounted inside a program folder is
 noticed on a Mac only when it is on another disk. Two spellings of one folder
 name, in upper or lower case or in the two Unicode forms of an accented letter,
 count as one folder when CuliBox checks that no box works in a program folder.
+The same holds for your home, the credential and system folders and CuliBox's
+own folders, and for two boxes that may not work in one folder. This is tested
+with a stand-in for such a disk, not yet on a Mac.
 
 ### Tools
 

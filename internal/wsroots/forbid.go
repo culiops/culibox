@@ -24,6 +24,42 @@ type Env struct {
 	Home string
 	// DataDir is CuliBox's own data directory. Empty adds no rule.
 	DataDir string
+	// OnDisk, when set, is asked about a folder whose path says nothing: the
+	// reason it is, holds or lies in one of these folders under another name, or
+	// "". Refusal knows only paths; the box layer reads the disk
+	// (box.HostFolderRefusal), and it imports this package.
+	OnDisk func(abs, home, dataDir string) string
+	// AsSpelled leaves a link at a credential folder unfollowed: the caller asks
+	// the disk itself, with a time limit.
+	AsSpelled bool
+}
+
+// Folder is one of the folders of the rule, for a caller that compares by more
+// than the path.
+type Folder struct {
+	Path string
+	// Credentials marks a credential folder; the others are the system's.
+	Credentials bool
+	// Inside also refuses a folder in Path.
+	Inside bool
+}
+
+// Folders is every system folder, and every credential folder under home when it
+// is not empty, as spelled.
+func Folders(home string) []Folder {
+	var out []Folder
+	for _, p := range systemWhole {
+		out = append(out, Folder{Path: p, Inside: true})
+	}
+	for _, p := range systemIsOrContains {
+		out = append(out, Folder{Path: p})
+	}
+	if home != "" {
+		for _, d := range credentialDirs {
+			out = append(out, Folder{Path: filepath.Join(home, d), Credentials: true, Inside: true})
+		}
+	}
+	return out
 }
 
 // systemWhole are the system trees refused when the candidate is one, is
@@ -56,7 +92,8 @@ func systemVariants() (whole, isOrContains []string) {
 
 // Refusal reports why abs can never be a workspace root, or "" when it can.
 // abs must be absolute and symlink-resolved. The reason is plain words and
-// names only a class of folder. On darwin case is ignored (foldCase).
+// names only a class of folder; OnDisk's names the folder too, because abs does
+// not show it. On darwin case is ignored (foldCase).
 func Refusal(abs string, env Env) string {
 	abs = filepath.Clean(abs)
 	// "/" first: it contains everything, /etc included.
@@ -72,7 +109,9 @@ func Refusal(abs string, env Env) string {
 		for _, d := range credentialDirs {
 			creds = append(creds, filepath.Join(env.Home, d))
 		}
-		creds = variants(creds)
+		if !env.AsSpelled {
+			creds = variants(creds)
+		}
 		if matches(abs, creds, true) {
 			return "it holds credentials"
 		}
@@ -84,6 +123,9 @@ func Refusal(abs string, env Env) string {
 		if d := variants([]string{env.DataDir}); matches(abs, d, true) || contains(abs, d) {
 			return "it holds CuliBox's own data"
 		}
+	}
+	if env.OnDisk != nil {
+		return env.OnDisk(abs, env.Home, env.DataDir)
 	}
 	return ""
 }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -278,5 +279,28 @@ func TestExecGitErrorNamesTheSubcommand(t *testing.T) {
 		if got := gitSubcommand(strings.Fields(args)); got != want {
 			t.Errorf("gitSubcommand(%q) = %q, want %q", args, got, want)
 		}
+	}
+}
+
+func TestCleanEnvFixesIdentity(t *testing.T) {
+	t.Parallel()
+	for _, want := range []string{"GIT_AUTHOR_NAME=CuliBox", "GIT_AUTHOR_EMAIL=culibox@localhost",
+		"GIT_COMMITTER_NAME=CuliBox", "GIT_COMMITTER_EMAIL=culibox@localhost"} {
+		if !slices.Contains(CleanEnv(), want) {
+			t.Errorf("CleanEnv lacks %s", want)
+		}
+	}
+	of := makeOf(t, true)
+	fixtureGit(t, of, "config", "user.name", "FromTheRepo")
+	g := newRec(t)
+	if _, err := g.Run(context.Background(), of, CleanEnv(), hardened("update-ref", "--create-reflog", "refs/heads/box/x", "HEAD")...); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(filepath.Join(of, ".git", "logs", "refs", "heads", "box", "x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := string(log); !strings.Contains(s, " CuliBox <culibox@localhost> ") || strings.Contains(s, "FromTheRepo") {
+		t.Fatalf("reflog line = %q", s)
 	}
 }

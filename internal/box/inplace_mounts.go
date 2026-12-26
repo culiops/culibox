@@ -102,7 +102,7 @@ func relUnder(p, dir string) (string, bool) {
 		return ".", true
 	case dir == "/":
 		return strings.TrimPrefix(p, "/"), strings.HasPrefix(p, "/")
-	case strings.HasPrefix(p, dir+"/"):
+	case len(p) > len(dir) && p[len(dir)] == '/' && p[:len(dir)] == dir: // no string is built: asked for every mount
 		return p[len(dir)+1:], true
 	}
 	return "", false
@@ -223,20 +223,52 @@ func mountTableRefusal(err error) error {
 
 // wsAlias reports where in the workspace ws the host path x (a physical path,
 // already found not to be ws itself) is: its path relative to ws, or "" when it
-// is not in the workspace. x is in it when its filesystem folder lies under
-// the workspace's (same device), or under the root of a mount below ws, and
-// the folder at that path in ws is x on disk (sameHostDir). A candidate the
-// disk does not confirm is an error, as is a table that does not hold x or ws.
+// is not in the workspace. x is in it when one of aliasPaths is x on disk
+// (sameHostDir). A candidate the disk does not confirm is an error, as is a table
+// that does not hold x or ws.
 func wsAlias(ms []mountEntry, x, ws string) (string, error) {
-	mx, mws := mountOf(ms, x), mountOf(ms, ws)
-	if mx == nil {
-		return "", &mountTableError{fmt.Errorf("it holds no mount for %s", x)}
+	at, err := aliasPaths(ms, x, ws)
+	if err != nil {
+		return "", err
 	}
-	if mws == nil {
-		return "", &mountTableError{fmt.Errorf("it holds no mount for %s", ws)}
+	for _, a := range at {
+		if sameHostDir(x, a.path) {
+			r, _ := relUnder(a.path, ws)
+			return r, nil
+		}
+	}
+	if len(at) > 0 {
+		return "", notSameDir(x, at[len(at)-1].path)
+	}
+	return "", nil
+}
+
+func notSameDir(x, at string) error {
+	return fmt.Errorf("%s is mounted from %s in the workspace, but is %w", x, at, errNotSameDir)
+}
+
+// aliasPath is a path at which the mount table shows a folder; below says that it
+// is through a mount below the folder that was asked about, not the one that
+// folder is on.
+type aliasPath struct {
+	path  string
+	below bool
+}
+
+// aliasPaths is each path in the folder dir at which the table shows x: x's
+// filesystem folder lies under dir's (same device), or under the root of a mount
+// below dir. Both are physical paths. A table that does not hold one of them is an
+// error.
+func aliasPaths(ms []mountEntry, x, dir string) ([]aliasPath, error) {
+	mx, md := mountOf(ms, x), mountOf(ms, dir)
+	if mx == nil {
+		return nil, &mountTableError{fmt.Errorf("it holds no mount for %s", x)}
+	}
+	if md == nil {
+		return nil, &mountTableError{fmt.Errorf("it holds no mount for %s", dir)}
 	}
 	fx := fsPath(mx, x)
-	var cand string
+	var out []aliasPath
 	for i := range ms {
 		m := &ms[i]
 		if m.dev != mx.dev {
@@ -244,26 +276,17 @@ func wsAlias(ms []mountEntry, x, ws string) (string, error) {
 		}
 		var base, fbase string
 		switch {
-		case m == mws:
-			base, fbase = ws, fsPath(mws, ws)
-		case m.point != ws && strings.HasPrefix(m.point, ws+"/") && m.visibleIn(ms):
-			base, fbase = m.point, m.root
+		case m == md:
+			base, fbase = dir, fsPath(md, dir)
 		default:
-			continue
+			if rel, ok := relUnder(m.point, dir); !ok || rel == "." || !m.visibleIn(ms) {
+				continue
+			}
+			base, fbase = m.point, m.root
 		}
-		rel, ok := relUnder(fx, fbase)
-		if !ok {
-			continue
+		if rel, ok := relUnder(fx, fbase); ok {
+			out = append(out, aliasPath{path.Join(base, rel), m != md})
 		}
-		p := path.Join(base, rel)
-		if sameHostDir(x, p) {
-			r, _ := relUnder(p, ws)
-			return r, nil
-		}
-		cand = p
 	}
-	if cand != "" {
-		return "", fmt.Errorf("%s is mounted from %s in the workspace, but is %w", x, cand, errNotSameDir)
-	}
-	return "", nil
+	return out, nil
 }

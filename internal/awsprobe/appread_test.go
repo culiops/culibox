@@ -33,7 +33,8 @@ func TestAppRead(t *testing.T) {
 		// step's session policy denies as well.
 		"what the session policy denies": {"secretsmanager:GetSecretValue", "ssm:GetParameter", "ssm:GetParameterHistory",
 			"dynamodb:GetItem", "dynamodb:Query", "dynamodb:PartiQLSelect", "dynamodb:GetRecords", "s3:GetObject",
-			"s3:GetObjectVersion", "s3:GetDataAccess", "s3express:CreateSession", "kms:Decrypt"},
+			"s3:GetObjectVersion", "s3:GetDataAccess", "s3express:CreateSession", "kms:Decrypt",
+			"s3:GetObjectVersionForReplication"},
 		"reads that change something": {"states:GetActivityTask", "cognito-identity:GetId"},
 		"reads that return a secret": {"quicksight:GetIdentityContext", "mobiletargeting:GetGcmChannel",
 			"iotwireless:GetWirelessDevice", "ec2:DescribeVpnConnections", "ec2:GetVpnConnectionDeviceSampleConfiguration",

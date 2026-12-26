@@ -68,10 +68,7 @@ func unboxableCwdCode(dir, home string, protected []box.ProtectedDir, shares box
 	if reason := box.MountUnsafe(abs); reason != "" {
 		return reason, "", true
 	}
-	h := filepath.Clean(home)
-	if real, err := filepath.EvalSymlinks(h); err == nil {
-		h = real
-	}
+	h := box.ResolveHome(home)
 	if abs == string(filepath.Separator) {
 		return "it is the filesystem root", "", true
 	}
@@ -84,10 +81,11 @@ func unboxableCwdCode(dir, home string, protected []box.ProtectedDir, shares box
 	}
 	// System and credential folders (#343). DataDir stays empty: the protected
 	// list below already covers CuliBox's data.
-	if reason := wsroots.Refusal(abs, wsroots.Env{Home: h}); reason != "" {
+	if reason := wsroots.Refusal(abs, wsroots.Env{Home: h, AsSpelled: true}); reason != "" {
 		return reason, "", true
 	}
-	if reason := box.ProtectedOverlapWith(abs, protected, mounts); reason != "" {
+	// Those folders again with CuliBox's own, by what the disk says.
+	if reason := box.ProtectedOverlapWith(abs, append(box.HostFolders(home), protected...), mounts); reason != "" {
 		return reason, "", true
 	}
 	if shares != nil {

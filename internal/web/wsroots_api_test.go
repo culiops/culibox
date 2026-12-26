@@ -481,6 +481,34 @@ func TestWorkspaceCheckNormalises(t *testing.T) {
 	}
 }
 
+// A folder that holds a link on the way to a credential folder: only the disk says
+// so, and a box there could make the link lead elsewhere. The page is told before
+// the start is.
+func TestWorkspaceCheckAsksTheDisk(t *testing.T) {
+	g := newRootsAPIRig(t)
+	base := realTemp(t)
+	for _, d := range []string{"links", "keys", "proj"} {
+		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for link, to := range map[string]string{
+		filepath.Join(base, "links", "aws"): filepath.Join(base, "keys"),
+		filepath.Join(g.home, ".aws"):       filepath.Join(base, "links", "aws"),
+	} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := decodeCheck(t, g.check(filepath.Join(base, "links")))
+	if want := "one of your credential folders (" + filepath.Join(g.home, ".aws") + ")"; !strings.Contains(c.Refused, want) || c.WouldAdd || c.Box.OK || !strings.Contains(c.Box.Reason, want) {
+		t.Errorf("the folder of the link: %+v, want both refusals to name %s", c, want)
+	}
+	if c = decodeCheck(t, g.check(filepath.Join(base, "proj"))); c.Refused != "" || !c.WouldAdd || !c.Box.OK {
+		t.Errorf("a folder beside it: %+v", c)
+	}
+}
+
 func TestWorkspaceCheckForbidden(t *testing.T) {
 	g := newRootsAPIRig(t)
 	c := decodeCheck(t, g.check("/etc"))

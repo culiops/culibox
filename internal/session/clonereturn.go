@@ -254,23 +254,23 @@ type NotHomeState struct {
 // dir". except is a session that is exiting: Kill finalizes it before its
 // status turns exited, so it would count itself and no kill would bring work
 // home. The scan takes m.mu, so the hooks call it only once they hold the
-// per-clone lock.
+// per-clone lock. The folders are compared without it: that reads the disk.
 func (m *Manager) cloneLive(dir string, except *Session) func() bool {
 	return func() bool {
 		m.mu.Lock()
-		defer m.mu.Unlock()
+		var live []string
 		for _, o := range m.sessions {
-			if o == except || o.Runtime != config.RuntimeBox || !box.Overlaps(o.Cwd, dir) {
+			if o == except || o.Runtime != config.RuntimeBox {
 				continue
 			}
 			o.mu.Lock()
-			alive := o.status != statusExited
-			o.mu.Unlock()
-			if alive {
-				return true
+			if o.status != statusExited {
+				live = append(live, o.Cwd)
 			}
+			o.mu.Unlock()
 		}
-		return false
+		m.mu.Unlock()
+		return box.OverlapsAny(dir, live)
 	}
 }
 
