@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,6 +79,25 @@ func TestFoldKeyCoversSimpleFolding(t *testing.T) {
 	}
 }
 
+// boxAsSpelled points refs/heads/box/<name> at a commit that adds the file rel
+// under exactly that name, as a box on Linux makes it. It does not go through the
+// disk: on macOS two spellings are one file there, and git composes the accents.
+func (x *mergeFx) boxAsSpelled(name, rel string) {
+	x.t.Helper()
+	src := filepath.Join(x.t.TempDir(), "f")
+	if err := os.WriteFile(src, []byte("b\n"), 0o644); err != nil {
+		x.t.Fatal(err)
+	}
+	blob := x.out("hash-object", "-w", "--no-filters", src)
+	x.out("-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+rel)
+	sha := x.out("commit-tree", "-m", "box", "-p", "HEAD", x.out("write-tree"))
+	x.out("reset", "-q") // the index alone was changed
+	x.out("update-ref", "refs/heads/box/"+name, sha)
+	if got := x.out("diff-tree", "-r", "-z", "--name-only", "HEAD", sha); got != rel+"\x00" {
+		x.t.Fatalf("the box's commit has %+q, want %+q", got, rel)
+	}
+}
+
 // Each rule that holds back a file by its name, asked about a spelling that is the
 // same file on a disk that ignores case, but not letter by letter (#477).
 func TestMergeRefusesFoldedNames(t *testing.T) {
@@ -120,7 +140,7 @@ func TestMergeRefusesFoldedNames(t *testing.T) {
 			if tc.config != nil {
 				fixtureGit(t, x.of, append([]string{"config"}, tc.config...)...)
 			}
-			x.box("main", map[string]string{tc.box: "b\n"})
+			x.boxAsSpelled("main", tc.box)
 			var dirs []string
 			for _, d := range tc.dirs {
 				dirs = append(dirs, filepath.Join(x.of, d))
