@@ -55,6 +55,14 @@ func (e *linkedPathError) Is(target error) bool { return target == ErrBoxRefsLin
 // path that does not exist, or that has a file where a folder would be (a
 // reftable repo keeps refs/heads as a file), is not one.
 func (r *hostRepo) refuseLinks(w gitWrites) error {
+	// git reads and writes refs in the folder this file names, whatever
+	// GIT_COMMON_DIR says (measured, 2.43.0). openHostRepo looked for one; it can
+	// have been made since.
+	if _, err := os.Lstat(filepath.Join(r.gitDir, "commondir")); err == nil {
+		return &linkedPathError{".git/commondir", "sends git to another folder's refs; remove it"}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	seen := map[string]bool{}
 	check := func(rel string) error { // rel and every folder above it
 		for i := 0; i <= len(rel); i++ {

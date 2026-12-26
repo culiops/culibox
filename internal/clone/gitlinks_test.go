@@ -536,3 +536,56 @@ func TestFetchRemovesAQuarantineRefThatNamesAnother(t *testing.T) {
 		}
 	}
 }
+
+// A commondir file sends git's refs to the folder it names, whatever common dir
+// CuliBox gives it. One made while the container ran is refused as a link is.
+func TestFetchRefusesACommondirMadeMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, sub := range []string{"bundle", "list-heads"} { // before the import, before box/feat moves
+		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
+			x := newFetchFx(t)
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.CopyFS(other, os.DirFS(filepath.Join(x.of, ".git"))); err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(x.of, ".git", "commondir")
+			g := &onCall{recGit: x.rec, sub: sub, do: func() {
+				if err := os.WriteFile(file, []byte(other+"\n"), 0o644); err != nil {
+					t.Error(err)
+				}
+			}}
+			_, err := Fetch(context.Background(), g, x.dock, x.req)
+			if err == nil || !strings.Contains(err.Error(), ".git/commondir") {
+				t.Errorf("err = %v, want the refusal that names the file", err)
+			}
+			if _, err := os.Stat(filepath.Join(other, "refs", "heads", "box")); err == nil {
+				t.Error("box/feat was written in the other folder")
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := x.ofRev("refs/heads/box/feat"); err == nil {
+				t.Error("box/feat was made")
+			}
+		})
+	}
+}
+
+// A quarantine ref that a power loss cut short is no ref to git's listing, but it
+// is there and stops every fetch: the error has to name it.
+func TestFetchNamesABrokenQuarantineRef(t *testing.T) {
+	t.Parallel()
+	x := newFetchFx(t)
+	q := quarantinePrefix + x.req.Clone.Hash() + "/feat"
+	p := filepath.Join(x.of, ".git", filepath.FromSlash(q))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.fetch(); err == nil || !strings.Contains(err.Error(), "could not remove "+q) {
+		t.Errorf("err = %v, want one that names %s", err, q)
+	}
+}

@@ -985,8 +985,10 @@ func TestReturnMergeOffIsUnchanged(t *testing.T) {
 		if c.dir != x.of {
 			continue
 		}
+		// The import asks whether its own quarantine ref names another ref.
+		own := strings.HasPrefix(c.args[len(c.args)-1], quarantinePrefix)
 		for _, a := range c.args {
-			if a == "symbolic-ref" || a == "merge" || a == "check-attr" {
+			if a == "symbolic-ref" && !own || a == "merge" || a == "check-attr" {
 				t.Errorf("clone_of git call %q with the flag off", c.args)
 			}
 		}
