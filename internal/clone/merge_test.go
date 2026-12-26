@@ -767,6 +767,57 @@ func TestMergeHomeFlagged(t *testing.T) {
 	}
 }
 
+// A new file with the exec bit and no "#!" line holds the merge like any script
+// (a shell runs it, #423); an edit of one the branch already has does not.
+func TestMergeHomeExecWithoutShebang(t *testing.T) {
+	t.Parallel()
+	mkExec := func(x *mergeFx, rel string) { // the box's write keeps the mode of the file that is there
+		x.write(rel, "echo hi\n")
+		if err := os.Chmod(filepath.Join(x.of, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("new", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		before := x.tip()
+		mkExec(x, "tool")
+		x.box("main", map[string]string{"tool": "echo hi\n"})
+		got := x.run(newRec(t), &auditRec{})
+		wantMergeReason(t, got, MergeFlagged)
+		if !slices.Contains(got.Paths, "tool") || x.tip() != before {
+			t.Fatalf("Paths = %q, tip moved %v", got.Paths, x.tip() != before)
+		}
+	})
+	// Dropping the "#!" line of a script is not a quiet edit of it.
+	for name, payload := range map[string]string{
+		"lost its shebang":         "echo more\n",
+		"a BOM before the shebang": "\xef\xbb\xbf#!/bin/sh\necho more\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newMergeFx(t, "main")
+			mkExec(x, "tool")
+			x.commit("host tool", map[string]string{"tool": "#!/bin/sh\necho hi\n"})
+			before := x.tip()
+			x.box("main", map[string]string{"tool": payload})
+			got := x.run(newRec(t), &auditRec{})
+			wantMergeReason(t, got, MergeFlagged)
+			if !slices.Contains(got.Paths, "tool") || x.tip() != before {
+				t.Fatalf("Paths = %q, tip moved %v", got.Paths, x.tip() != before)
+			}
+		})
+	}
+	t.Run("edited", func(t *testing.T) {
+		x := newMergeFx(t, "main")
+		mkExec(x, "tool")
+		x.commit("host tool", map[string]string{"tool": "echo hi\n"})
+		sha := x.box("main", map[string]string{"tool": "echo more\n"})
+		got := x.run(newRec(t), &auditRec{})
+		if got.Reason != "" || x.tip() != sha {
+			t.Fatalf("result = %+v, want the box's commit merged", got)
+		}
+	})
+}
+
 func inspected(r *recGit) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

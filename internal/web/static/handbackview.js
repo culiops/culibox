@@ -176,9 +176,7 @@ function hbFileRow(f, nav) {
 function hbGroupRow(g, nav) {
   const li = hbEl("li", "hb-group");
   const d = hbEl("details", "hb-gd");
-  const parts = [];
-  for (const c of ["executable", "exec-script", "archive"]) if (g.counts[c] > 0) parts.push(g.counts[c] + " " + handbackClassText(c).toLowerCase());
-  d.appendChild(icSet(hbEl("summary", "hb-gsum"), g.dir + " — " + g.files.length + " files (" + parts.join(", ") + ")"));
+  d.appendChild(icSet(hbEl("summary", "hb-gsum"), handbackGroupText(g)));
   const ul = hbEl("ul", "hb-list");
   for (const f of g.files) ul.appendChild(hbFileRow(f, nav));
   d.appendChild(ul);

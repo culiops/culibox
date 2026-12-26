@@ -341,6 +341,25 @@ func importDenyDirs(dataDir, stateRoot string, cfgFiles []string, profilesPath s
 	return append(out, box.FileDirs(profilesPath)...)
 }
 
+// bundleDenyPaths is importDenyDirs for the copy of CLAUDE.md, agents and
+// commands into boxes. CuliBox's own folders stay denied whole, but a config or
+// profiles file kept anywhere else (a link into a dotfiles repo, -config,
+// profiles_path) is denied by itself. Its folder matters to a mount, which could
+// swap the file; a copy only must not take the file, and denying the folder took
+// away every agent the user keeps in that repo. explicit is -config: its folder
+// is CuliBox's own only by name, those of the default files always.
+func bundleDenyPaths(dataDir, stateRoot string, cfgFiles []string, explicit bool, profilesPath string) []string {
+	out := []string{dataDir, stateRoot}
+	for _, f := range cfgFiles {
+		dir := filepath.Dir(f)
+		if base := filepath.Base(dir); !explicit || base == config.RootName || base == config.LegacyRootName {
+			out = append(out, dir)
+		}
+		out = append(out, f)
+	}
+	return append(out, profilesPath)
+}
+
 // warnLeftBehindProfiles: before profiles.json followed the data dir it always
 // sat in the default root. A config with a custom data_dir and no profiles_path
 // would otherwise start with only the seed profiles and say nothing.
@@ -793,6 +812,9 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			// CLAUDE.md imports may not come from agent-box's own data, state
 			// or config files.
 			ImportDeny: importDenyDirs(dataDir, layer.stateRoot, cfgFiles, profilesPathFor(cfg, dataDir)),
+			// The same places for the copied agents and commands, without the
+			// folder of a config file that is only linked or named from there.
+			BundleDeny: bundleDenyPaths(dataDir, layer.stateRoot, cfgFiles, explicitConfig, profilesPathFor(cfg, dataDir)),
 		})
 		if err != nil {
 			log.Printf("config bundle disabled (%v); boxed sessions will run without user config", err)

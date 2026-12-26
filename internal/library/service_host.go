@@ -304,7 +304,7 @@ func hostSkillName(g *bundle.HostGuard, dir, folder string, fileMax int64) strin
 	if err != nil {
 		return folder
 	}
-	if _, bad := g.LinkRefused(real); bad {
+	if _, bad := g.ReachRefused(filepath.Join(dir, "SKILL.md")); bad {
 		return folder
 	}
 	fi, err := os.Lstat(real)

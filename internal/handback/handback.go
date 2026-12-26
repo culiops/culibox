@@ -15,7 +15,8 @@ const (
 	ClassMismatch Class = "extension-mismatch"
 	// ClassExecutable: ELF, Mach-O (thin or fat) or PE, found by content.
 	ClassExecutable Class = "executable"
-	// ClassScript: a "#!" script that also has an exec bit.
+	// ClassScript: a "#!" script, or any other file a shell would run as one,
+	// that also has an exec bit.
 	ClassScript Class = "exec-script"
 	// ClassArchive: zip, gzip, bzip2, xz, zstd, 7z, rar or tar.
 	ClassArchive Class = "archive"
@@ -34,6 +35,10 @@ type Flag struct {
 	SHA256   string  `json:"sha256,omitempty"`
 	HashNote string  `json:"hash_note,omitempty"`
 	Target   string  `json:"target,omitempty"`
+	// NoShebang marks a script that is one only by its exec bit: it has no "#!"
+	// line. It ranks after every other class, and the page groups such files
+	// apart, so they cannot fold a program or a "#!" script away (#423).
+	NoShebang bool `json:"no_shebang,omitempty"`
 }
 
 // Report is the result of one inspection. Truncated is a human sentence naming
@@ -49,8 +54,13 @@ type Report struct {
 	Inspected  int    `json:"inspected"`
 	Truncated  string `json:"truncated,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
+	// ExecAll says an in-place walk held back the flags of files with no "#!"
+	// line, because the disk gives every file the exec bit (see execall.go). It is
+	// a line to show beside other flags, never a reason to list a record.
+	ExecAll bool `json:"exec_all,omitempty"`
 	// Edited lists the paths a branch scan held back from Flags because the base
-	// tip already has them as plain scripts and the box only edited them (#420).
+	// tip already has them as plain exec-bit scripts, with a "#!" line or none as
+	// now, and the box only edited them (#420, #423).
 	// Raw, sorted, once each. Not stored in records; MergeScan ignores it.
 	Edited []string `json:"-"`
 }

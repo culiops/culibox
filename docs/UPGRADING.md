@@ -175,6 +175,14 @@ From this version an approval of an app lasts 90 days, or until you stop it. At 
 
 CuliBox no longer reads an AWS policy that holds the same JSON key twice in one object: it refuses instead of guessing which of the two AWS goes by. That holds for sessions too. An `sso_direct` connection whose permission set has such a policy does not pass the read-only check, and a write window is refused when a write role has one. Remove the second key in AWS.
 
+## Links into credential folders no longer bring files into boxes
+
+This is about accounts with the tick **Bring my own CLAUDE.md, settings, agents and commands into boxes**. From this version, a link among your agents and commands, or a `CLAUDE.md` that is a link, is left out of new boxes when it leads into a place that holds credentials, keys, chats or CuliBox's own files (the [list](SECURITY.md#library-from-this-machine) Add from this machine uses), through one (a credential file that is itself a link into a dotfiles repo), or to a folder with such a place in it. The Codex folder `~/.codex` is on that list, but a link to `~/.codex/AGENTS.md` or `~/.codex/prompts` still works, because they hold no login. An agent or command file of yours with a second name (a hard link) is left out too. Links to a dotfiles repo, another repo, another disk or a single file work as before, unless they go through a folder outside your home that has the name of such a place (`.aws`, `.codex`).
+
+- **What you see.** The session names each file or folder left out and why, under **left out** in its side panel and on its Access tab.
+- **What to do.** Move the file to a folder of its own, for example in your dotfiles repo, and link to it from both places. Replace a hard link with a copy or a symbolic link. The next new box has it.
+- **Boxes that already run** keep the copy they were made with until they are recreated. If a link of yours led to a credential, agents could read it: replace that credential.
+
 ## The automatic backup
 
 `culibox serve` takes a backup when the version it runs differs from the version recorded in `<R>/last-version` (one line, `<version> <commit>`).
