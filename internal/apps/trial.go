@@ -101,6 +101,10 @@ type Live struct {
 	// cannot be worked out. Its Digest is what a press on the card is bound to.
 	Power      permission.Power
 	PowerKnown bool
+	// Unmet: the project lacks something the app needs now. The gate does not
+	// look at it, since nothing that was approved changed; the runner refuses the
+	// step that uses it, so the run fails.
+	Unmet bool
 	// Request is the app's newest record, nil for none or one that cannot be read.
 	Request *permission.Request
 	Now     time.Time
@@ -129,6 +133,7 @@ func LiveApproval(project func(string) (needs.Project, error), sg Signer, latest
 			return lv
 		}
 		lv.Hash, lv.Power, lv.PowerKnown = live.res.NeedsHash, live.power, live.perr == nil
+		lv.Unmet = len(live.res.Unmet) > 0
 		for _, u := range live.res.Unmet {
 			if u.Kind == needs.UnmetAccountUnread {
 				lv.Hold = u.Text

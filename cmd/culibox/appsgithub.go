@@ -178,7 +178,11 @@ func appsGitHubRepos(pj appsProjects, st appsRuns, live func(store.Instance) app
 			slices.SortFunc(out.Covered, func(a, b runner.CoveredRepo) int { return byRepo(a.Repo, b.Repo) })
 		}
 		elsewhere := appsReposElsewhere(all, project)
-		for _, e := range elsewhere[:min(len(elsewhere), maxElsewhere)] {
+		if over := len(elsewhere) - maxElsewhere; over > 0 {
+			logf("apps: %s in %s is not told of %d repositories it does not cover: the list ends at %d", app, project, over, maxElsewhere)
+			elsewhere = elsewhere[:maxElsewhere]
+		}
+		for _, e := range elsewhere {
 			out.Elsewhere = append(out.Elsewhere, e.forApp())
 		}
 		return out, nil
@@ -193,10 +197,11 @@ type appsWatcher struct {
 }
 
 // appsWatchersBefore are the instances of app that this project can leave a
-// repository to, the first made first: made before its own, on, approved for what
-// they may do now, and with a last normal run that went well within
-// handledWithin. Whatever is not known of one leaves it out: two projects that
-// read a repository are fine, a repository that nobody reads is not.
+// repository to, the first made first: made before its own, on, at its version,
+// approved for what they may do now, with nothing they need missing, and with a
+// last normal run that went well within handledWithin. Whatever is not known of
+// one leaves it out: two projects that read a repository are fine, a repository
+// that nobody reads is not.
 func appsWatchersBefore(st appsRuns, live func(store.Instance) apps.Live, project, app string, logf func(string, ...any)) []appsWatcher {
 	list, err := st.ListInstances()
 	if err != nil {
@@ -210,7 +215,9 @@ func appsWatchersBefore(st appsRuns, live func(store.Instance) apps.Live, projec
 	own := slices.IndexFunc(list, func(in store.Instance) bool { return in.Project == project })
 	var out []appsWatcher
 	for _, in := range list[:max(own, 0)] {
-		if !in.Enabled || in.Paused != "" { // the gate does not ask this
+		// The gate asks none of this. One left at another version is an upgrade
+		// that failed: all its runs are refused, and no run of it says so.
+		if !in.Enabled || in.Paused != "" || in.Version != list[own].Version {
 			continue
 		}
 		runs, err := st.ListStartedRuns(in.ID, watcherRuns)
@@ -219,9 +226,10 @@ func appsWatchersBefore(st appsRuns, live func(store.Instance) apps.Live, projec
 			continue
 		}
 		lv := live(in) // after the runs, so its clock is not before the end of one
-		// The gate stays open when what the app needs cannot be worked out: the
-		// runner refuses that run.
-		if open, _ := apps.ApprovalDecision(in, lv); !open || lv.Hash == "" || !lastRunWentWell(runs, lv.Now) {
+		// The gate stays open when what the app needs cannot be worked out, and
+		// when the project lacks some of it: the runner refuses that run. What any
+		// step lacks counts: of a run that fails later on, nothing found is told.
+		if open, _ := apps.ApprovalDecision(in, lv); !open || lv.Hash == "" || lv.Unmet || !lastRunWentWell(runs, lv.Now) {
 			continue
 		}
 		out = append(out, appsWatcher{project: in.Project, power: lv.Power})

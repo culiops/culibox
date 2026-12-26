@@ -777,6 +777,35 @@ func TestNoAdoptionWithGitHub(t *testing.T) {
 	}
 }
 
+// A permission or a website the project took back changes neither the hash nor the
+// power, so the gate stays open and the run fails: only Unmet tells.
+func TestLiveSaysThatANeedIsUnmet(t *testing.T) {
+	r := githubRig(t, githubCatalog(t, nil), "shop-web")
+	in, _ := r.into(t, permission.Approved)
+	was, met := r.svc.Live(in), r.proj
+	if was.Unmet {
+		t.Fatal("a need is unmet from the start")
+	}
+	for name, take := range map[string]func(p *needs.Project){
+		"a permission": func(p *needs.Project) { p.GitHub.Ceiling = map[string]string{"contents": "read"} },
+		"a website":    func(p *needs.Project) { p.EffectiveEgress = needs.Egress{Allow: []string{"other.example"}} },
+	} {
+		p := met
+		take(&p)
+		r.pmu.Lock()
+		r.proj = p
+		r.pmu.Unlock()
+		lv := r.svc.Live(in)
+		if !lv.Unmet {
+			t.Errorf("%s was taken back: not unmet", name)
+		}
+		if ok, why := ApprovalDecision(in, lv); !ok || lv.Hash != was.Hash || lv.Power.Digest() != was.Power.Digest() {
+			t.Errorf("%s was taken back: open %v (%s), hash and power the same %v %v; want what was approved to be the same",
+				name, ok, why, lv.Hash == was.Hash, lv.Power.Digest() == was.Power.Digest())
+		}
+	}
+}
+
 func TestGitHubWords(t *testing.T) {
 	noAWS := func(t *testing.T, where, words string) {
 		t.Helper()
