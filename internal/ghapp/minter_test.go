@@ -588,3 +588,85 @@ func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
 		t.Fatalf("err = %v (%+v)", err, ni)
 	}
 }
+
+func TestMintForASessionRefusesAnAppPermission(t *testing.T) {
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"GET /app/installations":                  serve(200, `[{"id":9,"account":{"login":"acme"}}]`),
+		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
+	})
+	m := oneAppMinter(t, c)
+	in := MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, ClientID: "cid",
+		Permissions: map[string]string{"vulnerability_alerts": "read", "metadata": "read"}}
+	if _, err := m.Mint(context.Background(), in); err == nil || !strings.Contains(err.Error(), "vulnerability_alerts") {
+		t.Fatalf("a session mint: %v, want a refusal", err)
+	}
+	if n := f.total(); n != 0 {
+		t.Fatalf("http calls = %d, want 0", n)
+	}
+
+	in.AppStep = true
+	if _, err := m.Mint(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"repositories":["shop-web"],"permissions":{"metadata":"read","vulnerability_alerts":"read"}}`
+	if got := f.bodies["POST /app/installations/9/access_tokens"]; got != want {
+		t.Fatalf("CreateToken body = %s, want %s", got, want)
+	}
+
+	calls := f.total()
+	for _, perms := range []map[string]string{{"contents": "write"}, {"vulnerability_alerts": "write"}, {"administration": "read"}, nil} {
+		in.Permissions = perms
+		if _, err := m.Mint(context.Background(), in); err == nil {
+			t.Errorf("an app step minted %v", perms)
+		}
+	}
+	if n := f.total(); n != calls {
+		t.Fatalf("a refused app step made %d http calls", n-calls)
+	}
+}
+
+func TestMintForAStepChecksTheApp(t *testing.T) {
+	f, c := newGHFake(t, nil)
+	p := writeKey(t, t.TempDir(), "k.pem", 0o600, false, genKey(t))
+	app := config.GitHubApp{Name: "app", ClientID: "cid", PrivateKey: config.KeyRef{Type: "file", Path: p}}
+	m := NewMinter([]config.GitHubApp{app}, c)
+	in := MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, AppStep: true,
+		Permissions: map[string]string{"vulnerability_alerts": "read"}}
+	if _, err := m.Mint(context.Background(), in); err == nil {
+		t.Error("minted with no client id")
+	}
+	app.ClientID = "other"
+	m.SetApps([]config.GitHubApp{app})
+	in.ClientID = "cid"
+	if _, err := m.Mint(context.Background(), in); err == nil {
+		t.Error("minted for an App that was defined again with another client id")
+	}
+	if n := f.total(); n != 0 {
+		t.Fatalf("http calls = %d, want 0", n)
+	}
+}
+
+// A repository that is gone or renamed must read as a refused repository, not as
+// an App that is not installed: the step is found by its owner.
+func TestMintForAStepFindsTheOwner(t *testing.T) {
+	for _, status := range []int{404, 301} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f, c := newGHFake(t, map[string]http.HandlerFunc{
+				"GET /repos/acme/old-tool/installation":   serve(status, `{"message":"no"}`),
+				"GET /app/installations":                  serve(200, `[{"id":9,"account":{"login":"Acme"}}]`),
+				"GET /app":                                serve(200, `{"slug":"cb-dev"}`),
+				"POST /app/installations/9/access_tokens": serve(422, `{"message":"There is at least one repository that does not exist"}`),
+			})
+			m := oneAppMinter(t, c)
+			_, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"old-tool", "shop-web"},
+				AppStep: true, ClientID: "cid", Permissions: map[string]string{"vulnerability_alerts": "read"}})
+			var se *ScopeError
+			if !errors.As(err, &se) || errors.Is(err, ErrNotInstalled) {
+				t.Fatalf("err = %v, want the refusal of the token", err)
+			}
+			if n := f.count("GET /app/installations"); n != 1 {
+				t.Fatalf("looked for the owner's installation %d times", n)
+			}
+		})
+	}
+}

@@ -105,14 +105,18 @@ type GitHubOwner struct {
 
 // GitHubBinding gives a boxed profile GitHub access through the credential
 // broker: read by default, write only on the keys GitHubWritablePermissions
-// lists. Every field shapes the scope, so all of them go into Hash and
-// therefore into the box key.
+// lists. Every field that shapes a session's scope goes into Hash and therefore
+// into the box key; AppPermissions is not one and stays out.
 type GitHubBinding struct {
 	Owners      []GitHubOwner     `json:"owners"`
 	Permissions map[string]string `json:"permissions,omitempty"` // empty = DefaultGitHubPermissions()
 	// EgressAllow adds hosts (exact or *.suffix) to the egress proxy's default
 	// allowlist for this binding's boxes.
 	EgressAllow []string `json:"egress_allow,omitempty"`
+	// AppPermissions are for app steps only: no session token holds one. A field
+	// of its own because an older server refuses an unknown key in Permissions,
+	// but ignores an unknown field.
+	AppPermissions map[string]string `json:"app_permissions,omitempty"`
 }
 
 const maxGitHubRepos = 100
@@ -148,6 +152,37 @@ func GitHubPermissionAllowed(key, level string) bool {
 		return false
 	}
 	return level == "read" || (level == "write" && slices.Contains(githubWritableKeys, key))
+}
+
+// githubAppOnlyKeys are the permissions only an app step may ask for, never a
+// session.
+var githubAppOnlyKeys = []string{"vulnerability_alerts"}
+
+// GitHubAppPermissionKeys lists what app_permissions may name: the session keys,
+// then the ones for apps only. The result is a fresh slice.
+func GitHubAppPermissionKeys() []string {
+	return slices.Concat(githubPermissionKeys, githubAppOnlyKeys)
+}
+
+// GitHubAppPermissionAllowed reports whether an app may ask for key at level.
+// Apps only read in this version.
+func GitHubAppPermissionAllowed(key, level string) bool {
+	return level == "read" && slices.Contains(GitHubAppPermissionKeys(), key)
+}
+
+var githubPermissionWords = map[string]string{
+	"actions": "Actions", "checks": "checks", "contents": "code", "pull_requests": "pull requests",
+	"issues": "issues", "metadata": "metadata", "statuses": "commit statuses",
+	"vulnerability_alerts": "Dependabot alerts",
+}
+
+// GitHubPermissionWords is key in GitHub's own words, for text a person reads;
+// a key it does not know is returned as it is.
+func GitHubPermissionWords(key string) string {
+	if w, ok := githubPermissionWords[key]; ok {
+		return w
+	}
+	return key
 }
 
 // HasPAT reports whether any owner takes its credential from a static token.
@@ -193,6 +228,19 @@ func (b GitHubBinding) EffectivePermissions() map[string]string {
 		return DefaultGitHubPermissions()
 	}
 	return maps.Clone(b.Permissions)
+}
+
+// AppCeiling is the most an app may be given under this binding:
+// EffectivePermissions plus AppPermissions, the higher level of the two. The
+// result is a fresh map the caller may keep.
+func (b GitHubBinding) AppCeiling() map[string]string {
+	out := b.EffectivePermissions()
+	for k, v := range b.AppPermissions {
+		if out[k] != "write" {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // OwnerEntry finds the entry for an owner; GitHub logins are case-insensitive.
@@ -267,6 +315,17 @@ func (b GitHubBinding) Validate() error {
 			return WithField("github.permissions", fmt.Errorf("github.permissions: %q cannot be %q: only %s may be \"write\", every other permission is \"read\"", k, v, strings.Join(githubWritableKeys, ", ")))
 		}
 	}
+	if b.AppPermissions != nil && len(b.AppPermissions) == 0 {
+		return WithField("github.app_permissions", errors.New("github.app_permissions: empty; omit it or name at least one"))
+	}
+	for _, k := range slices.Sorted(maps.Keys(b.AppPermissions)) {
+		if !slices.Contains(GitHubAppPermissionKeys(), k) {
+			return WithField("github.app_permissions", fmt.Errorf("github.app_permissions: %q is not an allowed permission (want one of %s)", k, strings.Join(GitHubAppPermissionKeys(), ", ")))
+		}
+		if v := b.AppPermissions[k]; !GitHubAppPermissionAllowed(k, v) {
+			return WithField("github.app_permissions", fmt.Errorf("github.app_permissions: %q cannot be %q: an app may only \"read\"", k, v))
+		}
+	}
 	if len(b.EgressAllow) > maxEgressAllow {
 		return fmt.Errorf("github.egress_allow has more than %d entries", maxEgressAllow)
 	}
@@ -308,6 +367,7 @@ func (b GitHubBinding) Clone() *GitHubBinding {
 	if b.Permissions != nil {
 		c.Permissions = maps.Clone(b.Permissions)
 	}
+	c.AppPermissions = maps.Clone(b.AppPermissions)
 	if b.Owners != nil {
 		c.Owners = make([]GitHubOwner, len(b.Owners))
 		for i, o := range b.Owners {
