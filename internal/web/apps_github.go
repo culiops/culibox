@@ -426,9 +426,9 @@ func (e *AppsEngine) allowGitHub(w http.ResponseWriter, r *http.Request, rt apps
 // missingReads are those of keys that apps of a project with the binding b do not have
 // and may be given. What an app may never have is left out, whatever it asks for.
 func missingReads(b *config.GitHubBinding, keys []string) []string {
-	have := b.AppCeiling()
+	have := needs.GitHubAccess{Ceiling: b.AppCeiling()}
 	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
-		return have[k] != "" || !config.GitHubAppPermissionAllowed(k, "read")
+		return have.Lets(k) || !config.GitHubAppPermissionAllowed(k, "read")
 	})
 }
 

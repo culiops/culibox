@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/ghapp"
 	"github.com/culiops/culibox/internal/permission"
+	profilestore "github.com/culiops/culibox/internal/store"
 )
 
 const githubSource = `  code:
@@ -416,6 +419,39 @@ func TestAllowGitHub(t *testing.T) {
 		code, v := g.press("allow-github", g.bodyOf("allow-github"))
 		if code != 409 || v["code"] != "project_changed" || g.proj("proj").GitHub.AppPermissions != nil || len(g.rows()) != 0 {
 			t.Fatalf("%d %v, rows %q", code, v, g.rows())
+		}
+	})
+
+	// A profiles file edited by hand is loaded as it is. A level that is none counts as
+	// missing on the screen, so the press puts the right one in its place.
+	t.Run("a level that is none", func(t *testing.T) {
+		g := newRig(t)
+		p := g.proj("proj")
+		p.GitHub = p.GitHub.Clone()
+		p.GitHub.AppPermissions = map[string]string{"metadata": "read", "vulnerability_alerts": "none"}
+		path := filepath.Join(t.TempDir(), "profiles.json")
+		b, err := json.Marshal([]config.AgentConfig{p})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := profilestore.Open(path)
+		if err != nil {
+			t.Fatalf("the file is refused: %v", err)
+		}
+		pm := NewProfileManager(nil, nil, "", nil, st, func([]config.AgentConfig) {})
+		pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}, {Name: "labs", ClientID: "Iv1.def"}})
+		g.pm, g.e.Projects, g.s.Profiles = pm, pm, pm
+		if code, v := g.press("allow-github", g.bodyOf("allow-github")); code != 200 {
+			t.Fatalf("%d %v", code, v)
+		}
+		if got := g.proj("proj").GitHub.AppPermissions; !reflect.DeepEqual(got, map[string]string{"metadata": "read", "vulnerability_alerts": "read"}) {
+			t.Fatalf("app permissions %v", got)
+		}
+		if v := g.preview("proj"); len(v.Unmet) != 0 {
+			t.Fatalf("still in the way: %+v", v.Unmet)
 		}
 	})
 

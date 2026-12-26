@@ -141,6 +141,12 @@ type GitHubAccess struct {
 	Ceiling map[string]string
 }
 
+// Lets says whether an app may read what the permission k is for. A level that is
+// neither of the two is none: a profiles file edited by hand is loaded as it is.
+func (a GitHubAccess) Lets(k string) bool {
+	return a.Ceiling[k] == "read" || a.Ceiling[k] == "write"
+}
+
 // Project is what the project allows, a plain value the adapter fills.
 type Project struct {
 	AWSConnections []AWSConn
@@ -473,7 +479,7 @@ func resolveGitHubSource(st SourceState, name string, want map[string]string, ac
 	var missing, words []string
 	for _, k := range asked {
 		st.Permissions = append(st.Permissions, k+":"+want[k])
-		if have := access.Ceiling[k]; have != "read" && have != "write" {
+		if !access.Lets(k) {
 			missing = append(missing, k)
 			words = append(words, config.GitHubPermissionWords(k))
 		}
