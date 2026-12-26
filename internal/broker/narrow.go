@@ -121,6 +121,9 @@ func (b *Broker) narrowed(step *ssoStep, c Creds, res awsprobe.GateResult) (Cred
 	switch {
 	case err == nil && !must:
 		_, err = askApprovals(b, sp, func(a Approvals) (struct{}, error) { return struct{}{}, a.Narrowed(sp.approval.RequestID, conn) })
+		if err != nil {
+			b.noteNo(sp, conn, err)
+		}
 	case err != nil && !must:
 		var why *NarrowingError
 		errors.As(err, &why)

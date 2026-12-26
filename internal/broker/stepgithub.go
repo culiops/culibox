@@ -123,7 +123,13 @@ type repoLister interface {
 var _ repoLister = (*ghapp.Minter)(nil) // asked for at run time, so a change of it must not go unseen
 
 // stepGitHubTime bounds what one request of a step asks of GitHub, two mints and a
-// list at most, all together: the broker's server stops writing after 30 seconds.
+// list of many pages at most, all together: the broker's server stops writing after
+// 30 seconds. Not in it is what comes after the last call: two checks of the
+// approval and the token's row, a moment each, or up to 5 seconds each while
+// something holds the store. The reply can be lost then, which costs the step that
+// one request: the token is listed and cached by then, so the next request gets it
+// and the end of the step revokes it. Less time here would cut off the list of an
+// App with many repositories, and the person would be told that GitHub refused.
 const stepGitHubTime = 25 * time.Second
 
 // stepNoGitHubReply is the one 403 text of a step on the GitHub route, whatever the
@@ -437,54 +443,113 @@ func (b *Broker) stepOver(sp *stepPrincipal, now time.Time) {
 	b.revokeStep(sp)
 }
 
-// revokeStep takes the GitHub tokens of sp off the list and revokes them, each at
-// the same time as the others, so that every one is tried and all of them take the
-// time of one call (ghTokenTimeout). It returns at once. The channel closes when
-// they are done, and those of sp that began earlier with them; nil when there is
-// nothing to wait for. Never call it with a lock held.
-func (b *Broker) revokeStep(sp *stepPrincipal) <-chan struct{} {
+// revokeStep takes the GitHub tokens of sp, which goes on, off the list and
+// revokes them. It returns at once; the end of the step waits for it (endSteps),
+// and tries those that failed once more. Never call it with a lock held.
+func (b *Broker) revokeStep(sp *stepPrincipal) {
 	if len(sp.github) == 0 {
-		return nil
+		return
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	toks := b.forgetGitHubLocked(sp.id)
-	earlier := sp.revoking
-	if len(toks) == 0 {
-		b.mu.Unlock()
-		return earlier
+	if len(toks) == 0 { // always so once b.closing is set: RevokeAllGitHub took them, and nothing is listed after it
+		return
 	}
-	done := make(chan struct{})
-	sp.revoking = done // where they leave the list: the end of the step finds them in one or the other
-	revoke := func() {
+	done, earlier := make(chan struct{}), sp.revoking
+	sp.revoking = done
+	b.revokeWG.Add(1) // see revokeAsync
+	go func() {
+		defer b.revokeWG.Done()
 		defer close(done)
-		var all sync.WaitGroup
-		for _, t := range toks {
-			all.Go(func() { b.revokeTokens(context.Background(), sp.id, []issued{t}) })
-		}
-		all.Wait()
+		failed := b.revokeTogether(context.Background(), sp.id, toks)
+		b.mu.Lock()
+		sp.unrevoked = append(sp.unrevoked, failed...)
+		b.mu.Unlock()
 		if earlier != nil {
 			<-earlier
 		}
-	}
-	if b.closing { // nothing may be added to revokeWG any more (see revokeAsync)
-		b.mu.Unlock()
-		revoke()
-		return done
-	}
-	b.revokeWG.Add(1)
-	b.mu.Unlock()
-	go func() { defer b.revokeWG.Done(); revoke() }()
-	return done
+	}()
 }
 
-// endStep drops what is held for sp, which is not registered any more. It returns
-// when the GitHub tokens sp was given are revoked, or could not be in the time of
-// one call, so that nothing that starts next runs beside a token that still works.
-// Never call it with a lock held.
-func (b *Broker) endStep(sp *stepPrincipal) {
-	revoked := b.revokeStep(sp)
-	b.Forget(sp.id)
-	if revoked != nil {
-		<-revoked
+// revokeTogether is revokeTokens with every call at the same time, so that all of
+// them take the time of one (ghTokenTimeout).
+func (b *Broker) revokeTogether(ctx context.Context, sid string, toks []issued) (failed []issued) {
+	var mu sync.Mutex
+	var all sync.WaitGroup
+	for _, t := range toks {
+		all.Go(func() {
+			f := b.revokeTokens(ctx, sid, []issued{t})
+			mu.Lock()
+			defer mu.Unlock()
+			failed = append(failed, f...)
+		})
+	}
+	all.Wait()
+	return failed
+}
+
+// endingStep is a step that was taken out of the registry, with the GitHub tokens
+// that were on the list then.
+type endingStep struct {
+	sp   *stepPrincipal
+	toks []issued
+}
+
+// endSteps ends the steps that pick chooses. It returns when the GitHub tokens they
+// were given are revoked, or could not be in the time of one call for all of them
+// (ghTokenTimeout), so that nothing that starts next runs beside a token that still
+// works. Never call it with a lock held.
+//
+// A step leaves the registry and its tokens leave the list in one section of b.mu.
+// Every route forgets an id it does not find (Forget), so a request between the two
+// would take the tokens, and nothing here would know of their revoke.
+func (b *Broker) endSteps(pick func(*stepPrincipal) bool) {
+	var ends []endingStep
+	b.mu.Lock()
+	b.steps.mu.Lock()
+	for id, sp := range b.steps.steps {
+		if pick(sp) {
+			delete(b.steps.steps, id)
+			ends = append(ends, endingStep{sp, b.forgetGitHubLocked(id)})
+		}
+	}
+	b.steps.mu.Unlock()
+	if len(ends) > 0 && !b.closing { // as in revokeAsync; at a shutdown the caller alone waits
+		b.revokeWG.Add(1)
+		defer b.revokeWG.Done()
+	}
+	b.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), b.ghTokenTimeout)
+	defer cancel()
+	var all sync.WaitGroup
+	for _, e := range ends {
+		b.Forget(e.sp.id)
+		if len(e.sp.github) == 0 {
+			continue
+		}
+		all.Go(func() { b.revokeTogether(ctx, e.sp.id, e.toks) })
+		all.Go(func() { b.revokeAgain(ctx, e.sp) })
+	}
+	all.Wait()
+}
+
+// revokeAgain waits for the revokes that a no began while sp ran (each has its own
+// limit), and tries those that failed once more in what is left of ctx.
+func (b *Broker) revokeAgain(ctx context.Context, sp *stepPrincipal) {
+	b.mu.Lock()
+	began := sp.revoking // no other begins: nothing is listed for a step that ended
+	b.mu.Unlock()
+	if began == nil {
+		return
+	}
+	<-began
+	b.mu.Lock()
+	failed := sp.unrevoked
+	sp.unrevoked = nil
+	b.mu.Unlock()
+	if ctx.Err() == nil { // else no call would be made, and each has its row
+		b.revokeTogether(ctx, sp.id, failed)
 	}
 }
