@@ -549,6 +549,13 @@ func TestFetchRefusesACommondirMadeMeanwhile(t *testing.T) {
 			if err := os.CopyFS(other, os.DirFS(filepath.Join(x.of, ".git"))); err != nil {
 				t.Fatal(err)
 			}
+			// The repo's own objects, so that nothing but the refusal stops the write.
+			if err := os.RemoveAll(filepath.Join(other, "objects")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(x.of, ".git", "objects"), filepath.Join(other, "objects")); err != nil {
+				t.Fatal(err)
+			}
 			file := filepath.Join(x.of, ".git", "commondir")
 			g := &onCall{recGit: x.rec, sub: sub, do: func() {
 				if err := os.WriteFile(file, []byte(other+"\n"), 0o644); err != nil {
