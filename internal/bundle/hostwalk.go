@@ -95,7 +95,7 @@ type heldDir struct {
 	path  string
 	chain []fs.FileInfo
 	place string   // why the folder itself is no place to go into, "" when it is (HostGuard.placeOf)
-	also  []called // other paths it was reached by: with the names of the links on the way, not where they lead
+	also  []string // other paths outside this home it was reached by, with the names of the links on the way (known)
 	up    *heldDir // the folder above, as it was reached (its names; its root can be closed)
 	// isHome is true for the home, inHome for it and everything in it.
 	isHome, inHome bool
@@ -153,7 +153,7 @@ func (d heldDir) close() {
 }
 
 // called is a path something was reached by, and whether that name is one in
-// this home (of the home folder itself: true for what is in it).
+// this home.
 type called struct {
 	path string
 	home bool
@@ -165,23 +165,22 @@ func (d heldDir) names(name string) []called {
 	out := make([]called, 0, 1+len(d.also))
 	out = append(out, called{filepath.Join(d.path, name), d.inHome})
 	for _, a := range d.also {
-		out = append(out, called{filepath.Join(a.path, name), a.home || d.isHome})
+		out = append(out, called{filepath.Join(a, name), false})
 	}
 	return out
 }
 
-// known adds names to what d was reached by, the ones that say something new
-// about d or what is below it (nameTail). More than maxNames is refused like a
-// loop: each link on the way can add as many as there are.
+// known adds names to what d was reached by, the ones that say something about
+// d or what is below it that its real path does not: one outside this home with
+// a tail (nameTail) no other has. More than maxNames is refused like a loop:
+// each link on the way can add as many as there are.
 func (g *HostGuard) known(d *heldDir, names []called) error {
 	for _, n := range names {
 		tail := g.nameTail(n.path)
-		if tail == "" && n.home == d.inHome {
-			continue // its real path says as much
+		if n.home || tail == "" || slices.ContainsFunc(d.also, func(a string) bool { return g.nameTail(a) == tail }) {
+			continue
 		}
-		if !slices.ContainsFunc(d.also, func(a called) bool { return a.home == n.home && g.nameTail(a.path) == tail }) {
-			d.also = append(slices.Clip(d.also), n)
-		}
+		d.also = append(slices.Clip(d.also), n.path)
 	}
 	if len(d.also) > maxNames {
 		return syscall.ELOOP
@@ -584,11 +583,14 @@ func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldD
 // they make of it.
 func (w *hostWalk) childOf(d, parent heldDir, name string) heldDir {
 	d.up, d.shared = &parent, parent.shared
-	if len(parent.also) > 0 {
-		d.also = parent.names(name)[1:]
-		if d.place == "" {
-			d.place = w.g.placeNamed(d.also)
+	d.also = nil
+	for _, a := range parent.also {
+		if a = filepath.Join(a, name); w.g.nameTail(a) != "" {
+			d.also = append(d.also, a)
 		}
+	}
+	if d.place == "" {
+		d.place = w.g.placeAlso(d)
 	}
 	return d
 }
@@ -713,7 +715,7 @@ func (w *hostWalk) resolve(from heldDir, to string) (*resolved, error) {
 				return fail(err)
 			}
 			if d.place == "" {
-				d.place = w.g.placeNamed(d.also)
+				d.place = w.g.placeAlso(*d)
 			}
 			continue
 		}
@@ -780,7 +782,9 @@ func (w *hostWalk) resolve(from heldDir, to string) (*resolved, error) {
 			if was := above[d.path]; step.own && was != nil {
 				d.also, d.place = was.also, was.place
 			}
-			d.in = in
+			if !d.isHome { // what is in this home is told by the list itself
+				d.in = in
+			}
 			r.dirs = append(r.dirs, d)
 		default:
 			names := top.names(s)
@@ -917,6 +921,15 @@ func (g *HostGuard) placeNamed(names []called) string {
 		return ReasonLinkSystem
 	}
 	return g.anotherHome(names)
+}
+
+// placeAlso is placeNamed for the other names d was reached by.
+func (g *HostGuard) placeAlso(d heldDir) string {
+	names := make([]called, len(d.also))
+	for i, a := range d.also {
+		names[i].path = a
+	}
+	return g.placeNamed(names)
 }
 
 // held fills in what the guard knows of the folder d, just opened in parent.

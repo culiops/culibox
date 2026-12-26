@@ -1356,6 +1356,61 @@ func TestBundleManyNestedFolderLinks(t *testing.T) {
 	wantNoLinkDrops(t, b)
 }
 
+// A name outside this home for a folder in it does not make what is there
+// another home's.
+func TestBundleLinkByAnotherNameOfAFolderInThisHome(t *testing.T) {
+	home, src, m := linkSource(t)
+	base := filepath.Dir(home)
+	impWrite(t, filepath.Join(home, "code", "p", ".codex", "prompts", "x.md"), "x\n")
+	impWrite(t, filepath.Join(home, "code", "p", ".codex", "AGENTS.md"), "a\n")
+	symlink(t, filepath.Join(home, "code"), filepath.Join(base, "workspace"))
+	symlink(t, filepath.Join(base, "workspace", "p", ".codex", "prompts"), filepath.Join(src, "commands", "alias"))
+	symlink(t, filepath.Join(base, "workspace", "p", ".codex", "AGENTS.md"), filepath.Join(src, "commands", "a.md"))
+	b := ensure(t, m)
+	wantFile(t, b, "commands/alias/x.md", "x\n")
+	wantFile(t, b, "commands/a.md", "a\n")
+	wantNoLinkDrops(t, b)
+}
+
+// A place of another home that is a link to this home is still that place.
+func TestBundleAnotherHomesPlaceThatIsThisHome(t *testing.T) {
+	home, src, m := linkSource(t)
+	other := filepath.Join(filepath.Dir(home), "disk", "me")
+	impWrite(t, filepath.Join(home, "gh", "hosts.yml"), "sekret\n")
+	symlink(t, home, filepath.Join(other, ".config"))
+	symlink(t, filepath.Join(other, ".config", "gh", "hosts.yml"), filepath.Join(src, "commands", "gh"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	if got := dropReason(b, "commands/gh"); got != ReasonLinkDenied {
+		t.Errorf("reason %q", got)
+	}
+}
+
+// What the folders above the home are called says nothing about what is in it.
+func TestBundleHomeUnderAListedName(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "me", ".var", "app", "ide")
+	src := filepath.Join(home, ".claude")
+	impWrite(t, filepath.Join(src, "commands", "own.md"), "o\n")
+	symlink(t, "own.md", filepath.Join(src, "commands", "same.md"))
+	impWrite(t, filepath.Join(home, ".aws", "credentials"), "sekret\n")
+	symlink(t, "../../.aws/credentials", filepath.Join(src, "commands", "aws.md"))
+	t.Setenv("HOME", home)
+	m, err := New(Options{Source: src, Root: filepath.Join(base, "b"), HostHome: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "commands/same.md", "o\n")
+	if got := dropReason(b, "commands/aws.md"); got == "" {
+		t.Error("the credential is not left out")
+	}
+}
+
 // A copy from this machine follows links by the same steps.
 func TestHostGuardDeniedFileThatIsALinkIsRefused(t *testing.T) {
 	home, _, m := linkSource(t)
