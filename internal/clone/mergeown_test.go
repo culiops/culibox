@@ -299,9 +299,7 @@ func TestMergeLikePlainGit(t *testing.T) {
 				tc.setup(x)
 			}
 			plain := &mergeFx{t: t, of: filepath.Join(t.TempDir(), "plain"), br: "main"}
-			if err := os.CopyFS(plain.of, os.DirFS(x.of)); err != nil {
-				t.Fatal(err)
-			}
+			copyRepo(t, plain.of, x.of)
 			fixtureGit(t, plain.of, "status") // the copy's files are new to its index
 			fixtureGit(t, plain.of, "merge", "-q", "--ff-only", "box/main")
 
@@ -322,6 +320,27 @@ func TestMergeLikePlainGit(t *testing.T) {
 				t.Errorf("HEAD's reflog = %q, %v", log, err)
 			}
 		})
+	}
+}
+
+// copyRepo copies the repository src to dst with the permissions its files have:
+// os.CopyFS alone makes them under the umask, so 0644 becomes 0664 where that is 002.
+func copyRepo(t *testing.T, dst, src string) {
+	t.Helper()
+	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		return os.Chmod(filepath.Join(dst, strings.TrimPrefix(p, src)), fi.Mode().Perm())
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
