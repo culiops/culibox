@@ -48,6 +48,10 @@ def short_hash(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _fix_id(key, gen):
+    return "fix-%s-%d" % (short_hash(key), gen)
+
+
 def _development(alert):
     return alert["scope"] == "development"
 
@@ -101,7 +105,7 @@ def fixes(conn):
     for key, fix in found.items():
         fix["alerts"].sort(key=_alert_order)
         fix["gen"] = gens.get(key, 1)
-        fix["id"] = "fix-%s-%d" % (short_hash(key), fix["gen"])
+        fix["id"] = _fix_id(key, fix["gen"])
     return sorted(found.values(), key=_fix_order)
 
 
@@ -109,10 +113,14 @@ def _advisory(alert):
     return alert["id"] or "#%d" % alert["number"]
 
 
-def _number(conn):
+def _number(conn, answers):
     """Give each open fix its gen: one higher when an advisory it never had joins it, when one it had gets its first
     patched version, when one of its CVEs is on CISA's list for the first time, or when it was gone and is back.
-    What it had is never forgotten, so a list that was short once changes nothing."""
+    What it had is never forgotten, so a list that was short once brings no second message.
+
+    A CVE that leaves the list while the fix is not set aside is kept as exploited_left: the person can then set
+    the fix aside without seeing the mark, so the CVE's return raises the gen of a fix that is set aside."""
+    listed = {cve for cve, in conn.execute("select cve from exploited")}
     found = fixes(conn)
     for fix in found:
         ids = {_advisory(a) for a in fix["alerts"]}
@@ -123,11 +131,16 @@ def _number(conn):
         if row is not None:
             gen, known = row[0], json.loads(row[1])
         had, had_patch = set(known.get("advisories", [])), set(known.get("patched", []))
-        counted = set(known.get("exploited", []))
-        if row is not None and (known.get("gone") or ids - had or (patched & had) - had_patch or hot - counted):
+        counted, left = set(known.get("exploited", [])), set(known.get("exploited_left", []))
+        returned = hot & left and answers.get(_fix_id(fix["key"], gen)) == "skip"
+        if row is not None and (known.get("gone") or ids - had or (patched & had) - had_patch
+                                or hot - counted - left or returned):
             gen += 1
+        if answers.get(_fix_id(fix["key"], gen)) != "skip":
+            left |= counted - listed
+            counted &= listed
         now_known = {"advisories": sorted(had | ids), "patched": sorted(had_patch | patched),
-                     "exploited": sorted(counted | hot)}
+                     "exploited": sorted(counted | hot), "exploited_left": sorted(left - hot)}
         conn.execute("insert or replace into fix(key, gen, known) values (?, ?, ?)",
                      (fix["key"], gen, json.dumps(now_known, ensure_ascii=False)))
     _mark_gone(conn, {fix["key"] for fix in found})
@@ -151,6 +164,7 @@ def main(clock=time.time):
         sys.stderr.write("rank: %s\n" % e)
         return 1
     now = sp_rules.iso(clock())
+    answers = sp_rules.read_feedback()
     try:
         listed = cisa_list(base)
     except sp_io.Unavailable as e:
@@ -163,14 +177,17 @@ def main(clock=time.time):
             # cisa_at: the last read. cisa_failed_at: the first try that failed since then, or ever.
             if listed is not None:
                 # The newest list only, so that a wrong one is put right by the next. One transaction with the rest.
-                conn.execute("delete from exploited")
+                before = conn.execute("delete from exploited").rowcount
+                if len(listed) * 2 < before:  # taken all the same: the step's log says it
+                    sys.stderr.write("rank: CISA's list has %d vulnerabilities, less than half of the %d before\n"
+                                     % (len(listed), before))
                 conn.executemany("insert into exploited(cve) values (?)", [(c,) for c in sorted(listed)])
                 sp_rules.set_meta(conn, "cisa_at", now)
                 sp_rules.set_meta(conn, "cisa_failed_at", None)
             elif sp_rules.get_meta(conn, "cisa_failed_at") is None:
                 sp_rules.set_meta(conn, "cisa_failed_at", now)
             sp_rules.set_meta(conn, "cisa_read", listed is not None)
-            count = _number(conn)
+            count = _number(conn, answers)
             conn.commit()
         except BaseException:
             conn.rollback()

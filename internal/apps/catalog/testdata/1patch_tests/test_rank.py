@@ -230,6 +230,18 @@ class NewestListTests(RankCase):
         self.assertIn("Attackers use this hole now", md)
         self.assertEqual(self.group("fix"), [marked])
 
+    def test_a_list_under_half_of_the_last_one_is_read_and_logged(self):
+        self.on_cisa(*self.many(9))
+        self.rank()
+        self.assertNotIn("less than half", self.said)  # there was one id before
+        for n, said in ((5, False), (2, True), (1, False), (4, False)):  # half and more is no line
+            self.on_cisa(*self.many(n))
+            self.rank()
+            self.assertEqual("less than half" in self.said, said, n)
+            self.assertEqual(len(self.known()), n)
+            if said:
+                self.assertEqual(self.said, "rank: CISA's list has 2 vulnerabilities, less than half of the 5 before\n")
+
     def test_the_first_good_list_cleans_what_older_lists_left(self):
         for cve in ("CVE-2026-0007", "CVE-2026-9998", "CVE-2026-9999"):
             self.write("insert into exploited(cve) values (?)", cve)
@@ -250,6 +262,77 @@ class NewestListTests(RankCase):
             with self.assertRaises(RuntimeError):
                 self.rank()
         self.assertEqual((self.known(), self.dates()), before)
+
+
+class LeftListTests(RankCase):
+    """A CVE leaves CISA's list and comes back. The person is asked again only when they set the fix aside without
+    having seen the mark."""
+
+    def setUp(self):
+        super().setUp()
+        self.put_repo(WEB)
+        self.put_alert(WEB, cve="CVE-2026-0007")
+        md, _ = self.listing("CVE-2026-0007", "CVE-2026-0008")
+        self.assertIn("Attackers use this hole now", md)
+        self.first, = self.group("fix")
+
+    def listing(self, *cves):
+        self.later()
+        self.on_cisa(*cves)
+        return self.run_both()
+
+    def short(self):
+        md, got = self.listing("CVE-2026-0008")
+        self.assertNotIn("Attackers use this hole now", md)
+        return md, got
+
+    def full(self):
+        md, got = self.listing("CVE-2026-0007", "CVE-2026-0008")
+        self.assertIn("CVE-2026-0007", [c for c, in self.query("select cve from exploited")])
+        return md, got
+
+    def known(self):
+        row, = self.query("select known from fix")
+        known = json.loads(row[0])
+        return known["exploited"], known["exploited_left"]
+
+    def test_nothing_was_skipped(self):
+        self.short()
+        self.assertEqual(self.known(), ([], ["CVE-2026-0007"]))
+        self.full()
+        self.assertEqual(self.known(), (["CVE-2026-0007"], []))
+        self.assertEqual(self.group("fix"), [self.first])
+
+    def test_skipped_while_the_mark_was_shown(self):
+        self.answers.append((self.first, "skip"))
+        for _, got in (self.short(), self.short(), self.full()):
+            self.assertEqual(list(f for f in got if f.startswith("fix-")), [self.first])
+            self.assertTrue(got[self.first]["collapsed"])
+        self.assertEqual(self.known(), (["CVE-2026-0007"], []))
+
+    def test_skipped_after_the_mark_was_gone(self):
+        self.short()
+        self.answers.append((self.first, "skip"))
+        _, got = self.short()
+        self.assertTrue(got[self.first]["collapsed"])
+        _, got = self.full()
+        again, = self.group("fix")
+        self.assertEqual(again, self.first[:-1] + str(int(self.first[-1]) + 1))
+        self.assertTrue(got[again]["needs_you"])
+        self.full()  # once
+        self.assertEqual(self.group("fix"), [again])
+        self.assertEqual(self.known(), (["CVE-2026-0007"], []))
+
+    def test_a_state_file_without_the_new_key(self):
+        row, = self.query("select known from fix")
+        known = json.loads(row[0])
+        known.pop("exploited_left", None)
+        self.write("update fix set known = ?", json.dumps(known))
+        self.full()
+        self.assertEqual(self.group("fix"), [self.first])
+        self.short()
+        self.full()
+        self.assertEqual(self.group("fix"), [self.first])
 
 
 class IdTests(RankCase):

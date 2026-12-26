@@ -123,6 +123,7 @@ class Case(unittest.TestCase):
         self.assertEqual(got, code, self.said)
 
     def rank(self, code=0):
+        self.feedback()  # as the engine does: every code step gets the answers
         self.run_main(rank, code)
 
     def feedback(self):
