@@ -107,6 +107,14 @@ class FindingTests(Case):
         self.assertNotIn(ghsa, md)
         self.assertNotIn("acme/shop-web", section(md, "Watched only"))
 
+    def test_the_footer_dates_only_what_was_read_from_github(self):
+        self.put_repo(WEB, handled_by="Web")
+        md, _ = self.run_both()
+        self.assertIn("\n\nLists as of: CISA 2026-12-26 14:17.\n", md)
+        self.put_repo(API, status="failed")
+        md, _ = self.run_both()
+        self.assertIn("Lists as of: GitHub 2026-12-26 14:17, CISA 2026-12-26 14:17.", md)
+
     def test_nothing_collected_is_not_a_report(self):
         self.write("delete from meta where key = 'collected_at'")
         self.feedback()

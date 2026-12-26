@@ -463,9 +463,10 @@ def markdown(got, needs, more):
     problems = "\n".join(p["line"] for p in got["problems"] if not p["left"])
     left = "\n".join(p["line"] + " You chose to leave it." for p in got["problems"] if p["left"])
     watched = watched_entries(got)
-    footer = ["Lists as of: GitHub %s, CISA %s." % (
-        when(got["collected_at"]),
-        "not read yet" if not got["cisa_at"] else
+    # With no repository watched here, nothing was read from GitHub, so it gets no date.
+    github = "GitHub %s, " % when(got["collected_at"]) if got["watched"] else ""
+    footer = ["Lists as of: %sCISA %s." % (
+        github, "not read yet" if not got["cisa_at"] else
         when(got["cisa_at"]) + ("" if got["cisa_read"] else " (not read this time)"))]
     footer.append("Times are UTC. CISA is the US agency that lists the holes attackers are using.")
 
