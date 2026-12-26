@@ -3,12 +3,14 @@ package web
 // An app that reads GitHub, in the apps API: what the preview says of it, the two
 // presses that change its project (allow-github and add-repos), and what GitHub says
 // is still missing (github-check). Both presses widen what a project may reach, so
-// each is bound to the project as the person saw it (its rev) and takes nothing from
-// the body that CuliBox does not offer itself.
+// each is bound to what the person saw (a rev) and takes nothing from the body that
+// CuliBox does not offer itself.
 
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -20,6 +22,7 @@ import (
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
+	appstore "github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/ghapp"
 	"github.com/culiops/culibox/internal/store"
@@ -81,8 +84,7 @@ type AppRepoElsewhere struct {
 // these repositories. Skipped are the owners on a personal access token, which it never
 // reads. Elsewhere are the repositories of other projects that it does not cover, null
 // when that is not known. Sessions is what the project's sessions get in a repository
-// that is added: "read", "write" when one of their permissions is that, "" when it is
-// not known.
+// that is added (sessionsGet), "" when it is not known.
 type appPreviewGitHub struct {
 	Owners      []appGitHubOwner `json:"owners"`
 	Permissions []appPermission  `json:"permissions"`
@@ -165,17 +167,12 @@ func (e *AppsEngine) gitHubView(project string, res *needs.Resolution, want map[
 	if at.rev == "" {
 		return v
 	}
-	v.Sessions = "read"
 	b := at.p.GitHub
+	v.Sessions = sessionsGet(b)
 	if b != nil {
 		for _, o := range b.Owners {
 			if o.Token != "" {
 				v.Skipped = append(v.Skipped, o.Owner)
-			}
-		}
-		for _, level := range b.EffectivePermissions() {
-			if level == "write" {
-				v.Sessions = "write"
 			}
 		}
 	}
@@ -191,6 +188,24 @@ func (e *AppsEngine) gitHubView(project string, res *needs.Resolution, want map[
 		}
 	}
 	return v
+}
+
+// sessionsGet is what sessions of a project with the binding b may do in a repository
+// that add-repos gives it: "write" is pushing code, "issues" writing issues or pull
+// requests and no code, "read" neither. The sessions' permissions are one set for all
+// owners on a GitHub App, and only those get repositories, so one word is right for each.
+// What a personal access token may do besides is not counted.
+func sessionsGet(b *config.GitHubBinding) string {
+	if b == nil || !slices.ContainsFunc(b.Owners, func(o config.GitHubOwner) bool { return o.Token == "" }) {
+		return "read"
+	}
+	switch may := b.EffectivePermissions(); {
+	case may["contents"] == "write":
+		return "write"
+	case may["issues"] == "write", may["pull_requests"] == "write":
+		return "issues"
+	}
+	return "read"
 }
 
 // elsewhereViews says of each repository of list whether the project with the binding b
@@ -297,8 +312,58 @@ func writeProjectErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// allowGitHub is POST …/allow-github {"rev"}: apps of the project may read what this
-// app declares and the project does not let apps have. Its sessions get none of it.
+// allowRev is the rev of a problem that allow-github answers: the project at rev, and the
+// permissions the problem names. The card asks for the version that was confirmed and the
+// preview for the newest one, so the project alone does not say what was on the screen.
+// "" without a rev.
+func allowRev(rev string, permissions []string) string {
+	if rev == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("allow-github\n" + rev + "\n" + strings.Join(slices.Sorted(slices.Values(permissions)), "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// unmetShown is what the project does not meet now, as the two screens with an
+// allow-github button say it: the preview of the catalog's version, and the card of the
+// confirmed one. errNoGitHub: neither version reads GitHub.
+func (e *AppsEngine) unmetShown(project, app string) ([]needs.Unmet, error) {
+	_, noGitHub := e.catalogReads(app)
+	if noGitHub != nil && !errors.Is(noGitHub, errNoGitHub) {
+		return nil, noGitHub
+	}
+	res, err := e.Svc.Preview(project, app, nil)
+	if err != nil {
+		return nil, err
+	}
+	in, err := e.Store.FindInstance(project, app)
+	if errors.Is(err, appstore.ErrNotFound) {
+		return res.Unmet, noGitHub
+	}
+	if err != nil {
+		return nil, err
+	}
+	p, err := e.project(project)
+	if err != nil {
+		return nil, err
+	}
+	// Stored needs or choices that cannot be read: the card has no such button then.
+	m, err := apps.ConfirmedManifest(in)
+	if err != nil {
+		return res.Unmet, noGitHub
+	}
+	live, _, err := apps.LiveNeeds(m, p, in)
+	if err != nil {
+		return res.Unmet, noGitHub
+	}
+	if len(gitHubReads(m)) > 0 {
+		noGitHub = nil
+	}
+	return slices.Concat(res.Unmet, live.Unmet), noGitHub
+}
+
+// allowGitHub is POST …/allow-github {"rev"}: apps of the project may read what the
+// problem with this rev names, all of it and nothing else. Its sessions get none of it.
 func (e *AppsEngine) allowGitHub(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	var req struct {
 		Rev string `json:"rev"`
@@ -310,30 +375,35 @@ func (e *AppsEngine) allowGitHub(w http.ResponseWriter, r *http.Request, rt apps
 		writeErrCode(w, http.StatusServiceUnavailable, appsNoProjectsMsg, "projects_unavailable")
 		return
 	}
-	want, err := e.catalogReads(rt.app)
-	if err != nil {
+	at := e.projectNow(rt.project) // before what is resolved from it, as the screens do
+	unmet, err := e.unmetShown(rt.project, rt.app)
+	switch {
+	case errors.Is(err, errNoGitHub):
 		writeProjectErr(w, err)
 		return
-	}
-	// Without a GitHub App for its owners the permission is of no use: say what is.
-	res, err := e.Svc.Preview(rt.project, rt.app, nil)
-	if err != nil {
+	case err != nil:
 		writeAppsErr(w, err)
 		return
 	}
-	for _, u := range res.Unmet {
+	// Without a GitHub App for its owners the permission is of no use: say what is.
+	for _, u := range unmet {
 		if u.OnGitHub() && u.Kind != needs.UnmetGitHubPermission {
 			writeProjectErr(w, &apps.GitHubNeeded{Text: u.Text})
 			return
 		}
 	}
-	var added []string
-	rev, err := e.Projects.ChangeGitHub(rt.project, req.Rev, func(b *config.GitHubBinding, _ []config.AgentConfig) (string, error) {
-		if b == nil {
-			return "", ErrProfileChanged // it had one a moment ago
-		}
-		if added = missingReads(b, want); len(added) == 0 {
-			return "", nil
+	shown := slices.IndexFunc(unmet, func(u needs.Unmet) bool {
+		return u.Fix == needs.FixAllowGitHub && allowRev(at.rev, u.Permissions) == req.Rev
+	})
+	if shown < 0 {
+		writeProjectErr(w, ErrProfileChanged)
+		return
+	}
+	added := unmet[shown].Permissions
+	rev, err := e.Projects.ChangeGitHub(rt.project, at.rev, func(b *config.GitHubBinding, _ []config.AgentConfig) (string, error) {
+		// What was shown, or nothing: never a part of it.
+		if b == nil || !slices.Equal(missingReads(b, added), added) {
+			return "", ErrProfileChanged
 		}
 		if b.AppPermissions == nil {
 			b.AppPermissions = map[string]string{}
@@ -353,12 +423,12 @@ func (e *AppsEngine) allowGitHub(w http.ResponseWriter, r *http.Request, rt apps
 	writeJSON(w, http.StatusOK, map[string]any{"rev": rev, "added": permissionViews(added)})
 }
 
-// missingReads are those of want that apps of a project with the binding b do not have
-// and may be given, sorted. What an app may never have is left out, whatever it asks for.
-func missingReads(b *config.GitHubBinding, want map[string]string) []string {
+// missingReads are those of keys that apps of a project with the binding b do not have
+// and may be given. What an app may never have is left out, whatever it asks for.
+func missingReads(b *config.GitHubBinding, keys []string) []string {
 	have := b.AppCeiling()
-	return slices.DeleteFunc(slices.Sorted(maps.Keys(want)), func(k string) bool {
-		return have[k] != "" || !config.GitHubAppPermissionAllowed(k, want[k])
+	return slices.DeleteFunc(slices.Clone(keys), func(k string) bool {
+		return have[k] != "" || !config.GitHubAppPermissionAllowed(k, "read")
 	})
 }
 
