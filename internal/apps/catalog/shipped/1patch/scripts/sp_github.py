@@ -200,8 +200,9 @@ class Api:
                 raise Unavailable("GitHub's answer could not be read")
             return status, said, data
 
-    def pages(self, path, most=50):
-        """(items, cut) of a list, following the Link header's next page; cut: there were more than most pages.
+    def pages(self, path, most=50, stop=None):
+        """(items, cut) of a list, following the Link header's next page; cut: there were more pages than were read,
+        more than most or because stop() said so between two of them.
 
         A page with another status than 200 raises Status."""
         items = []
@@ -215,5 +216,7 @@ class Api:
             following = _next_link(headers.get_all("Link"))
             if following is None:
                 return items, False
+            if stop is not None and stop():
+                break
             path = self._local(following, path)
         return items, True

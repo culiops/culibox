@@ -21,6 +21,8 @@ from sp_github import url_path
 # Under the step's 20 minutes: a step the engine stops keeps nothing, and the same repositories would be first and
 # too slow every time.
 BUDGET_SECONDS = 15 * 60
+# One list's pages: a slow or a very long one must leave time for the others.
+PAGES_SECONDS = BUDGET_SECONDS // 3
 MAX_WORKFLOWS = 30
 MAX_WORKFLOW_BYTES = 100 << 10
 
@@ -128,7 +130,7 @@ def _signs(api, parts, info, late):
     return {"found": found, "missed": missed}, limited
 
 
-def _read(api, parts, late):
+def _read(api, parts, late, clock):
     """What GitHub says of one repository: its status and, as far as they were read, private, alerts and signs."""
     status, _, info = api.get(url_path("repos", *parts))
     if status != 200:
@@ -139,8 +141,14 @@ def _read(api, parts, late):
     got = {"private": {True: 1, False: 0}.get(info.get("private"))}
     if info.get("archived") is True:
         return dict(got, status=sp_rules.ARCHIVED)
+    began = clock()
+
+    def enough():  # between two pages: what was read is kept, and the list is cut
+        return late() or clock() - began > PAGES_SECONDS
+
     try:
-        items, cut = api.pages(url_path("repos", *parts, "dependabot", "alerts", state="open", per_page=100))
+        items, cut = api.pages(url_path("repos", *parts, "dependabot", "alerts", state="open", per_page=100),
+                               stop=enough)
     except sp_github.Status as e:
         return dict(got, status=sp_rules.refusal(e.status, e.message))
     listed, others = sp_rules.alerts(items)
@@ -152,8 +160,8 @@ def _read(api, parts, late):
 
 def _keep(conn, name, got, now):
     """Write what _read gave into the repository's rows."""
-    before, since, asked, asked_signs, answer = conn.execute(
-        "select status, status_at, asked_id, asked_signs, answer from repo where repo = ?", (name,)).fetchone()
+    before, since, asked, asked_signs, answer, old_signs = conn.execute(
+        "select status, status_at, asked_id, asked_signs, answer, signs from repo where repo = ?", (name,)).fetchone()
     status = got["status"]
     # status_at is since when it is not ok (or ok): from one trouble to another it stays.
     if not since or (before == sp_rules.OK) != (status == sp_rules.OK):
@@ -176,19 +184,22 @@ def _keep(conn, name, got, now):
     conn.execute("update repo set listed_at = ?, medium_low = ? where repo = ?", (now, got["others"], name))
     if not listed:
         return
+    signs = got["signs"]
+    if signs["missed"] and old_signs:  # what could not be looked at this time is not gone
+        signs = {"found": {**json.loads(old_signs)["found"], **signs["found"]}, "missed": True}
     conn.execute("update repo set signs = ? where repo = ?",
-                 (json.dumps(got["signs"], ensure_ascii=False, sort_keys=True), name))
-    seen = set(got["signs"]["found"])
+                 (json.dumps(signs, ensure_ascii=False, sort_keys=True), name))
+    seen = set(signs["found"])
     before_signs = set(json.loads(asked_signs or "[]"))
     # Every sign ever shown with the question stays in the set, so that a new question never has the id of an
     # answered one.
-    signs = sorted(before_signs | seen)
+    shown = sorted(before_signs | seen)
     if asked is None or (answer == sp_rules.NOT_ON_INTERNET and seen - before_signs):
         conn.execute("update repo set asked_id = ?, asked_signs = ?, answer = null where repo = ?",
-                     (sp_rules.question_id(name, signs), json.dumps(signs), name))
+                     (sp_rules.question_id(name, shown), json.dumps(shown), name))
     elif answer != sp_rules.NOT_ON_INTERNET:
         # Still open, or "on the internet": a later "not" is said with this sign in view.
-        conn.execute("update repo set asked_signs = ? where repo = ?", (json.dumps(signs), name))
+        conn.execute("update repo set asked_signs = ? where repo = ?", (json.dumps(shown), name))
 
 
 def _collect(conn, covered, elsewhere, answers, clock, sleep):
@@ -203,6 +214,11 @@ def _collect(conn, covered, elsewhere, answers, clock, sleep):
         if answers.get(asked) in (sp_rules.ON_INTERNET, sp_rules.NOT_ON_INTERNET):
             conn.execute("update repo set answer = ? where repo = ?", (answers[asked], name))
 
+    # A repository that is not covered has no status: if it comes back, its trouble did not last meanwhile.
+    for name, in conn.execute("select repo from repo").fetchall():
+        if name.lower() not in covered:
+            conn.execute("update repo set status = null, status_at = null where repo = ?", (name,))
+
     todo = []
     for name, handled_by in covered.values():
         conn.execute("insert or ignore into repo(repo) values (?)", (name,))
@@ -216,6 +232,7 @@ def _collect(conn, covered, elsewhere, answers, clock, sleep):
         todo.append((listed_at or "", name.lower(), name))
 
     apis, stopped, owners, missing, statuses = {}, {}, {}, [], {}
+    known = {name.lower() for name in sp_rules.get_meta(conn, "missing", [])}
     # The oldest list first, so that a limit never leaves out the same repositories.
     for _, _, name in sorted(todo):
         got = {"status": sp_rules.FAILED}
@@ -226,22 +243,27 @@ def _collect(conn, covered, elsewhere, answers, clock, sleep):
             stopped[key] = status
             owners[key] = {"owner": owner, "status": owner_status}
 
+        def unreached():  # what the token's reply says; without one, what was known
+            if key not in apis:
+                return name.lower() in known
+            return short.lower() in {m.rpartition("/")[2].lower() for m in apis[key].missing}
+
         try:
             if not _NAME.fullmatch(name):
                 got = {"status": sp_rules.UNREADABLE}
-            elif key in stopped:
-                got = {"status": stopped[key]}
-            elif not late():
-                if key not in apis:
+            else:
+                if key not in apis and key not in stopped and not late():
                     apis[key] = sp_github.Api(owner, sleep=sleep, clock=clock)
-                api = apis[key]
-                if short.lower() in {m.rpartition("/")[2].lower() for m in api.missing}:
-                    missing.append(name)
+                if key in apis and unreached():
                     got = {"status": sp_rules.UNREADABLE}
-                else:
-                    got = _read(api, (owner, short), late)
+                elif key in stopped:
+                    got = {"status": stopped[key]}
+                    # Only now is something of this owner not read: a limit at the last signs costs no list.
+                    owners.setdefault(key, {"owner": owner, "status": "failed"})
+                elif not late():
+                    got = _read(apis[key], (owner, short), late, clock)
                     if got.get("limited"):
-                        stop(sp_rules.FAILED, "failed")
+                        stopped[key] = sp_rules.FAILED
         except sp_github.Refused:
             stop(sp_rules.UNREADABLE, "refused")
             got = {"status": sp_rules.UNREADABLE}
@@ -252,6 +274,8 @@ def _collect(conn, covered, elsewhere, answers, clock, sleep):
                 stop(sp_rules.FAILED, "failed")
         except Exception as e:  # one strange repository must not hide the others; its words are not printed
             sys.stderr.write("collect: %s: %s\n" % (name, type(e).__name__))
+        if unreached():
+            missing.append(name)
         _keep(conn, name, got, now)
         statuses[name] = got["status"]
         if got["status"] != sp_rules.OK:

@@ -223,6 +223,30 @@ class ReadingTests(Case):
         self.run_step([WEB, API])
         self.assertEqual((self.row(WEB)["status"], self.row(WEB)["status_at"]), ("ok", self.now()))
 
+    def test_a_repository_that_left_and_came_back_starts_anew(self):
+        troubles = {WEB: ({"message": "Server Error"}, 500, "failed"),
+                    DOCS: ({"message": "Resource not accessible by integration"}, 403, "unreadable"),
+                    OLD: ({"message": "Dependabot alerts are disabled for this repository."}, 403, "alerts_off")}
+        for name in (API, *troubles):
+            self.repo(name, [alert(1)])
+        self.run_step([API, *troubles])
+        asked = self.row(WEB)["asked_id"]
+        self.later()
+        for name, (body, code, _) in troubles.items():
+            self.put(alerts_path(name), body, code)
+        self.run_step([API, *troubles], answers=[(asked, sp_rules.NOT_ON_INTERNET)])
+        self.assertEqual([self.row(n)["status"] for n in troubles], [t[2] for t in troubles.values()])
+        self.later()
+        self.run_step([API])
+        for name in troubles:
+            self.assertEqual((self.row(name)["status"], self.row(name)["status_at"], self.open_numbers(name)),
+                             (None, None, [1]), name)
+        self.assertEqual((self.row(WEB)["asked_id"], self.row(WEB)["answer"]), (asked, "not_on_internet"))
+        self.later(90 * 24)
+        self.run_step([API, *troubles])
+        for name, (_, _, status) in troubles.items():
+            self.assertEqual((self.row(name)["status"], self.row(name)["status_at"]), (status, self.now()), name)
+
     def test_stops_in_the_middle(self):
         names = [WEB, API, DOCS, OLD]
         for name in names:
@@ -314,6 +338,44 @@ class PagesTests(Case):
         row = self.row(WEB)
         self.assertEqual((row["status"], row["medium_low"], len(self.open_numbers(WEB))), ("ok", 15, 1485))
 
+    def slow_pages(self, name, count, seconds):
+        """count pages of one alert each, every one taking seconds of the step's time."""
+        self.repo(name)
+        path = alerts_path(name)
+        for page in range(count):
+            def call(request, handler, page=page):
+                self.clock.t += seconds
+                link = {"Link": '<%s%s&after=%d>; rel="next"' % (self.gh.url, path, page + 1)}
+                send(handler, 200, [alert(page + 1)], link if page + 1 < count else {})
+
+            self.gh.on_call(path if page == 0 else "%s&after=%d" % (path, page), call)
+
+    def asked_pages(self, name):
+        return len([p for p in self.gh.paths() if p.startswith(alerts_path(name))])
+
+    def test_one_slow_list_stops_between_pages_and_the_others_are_read(self):
+        self.repo(DOCS, [alert(999)])
+        self.run_step([DOCS])
+        self.later()
+        self.slow_pages(DOCS, 10, 120)
+        self.repo(WEB)
+        self.run_step([DOCS, WEB])
+        self.assertEqual(self.asked_pages(DOCS), 3)
+        row = self.row(DOCS)
+        self.assertEqual((row["status"], self.open_numbers(DOCS)), ("cut", [1, 2, 3, 999]))
+        self.assertEqual(self.row(WEB)["status"], "ok")
+
+    def test_time_over_between_pages_cuts_the_list_and_it_waits_its_turn(self):
+        self.slow_pages(DOCS, 3, collect.BUDGET_SECONDS + 1)
+        self.repo(WEB)
+        self.run_step([DOCS, WEB])
+        self.assertEqual((self.asked_pages(DOCS), self.row(DOCS)["status"], self.row(WEB)["status"]),
+                         (1, "cut", "failed"))
+        self.later()
+        self.repo(DOCS)
+        self.run_step([DOCS, WEB])
+        self.assertEqual(self.gh.paths()[0], "/repos/" + WEB)
+
     def test_past_5000_is_cut_and_closes_nothing(self):
         self.repo(WEB, [alert(999999)])
         self.run_step([WEB])
@@ -377,6 +439,31 @@ class SignTests(Case):
         self.assertNotIn("/repos/%s/git/blobs/%s" % (OLD, "b" * 40), self.gh.paths())
         self.assertEqual({self.row(n)["status"] for n in (WEB, API, DOCS, OLD)}, {"ok"})
 
+    def test_a_look_that_failed_keeps_the_signs_found_before(self):
+        self.repo(WEB, [alert(1)], workflows={DEPLOY: "run: ./deploy.sh"}, files=["wrangler.toml"],
+                  releases=[{"tag_name": "v1"}])
+        self.run_step([WEB])
+        self.later()
+        self.repo(WEB, [alert(1)], homepage="https://shop.example")
+        self.put("/repos/%s/git/trees/main?recursive=1" % WEB, {"message": "boom"}, 500)
+        self.run_step([WEB])
+        self.assertEqual(self.signs(), {"found": {"deploy_workflow": DEPLOY, "wrangler": "wrangler.toml",
+                                                  "release": "v1", "homepage": "https://shop.example"},
+                                        "missed": True})
+        # A look at everything says what is there now.
+        self.later()
+        self.repo(WEB, [alert(1)])
+        self.run_step([WEB])
+        self.assertEqual(self.signs(), {"found": {}, "missed": False})
+
+    def test_a_rate_limit_at_the_last_signs_is_no_owner_that_failed(self):
+        self.repo(API)
+        self.repo(WEB, [alert(1)])
+        self.put("/repos/%s/git/trees/main?recursive=1" % WEB, {"message": "slow down"}, 429, {"Retry-After": "3600"})
+        self.run_step([API, WEB])
+        self.assertEqual([self.row(n)["status"] for n in (API, WEB)], ["ok", "ok"])
+        self.assertEqual(self.meta("owners"), {})
+
     def test_a_rate_limit_at_the_signs_keeps_the_list(self):
         self.repo(API, [alert(1)])
         self.put("/repos/%s/git/trees/main?recursive=1" % API, {"message": "slow down"}, 429, {"Retry-After": "3600"})
@@ -385,6 +472,7 @@ class SignTests(Case):
         self.assertEqual((self.row(API)["status"], self.open_numbers(API), self.signs(API)["missed"]),
                          ("ok", [1], True))
         self.assertEqual(self.row(WEB)["status"], "failed")
+        self.assertEqual(self.meta("owners")["acme"]["status"], "failed")
 
 
 class AnswerTests(Case):
@@ -493,6 +581,40 @@ class OwnerTests(Case):
         self.assertEqual((self.row(WEB)["status"], self.row(OLD)["status"]), ("ok", "unreadable"))
         self.assertEqual(self.meta("missing"), [OLD])
         self.assertEqual([p for p in self.gh.paths() if "old-tool" in p], [])
+
+    def test_missing_is_still_named_after_a_rate_limit(self):
+        self.broker.missing = {"acme": ["old-tool"]}
+        self.repo(WEB)
+        self.run_step([OLD, WEB])
+        self.later()
+        self.repo(DOCS)
+        self.put("/repos/" + DOCS, {"message": "slow down"}, 429, {"Retry-After": "3600"})
+        self.run_step([DOCS, OLD, WEB])
+        self.assertEqual((self.meta("missing"), self.row(OLD)["status"], self.row(WEB)["status"]),
+                         ([OLD], "unreadable", "failed"))
+
+    def test_missing_is_still_named_when_its_owner_was_not_asked(self):
+        other = "globex/two"
+        self.broker.tokens["globex"] = ["ghs_test"]
+        self.broker.missing = {"globex": ["two"]}
+        self.repo(WEB)
+        self.run_step([other, WEB])
+        self.later()
+        self.repo(DOCS)
+
+        def slow(request, handler):
+            self.clock.t += collect.BUDGET_SECONDS + 1
+            send(handler, 200, [])
+
+        self.gh.on_call(alerts_path(DOCS), slow)
+        self.run_step([DOCS, other, WEB])
+        self.assertEqual((self.meta("missing"), self.row(other)["status"]), ([other], "failed"))
+        self.later()
+        self.broker.missing = {}
+        self.repo(other)
+        self.repo(DOCS)
+        self.run_step([DOCS, other, WEB])
+        self.assertEqual((self.meta("missing"), self.row(other)["status"]), ([], "ok"))
 
     def test_one_owner_refused_does_not_stop_the_others(self):
         self.repo(WEB, [alert(1)])
