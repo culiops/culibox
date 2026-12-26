@@ -115,6 +115,13 @@ func ghGrant(owners ...StepGitHub) StepGrant {
 	return g
 }
 
+// nextGrant is a step that starts after the one of stepGrant.
+func nextGrant() StepGrant {
+	g := ghGrant(acmeGrant())
+	g.ID, g.Box = "step-ffffffffffffffff", "ab-step-ffffffffffffffff"
+	return g
+}
+
 // ghStep is a broker with one live step that reads GitHub.
 type ghStep struct {
 	t     *testing.T
@@ -439,12 +446,123 @@ func TestStepGitHubEndsWithTheStep(t *testing.T) {
 		*s.now = s.now.Add(20 * time.Minute)
 		var done atomic.Bool
 		s.gh.revokeFn = func(context.Context, string) error { time.Sleep(20 * time.Millisecond); done.Store(true); return nil }
-		g := ghGrant(acmeGrant())
-		g.ID, g.Box = "step-ffffffffffffffff", "ab-step-ffffffffffffffff"
-		addStep(t, s.b, g)
+		addStep(t, s.b, nextGrant())
 		if !done.Load() {
 			t.Fatal("the next step was let start while the token of an old one still worked")
 		}
+		s.nothingLeft()
+	})
+	t.Run("the next step waits once for all that were never ended", func(t *testing.T) {
+		s := newGHStep(t)
+		const each = 500 * time.Millisecond
+		s.b.ghTokenTimeout = each
+		s.token(acmeBody)
+		for _, hex := range []string{"1111111111111111", "2222222222222222"} {
+			g := ghGrant(acmeGrant())
+			g.ID, g.Box = "step-"+hex, "ab-step-"+hex
+			if w := callFrom(s.b, "/v1/github/token", g.Box, addStep(t, s.b, g), acmeBody); w.Code != 200 {
+				t.Fatalf("status %d: %s", w.Code, w.Body)
+			}
+		}
+		*s.now = s.now.Add(20 * time.Minute)
+		s.gh.revokeFn = func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }
+		start := time.Now()
+		addStep(t, s.b, nextGrant())
+		if d := time.Since(start); d < each || d >= 2*each {
+			t.Errorf("the next step waited %v; want the limit of one call, %v", d, each)
+		}
+		if got := outcomes(revokeRows(s.rec)); len(got) != 3 {
+			t.Errorf("rows %v; want the tokens of all three tried", got)
+		}
+		s.nothingLeft()
+	})
+	for name, again := range map[string]error{"works": nil, "fails too": errors.New("bad gateway")} {
+		t.Run("a revoke that failed after a no is tried once more at the end, and "+name, func(t *testing.T) {
+			s := newGHStep(t)
+			given := s.token(acmeBody).Token
+			var tries atomic.Int32
+			s.gh.revokeFn = func(_ context.Context, tok string) error {
+				if tries.Add(1) == 1 {
+					return fmt.Errorf("%s: bad gateway", tok)
+				}
+				return again
+			}
+			s.says(permission.ErrNotApproved)
+			for range 3 {
+				noGitHub(t, s.ask(acmeBody))
+			}
+			s.b.revokeWG.Wait()
+			if n := tries.Load(); n != 1 {
+				t.Fatalf("%d tries before the end; a step that goes on asking must not cause more", n)
+			}
+			s.b.RemoveStep(stepID)
+			last := OutcomeRevoked
+			if again != nil {
+				last = OutcomeRevokeFailed
+			}
+			if got := outcomes(revokeRows(s.rec)); !slices.Equal(s.gh.revokedList(), []string{given, given}) || !slices.Equal(got, []Outcome{OutcomeRevokeFailed, last}) {
+				t.Fatalf("%d tries, rows %v; want one more, with its row", tries.Load(), got)
+			}
+			s.held(0)
+			s.noTokenIn()
+		})
+	}
+	t.Run("one more try does not make the end longer", func(t *testing.T) {
+		s := newGHStep(t)
+		const each = 500 * time.Millisecond
+		s.b.ghTokenTimeout = each
+		s.token(acmeBody)
+		s.gh.revokeFn = func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }
+		s.says(permission.ErrNotApproved)
+		noGitHub(t, s.ask(acmeBody))
+		start := time.Now()
+		s.b.RemoveStep(stepID)
+		if d := time.Since(start); d >= 2*each {
+			t.Errorf("the end took %v; want no more than the limit of one call, %v", d, each)
+		}
+		s.held(0)
+	})
+	t.Run("no time is left for one more try", func(t *testing.T) {
+		s := newGHStep(t)
+		s.b.ghTokenTimeout = 20 * time.Millisecond
+		s.token(acmeBody)
+		s.gh.revokeErr = errors.New("bad gateway")
+		s.rec.onRow = func(r Row) {
+			if r.Outcome == OutcomeRevokeFailed {
+				time.Sleep(100 * time.Millisecond) // the store is slow, and the end waits for this row
+			}
+		}
+		s.says(permission.ErrNotApproved)
+		noGitHub(t, s.ask(acmeBody))
+		s.b.RemoveStep(stepID)
+		if rows, tries := revokeRows(s.rec), s.gh.revokedList(); len(rows) != 1 || len(tries) != 1 {
+			t.Fatalf("%d rows for %d tries; want no row for a try that was not made", len(rows), len(tries))
+		}
+	})
+	t.Run("the end waits for the revokes of two refusals", func(t *testing.T) {
+		s := newGHStep(t)
+		first, release := s.token(acmeBody).Token, make(chan struct{})
+		s.gh.revokeFn = func(_ context.Context, tok string) error {
+			if tok == first {
+				<-release
+			}
+			return nil
+		}
+		s.says(permission.ErrNotApproved)
+		noGitHub(t, s.ask(acmeBody))
+		s.says(nil)
+		s.token(acmeBody)
+		s.says(permission.ErrNotApproved)
+		noGitHub(t, s.ask(acmeBody))
+		ended := make(chan struct{})
+		go func() { s.b.RemoveStep(stepID); close(ended) }()
+		select {
+		case <-ended:
+			t.Error("the step ended while its first token still worked")
+		case <-time.After(50 * time.Millisecond):
+		}
+		close(release)
+		<-ended
 		s.nothingLeft()
 	})
 	t.Run("it ends while the approval is asked", func(t *testing.T) {
@@ -558,6 +676,142 @@ func TestStepGitHubEndsWhileAWSMints(t *testing.T) {
 			t.Fatalf("revoked %d tokens; want the one it was given", len(got))
 		}
 	})
+	// The request says no when it is told that AWS narrows the credential now.
+	for name, no := range map[string]error{"not approved": permission.ErrNotApproved, "ended": permission.ErrEnded} {
+		t.Run("narrowed, and "+name, func(t *testing.T) {
+			r := newSSOStep(t, permission.NotNarrowed, true)
+			r.b.RemoveStep(stepID)
+			gh := &stepGH{fakeGH: &fakeGH{life: time.Hour, now: func() time.Time { return *r.now }}}
+			gh.mint = func(_ context.Context, in ghapp.MintInput) error {
+				if in.Owner == "other" {
+					return &ghapp.NotInstalledError{Owner: "other"}
+				}
+				return nil
+			}
+			r.b.SetGitHub(gh)
+			g := stepGrant(r.sc)
+			g.GitHub = []StepGitHub{acmeGrant(), otherGrant()}
+			for _, o := range g.GitHub {
+				r.ap.power.Targets = append(r.ap.power.Targets, o.target(o.Repos))
+			}
+			tok := addStep(t, r.b, g)
+			// The run has something else to tell too, which stays; the no goes before it.
+			noGitHub(t, callFrom(r.b, "/v1/github/token", stepBox, tok, `{"owner":"other"}`))
+			if w := callFrom(r.b, "/v1/github/token", stepBox, tok, acmeBody); w.Code != 200 {
+				t.Fatalf("status %d: %s", w.Code, w.Body)
+			}
+			r.ap.narrowedErr = no
+			refusedPlainly(t, r.call(tok))
+			r.b.revokeWG.Wait()
+			if got := gh.revokedList(); len(got) != 1 {
+				t.Errorf("revoked %d tokens; want the one it was given", len(got))
+			}
+			if err := r.b.StepRefused(stepID); !errors.Is(err, no) {
+				t.Errorf("the run is told %v; want %v", err, no)
+			}
+		})
+	}
+}
+
+// The step is gone and its tokens are off the list in one go. Every route forgets an
+// id it does not find; one that came between the two would take the tokens, and the
+// end would not know of their revoke.
+func TestStepGitHubGoneWithItsTokens(t *testing.T) {
+	for name, end := range map[string]func(b *Broker) error{
+		"it ends":               func(b *Broker) error { b.RemoveStep(stepID); return nil },
+		"the next step ends it": func(b *Broker) error { _, err := b.AddStep(nextGrant()); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newGHStep(t)
+			s.token(acmeBody)
+			*s.now = s.now.Add(20 * time.Minute)
+			var done atomic.Bool
+			s.gh.revokeFn = func(context.Context, string) error { time.Sleep(20 * time.Millisecond); done.Store(true); return nil }
+			s.b.mu.Lock() // this is the request, and has the lock first
+			ended := make(chan error, 1)
+			go func() { ended <- end(s.b) }()
+			var toks []issued
+			for range 50 {
+				if s.b.stepOf(stepID) == nil {
+					toks = s.b.forgetGitHubLocked(stepID) // what Forget does with an id that is gone
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+			s.b.mu.Unlock()
+			s.b.revokeAsync(stepID, toks)
+			if err := <-ended; err != nil {
+				t.Fatal(err)
+			}
+			if !done.Load() {
+				t.Fatal("the step ended while its token still worked")
+			}
+			s.nothingLeft()
+		})
+	}
+	// The same with the routes themselves, in any order.
+	t.Run("requests on the other routes", func(t *testing.T) {
+		for range 150 {
+			s := newGHStep(t)
+			s.token(acmeBody)
+			var done atomic.Bool
+			s.gh.revokeFn = func(context.Context, string) error { time.Sleep(time.Millisecond); done.Store(true); return nil }
+			var stop atomic.Bool
+			var asking sync.WaitGroup
+			for _, path := range []string{"/v1/credentials", "/v1/static/token", "/v1/mcp/x", "/v1/aws/window"} {
+				asking.Go(func() {
+					for !stop.Load() {
+						callFrom(s.b, path, stepBox, s.tok, `{"name":"a"}`)
+					}
+				})
+			}
+			time.Sleep(100 * time.Microsecond)
+			s.b.RemoveStep(stepID)
+			if !done.Load() {
+				t.Error("the step ended while its token still worked")
+			}
+			stop.Store(true)
+			asking.Wait()
+			s.nothingLeft()
+			if t.Failed() {
+				return
+			}
+		}
+	})
+}
+
+// A reply that comes too late for the server's own limit is lost, and nothing else:
+// the next request gets that token, and the end of the step revokes it.
+func TestStepGitHubLostReply(t *testing.T) {
+	s := newGHStep(t)
+	var slow atomic.Bool
+	slow.Store(true)
+	s.rec.onRow = func(r Row) {
+		if r.Outcome == OutcomeMinted && slow.CompareAndSwap(true, false) {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.b.Handler().ServeHTTP(w, r.WithContext(withBox(r.Context(), stepBox)))
+	}))
+	srv.Config.WriteTimeout = 50 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	r, err := http.NewRequest(http.MethodPost, srv.URL+"/v1/github/token", strings.NewReader(acmeBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Header.Set("Authorization", "Bearer "+s.tok)
+	if resp, err := srv.Client().Do(r); err == nil {
+		resp.Body.Close()
+		t.Fatalf("status %d; want a reply that is lost", resp.StatusCode)
+	}
+	s.held(1)
+	if s.token(acmeBody).Token != s.gh.minted()[0] || s.gh.callCount() != 1 {
+		t.Fatalf("%d mints; want the token of the lost reply", s.gh.callCount())
+	}
+	s.b.RemoveStep(stepID)
+	s.nothingLeft()
 }
 
 func TestStepGitHubAtShutdown(t *testing.T) {
@@ -573,6 +827,26 @@ func TestStepGitHubAtShutdown(t *testing.T) {
 		t.Fatalf("after it: %d %s, %d mints", w.Code, w.Body, s.gh.callCount())
 	}
 	s.b.RemoveStep(stepID) // nothing is left to wait for
+
+	// A step is ending: the shutdown waits for its revoke, as the end does.
+	s = newGHStep(t)
+	s.token(acmeBody)
+	began, ended := make(chan struct{}), make(chan struct{})
+	var done atomic.Bool
+	s.gh.revokeFn = func(context.Context, string) error {
+		close(began)
+		time.Sleep(30 * time.Millisecond)
+		done.Store(true)
+		return nil
+	}
+	go func() { s.b.RemoveStep(stepID); close(ended) }()
+	<-began
+	s.b.RevokeAllGitHub(context.Background())
+	if !done.Load() {
+		t.Error("the shutdown did not wait for the revoke of a step that was ending")
+	}
+	<-ended
+	s.nothingLeft()
 
 	// It comes while the App's list is read: no second mint starts.
 	s = newGHStep(t)
