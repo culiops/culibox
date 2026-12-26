@@ -85,7 +85,8 @@ class BrokerTests(Case):
                    (200, []), (200, {}), (200, {"token": ""}), (200, {"token": 5}),
                    (200, {"token": "ghs_test\r\nX-More: 1"}), (200, {"token": "ghs test"}),
                    (200, {"token": "ghs_test", "missing": "shop-web"}),
-                   (200, {"token": "ghs_test", "missing": [1]})]
+                   (200, {"token": "ghs_test", "missing": [1]}),
+                   (200, b'{"token": "ghs_test"')]  # cut off: the parser's own error holds the whole body
         for status, body in answers:
             broker.queue(status, body)
             with self.assertRaises(sp_github.Unavailable, msg=(status, body)) as cm:
@@ -121,7 +122,10 @@ class ProxyTests(Case):
         head, = proxy.heads
         lines = head.decode("latin-1").split("\r\n")
         self.assertEqual(lines[0].split()[:2], ["CONNECT", "api.github.com:443"])
-        self.assertEqual([l for l in lines[1:] if l], ["Proxy-Authorization: " + proxy.expected])
+        sent = [l for l in lines[1:] if l]
+        if "Host: api.github.com:443" in sent:  # http.client adds it from Python 3.12 on
+            sent.remove("Host: api.github.com:443")
+        self.assertEqual(sent, ["Proxy-Authorization: " + proxy.expected])
         everything = head + b"".join(proxy.through)
         for secret in (b"ghs_test", helpers.BEARER.encode(), b"Bearer"):
             self.assertNotIn(secret, everything)

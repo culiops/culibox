@@ -1,11 +1,12 @@
 import json
 import os
+import time
 import unittest
 
 import helpers
 import sp_io
 import sp_text
-from fake_github import FakeGitHub
+from fake_github import FakeBroker, FakeGitHub
 
 
 class OutputTests(unittest.TestCase):
@@ -101,16 +102,25 @@ class RequestTests(unittest.TestCase):
             def call(req, handler):
                 done = handler.server.fake.done
                 handler.wfile.write(head)
-                while not done.wait(0.02):
+                for _ in range(300):  # 6 s, then it ends by itself: a lost limit fails the test, never hangs it
+                    if done.wait(0.02):
+                        return
                     handler.wfile.write(b"x")
 
             return call
 
-        for path, head in (("/body", b"HTTP/1.1 200 OK\r\n\r\n"), ("/headers", b"HTTP/1.1 200 OK\r\nX-Slow: ")):
-            self.server.on_call(path, drip(head))
-            with self.assertRaises(sp_io.Unavailable) as cm:
-                self.get(path, timeout=0.3)
-            self.assertIn("timed out", str(cm.exception), path)
+        unix = FakeBroker(unix=True)
+        self.addCleanup(unix.close)
+        for where, head in (("body", b"HTTP/1.1 200 OK\r\n\r\n"), ("headers", b"HTTP/1.1 200 OK\r\nX-Slow: ")):
+            unix.answer = drip(head)
+            self.server.on_call("/" + where, drip(head))
+            for server in (self.server, unix):
+                start = time.monotonic()
+                with self.assertRaises(sp_io.Unavailable, msg=(server.url, where)) as cm:
+                    sp_io.request(server.url, "/" + where, timeout=0.3)
+                self.assertIn("timed out", str(cm.exception), (server.url, where))
+                # The words alone prove little: the connection must be cut at the limit, not when the answer ends.
+                self.assertLess(time.monotonic() - start, 4, (server.url, where))
 
     def test_no_answer(self):
         self.server.close()
