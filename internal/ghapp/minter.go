@@ -226,8 +226,11 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 		if err != nil {
 			return Minted{}, err
 		}
+		// As in installURL: not for an App that SetApps redefined meanwhile.
 		m.mu.Lock()
-		m.insts[ik] = id
+		if m.apps[a.Name] == a {
+			m.insts[ik] = id
+		}
 		m.mu.Unlock()
 	}
 	tok, err := m.client.CreateToken(ctx, jwt, id, in.Repos, in.Permissions)

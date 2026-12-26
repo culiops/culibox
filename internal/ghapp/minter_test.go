@@ -670,3 +670,30 @@ func TestMintForAStepFindsTheOwner(t *testing.T) {
 		})
 	}
 }
+
+// A SetApps that redefines the App while a session mint looks the installation
+// up must not leave the old App's id cached for the new one.
+func TestMintDoesNotCacheInstallationOfRedefinedApp(t *testing.T) {
+	var m *Minter
+	p := writeKey(t, t.TempDir(), "k.pem", 0o600, false, genKey(t))
+	app := func(cid string) []config.GitHubApp {
+		return []config.GitHubApp{{Name: "app", ClientID: cid, PrivateKey: config.KeyRef{Type: "file", Path: p}}}
+	}
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
+	})
+	f.handlers["GET /repos/acme/shop-web/installation"] = func(w http.ResponseWriter, r *http.Request) {
+		m.SetApps(app("cid2")) // redefined while this lookup is in flight
+		io.WriteString(w, `{"id":9}`)
+	}
+	m = NewMinter(app("cid"), c)
+	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, Permissions: map[string]string{"contents": "read"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	n := len(m.insts)
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the old App's installation id was cached for the redefined App (%d entries)", n)
+	}
+}
