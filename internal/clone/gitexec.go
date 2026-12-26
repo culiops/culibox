@@ -193,11 +193,15 @@ func fileOnlyEnv() []string {
 //
 // The keys a fixed flag cannot pin, because the repo names them: a diff
 // driver's command and textconv (every call that prints a patch passes
-// --no-ext-diff --no-textconv; diff.external is beaten by --no-ext-diff too)
-// and a filter driver (filterPins, for the two calls that read or write work
-// tree files). A pager never starts: git's stdout is never a terminal here,
-// and CleanEnv's GIT_PAGER=cat stands behind that. A credential helper or an
-// SSH command needs a transport, which CleanEnv does not allow.
+// --no-ext-diff --no-textconv; diff.external is beaten by --no-ext-diff too), a
+// filter driver, and in a newer git a hook defined in the config, which
+// core.hooksPath does not turn off (#457). The calls that would run one of the
+// last two, every call that writes in the repo and the status before a merge, do
+// not read the repo's config at all (openHostRepo).
+//
+// A pager never starts: git's stdout is never a terminal here, and CleanEnv's
+// GIT_PAGER=cat stands behind that. A credential helper or an SSH command needs a
+// transport, which CleanEnv does not allow.
 var hardenFlags = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
 	"-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "protocol.allow=never",
 	"-c", "fetch.bundleURI=", "-c", "transfer.bundleURI=false", "-c", "log.showSignature=false",
@@ -210,45 +214,6 @@ var hardenFlags = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonit
 // noProgram is the program hardenFlags give every signing key: an absolute
 // path that does not exist, so git can never find a program there.
 const noProgram = "/nonexistent/culibox-no-program"
-
-// filterPins turns off each filter driver that out names: the NUL-separated
-// key names of `config -z --name-only --get-regexp ^filter\.`. A filter driver
-// is a program from the repo's config that git runs on a file's content: the
-// clean side when status looks at a file whose times changed, the smudge side
-// when a checkout writes one. The driver's name is the repo's own, so no fixed
-// flag can pin it (#422). An empty command is no filter (measured, git
-// 2.39.5: status ran neither an empty clean nor an empty process), and
-// required=false keeps git from refusing for the missing command. A name a -c
-// pair cannot carry (one with '=') is an error: the caller then runs nothing.
-func filterPins(out []byte) ([]string, error) {
-	var pins []string
-	seen := map[string]bool{}
-	s := string(out)
-	if s == "" {
-		return nil, nil
-	}
-	if !strings.HasSuffix(s, "\x00") {
-		return nil, errors.New("the filter list is cut short")
-	}
-	for _, key := range strings.Split(strings.TrimSuffix(s, "\x00"), "\x00") {
-		rest, ok := strings.CutPrefix(key, "filter.")
-		i := strings.LastIndexByte(rest, '.')
-		if !ok || i <= 0 {
-			return nil, fmt.Errorf("unexpected filter key %q", key)
-		}
-		name := rest[:i]
-		if strings.ContainsAny(name, "=\n") {
-			return nil, fmt.Errorf("a filter driver name git's -c cannot carry: %q", name)
-		}
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		pins = append(pins, "-c", "filter."+name+".clean=", "-c", "filter."+name+".smudge=",
-			"-c", "filter."+name+".process=", "-c", "filter."+name+".required=false")
-	}
-	return pins, nil
-}
 
 // hardened is args with hardenFlags in front, before the subcommand (and before
 // any caller -c, which is for the fetch's fsck options).

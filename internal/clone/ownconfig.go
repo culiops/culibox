@@ -125,8 +125,11 @@ var ownLinks = []string{"refs", "objects", "logs", "info", "packed-refs", "shall
 // taken from the path, not asked from git: a .git swapped for a file that names
 // another repository is refused, not followed.
 func openHostRepo(ctx context.Context, g Git, of, tempDir string) (r *hostRepo, err error) {
-	if tempDir == "" || !filepath.IsAbs(tempDir) {
+	if tempDir == "" {
 		return nil, errors.New("no folder for the git config CuliBox writes")
+	}
+	if tempDir, err = filepath.Abs(tempDir); err != nil { // git runs with -C <of>
+		return nil, err
 	}
 	if !filepath.IsAbs(of) {
 		return nil, errors.New("the repository path is not absolute")
