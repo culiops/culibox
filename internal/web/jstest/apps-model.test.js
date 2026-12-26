@@ -219,6 +219,18 @@ test("auth: the run's own reason when it is not an AWS one (the agent account); 
   assert.strictEqual(M.appsRunWords({ state: "failed", class: "crash", reason: "step a: boom" }), M.appsRunWords({ state: "failed", class: "crash" }));
 });
 
+test("a run that failed after its last step says why, and never that a step stopped", () => {
+  const w = (reason, over) => M.appsRunWords(Object.assign({ state: "failed", class: "crash", reason }, over));
+  assert.strictEqual(w("the findings of this run cannot be read"), "failed, the findings of this run cannot be read");
+  assert.strictEqual(w("what needs you in this run could not be recorded"), "failed, what needs you in this run could not be recorded");
+  assert.strictEqual(w("step report: exited 1"), "failed, a step stopped with an error");
+  assert.strictEqual(w(""), "failed, a step stopped with an error");
+  // A row of a step is one step: its reason has no step's name in front.
+  assert.strictEqual(w("exited 1", { step: "report" }), "failed, a step stopped with an error");
+  const l = model(card({ last_run: run({ trigger: "schedule", state: "failed", class: "crash", reason: "the findings of this run cannot be read" }) })).lines.find((x) => x.kind === "last");
+  assert.strictEqual(l.text, "Last run, Fri 18 Dec 14:09: failed, the findings of this run cannot be read");
+});
+
 test("appsRunWords knows every class the runner and the scheduler write", () => {
   const classes = ["ok", "auth", "denied_tool", "budget_hit", "quota", "schema_invalid", "missing_file", "crash", "timeout", "need_unmet", "check_failed",
     "skipped_missed", "skipped_overlap", "skipped_reconfirm", "skipped_paused", "skipped_vm_off", "skipped_ended"];

@@ -351,3 +351,71 @@ test("appRunFindingsRows: an error line, nothing readable and malformed entries 
     assert.deepStrictEqual([r.open, r.setAside], [[], []]);
   }
 });
+
+// ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------
+
+const MINT = (over) => Object.assign({ provider: "github", connection: "", owner: "acme", repos: 3, outcome: "minted", full_access: false, count: 1 }, over);
+
+test("GitHub tokens minted: how many, for whom and how many repositories; only a minted one is counted", () => {
+  const d = DETAIL();
+  d.measured.mints = [MINT({ count: 2 }), MINT({ owner: "acme-labs", repos: 1 }), MINT({ outcome: "revoked", count: 3 })];
+  const g = m("appRunMeasures", d).github;
+  assert.strictEqual(g.title, "GitHub tokens minted");
+  assert.strictEqual(g.line, "3 minted");
+  assert.deepStrictEqual(g.rows, ["acme: 2 minted, for 3 repositories", "acme-labs: 1 minted, for 1 repository"]);
+  assert.deepStrictEqual(m("appRunMeasures", d).mints.rows, ["None"], "none of them is an AWS credential");
+});
+
+test("a GitHub token that was refused says so, with a reason in plain words, and is not in the count", () => {
+  const d = DETAIL();
+  d.measured.mints = [MINT({ outcome: "not_installed" }), MINT({ outcome: "denied_approval", count: 2 }), MINT({ outcome: "something_new" })];
+  const g = m("appRunMeasures", d).github;
+  assert.strictEqual(g.line, "0 minted, 4 refused");
+  assert.deepStrictEqual(g.rows, [
+    "acme: 1 refused, the GitHub App is not installed there", "acme: 2 refused, the app is not approved for it", "acme: 1 refused (something new)",
+  ]);
+  // Every outcome of the broker for GitHub has words of its own.
+  const go = fs.readFileSync(path.join(__dirname, "../../broker/audit.go"), "utf8");
+  for (const o of ["denied_token", "denied_session", "denied_box", "denied_scope", "denied_approval", "not_installed", "scope_error", "github_error", "rate_limited", "store_locked", "store_unavailable", "unresolved"]) {
+    assert.ok(go.includes('"' + o + '"'), o);
+    d.measured.mints = [MINT({ outcome: o })];
+    const row = m("appRunMeasures", d).github.rows[0];
+    assert.match(row, /^acme: 1 refused, /, o);
+    assert.ok(!row.includes("_"), row);
+  }
+});
+
+test("a token that could not be ended after its step is said, and is no refusal", () => {
+  const d = DETAIL();
+  d.measured.mints = [MINT({}), MINT({ outcome: "revoke_failed" })];
+  const g = m("appRunMeasures", d).github;
+  assert.strictEqual(g.line, "1 minted");
+  assert.deepStrictEqual(g.rows, ["acme: 1 minted, for 3 repositories", "acme: 1 could not be ended after its step, and ends by itself within an hour"]);
+});
+
+test("a run that asked GitHub for nothing has no GitHub part, and neither has a run whose records are unread", () => {
+  assert.strictEqual(m("appRunMeasures", DETAIL()).github, null);
+  const d = DETAIL();
+  d.measured.mints = null;
+  assert.strictEqual(m("appRunMeasures", d).github, null);
+});
+
+test("a run that failed with no failed step says why once, in the list and on its page", () => {
+  const r = RUN({ trigger: "schedule", state: "failed", class: "crash", reason: "the findings of this run cannot be read" });
+  const row = m("appRunRow", r);
+  assert.deepStrictEqual([row.outcome, row.reason, row.tone], ["Failed, the findings of this run cannot be read", "", "bad"]);
+  const head = m("appRunHead", DETAIL({ run: r }), "watch");
+  assert.ok(head.lines.includes("Outcome: failed, the findings of this run cannot be read"));
+  assert.ok(!head.lines.some((l) => l.startsWith("Reason:")));
+});
+
+test("a finding that needs the person carries it, until it is answered", () => {
+  const opts = [{ id: "internet", label: "On the internet" }];
+  const rows = m("appRunFindingsRows", { findings: [
+    { id: "a", group: "internet", title: "A", needs_you: true, options: opts, answer: null },
+    { id: "b", group: "fix", title: "B", needs_you: false, options: opts, answer: null },
+    { id: "c", group: "internet", title: "C", needs_you: true, options: opts, answer: { answer: "internet", at: "" } },
+    { id: "d", group: "internet", title: "D", needs_you: "yes", options: opts, answer: null },
+  ] });
+  assert.deepStrictEqual(rows.open.map((r) => r.needs), [true, false, false, false]);
+});

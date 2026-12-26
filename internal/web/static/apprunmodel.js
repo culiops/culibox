@@ -27,6 +27,14 @@ const APP_RUN_KINDS = { code: "Code", agent: "Agent" };
 const APP_RUN_CHECK = { pass: "passed", fail: "failed", retry: "asked again" };
 // A credential the broker did not issue, by its outcome (internal/broker/audit.go); any other outcome is said by its own name.
 const APP_RUN_REFUSED = { sso_expired: "the AWS sign-in had ended", sts_error: "AWS refused it", rate_limited: "too many asked at once" };
+// The same for a token on GitHub. Its app or its step may have lost the right to ask; the rest is GitHub's answer, or the host's.
+const APP_RUN_GH_REFUSED = {
+  denied_token: "the step was not known to CuliBox any more", denied_session: "the step was over", denied_box: "it was not asked from the step's own box",
+  denied_scope: "it asked for more than this project has", denied_approval: "the app is not approved for it",
+  not_installed: "the GitHub App is not installed there", scope_error: "the GitHub App does not have what was asked", github_error: "GitHub did not give one",
+  rate_limited: "too many asked at once", store_locked: "the encrypted store was locked", store_unavailable: "the encrypted store could not be opened",
+  unresolved: "who the app signs in as could not be read",
+};
 
 const appRunStr = (v) => (typeof v === "string" ? v : "");
 const appRunNum = (v) => (typeof v === "number" && isFinite(v) ? v : 0);
@@ -182,8 +190,33 @@ function appRunMintRow(x) {
   return conn + ": " + n + " issued" + (parts.length ? " (" + parts.join(", ") + ")" : "");
 }
 
+// appRunGitHub: the GitHub tokens of the run, for each owner: {title, line, rows}, null when it asked for none. Only a minted one is counted; one that
+// was ended after its step was minted before, so it is no row of its own.
+function appRunGitHub(mints) {
+  const rows = [];
+  let minted = 0;
+  let refused = 0;
+  for (const x of Array.isArray(mints) ? mints : []) {
+    if (!x || typeof x !== "object" || x.provider !== "github" || x.outcome === "revoked") continue;
+    const n = appRunNum(x.count);
+    const repos = appRunNum(x.repos);
+    const outcome = appRunStr(x.outcome);
+    const who = appRunStr(x.owner) || "an owner";
+    if (outcome === "minted") {
+      minted += n;
+      rows.push(who + ": " + n + " minted, for " + repos + (repos === 1 ? " repository" : " repositories"));
+    } else if (outcome === "revoke_failed") rows.push(who + ": " + n + " could not be ended after its step, and ends by itself within an hour");
+    else {
+      refused += n;
+      const why = Object.prototype.hasOwnProperty.call(APP_RUN_GH_REFUSED, outcome) ? ", " + APP_RUN_GH_REFUSED[outcome] : " (" + outcome.replace(/_/g, " ") + ")";
+      rows.push(who + ": " + n + " refused" + why);
+    }
+  }
+  return rows.length ? { title: "GitHub tokens minted", line: minted + " minted" + (refused ? ", " + refused + " refused" : ""), rows } : null;
+}
+
 // appRunMeasures: what the run really did, next to what the app declares (plan §8 A2, F4): websites declared and reached, the AWS
-// credentials issued to its steps beside the AWS actions declared, the money charged beside its caps, the agent's spend beside its
+// credentials issued to its steps beside the AWS actions declared, the GitHub tokens (github), the money charged beside its caps, the agent's spend beside its
 // declared budget, and the steps whose credentials were not limited to the declared actions. The declared side is today's
 // (declared_is_current false: the notes say so).
 function appRunMeasures(detail) {
@@ -224,6 +257,7 @@ function appRunMeasures(detail) {
     hosts: { line: "Declared " + declared.length + ", reached " + Object.keys(reached).filter((h) => appRunNum(reached[h]) > 0).length, rows: hosts.map(hostRow),
       extra: hosts.some((h) => !declared.includes(h)) },
     mints: { title: "AWS credentials issued", rows: mintRows, note: APP_RUN_MINTS_NOTE, cut: ms.mints_truncated === true ? APP_RUN_MINTS_CUT : "" },
+    github: appRunGitHub(ms.mints),
     actions: actions.length ? actions : ["None"],
     money,
     agent: appsMoney(ms.agent_cost_usd) + (budget > 0 ? " used of " + appsMoney(budget) + " declared" : " used; the app declares no agent step"),
@@ -257,8 +291,8 @@ function appRunWantsFindings(detail) {
 }
 
 // appRunFindingsRows: the findings reply as rows for the page, split by "collapsed" into the open ones and the set-aside ones, each in the
-// reply's order. A row is {id, group, title, options: [{id, label}], answer: null | {id, label, at}}: the answer's label is its option's
-// label (its id when the option is not in the list). An entry that is not an object with an id is left out. error is the server's one line
+// reply's order. A row is {id, group, title, options: [{id, label}], answer: null | {id, label, at}, needs}: the answer's label is its option's
+// label (its id when the option is not in the list); needs: it waits for the person, who has not answered yet. An entry that is not an object with an id is left out. error is the server's one line
 // when it could not read the list ("" when it could). Every value is a string the page sets as text.
 function appRunFindingsRows(resp) {
   const r = appRunObj(resp);
@@ -269,11 +303,11 @@ function appRunFindingsRows(resp) {
     const options = (Array.isArray(o.options) ? o.options : []).map(appRunObj).filter((x) => appRunStr(x.id) !== "")
       .map((x) => ({ id: x.id, label: appRunStr(x.label) || x.id }));
     const a = appRunObj(o.answer);
-    const row = { id: o.id, group: appRunStr(o.group), title: appRunStr(o.title), options, answer: null };
+    const row = { id: o.id, group: appRunStr(o.group), title: appRunStr(o.title), options, answer: null, needs: false };
     if (appRunStr(a.answer) !== "") {
       const opt = options.find((x) => x.id === a.answer);
       row.answer = { id: a.answer, label: opt ? opt.label : a.answer, at: appRunStr(a.at) };
-    }
+    } else row.needs = o.needs_you === true;
     (o.collapsed === true ? out.setAside : out.open).push(row);
   }
   return out;

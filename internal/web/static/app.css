@@ -3379,6 +3379,8 @@
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     /* The findings under the report (apprun.js): a row each, the buttons wrapping below the title when the width is short. */
     #app-runs-page .apprun-finding { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-runs-page .apprun-finding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+    #app-runs-page .apprun-finding-head .chip { flex: none; }
     #app-runs-page .apprun-finding-title { font-weight: 500; }
     #app-runs-page .apprun-finding-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
     #app-runs-page .apprun-finding-btns { display: flex; flex-wrap: wrap; gap: 6px; }

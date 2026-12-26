@@ -832,6 +832,7 @@ function apprunMeasures(d) {
   group("Websites", v.hosts.rows, v.hosts.line);
   if (v.hosts.extra) warn("A website it reached is not one the app declares");
   group(v.mints.title, v.mints.rows, v.mints.note);
+  if (v.github) group(v.github.title, v.github.rows, v.github.line);
   if (v.mints.cut) warn(v.mints.cut);
   group("Declared AWS actions", v.actions);
   for (const l of v.loose) warn(l);
@@ -884,7 +885,10 @@ function apprunFindingsSection(st) {
 
 function apprunFindingRow(f, row) {
   const box = apprunMk("div", "apprun-finding");
-  box.append(apprunMk("p", "apprun-finding-title", row.title));
+  const head = apprunMk("div", "apprun-finding-head");
+  head.append(apprunMk("p", "apprun-finding-title", row.title));
+  if (row.needs) head.append(apprunMk("span", "chip chip-needs", "Needs you"));
+  box.append(head);
   const meta = apprunMk("p", "apprun-finding-meta t-sm muted");
   if (row.group) meta.append(apprunMk("span", "apprun-finding-group", row.group));
   if (row.answer) meta.append(apprunMk("span", "apprun-finding-mark", "Marked: " + row.answer.label));
