@@ -295,9 +295,11 @@ func resolveImports(o importOpts) ImportSet {
 		w.srcReal = s
 		w.ids.source, _ = os.Stat(s)
 	}
-	// The root is read the way the bundle copies it (resolveIn): links
-	// followed. It is the user's own config, but the read still never blocks
-	// and never follows a link swapped in after the resolve.
+	// The root is read with links followed, as the bundle's walk does. It is the
+	// user's own config, but the read still never blocks and never follows a link
+	// swapped in after the resolve. It is not held to the deny list, which the
+	// walk does hold it to: only its "@" lines are used, and each file they name
+	// is held to the list.
 	root, err := filepath.EvalSymlinks(filepath.Join(o.Source, "CLAUDE.md"))
 	if err != nil {
 		return w.set

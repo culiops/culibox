@@ -65,6 +65,10 @@ const maxResolveHops = 40
 // descriptor each); a deeper path is refused as a loop (ELOOP).
 const maxResolveSteps = 256
 
+// maxKeptFolders bounds the folders the bundle's walk keeps open between links
+// (hostWalk.held).
+const maxKeptFolders = 64
+
 // HasGitStep is true when the slash or OS path p has a .git step, in any
 // letter case.
 func HasGitStep(p string) bool {
@@ -77,11 +81,61 @@ func HasGitStep(p string) bool {
 }
 
 // heldDir is a folder the walk holds open, with its real path (no link in
-// it) and the identities of every folder from "/" down to it.
+// it) and the identities of every folder from "/" down to it. root is nil only
+// in the bundle's walk, for a folder that can be entered but not listed
+// (othersOnly): what is in it is reached by its path.
 type heldDir struct {
 	root  *os.Root
 	path  string
 	chain []fs.FileInfo
+	kept  bool // the walk closes root at its end (hostWalk.held)
+}
+
+func (d heldDir) lstat(name string) (fs.FileInfo, error) {
+	if d.root == nil {
+		return os.Lstat(filepath.Join(d.path, name))
+	}
+	return d.root.Lstat(name)
+}
+
+func (d heldDir) readlink(name string) (string, error) {
+	if d.root == nil {
+		return os.Readlink(filepath.Join(d.path, name))
+	}
+	return d.root.Readlink(name)
+}
+
+// openRoot opens the folder name. The trailing slash is the caller's.
+func (d heldDir) openRoot(name string) (*os.Root, error) {
+	if d.root == nil {
+		return os.OpenRoot(d.path + "/" + name)
+	}
+	return d.root.OpenRoot(name)
+}
+
+func (d heldDir) openFile(name string, flag int) (*os.File, error) {
+	if d.root == nil {
+		return os.OpenFile(filepath.Join(d.path, name), flag, 0)
+	}
+	return d.root.OpenFile(name, flag, 0)
+}
+
+func (d heldDir) list() ([]fs.DirEntry, error) {
+	if d.root == nil {
+		return nil, fs.ErrPermission
+	}
+	f, err := d.root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.ReadDir(-1)
+}
+
+func (d heldDir) close() {
+	if d.root != nil && !d.kept {
+		d.root.Close()
+	}
 }
 
 // resolved is where a path ends: a folder (leaf "") or the file leaf in the
@@ -105,7 +159,7 @@ func (r *resolved) chain() []fs.FileInfo {
 
 func (r *resolved) close() {
 	for i := len(r.dirs) - 1; i > 0; i-- {
-		r.dirs[i].root.Close()
+		r.dirs[i].close()
 	}
 	r.dirs = r.dirs[:1]
 }
@@ -118,12 +172,12 @@ func (r *resolved) close() {
 // (ErrWalkChanged). Each file is visited with its Lstat and an Open through
 // its held folder.
 //
-// The rules, the same as the bundle's own walk run strict: dir's resolved
-// place is held to the guard, link or not (a refusal is a LinkError at ".");
-// links are followed, each one's resolved place held to LinkRefused's rule
-// (pathologicalTarget and R6) checked on the identities of the folders it
-// went through as well as on its spelling, and refused when that place has a
-// .git step; links and folders nest at most maxLinkDepth deep
+// The rules, stricter than the bundle's own walk (walkBundle), which goes on
+// past what it refuses: dir's resolved place is held to the guard, link or not
+// (a refusal is a LinkError at "."); links are followed, each one's resolved
+// place held to LinkRefused's rule (pathologicalTarget and R6) checked on the
+// identities of the folders it went through as well as on its spelling, and
+// refused when that place has a .git step; links and folders nest at most maxLinkDepth deep
 // (ErrLinkTooDeep); a link that cannot be resolved for a reason other than
 // its target being absent is ErrLinkUnresolved; a file whose identity is a
 // deny file (a hard link to a credential file) is refused; no .git is
@@ -140,37 +194,84 @@ func (r *resolved) close() {
 // MaxLinksOut of them refuses the folder (a LinkError at that link, reason
 // ReasonTooManyLinksOut) and ends the walk there.
 func (g *HostGuard) Walk(dir string, maxDirs int, visit func(HostFile) error) ([]HostLinkOut, error) {
-	notResolved := &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
 	if g == nil {
 		return nil, &LinkError{Rel: ".", Reason: ReasonImportOutsideHome, Err: ErrLinkRefused}
 	}
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
-		return nil, notResolved
-	}
-	slash, err := os.OpenRoot("/")
-	if err != nil {
-		return nil, err
-	}
-	defer slash.Close()
-	w := &hostWalk{g: g, slash: slash, seen: map[string]bool{}, visit: visit, maxDirs: maxDirs}
-	parent, err := w.resolve(filepath.Dir(dir))
-	if err != nil {
-		if errors.Is(err, ErrWalkChanged) {
-			return nil, err
-		}
-		return nil, notResolved
-	}
-	defer parent.close()
-	if parent.leaf != "" {
-		return nil, notResolved
-	}
-	if err := w.entry(parent.dir(), filepath.Base(dir), ".", 0); err != nil {
+	w := &hostWalk{g: g, seen: map[string]bool{}, visit: visit, maxDirs: maxDirs}
+	if err := w.run(dir); err != nil {
 		return nil, err
 	}
 	if w.top != nil {
 		return append([]HostLinkOut{*w.top}, w.out...), nil
 	}
 	return w.out, nil
+}
+
+// walkBundle is the walk the config bundle is built with (walkAllowed), for
+// CLAUDE.md, agents/ and commands/: the same held folders and the same list as
+// Walk, but it goes on past what it cannot take. Each such entry is handed to
+// left with why (a LinkError, ErrWalkChanged, or the error of the file system)
+// and the rest still comes along, because it runs at every spawn with nobody
+// there to fix the folder first. What else differs from Walk, and why:
+//
+//   - A link may lead outside the home: a repo on another disk and a package
+//     store are normal places to keep agents in. Of what lies out there, only
+//     systemPlaces is refused.
+//   - An ordinary folder (no link) is refused for what it is, not for where it
+//     lies: the config folder is the user's choice, wherever they keep it. The
+//     place a link leads to is held to the whole list.
+//   - There is no cap on links out or on folders: a link per file is what
+//     dotfiles tools make, and nobody reads these links as a list.
+//   - A file with more than one name is refused only when it is the user's own
+//     (ownHardLink), and never when it is the entry itself: CLAUDE.md may be
+//     kept under a second name for another agent, and leaving it out would cost
+//     the user all their rules. A deny file is refused in every case.
+//   - A folder on the way that cannot be opened is passed through by its path
+//     when only somebody else can change it (othersOnly).
+func (g *HostGuard) walkBundle(dir string, visit func(HostFile) error, left func(rel string, err error)) error {
+	w := &hostWalk{g: g, seen: map[string]bool{}, visit: visit, left: left, held: map[string]heldDir{}}
+	err := w.run(dir)
+	for _, d := range w.held {
+		d.root.Close()
+	}
+	var le *LinkError
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil // most people lack one of the three
+	case errors.As(err, &le), errors.Is(err, ErrWalkChanged):
+		left(".", err)
+		return nil
+	}
+	return err
+}
+
+// run walks dir from "/" down.
+func (w *hostWalk) run(dir string) error {
+	notResolved := &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
+		return notResolved
+	}
+	slash, err := os.OpenRoot("/")
+	if err != nil {
+		return err
+	}
+	defer slash.Close()
+	w.slash = slash
+	parent, err := w.resolve(filepath.Dir(dir))
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrWalkChanged), w.lax() && errors.Is(err, fs.ErrNotExist):
+			return err
+		case w.lax():
+			return w.unresolved(".", err)
+		}
+		return notResolved
+	}
+	defer parent.close()
+	if parent.leaf != "" {
+		return notResolved
+	}
+	return w.entry(parent.dir(), filepath.Base(dir), ".", 0)
 }
 
 type hostWalk struct {
@@ -185,7 +286,19 @@ type hostWalk struct {
 	top *HostLinkOut
 	// dirs is how many folders the walk has listed; maxDirs its cap.
 	dirs, maxDirs int
+	// left makes this the bundle's walk (walkBundle): it is told each entry the
+	// walk leaves out, and the walk goes on. nil ends the walk there instead.
+	left func(rel string, err error)
+	// held keeps the folders links were resolved through open for the rest of
+	// the bundle's walk, by path (at most maxKeptFolders of them): a link per
+	// file into one repo goes through the same folders every time, and opening
+	// them again for each link made a spawn wait. One is used again only while
+	// the entry of that name still is the folder held.
+	held map[string]heldDir
 }
+
+// lax is true for the bundle's walk.
+func (w *hostWalk) lax() bool { return w.left != nil }
 
 // inside is true when chain (a held place) goes through the walked folder.
 func (w *hostWalk) inside(chain []fs.FileInfo) bool {
@@ -203,9 +316,9 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 	if depth > maxLinkDepth {
 		return &LinkError{Rel: rel, Err: ErrLinkTooDeep}
 	}
-	fi, err := parent.root.Lstat(name)
+	fi, err := parent.lstat(name)
 	if err != nil {
-		if rel == "." {
+		if rel == "." && !w.lax() {
 			return &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
 		}
 		return err
@@ -218,11 +331,17 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 		if err != nil {
 			return err
 		}
-		defer d.root.Close()
-		if reason, bad := w.g.heldRefused(d.path, d.chain); bad {
+		defer d.close()
+		reason, bad := "", false
+		if w.lax() {
+			reason, bad = w.g.folderRefused(d)
+		} else {
+			reason, bad = w.g.heldRefused(d.path, d.chain)
+		}
+		if bad {
 			return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 		}
-		if rel == "." && HasGitStep(d.path) {
+		if rel == "." && !w.lax() && HasGitStep(d.path) {
 			return &LinkError{Rel: rel, Reason: ReasonLinkIntoGit, Err: ErrLinkRefused}
 		}
 		return w.dir(d, rel, depth)
@@ -232,7 +351,7 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 
 // link follows the link name in parent, at rel.
 func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
-	target, err := parent.root.Readlink(name)
+	target, err := parent.readlink(name)
 	if err != nil {
 		return w.unresolved(rel, err)
 	}
@@ -245,13 +364,17 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 		switch {
 		case errors.Is(err, ErrWalkChanged):
 			return err
-		case errors.Is(err, fs.ErrNotExist) && rel != ".":
-			return nil // a link to nothing, as in the bundle's walk
+		case errors.Is(err, fs.ErrNotExist) && (rel != "." || w.lax()):
+			return nil // a link to nothing
 		}
 		return w.unresolved(rel, err)
 	}
 	defer r.close()
-	if reason, bad := w.g.heldRefused(r.path, r.chain()); bad {
+	refused := w.g.heldRefused
+	if w.lax() {
+		refused = w.g.bundleLinkRefused
+	}
+	if reason, bad := refused(r.path, r.chain()); bad {
 		return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 	}
 	// The walked folder itself too: a skill folder that is a link into a
@@ -263,7 +386,9 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 		return nil
 	}
 	w.seen[r.path] = true
-	if rel == "." {
+	if w.lax() {
+		// nobody is shown these links: none is recorded or counted
+	} else if rel == "." {
 		w.top = &HostLinkOut{Rel: ".", Origin: w.g.heldHomeRel(r.path, r.chain())}
 	} else if !w.inside(r.chain()) {
 		if len(w.out) >= MaxLinksOut {
@@ -281,7 +406,7 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 }
 
 func (w *hostWalk) unresolved(rel string, err error) error {
-	if rel == "." {
+	if rel == "." && !w.lax() {
 		return &LinkError{Rel: ".", Reason: "does not resolve", Err: ErrLinkRefused}
 	}
 	return &LinkError{Rel: rel, Reason: err.Error(), Err: ErrLinkUnresolved}
@@ -292,15 +417,10 @@ func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 	if rel == "." {
 		w.topID = d.chain[len(d.chain)-1]
 	}
-	if w.dirs++; w.dirs > w.maxDirs {
+	if w.dirs++; w.dirs > w.maxDirs && !w.lax() {
 		return ErrWalkTooManyDirs
 	}
-	f, err := d.root.Open(".")
-	if err != nil {
-		return err
-	}
-	ents, err := f.ReadDir(-1)
-	f.Close()
+	ents, err := d.list()
 	if err != nil {
 		return err
 	}
@@ -309,8 +429,12 @@ func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 		if strings.EqualFold(ent.Name(), ".git") {
 			continue // dir, or the gitlink file of a worktree or submodule
 		}
-		if err := w.entry(d, ent.Name(), path.Join(rel, ent.Name()), depth+1); err != nil {
-			return err
+		sub := path.Join(rel, ent.Name())
+		if err := w.entry(d, ent.Name(), sub, depth+1); err != nil {
+			if !w.lax() {
+				return err
+			}
+			w.left(sub, err)
 		}
 	}
 	return nil
@@ -318,11 +442,39 @@ func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 
 // file visits the file name of the held folder parent (fi its Lstat).
 func (w *hostWalk) file(parent heldDir, name string, fi fs.FileInfo, rel string) error {
-	if w.g.FileDenied(fi) {
-		return &LinkError{Rel: rel, Reason: ReasonImportDenied, Err: ErrLinkRefused}
+	refused := func(fi fs.FileInfo) error {
+		if w.g.FileDenied(fi) {
+			return &LinkError{Rel: rel, Reason: ReasonImportDenied, Err: ErrLinkRefused}
+		}
+		if !w.lax() {
+			return nil // the copy holds a file to its own rules (library hostCopy.add)
+		}
+		if !fi.Mode().IsRegular() {
+			return &LinkError{Rel: rel, Reason: ReasonImportNotRegular, Err: ErrLinkRefused}
+		}
+		if rel != "." && ownHardLink(fi, uint32(os.Geteuid())) {
+			return &LinkError{Rel: rel, Reason: ReasonHardLinked, Err: ErrLinkRefused}
+		}
+		return nil
+	}
+	if err := refused(fi); err != nil {
+		return err
 	}
 	return w.visit(HostFile{Rel: rel, Info: fi, Open: func() (*os.File, error) {
-		return parent.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		f, err := parent.openFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK)
+		if err != nil || !w.lax() {
+			return f, err
+		}
+		// What opened need not be what the Lstat saw.
+		st, err := f.Stat()
+		if err == nil {
+			err = refused(st)
+		}
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		return f, nil
 	}})
 }
 
@@ -331,8 +483,13 @@ func (w *hostWalk) file(parent heldDir, name string, fi fs.FileInfo, rel string)
 // opens it (an os.Root opens its last step without O_DIRECTORY, so a pipe
 // swapped in would block it), and what opened must be the folder fi saw.
 func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldDir, error) {
-	r, err := parent.root.OpenRoot(name + "/")
+	at := filepath.Join(parent.path, name)
+	r, err := parent.openRoot(name + "/")
 	if err != nil {
+		chain := append(append([]fs.FileInfo{}, parent.chain...), fi)
+		if w.lax() && errors.Is(err, fs.ErrPermission) && othersOnly(chain) {
+			return heldDir{path: at, chain: chain}, nil
+		}
 		return heldDir{}, err
 	}
 	st, err := r.Stat(".")
@@ -341,7 +498,52 @@ func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldD
 		return heldDir{}, ErrWalkChanged
 	}
 	chain := append(append([]fs.FileInfo{}, parent.chain...), st)
-	return heldDir{root: r, path: filepath.Join(parent.path, name), chain: chain}, nil
+	return heldDir{root: r, path: at, chain: chain}, nil
+}
+
+// othersOnly is true when nobody but another user (root, in practice) can
+// change any folder of chain, from "/" down: a folder that cannot be opened
+// may then be passed through by its path (/home at mode 0711 on a shared
+// machine), because nothing in it can be swapped for a link while the walk
+// looks. A box runs as the user, so a folder the user owns is never one. A var
+// for a test.
+var othersOnly = func(chain []fs.FileInfo) bool {
+	for _, fi := range chain {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid == uint32(os.Geteuid()) || fi.Mode().Perm()&0o022 != 0 {
+			return false
+		}
+	}
+	return len(chain) > 0
+}
+
+// ownHardLink is true for a file of the user uid that has more than one name:
+// its other name may be in a credential folder, and nothing on this one says
+// so. Another user's file passes: a package store (Nix, Guix) keeps equal files
+// as one file with many names, and a credential the user's own tools wrote is
+// the user's file.
+func ownHardLink(fi fs.FileInfo, uid uint32) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return !ok || uint64(st.Nlink) > 1 && st.Uid == uid
+}
+
+// step is openChild for resolve: the folder held from an earlier link when it
+// is the one fi saw, else newly opened (and held, when the walk holds any).
+func (w *hostWalk) step(parent heldDir, name string, fi fs.FileInfo) (heldDir, error) {
+	at := filepath.Join(parent.path, name)
+	if d, ok := w.held[at]; ok && os.SameFile(d.chain[len(d.chain)-1], fi) {
+		// Its own chain may be from before a folder above it was replaced.
+		d.chain = append(append([]fs.FileInfo{}, parent.chain...), fi)
+		return d, nil
+	}
+	d, err := w.openChild(parent, name, fi)
+	if err == nil && w.held != nil && d.root != nil && len(w.held) < maxKeptFolders {
+		if _, taken := w.held[at]; !taken {
+			d.kept = true
+			w.held[at] = d
+		}
+	}
+	return d, err
 }
 
 // resolve follows the absolute path abs one step at a time from "/", each
@@ -370,13 +572,13 @@ func (w *hostWalk) resolve(abs string) (*resolved, error) {
 			continue
 		case "..":
 			if n := len(r.dirs); n > 1 {
-				r.dirs[n-1].root.Close()
+				r.dirs[n-1].close()
 				r.dirs = r.dirs[:n-1]
 			}
 			continue
 		}
 		top := r.dir()
-		fi, err := top.root.Lstat(s)
+		fi, err := top.lstat(s)
 		if err != nil {
 			return fail(err)
 		}
@@ -385,7 +587,7 @@ func (w *hostWalk) resolve(abs string) (*resolved, error) {
 			if hops++; hops > maxResolveHops {
 				return fail(syscall.ELOOP)
 			}
-			t, err := top.root.Readlink(s)
+			t, err := top.readlink(s)
 			if err != nil {
 				return fail(err)
 			}
@@ -397,7 +599,7 @@ func (w *hostWalk) resolve(abs string) (*resolved, error) {
 			if len(r.dirs) > maxResolveSteps {
 				return fail(syscall.ELOOP)
 			}
-			d, err := w.openChild(top, s, fi)
+			d, err := w.step(top, s, fi)
 			if err != nil {
 				return fail(err)
 			}
@@ -422,6 +624,65 @@ func (g *HostGuard) heldRefused(p string, chain []fs.FileInfo) (string, bool) {
 	if g == nil || g.homeID == nil || len(chain) == 0 {
 		return ReasonImportOutsideHome, true
 	}
+	if reason, bad := g.heldDenied(p, chain); bad {
+		return reason, true
+	}
+	for _, fi := range chain[:len(chain)-1] {
+		if os.SameFile(fi, g.homeID) {
+			return "", false
+		}
+	}
+	return ReasonImportOutsideHome, true
+}
+
+// systemPlaces are folders a link of the bundle never leads into, and that no
+// rule about the home names: /proc shows what running programs hold
+// (/proc/self/environ is CuliBox's own environment), and /dev/fd, where it is
+// a folder of its own (macOS), the files CuliBox has open.
+var systemPlaces = []string{"/proc", "/dev/fd"}
+
+func systemPlace(p string) bool {
+	for _, s := range systemPlaces {
+		if within(p, s) || within(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// bundleLinkRefused is heldRefused for a link the bundle's walk follows: the
+// whole list, without the home rule (walkBundle says why). With no home known
+// there is no list, so no link is followed.
+func (g *HostGuard) bundleLinkRefused(p string, chain []fs.FileInfo) (string, bool) {
+	if len(g.homes) == 0 {
+		return ReasonLinkUnresolved, true
+	}
+	if reason, bad := g.heldDenied(p, chain); bad {
+		return reason, true
+	}
+	if systemPlace(p) {
+		return ReasonLinkSystem, true
+	}
+	return "", false
+}
+
+// folderRefused is why the bundle's walk does not enter the held folder d,
+// reached without a link: d is itself a place of the list (a bind mount of
+// one, say) or of systemPlaces.
+func (g *HostGuard) folderRefused(d heldDir) (string, bool) {
+	for _, id := range g.denyIDs {
+		if os.SameFile(d.chain[len(d.chain)-1], id) {
+			return ReasonImportDenied, true
+		}
+	}
+	if systemPlace(d.path) {
+		return ReasonLinkSystem, true
+	}
+	return "", false
+}
+
+// heldDenied is the part of heldRefused that is not about the home.
+func (g *HostGuard) heldDenied(p string, chain []fs.FileInfo) (string, bool) {
 	if reason, bad := pathologicalTarget(g.source, p); bad {
 		return reason, true
 	}
@@ -431,25 +692,17 @@ func (g *HostGuard) heldRefused(p string, chain []fs.FileInfo) (string, bool) {
 			return ReasonImportDenied, true
 		}
 	}
-	last := len(chain) - 1
-	underHome := false
-	for i, fi := range chain {
+	for _, fi := range chain {
 		for _, d := range g.denyIDs {
 			if os.SameFile(fi, d) {
 				return ReasonImportDenied, true
 			}
 		}
-		if i < last && os.SameFile(fi, g.homeID) {
-			underHome = true
-		}
 	}
 	for _, a := range g.aboveIDs {
-		if os.SameFile(chain[last], a) {
+		if os.SameFile(chain[len(chain)-1], a) {
 			return ReasonImportDenied, true
 		}
-	}
-	if !underHome {
-		return ReasonImportOutsideHome, true
 	}
 	return "", false
 }

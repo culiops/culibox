@@ -153,27 +153,29 @@ func newHostGuard(source, home string, deny []string) *HostGuard {
 		deny = append(deny, box.HostSocketDirs(r)...)
 	}
 	g.homeID, _ = os.Stat(home)
+	// The deny paths share nearly every folder above them, and the guard is
+	// built at each spawn (sourceHash), so each folder is looked at once.
+	climbed := map[string]bool{}
 	for _, d := range deny {
 		g.deny = addSpelling(g.deny, d)
 		spellings := []string{filepath.Clean(d)}
-		if r, err := filepath.EvalSymlinks(d); err == nil {
-			g.deny = addSpelling(g.deny, r)
-			if r != spellings[0] {
-				spellings = append(spellings, r)
-			}
-		}
+		// A path that is not there has nothing to resolve or to identify.
 		if fi, err := os.Stat(d); err == nil {
 			g.denyIDs = append(g.denyIDs, fi)
+			if r, err := filepath.EvalSymlinks(d); err == nil {
+				g.deny = addSpelling(g.deny, r)
+				if r != spellings[0] {
+					spellings = append(spellings, r)
+				}
+			}
 		}
 		// Every folder above the deny path as given and as resolved (a link
 		// in its path puts it under other folders), by identity.
 		for _, sp := range spellings {
-			for up := filepath.Dir(sp); ; up = filepath.Dir(up) {
+			for up := filepath.Dir(sp); !climbed[up]; up = filepath.Dir(up) {
+				climbed[up] = true
 				if fi, err := os.Stat(up); err == nil {
 					g.aboveIDs = append(g.aboveIDs, fi)
-				}
-				if up == filepath.Dir(up) {
-					break
 				}
 			}
 		}
