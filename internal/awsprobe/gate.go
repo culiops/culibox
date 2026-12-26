@@ -39,9 +39,10 @@ const (
 var ErrSSOExpired = errors.New("SSO session expired")
 
 // DataReadActions is the gate's descriptive data-read set (spec step 6): what
-// the AssumeRole investigate scope denies, plus S3 object reads and KMS
-// decryption.
-var DataReadActions = append(awsscope.DataReadDenies(), "s3:GetObject", "kms:Decrypt")
+// the AssumeRole investigate scope denies, its S3 object reads (versions,
+// annotations and the replication reads too, so that S3 objects are reported
+// denied only when every way to read one is) and KMS decryption.
+var DataReadActions = slices.Concat(awsscope.DataReadDenies(), awsscope.S3ObjectReads(), []string{"kms:Decrypt"})
 
 // gateRoleRead and gatePolicyReads are the IAM reads the gate needs from the
 // permission set itself (spec steps 2 and 3), sorted.

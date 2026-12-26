@@ -109,7 +109,7 @@ func TestSessionPolicyEmptyAllowlistDeniesAllObjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(p, "NotResource") || !strings.Contains(p, `"Action":["s3:GetObject","s3:GetObjectVersion","s3express:CreateSession"],"Resource":"*"`) {
+	if strings.Contains(p, "NotResource") || !strings.Contains(p, `"Action":["s3:GetObject","s3:GetObjectVersion","s3:GetObject*ation*","s3express:CreateSession"],"Resource":"*"`) {
 		t.Fatalf("empty allowlist must deny every object: %s", p)
 	}
 }
@@ -144,13 +144,15 @@ func TestSessionPolicyRefusesBadPartition(t *testing.T) {
 // it since M3a, and the refactor shares its statements with ElevatedPolicy.
 // The literal was produced by the pre-M3b code (cb76a77); the changes since
 // are #323, which denies directory bucket sessions (s3express:CreateSession),
-// and the #329 review, which denies S3 Access Grants credentials (s3:GetDataAccess).
+// the #329 review, which denies S3 Access Grants credentials (s3:GetDataAccess),
+// and #487, which denies the other object content reads and writes some denies as
+// patterns to keep the room for s3_read.
 func TestSessionPolicyBytesUnchanged(t *testing.T) {
 	got, err := SessionPolicy("aws", []string{"culishop-tfstate", "logs-bucket/AWSLogs/"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},{"Effect":"Deny","Action":["s3:GetObject","s3:GetObjectVersion","s3express:CreateSession"],"NotResource":["arn:aws:s3:::culishop-tfstate/*","arn:aws:s3:::logs-bucket/AWSLogs/*"]},{"Effect":"Deny","Action":["secretsmanager:GetSecretValue","ssm:GetParameter","ssm:GetParameters","ssm:GetParametersByPath","ssm:GetParameterHistory","dynamodb:GetItem","dynamodb:BatchGetItem","dynamodb:Query","dynamodb:Scan","dynamodb:PartiQLSelect","dynamodb:GetRecords","s3:GetDataAccess"],"Resource":"*"},{"Effect":"Deny","Action":"kms:Decrypt","Resource":"*","Condition":{"StringNotLike":{"kms:ViaService":"s3.*.amazonaws.com"}}}]}`
+	const want = `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},{"Effect":"Deny","Action":["s3:GetObject","s3:GetObjectVersion","s3:GetObject*ation*","s3express:CreateSession"],"NotResource":["arn:aws:s3:::culishop-tfstate/*","arn:aws:s3:::logs-bucket/AWSLogs/*"]},{"Effect":"Deny","Action":["secretsmanager:GetSecretValue","ssm:GetParameter","ssm:GetParameters","ssm:GetParametersByPath","ssm:GetParameterHistory","dynamodb:*GetItem","dynamodb:Query","dynamodb:Scan","dynamodb:PartiQLSelect","dynamodb:GetRecords","s3:GetDataAccess"],"Resource":"*"},{"Effect":"Deny","Action":"kms:Decrypt","Resource":"*","Condition":{"StringNotLike":{"kms:ViaService":"s3.*.amazonaws.com"}}}]}`
 	if got != want {
 		t.Fatalf("SessionPolicy changed:\n got  %s\n want %s", got, want)
 	}
@@ -228,7 +230,7 @@ func TestElevatedPolicyOptInOffIsTodayPlusPublicParameters(t *testing.T) {
 	// public access block and, with no box prefix, replication and the S3
 	// exposure calls (#307); KMS; then the agent's own roles.
 	want := `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},` +
-		`{"Effect":"Deny","Action":["s3:GetObject","s3:GetObjectVersion","s3express:CreateSession","ssm:GetParameter*"],"NotResource":["arn:aws:s3:::culishop-tfstate/*","arn:aws:ssm:*::parameter/aws/service/*"]},` +
+		`{"Effect":"Deny","Action":["s3:GetObject","s3:GetObjectVersion","s3:GetObject*ation*","s3express:CreateSession","ssm:GetParameter*"],"NotResource":["arn:aws:s3:::culishop-tfstate/*","arn:aws:ssm:*::parameter/aws/service/*"]},` +
 		`{"Effect":"Deny","Action":["secretsmanager:GetSecretValue","dynamodb:*GetItem","dynamodb:Query","dynamodb:Scan","dynamodb:PartiQLSelect","dynamodb:GetRecords","s3:GetDataAccess",` +
 		`"sts:AssumeRo*","sts:GetFederationToken","sts:GetSessionToken",` +
 		`"iam:UploadSSHPublicKey","cloudtrail:StopLogging","cloudtrail:DeleteTrail","cloudtrail:UpdateTrail","cloudtrail:PutEventSelectors",` +
@@ -237,7 +239,7 @@ func TestElevatedPolicyOptInOffIsTodayPlusPublicParameters(t *testing.T) {
 		`"dynamodb:Export*","rds:StartExportTask","s3:CreateJob","datasync:StartTaskExecution","backup:StartRestoreJob",` +
 		`"s3:PutAccountPublicAccessBlock","s3:*eAccessGrant*","s3express:Put*Policy","s3express:DeleteBucketPolicy",` +
 		`"dynamodb:PutResourcePolicy","dynamodb:DeleteResourcePolicy","ssm:*ResourcePolicy","secretsmanager:PutResourcePolicy","secretsmanager:DeleteResourcePolicy",` +
-		`"s3:Put*Replication*","s3:Put*Policy*","s3:DeleteBucketPolicy","s3:Put*Acl","s3:PutBucketPublicAccessBlock","s3:PutBucketOwnershipControls"],"Resource":"*"},` +
+		`"s3:Put*Replication*","s3:Put*Policy*","s3:DeleteBucketPolicy","s3:Put*Acl","s3:PutBucketPublic*","s3:PutBucketOwn*"],"Resource":"*"},` +
 		`{"Effect":"Deny","Action":"kms:Decrypt","Resource":"*","Condition":{"StringNotLike":{"kms:ViaService":"s3.*.amazonaws.com"}}},` +
 		`{"Effect":"Deny","Action":"iam:*","Resource":"arn:aws:iam::*:role/agentbox-*"}]}`
 	if got != want {

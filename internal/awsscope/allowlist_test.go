@@ -255,7 +255,17 @@ func TestDeniedByScopeIsTheDenyBlocks(t *testing.T) {
 	if len(denied) < 15 {
 		t.Fatalf("deny actions %q", denied)
 	}
-	for _, a := range denied {
+	// Some denies are written as a pattern (actionPacks): every action it names
+	// in AWS's catalog is denied by scope.
+	var named []string
+	for _, p := range denied {
+		got := expandCatalog(t, p)
+		if len(got) == 0 {
+			t.Errorf("deny %q names no action in the catalog", p)
+		}
+		named = append(named, got...)
+	}
+	for _, a := range named {
 		if !DeniedByScope(a) || !DeniedByScope(strings.ToLower(a)) {
 			t.Errorf("DeniedByScope(%q) = false", a)
 		}

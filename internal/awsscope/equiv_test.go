@@ -235,6 +235,8 @@ var addedDenies = map[string]string{
 	"ssm:deleteresourcepolicy": "#324", "secretsmanager:putresourcepolicy": "#324",
 	"secretsmanager:deleteresourcepolicy": "#324",
 	"sts:assumeroot":                      "#329 review: the guard is sts:AssumeRo*",
+	"s3:getobjectannotation":              "#487", "s3:getobjectversionannotation": "#487",
+	"s3:getobjectversionannotationforreplication": "#487", "s3:getobjectversionforreplication": "#487",
 }
 
 var viaS3 = map[string]string{"kms:ViaService": "s3.us-east-1.amazonaws.com"}
