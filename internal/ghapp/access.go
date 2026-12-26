@@ -13,6 +13,10 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
+// ErrSuspended says the owner or GitHub has suspended the installation: what it
+// holds gets no token, so it is not granted.
+var ErrSuspended = errors.New("the GitHub App's installation for this owner is suspended on GitHub")
+
 // AppAccess is what a GitHub App still lacks on one owner. All is granted when
 // Missing is empty.
 type AppAccess struct {
@@ -30,8 +34,9 @@ type AppAccess struct {
 
 // AppAccess compares want with what app asks for and what owner has accepted.
 // It reads GitHub on every call and leaves the installation and slug caches
-// alone. An App that is not installed on owner is a *NotInstalledError; any
-// other error means it could not be checked.
+// alone. An App that is not installed on owner is a *NotInstalledError, a
+// suspended installation is ErrSuspended; any other error means it could not be
+// checked.
 //
 // Unproven against the live API: a permission the App asks for and the owner
 // has not accepted yet is in GET /app and not in the installation.
@@ -60,6 +65,9 @@ func (m *Minter) AppAccess(ctx context.Context, app, owner string, want map[stri
 	if err != nil {
 		return AppAccess{}, err
 	}
+	if in.suspended() {
+		return AppAccess{}, ErrSuspended
+	}
 	var held map[string]string
 	if json.Unmarshal(in.Permissions, &held) != nil || held == nil {
 		return AppAccess{}, &APIError{Status: http.StatusOK, Msg: "malformed installations response"}
@@ -75,7 +83,7 @@ func (m *Minter) AppAccess(ctx context.Context, app, owner string, want map[stri
 	switch {
 	case len(res.Missing) == 0:
 	case res.AppAsks:
-		res.AcceptURL = acceptURL(in.Account, in.ID)
+		res.AcceptURL = acceptURL(in.account(), in.ID)
 	default:
 		res.SettingsURL = settingsURL(self.Owner, self.Slug)
 	}

@@ -109,6 +109,7 @@ func TestAppAccessBuildsNoLinkFromABadPart(t *testing.T) {
 		{"owner of another type", app("cb-dev", "acme", "Enterprise", asksMeta), ok},
 		{"account of another type", orgApp + asksBoth, installed("acme", "Enterprise", hadNot)},
 		{"account with no type", orgApp + asksBoth, installed("acme", "", hadNot)},
+		{"account type that is no string", orgApp + asksBoth, strings.Replace(ok, `"type":"Organization"`, `"type":7`, 1)},
 		{"negative id", orgApp + asksBoth, strings.Replace(ok, `"id":9`, `"id":-9`, 1)},
 	}
 	for _, tc := range cases {
@@ -255,5 +256,66 @@ func TestAppAccessStopsWithTheContext(t *testing.T) {
 	}
 	if n := f.total(); n != 1 {
 		t.Fatalf("requests = %v", f.reqs)
+	}
+}
+
+// Another owner's entry, however strange, fails neither a mint nor a check: only
+// the entry that is wanted is read past its login.
+func TestAStrangeEntryOfAnotherOwnerFailsNothing(t *testing.T) {
+	const held = `{"metadata":"read","vulnerability_alerts":"read"}`
+	installs := `[{"id":1,"account":{"login":"other","type":7},"suspended_at":"2026-12-01T00:00:00Z","permissions":7},` +
+		strings.TrimPrefix(installed("acme", "User", held), "[")
+	_, c := newGHFake(t, map[string]http.HandlerFunc{
+		"GET /app":               serve(200, orgApp+asksBoth),
+		"GET /app/installations": serve(200, installs),
+		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
+	})
+	m := oneAppMinter(t, c)
+	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"},
+		AppStep: true, ClientID: "cid", Permissions: map[string]string{"vulnerability_alerts": "read"}}); err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	got, err := m.AppAccess(context.Background(), "app", "acme", wantAlerts())
+	if err != nil || len(got.Missing) != 0 {
+		t.Fatalf("check: got %+v, err = %v", got, err)
+	}
+}
+
+func TestAppAccessSuspendedInstallation(t *testing.T) {
+	const held = `{"metadata":"read","vulnerability_alerts":"read"}`
+	with := func(field string) string {
+		return strings.Replace(installed("acme", "User", held), `"id":9,`, `"id":9,`+field, 1)
+	}
+	for name, installs := range map[string]string{"absent": with(""), "null": with(`"suspended_at":null,`)} {
+		got, err, _, _ := accessCheck(t, orgApp+asksBoth, installs)
+		if err != nil || !reflect.DeepEqual(got, AppAccess{AppAsks: true}) {
+			t.Errorf("%s: got %+v, err = %v", name, got, err)
+		}
+	}
+	suspended := with(`"suspended_at":"2026-12-01T00:00:00Z",`)
+	// Suspended comes before what is held or missing.
+	for name, installs := range map[string]string{
+		"all held":       suspended,
+		"some missing":   strings.Replace(suspended, held, `{}`, 1),
+		"no permissions": strings.Replace(suspended, held, `null`, 1),
+	} {
+		got, err, _, _ := accessCheck(t, orgApp+asksBoth, installs)
+		if !errors.Is(err, ErrSuspended) || errors.Is(err, ErrNotInstalled) || !reflect.DeepEqual(got, AppAccess{}) {
+			t.Errorf("%s: got %+v, err = %v", name, got, err)
+		}
+	}
+}
+
+// A mint is not changed by it: GitHub refuses the token itself.
+func TestMintOnASuspendedInstallationStillAsksForTheToken(t *testing.T) {
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"GET /app/installations":                  serve(200, `[{"id":9,"account":{"login":"acme"},"suspended_at":"2026-12-01T00:00:00Z"}]`),
+		"POST /app/installations/9/access_tokens": serve(403, `{"message":"This installation has been suspended"}`),
+	})
+	_, err := oneAppMinter(t, c).Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"},
+		AppStep: true, ClientID: "cid", Permissions: map[string]string{"vulnerability_alerts": "read"}})
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.Status != 403 || f.count("POST /app/installations/9/access_tokens") != 1 {
+		t.Fatalf("err = %v, requests = %v", err, f.reqs)
 	}
 }

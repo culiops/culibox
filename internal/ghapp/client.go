@@ -220,13 +220,31 @@ type ghAccount struct {
 	Type  string `json:"type"` // unproven: "Organization" or "User"
 }
 
-// installationInfo is one entry of /app/installations. Permissions is what the
-// owner has accepted; it is decoded only for the entry that is wanted, so
-// another entry's cannot fail the search.
+// installationInfo is one entry of /app/installations. Only the id and the
+// login are decoded here: a mint shares this search, so nothing else of another
+// owner's entry may fail it. The rest is read for the entry that is wanted.
+// Permissions is what the owner has accepted.
 type installationInfo struct {
-	ID          int64           `json:"id"`
-	Account     ghAccount       `json:"account"`
+	ID      int64 `json:"id"`
+	Account struct {
+		Login string          `json:"login"`
+		Type  json.RawMessage `json:"type"`
+	} `json:"account"`
 	Permissions json.RawMessage `json:"permissions"`
+	SuspendedAt json.RawMessage `json:"suspended_at"` // unproven: null or a time
+}
+
+// account is the entry's owner; a type that is not a string reads as unknown.
+func (in installationInfo) account() ghAccount {
+	a := ghAccount{Login: in.Account.Login}
+	if json.Unmarshal(in.Account.Type, &a.Type) != nil {
+		a.Type = ""
+	}
+	return a
+}
+
+func (in installationInfo) suspended() bool {
+	return len(in.SuspendedAt) > 0 && string(in.SuspendedAt) != "null"
 }
 
 func (c Client) findInstallation(ctx context.Context, jwt, owner string) (installationInfo, error) {
@@ -350,8 +368,8 @@ func (c Client) ListRepos(ctx context.Context, token string) (names []string, tr
 }
 
 // InstallURL is the page where the App is installed on an account; "" when
-// slug is not a plain App slug. It is the only link shape CuliBox sends to a
-// browser or a box.
+// slug is not a plain App slug. It is the only link a mint or an installation
+// lookup hands out; AppAccess builds two more (access.go).
 func InstallURL(slug string) string {
 	if !slugRe.MatchString(slug) {
 		return ""
