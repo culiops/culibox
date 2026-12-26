@@ -1,0 +1,136 @@
+{
+  "findings": [
+    {
+      "id": "net-49efcca986218caf",
+      "group": "internet",
+      "title": "Is acme/shop-web on the internet? Found: a workflow that deploys, a website address, a release.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "on_internet",
+          "label": "On the internet"
+        },
+        {
+          "id": "not_on_internet",
+          "label": "Not on the internet"
+        }
+      ]
+    },
+    {
+      "id": "owner-5bc1a08d28e40fe7-20261226",
+      "group": "not-read",
+      "title": "CuliBox got no GitHub access for globex, so 1 repository is not watched.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "leave",
+          "label": "Leave it"
+        }
+      ]
+    },
+    {
+      "id": "unread-1badb7972d3c6b67-20261226",
+      "group": "not-read",
+      "title": "acme/bad name<b> cannot be read, so it is not watched.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "leave",
+          "label": "Leave it"
+        }
+      ]
+    },
+    {
+      "id": "unread-9dfced0606afb4ec-20261226",
+      "group": "not-read",
+      "title": "acme/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn cannot be read, so it is not watched.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "leave",
+          "label": "Leave it"
+        }
+      ]
+    },
+    {
+      "id": "off-aac2c957bf0f73eb-20261226",
+      "group": "not-read",
+      "title": "Dependabot alerts are off for acme/old-tool, so it is not watched.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "leave",
+          "label": "Leave it"
+        }
+      ]
+    },
+    {
+      "id": "net-40681caf0f67415d",
+      "group": "internet",
+      "title": "Is acme/shop-api on the internet? Found: a release.",
+      "collapsed": true,
+      "needs_you": false,
+      "options": [
+        {
+          "id": "on_internet",
+          "label": "On the internet"
+        },
+        {
+          "id": "not_on_internet",
+          "label": "Not on the internet"
+        }
+      ]
+    },
+    {
+      "id": "fix-b197fd234d51c25e-1",
+      "group": "fix",
+      "title": "acme/shop-web (abcd [x](http://evil.example) <img src=x): update abcd [x](http://evil.example) <img src=x> `|`. 1 alert, 1 critical. Attackers use one now.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ]
+    },
+    {
+      "id": "fix-18ce7f753eb9912b-1",
+      "group": "fix",
+      "title": "acme/shop-web: no fix yet for nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn. 1 alert.",
+      "collapsed": false,
+      "needs_you": true,
+      "options": [
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ]
+    },
+    {
+      "id": "fix-bda5077f6d2b801e-1",
+      "group": "fix",
+      "title": "acme/shop-web (web): update left-pad. 1 alert.",
+      "collapsed": true,
+      "needs_you": false,
+      "options": [
+        {
+          "id": "skip",
+          "label": "Skip"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "at": "2026-12-26T14:17:00Z",
+    "open_alerts": 4,
+    "needs_you": 7,
+    "findings": 9,
+    "listed": 9
+  }
+}

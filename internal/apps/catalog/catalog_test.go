@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/culiops/culibox/internal/apps/findings"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/awsprobe"
 )
@@ -51,6 +52,24 @@ func TestCatalogShipsItsApps(t *testing.T) {
 	p, ok := c.Get(patchApp)
 	if !ok || p.Version != "1.0.0" {
 		t.Fatalf("Get(%s): found %v", patchApp, ok)
+	}
+}
+
+// The report.json the app's python tests write from hostile names (kept current
+// by test_testdata_is_current) passes the findings contract as it is.
+func TestShippedReportsParse(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", patchApp+"_tests", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	list, listed, err := findings.ParseListed(f)
+	if err != nil || !listed {
+		t.Fatalf("the stored report is refused (listed %v): %v", listed, err)
+	}
+	if len(findings.NeedsYou(list)) == 0 || findings.OpenCount(list) == len(list) {
+		t.Fatalf("want entries that need the person and entries set aside, got %d entries, %d open",
+			len(list), findings.OpenCount(list))
 	}
 }
 
