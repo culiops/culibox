@@ -296,7 +296,7 @@ func (m *merger) fileEnv() []string { return append(CleanEnv(), "GIT_WORK_TREE="
 
 // writes are the places in .git the fast-forward of X writes.
 func (m *merger) writes() gitWrites {
-	return gitWrites{refs: []string{"refs/heads/" + m.branch}, index: true}
+	return gitWrites{refs: []string{"refs/heads/" + m.branch}, follows: true, merge: true}
 }
 
 func (m *merger) run(env []string, args ...string) ([]byte, error) {

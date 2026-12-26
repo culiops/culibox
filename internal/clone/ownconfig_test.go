@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -189,5 +190,25 @@ func TestHostRepoRefuses(t *testing.T) {
 	}
 	if err := open(of, t.TempDir()); err == nil {
 		t.Error("a .git with a commondir file: accepted")
+	}
+}
+
+// A data folder that cannot take the config or the links (a full disk; here a
+// umask that lets nothing be written) is an error, not a panic, and leaves
+// nothing behind.
+func TestOpenHostRepoThatCannotWriteItsFolder(t *testing.T) {
+	// Not parallel: the umask is the process's.
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	of, tmp := makeOf(t, true), t.TempDir()
+	old := syscall.Umask(0o300)
+	r, err := openHostRepo(context.Background(), newRec(t), of, tmp)
+	syscall.Umask(old)
+	if err == nil || r != nil {
+		t.Fatalf("r = %v, err = %v, want an error", r, err)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }

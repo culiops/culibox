@@ -124,11 +124,12 @@ var ownLinks = []string{"refs", "objects", "logs", "info", "packed-refs", "shall
 // .git must be a real folder with no commondir file, as CheckOf demands, and is
 // taken from the path, not asked from git: a .git swapped for a file that names
 // another repository is refused, not followed.
-func openHostRepo(ctx context.Context, g Git, of, tempDir string) (r *hostRepo, err error) {
+func openHostRepo(ctx context.Context, g Git, of, tempDir string) (*hostRepo, error) {
 	if tempDir == "" {
 		return nil, errors.New("no folder for the git config CuliBox writes")
 	}
-	if tempDir, err = filepath.Abs(tempDir); err != nil { // git runs with -C <of>
+	tempDir, err := filepath.Abs(tempDir) // git runs with -C <of>
+	if err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(of) {
@@ -159,22 +160,25 @@ func openHostRepo(ctx context.Context, g Git, of, tempDir string) (r *hostRepo, 
 	if err != nil {
 		return nil, err
 	}
-	r = &hostRepo{of: of, gitDir: gitDir, own: own}
-	defer func() {
-		if err != nil {
-			r.Close()
-			r = nil
-		}
-	}()
-	if err = os.WriteFile(filepath.Join(own, "config"), cfg, 0o600); err != nil {
+	r := &hostRepo{of: of, gitDir: gitDir, own: own}
+	if err := r.fill(cfg); err != nil {
+		r.Close()
 		return nil, err
 	}
+	return r, nil
+}
+
+// fill writes the config and the links into the stand-in folder.
+func (r *hostRepo) fill(cfg []byte) error {
+	if err := os.WriteFile(filepath.Join(r.own, "config"), cfg, 0o600); err != nil {
+		return err
+	}
 	for _, n := range r.links() {
-		if err = os.Symlink(filepath.Join(gitDir, n), filepath.Join(own, n)); err != nil {
-			return nil, err
+		if err := os.Symlink(filepath.Join(r.gitDir, n), filepath.Join(r.own, n)); err != nil {
+			return err
 		}
 	}
-	return r, nil
+	return nil
 }
 
 // links are ownLinks, and reftable where the repo has one: git takes a common

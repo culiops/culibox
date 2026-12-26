@@ -472,8 +472,8 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	defer func() {
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), quarantineCleanup)
 		defer ccancel()
-		if qerr := repo.updateRef(cctx, g, quarantine, "-d", quarantine); qerr != nil {
-			msg := fmt.Sprintf("could not remove %s from %s (%s); remove it: git -C %s update-ref -d %s",
+		if qerr := repo.updateRef(cctx, g, quarantine, "--no-deref", "-d", quarantine); qerr != nil {
+			msg := fmt.Sprintf("could not remove %s from %s (%s); remove it: git -C %s update-ref --no-deref -d %s",
 				quarantine, c.Of, sanitizeN(qerr.Error(), maxLongErr), c.Of, quarantine)
 			if err != nil {
 				err = fmt.Errorf("%w; and %s", err, msg)
@@ -650,7 +650,13 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// what was checked. A bundle is read through the file transport, which
 	// CleanEnv forbids: this call alone gets it back, and no other transport
 	// (fileOnlyEnv, #372).
-	if _, err := repo.write(ctx, g, gitWrites{refs: []string{quarantine}, objects: true}, append(fileOnlyEnv(), fetchReflog),
+	//
+	// The ref goes first: git fetch would follow one that names another ref, and
+	// write that one.
+	if err := repo.updateRef(ctx, g, quarantine, "--no-deref", "-d", quarantine); err != nil {
+		return res, notMoved(ctx, r.Branch, err)
+	}
+	if _, err := repo.write(ctx, g, gitWrites{refs: []string{quarantine}, follows: true, objects: true}, append(fileOnlyEnv(), fetchReflog),
 		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",
 		"fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
 		tmp, "+refs/heads/"+r.Branch+":"+quarantine); err != nil {
