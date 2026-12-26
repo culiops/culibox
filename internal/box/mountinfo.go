@@ -33,7 +33,12 @@ const maxMountTable = 4 << 20
 // entry skipped would read as a mount that is not there. The error names the
 // line, never its text, which holds paths. (parseMountInfo, the in-place walk's
 // reader, is more lenient about the fields it does not use.)
-func parseMountTable(b []byte) ([]mountEntry, error) {
+func parseMountTable(b []byte) ([]mountEntry, error) { return parseTable(b, false) }
+
+// parseTable is parseMountTable. With spaces the last field, the super options, may
+// hold some: the kernel prints the options of some file systems as they were given
+// (a Windows path of WSL), and no field that is used comes after it.
+func parseTable(b []byte, spaces bool) ([]mountEntry, error) {
 	switch {
 	case len(b) > maxMountTable:
 		return nil, fmt.Errorf("the mount table is over %d bytes", maxMountTable)
@@ -45,7 +50,7 @@ func parseMountTable(b []byte) ([]mountEntry, error) {
 	lines := strings.Split(string(b[:len(b)-1]), "\n")
 	out := make([]mountEntry, 0, len(lines))
 	for i, line := range lines {
-		e, ok := parseMountLine(line)
+		e, ok := parseMountLine(line, spaces)
 		if !ok {
 			return nil, fmt.Errorf("line %d of the mount table is not a mount entry", i+1)
 		}
@@ -56,8 +61,8 @@ func parseMountTable(b []byte) ([]mountEntry, error) {
 
 // parseMountLine reads one mount table line; ok is false unless every field has
 // its shape. The source after the separator may be empty (the kernel prints the
-// source a mount was given as it is); no other field may be.
-func parseMountLine(line string) (mountEntry, bool) {
+// source a mount was given as it is); no other field may be. spaces is parseTable's.
+func parseMountLine(line string, spaces bool) (mountEntry, bool) {
 	f := strings.Split(line, " ")
 	sep := -1
 	for i := 6; i < len(f); i++ {
@@ -66,7 +71,7 @@ func parseMountLine(line string) (mountEntry, bool) {
 			break
 		}
 	}
-	if sep < 0 || len(f)-sep-1 != 3 || f[sep+1] == "" || f[sep+3] == "" || f[5] == "" {
+	if n := len(f) - sep - 1; sep < 0 || n < 3 || (n > 3 && !spaces) || f[sep+1] == "" || f[sep+3] == "" || f[5] == "" {
 		return mountEntry{}, false
 	}
 	for _, opt := range f[6:sep] {

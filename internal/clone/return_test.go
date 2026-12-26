@@ -655,21 +655,11 @@ func TestReturnNeverRunsHostGitInTheClone(t *testing.T) {
 	if len(x.rec.calls) == 0 {
 		t.Fatal("no host git call was recorded")
 	}
-	clean := CleanEnv()
 	for _, c := range x.rec.calls {
 		if c.dir != x.of {
 			t.Errorf("git %v ran in %q, want only %q", c.args, c.dir, x.of)
 		}
-		if isBundleImport(c.args) {
-			if !slices.Equal(c.env, fileOnlyEnv()) {
-				t.Errorf("the bundle import %v: env = %v, want fileOnlyEnv()", c.args, c.env)
-			}
-		} else if !slices.Equal(c.env, clean) { // CleanEnv: no replace refs, grafts or commit-graph (#422)
-			t.Errorf("git %v: env = %v, want CleanEnv()", c.args, c.env)
-		}
-		if !slices.Contains(c.args, "core.hooksPath=/dev/null") || !slices.Contains(c.args, "core.fsmonitor=false") {
-			t.Errorf("git %v is not hardened", c.args)
-		}
+		checkCallEnv(t, x.of, x.req.TempDir, c)
 		for _, a := range c.args {
 			if a == x.req.Clone.Dir || strings.HasPrefix(a, x.req.Clone.Dir+"/") {
 				t.Errorf("git %v names the clone (%s)", c.args, a)
@@ -995,8 +985,10 @@ func TestReturnMergeOffIsUnchanged(t *testing.T) {
 		if c.dir != x.of {
 			continue
 		}
+		// The import asks whether its own quarantine ref names another ref.
+		own := strings.HasPrefix(c.args[len(c.args)-1], quarantinePrefix)
 		for _, a := range c.args {
-			if a == "symbolic-ref" || a == "merge" || a == "check-attr" {
+			if a == "symbolic-ref" && !own || a == "merge" || a == "check-attr" {
 				t.Errorf("clone_of git call %q with the flag off", c.args)
 			}
 		}

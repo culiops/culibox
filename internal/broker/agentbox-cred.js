@@ -4,8 +4,9 @@
 //
 //   agentbox-cred.js              AWS credential_process: prints the credential JSON.
 //   agentbox-cred.js aws <name>   the same, for one named AWS connection.
-//   agentbox-cred.js aws          a session with several connections has no default:
-//                                 prints guidance and exits 1 (no broker call).
+//   agentbox-cred.js aws          the [default] profile of a session with named
+//                                 connections, which has no credentials: prints
+//                                 guidance and exits 1 (no broker call).
 //   agentbox-cred.js github-git   git credential helper (`get` only): prints a GitHub
 //                                 installation token for the repo git is asking about.
 'use strict';
@@ -58,7 +59,8 @@ function brokerMessage(body, status) {
 }
 
 const CONN_NAME_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const NO_DEFAULT_GUIDANCE = 'several AWS connections are bound — pick one with --profile <name> or AWS_PROFILE; run agentbox-env --list';
+// The [default] profile is there with one connection too (--profile default reaches it), so the text does not count them.
+const NO_DEFAULT_GUIDANCE = 'the default AWS profile has no credentials; pick a connection with --profile <name> or AWS_PROFILE; run agentbox-env --list';
 
 // awsCredentialProcess serves credential_process. With no connection it sends
 // today's request (no body); with one it names the connection in a JSON body.
@@ -148,8 +150,8 @@ function githubGit(op) {
 if (process.argv[2] === 'github-git') githubGit(process.argv[3]);
 else if (process.argv[2] === 'aws') {
   if (process.argv[3] === undefined) {
-    // The [default] profile of a session with several connections: nothing to
-    // mint, so no broker call (and no token needed to be told what to do).
+    // The [default] profile: nothing to mint, so no broker call (and no token
+    // needed to be told what to do).
     process.stderr.write('agentbox: ' + NO_DEFAULT_GUIDANCE + '\n');
     process.exit(1);
   }

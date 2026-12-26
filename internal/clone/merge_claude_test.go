@@ -66,7 +66,7 @@ func TestMergeHomeClaudeImportsDenied(t *testing.T) {
 				x.write(rel, content)
 			}
 			a := &auditRec{}
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: a.fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: a.fn, CloneTips: x.tips()})
 			if !c.guarded {
 				wantMerged(t, got)
 				return
@@ -122,7 +122,7 @@ func TestMergeHomeClaudeImportCapsFail(t *testing.T) {
 		for rel, content := range untrack {
 			x.write(rel, content)
 		}
-		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+		return MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 	}
 	wantCap := func(t *testing.T, got *MergeResult) {
 		t.Helper()
@@ -212,7 +212,7 @@ func TestMergeHomeClaudeImportReadFailsClosed(t *testing.T) {
 				}
 				t.Cleanup(func() { os.Chmod(p, 0o644) })
 			}
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 			if c.want == "" {
 				wantMerged(t, got)
 				return
@@ -274,7 +274,7 @@ func TestMergeHomeClaudeRulesLinkedOut(t *testing.T) {
 			before := x.tip()
 			x.box("main", map[string]string{c.change: "box\n"})
 			x.linkUntracked(c.link, out)
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 			if c.want == "" {
 				wantMerged(t, got)
 				return

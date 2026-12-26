@@ -33,13 +33,11 @@ func (m moveBeforeTxn) RunStdin(ctx context.Context, dir string, env []string, s
 	return m.ExecGit.RunStdin(ctx, dir, env, stdin, args...)
 }
 
-// discardFix is newDeleteFix with a data dir: box/w holds the one commit no
-// other branch has.
+// discardFix is newDeleteFix, whose box/w holds the one commit no other branch
+// has.
 func discardFix(t *testing.T) *deleteFix {
 	t.Helper()
-	d := newDeleteFix(t)
-	d.c.hooks.dataDir = t.TempDir()
-	return d
+	return newDeleteFix(t)
 }
 
 func (d *deleteFix) w(t *testing.T) web.CameHomeDelete {

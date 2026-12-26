@@ -38,8 +38,17 @@ func loadRecords(t *testing.T, file string) []beforeRec {
 // testdata/policies_main_cbd1b3d4.json.gz is what SessionPolicy and
 // ElevatedPolicy rendered on main cbd1b3d4, before #331 touched this package:
 // one record per config of equivConfigs (152). A frozen record, never
-// regenerated. This branch must not change a byte of either policy.
+// regenerated. #331 changed not a byte of either policy; since then #487 has,
+// by the rewrites in since487 and nothing else.
 func TestPoliciesByteIdenticalToMain(t *testing.T) {
+	// since487 adds the object content reads and writes two denies as patterns
+	// (the investigate statements also take the dynamodb:*GetItem pack).
+	since487 := strings.NewReplacer(
+		`"s3express:CreateSession"`, `"s3:GetObject*ation*","s3express:CreateSession"`,
+		`"dynamodb:GetItem","dynamodb:BatchGetItem"`, `"dynamodb:*GetItem"`,
+		`"s3:PutBucketOwnershipControls"`, `"s3:PutBucketOwn*"`,
+		`"s3:PutBucketPublicAccessBlock"`, `"s3:PutBucketPublic*"`,
+	)
 	recs := loadRecords(t, "testdata/policies_main_cbd1b3d4.json.gz")
 	if len(recs) != len(equivConfigs()) {
 		t.Fatalf("%d recorded policies, %d configs", len(recs), len(equivConfigs()))
@@ -54,7 +63,7 @@ func TestPoliciesByteIdenticalToMain(t *testing.T) {
 		}
 		if err != nil {
 			t.Errorf("record %d (%s %v %+v): %v", i, rec.Partition, rec.S3Read, rec.El, err)
-		} else if now != rec.Policy {
+		} else if now != since487.Replace(rec.Policy) {
 			t.Errorf("record %d (%s %v %+v) changed:\nmain: %s\nnow:  %s", i, rec.Partition, rec.S3Read, rec.El, rec.Policy, now)
 		}
 	}

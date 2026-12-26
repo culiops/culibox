@@ -468,7 +468,7 @@ func TestProfileSaveAccountWithoutResolver(t *testing.T) {
 func cloneProfile(runtime string) config.AgentConfig {
 	return config.AgentConfig{
 		Name: "cl", Bin: "claude", Runtime: runtime,
-		CloneOf: "/home/u/repo", DefaultCwd: "/home/u/clones/repo",
+		CloneOf: "/srv/u/repo", DefaultCwd: "/srv/u/clones/repo",
 	}
 }
 
@@ -505,7 +505,7 @@ func TestSaveCloneProfileRunsCloneCheck(t *testing.T) {
 	if err := pm.Save(p); !errors.Is(err, boom) {
 		t.Fatalf("the check's error must be returned, got %v", err)
 	}
-	if len(got) != 1 || got[0].Of != "/home/u/repo" || got[0].Dir != "/home/u/clones/repo" || len(got[0].Shares) != 1 || got[0].Shares[0] != "docs" {
+	if len(got) != 1 || got[0].Of != "/srv/u/repo" || got[0].Dir != "/srv/u/clones/repo" || len(got[0].Shares) != 1 || got[0].Shares[0] != "docs" {
 		t.Fatalf("the check must get the parsed clone, got %+v", got)
 	}
 	if _, ok := fs.Get("cl"); ok {
@@ -746,7 +746,7 @@ func TestContextWarnings(t *testing.T) {
 	pm2 := NewProfileManager(nil, nil, config.RuntimeBox, nil, fs2, func([]config.AgentConfig) {})
 	for _, o := range []config.AgentConfig{
 		{Name: "host", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: dir},
-		{Name: "cl", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: "/home/u/repo", DefaultCwd: dir},
+		{Name: "cl", Bin: "claude", Runtime: config.RuntimeBox, CloneOf: "/srv/u/repo", DefaultCwd: dir},
 	} {
 		if err := fs2.Save(o); err != nil {
 			t.Fatal(err)
@@ -796,7 +796,7 @@ func TestViewsCarryAutoReturnAndNotHome(t *testing.T) {
 	if got["plain"].AutoReturn || got["plain"].NotHome != nil {
 		t.Errorf("non-clone profile carries clone fields: %+v", got["plain"])
 	}
-	if len(asked) != 2 || asked[0].Dir != "/home/u/clones/repo" {
+	if len(asked) != 2 || asked[0].Dir != "/srv/u/clones/repo" {
 		t.Errorf("the hook must be asked only for clone profiles, got %+v", asked)
 	}
 	b, _ := json.Marshal(got["cl"])
@@ -828,8 +828,8 @@ func TestProfileViewTouches(t *testing.T) {
 			}},
 			Tokens:       []string{"sentry-read"},
 			ContextPaths: []string{"/srv/docs"},
-			CloneOf:      "/home/u/repo",
-			DefaultCwd:   "/home/u/repo-clone",
+			CloneOf:      "/srv/u/repo",
+			DefaultCwd:   "/srv/u/repo-clone",
 		},
 		{Name: "plain", Bin: "claude", Runtime: config.RuntimeBox},
 		{Name: "hosted", Bin: "bash", Runtime: config.RuntimeHost},
@@ -843,7 +843,7 @@ func TestProfileViewTouches(t *testing.T) {
 	v := got["ops"]
 	if v.Bin != "claude" || !slices.Equal(v.AWSConnections, []string{"sandbox", "prod-ro"}) ||
 		!slices.Equal(v.GitHubOwners, []string{"acme", "culiops"}) || !slices.Equal(v.Tokens, []string{"sentry-read"}) ||
-		v.Network != "allowlist" || !slices.Equal(v.ContextPaths, []string{"/srv/docs"}) || v.CloneOf != "/home/u/repo" {
+		v.Network != "allowlist" || !slices.Equal(v.ContextPaths, []string{"/srv/docs"}) || v.CloneOf != "/srv/u/repo" {
 		t.Fatalf("ops view = %+v", v)
 	}
 	if got["plain"].Network != "open" {
@@ -894,7 +894,7 @@ func TestProfileViewReadViewFields(t *testing.T) {
 				Permissions: map[string]string{"contents": "write", "issues": "read", "metadata": "read"},
 			},
 			EgressAllow: []string{"api.example.com", "*.example.org"},
-			CloneOf:     "/home/u/repo", DefaultCwd: "/home/u/repo-clone", CloneShare: []string{"CLAUDE.md"},
+			CloneOf:     "/srv/u/repo", DefaultCwd: "/srv/u/repo-clone", CloneShare: []string{"CLAUDE.md"},
 		},
 		{
 			Name: "defaults", Bin: "claude", Runtime: config.RuntimeBox,

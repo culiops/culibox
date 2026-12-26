@@ -131,14 +131,15 @@ const folderReadableText = "The " + box.ToolFolderKind + " %s overlaps %s, which
 
 // checkFoldersReadable refuses a program folder that is, holds or sits in one of
 // the project's context_paths: context paths may not nest either, and two
-// read-only binds of one subtree add nothing.
+// read-only binds of one subtree add nothing. It reads the disk, which may not
+// answer: never call it under m.mu.
 func checkFoldersReadable(p config.AgentConfig, folders func(name string) (string, bool)) error {
 	for i, pick := range p.Library {
 		folder, ok := pickedFolder(folders, pick)
 		if !ok {
 			continue
 		}
-		at := slices.IndexFunc(p.ContextPaths, func(read string) bool { return box.Overlaps(folder, read) })
+		at := slices.Index(box.OverlapsEach(folder, p.ContextPaths), true)
 		if at >= 0 {
 			return config.WithField(fmt.Sprintf("library[%d]", i), fmt.Errorf(folderReadableText, pick.Name, p.ContextPaths[at]))
 		}

@@ -95,7 +95,7 @@ func (c *cameHome) DiscardBranch(ctx context.Context, profile, actor string, b w
 		log.Printf("came home: delete in %q not confirmed: %v", cl.Of, err)
 		return &web.CameHomeUnavailable{Reason: clone.ErrDeleteUnconfirmed.Error()}
 	case errors.Is(err, clone.ErrBoxRefsLinked):
-		return &web.CameHomeUnavailable{Reason: clone.ErrBoxRefsLinked.Error()}
+		return &web.CameHomeUnavailable{Reason: err.Error() + "; nothing was deleted"}
 	case err != nil:
 		return err
 	}

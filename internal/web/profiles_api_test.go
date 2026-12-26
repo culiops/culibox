@@ -185,7 +185,7 @@ func TestProfilesAPIShareWarnings(t *testing.T) {
 	pm.home = t.TempDir()
 	s := &Server{Profiles: pm}
 	body := func(share string) string {
-		return `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/home/u/repo","default_cwd":"/home/u/clones/repo"` + share + `}`
+		return `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/srv/u/repo","default_cwd":"/srv/u/clones/repo"` + share + `}`
 	}
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -224,7 +224,7 @@ func TestProfilesAPIShareWarnings(t *testing.T) {
 	// pfLoadedClone keeps (the list view does not).
 	rec = httptest.NewRecorder()
 	s.handleProfile(rec, httptest.NewRequest("GET", "/api/profiles/cl", nil))
-	for _, want := range []string{`"clone_of":"/home/u/repo"`, `"clone_share":["docs"]`} {
+	for _, want := range []string{`"clone_of":"/srv/u/repo"`, `"clone_share":["docs"]`} {
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("GET lost %s: %s", want, rec.Body)
 		}
@@ -1259,7 +1259,7 @@ func TestProfileSaveCriticalRmNeedsBypass(t *testing.T) {
 func TestMergeHomeNeedsAck(t *testing.T) {
 	pm, st, rec := mergeHomePM(t)
 	s := &Server{Profiles: pm}
-	body := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/home/u/repo","default_cwd":"/home/u/clones/repo","clone_merge_home":true`
+	body := `{"name":"cl","bin":"claude","runtime":"box","clone_of":"/srv/u/repo","default_cwd":"/srv/u/clones/repo","clone_merge_home":true`
 	r := postProfile(s, body+`}`)
 	if r.Code != 400 || apiCode(t, r) != "merge_home_ack" {
 		t.Fatalf("POST without ack: %d %s", r.Code, r.Body)
@@ -1280,7 +1280,7 @@ func TestMergeHomeNeedsAck(t *testing.T) {
 	if got := rec.actions(); len(got) != 2 || got[0] != "clone_ack_merge_home" || got[1] != "created" {
 		t.Fatalf("audit rows = %v, want [clone_ack_merge_home created]", got)
 	}
-	if e := rec.events[0]; e.Name != "cl" || e.Detail != "clone_of /home/u/repo" {
+	if e := rec.events[0]; e.Name != "cl" || e.Detail != "clone_of /srv/u/repo" {
 		t.Fatalf("ack row = %+v", e)
 	}
 	if b, _ := json.Marshal(profileOf(t, pm, "cl")); strings.Contains(string(b), "ack_merge_home") {
@@ -1291,7 +1291,7 @@ func TestMergeHomeNeedsAck(t *testing.T) {
 	}
 
 	// PUT: a clone_of change while on asks; the ack saves.
-	other := strings.Replace(body, "/home/u/repo", "/home/u/other", 1) + `}`
+	other := strings.Replace(body, "/srv/u/repo", "/srv/u/other", 1) + `}`
 	if r := putProfile(t, s, "cl", other); r.Code != 400 || apiCode(t, r) != "merge_home_ack" {
 		t.Fatalf("PUT repoint: %d %s", r.Code, r.Body)
 	}

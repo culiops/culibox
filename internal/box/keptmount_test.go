@@ -388,8 +388,11 @@ func TestReuseMountsIgnoresKept(t *testing.T) {
 	if !hasDst(f.runArgs[0], boxHome+"/.culiops") || !hasDst(f.runArgs[0], boxHome+"/.gone") {
 		t.Fatalf("kept folders not mounted: %q", f.runArgs[0])
 	}
-	// The store changes under the running box: one folder more, one less.
-	keptSeed(t, m, key, KeptState{Profile: "p", Workspace: ws, Kept: keptEntries(keptStatusKept, ".culiops", ".newer")})
+	// The store changes under the running box: one folder more, one less. The user
+	// forgot that one: a folder only missing from the list is taken back by the
+	// keep pass, which runs beside the last spawn here.
+	keptSeed(t, m, key, KeptState{Profile: "p", Workspace: ws, Kept: keptEntries(keptStatusKept, ".culiops", ".newer"),
+		Forgotten: []string{".gone"}})
 	if _, _, _, err := m.Wrap(ctx, ws, "s2", convKey("p"), []string{"bash"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
