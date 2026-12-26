@@ -495,6 +495,25 @@ func reposAddedWords(added []string) string {
 	return ReasonReposAdded + " (" + what + ")"
 }
 
+// PauseNow is why in is paused, for a person who looks at it now, and the
+// repositories behind that ("owner/repository"). The words a pause for more
+// repositories stored name those of the moment it paused; these name what lv has
+// and the record does not. Without a live list or a record they name none, and
+// reason is "" when nothing is missing any more. Any other pause keeps its words.
+func PauseNow(in store.Instance, lv Live) (reason string, added []string) {
+	if in.Paused != PausedNeedReconfirm || !strings.HasPrefix(in.PauseReason, ReasonReposAdded) {
+		return in.PauseReason, nil
+	}
+	if lv.Request == nil || !lv.PowerKnown {
+		return ReasonReposAdded, nil
+	}
+	if ok, _ := covers(lv.Request, lv.Power); ok {
+		return "", nil
+	}
+	added, _ = permission.OnlyMoreRepos(lv.Request.Power, lv.Power)
+	return changedWords(lv.Request, lv.Power), added
+}
+
 // addedRow is added for an audit row: the count first, since the row is cut.
 func addedRow(added []string) string {
 	what := "repositories"

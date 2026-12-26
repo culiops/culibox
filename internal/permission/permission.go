@@ -118,6 +118,17 @@ func GitHubTarget(owner, app, clientID string, repos, actions []string) Target {
 	return t
 }
 
+// GitHubApp is the App connection of a GitHub target, "" for any other target and
+// for one whose App is not known.
+func (t Target) GitHubApp() string {
+	rest, ok := strings.CutPrefix(t.Identity, "github-app:")
+	if t.Provider != ProviderGitHub || !ok {
+		return ""
+	}
+	app, _, _ := strings.Cut(rest, ":")
+	return app
+}
+
 // PaidAPI is an API that costs money for each request, and its limits.
 type PaidAPI struct {
 	Name           string  `json:"name"`

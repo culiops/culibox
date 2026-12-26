@@ -213,6 +213,11 @@ type Unmet struct {
 	Permissions []string // github_permission: the permission names, sorted
 }
 
+// OnGitHub says whether the need is about the project's GitHub connection.
+func (u Unmet) OnGitHub() bool {
+	return u.Kind == UnmetGitHub || u.Kind == UnmetGitHubToken || u.Kind == UnmetGitHubPermission
+}
+
 // Resolution is the result of Resolve.
 type Resolution struct {
 	Sources []SourceState // every manifest source, sorted by name
