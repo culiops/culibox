@@ -533,7 +533,7 @@ func (h *cloneHooks) returnRequest(c config.Clone, mode clone.ReturnMode, ov *re
 	}
 	return clone.ReturnRequest{
 		Clone: c, Mode: mode, Overwrite: ov.overwrite, AllowOldHistory: ov.allowOldHistory, Image: h.image, Instance: h.instance,
-		TempDir: filepath.Join(h.dataDir, "clone-fetch"), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
+		TempDir: clone.FetchDir(h.dataDir), Home: h.env.Home, DataDir: h.dataDir, Protected: h.env.Protected,
 		MergeAudit: h.mergeAudit(c.Profile), BeforeOverride: h.overrideAudit(c.Profile, ov.actor),
 		ToolDirs: h.toolFolders(), ToolDirsErr: h.toolFoldersErr(),
 		BringBack: ov.bringBack, Copies: h.copiesOf(c.Of),

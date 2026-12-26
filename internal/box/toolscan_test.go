@@ -184,6 +184,12 @@ func TestReadHostMounts(t *testing.T) {
 			t.Errorf("%s: no error", name)
 		}
 	}
+	// The options of a file system can hold spaces (a Windows path of WSL): no box
+	// would start on that machine if they were no table.
+	withMountInfo(t, line+"2 1 0:70 / /mnt/c rw - 9p C:\\134 rw,aname=drvfs;path=C:\\Program Files\\x;uid=1000\n", nil, nil)
+	if !readMounts(t).MountedAt("/mnt/c") {
+		t.Error("a mount with spaces in its options is left out")
+	}
 	withMountInfo(t, "", errors.New("denied"), nil)
 	if _, err := ReadHostMounts(); err == nil {
 		t.Error("an unreadable table: no error")

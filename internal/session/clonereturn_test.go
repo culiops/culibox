@@ -3,6 +3,8 @@ package session
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -158,6 +160,13 @@ func TestCloneLiveExcludesTheExitingSession(t *testing.T) {
 	}
 	if m.cloneLive(dir, s)() {
 		t.Fatal("the excepted session must not count itself")
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if !m.cloneLive(link, nil)() || m.cloneLive(link, s)() {
+		t.Fatal("the same folder under another name must count, but for the excepted session")
 	}
 	if m.cloneLive(t.TempDir(), nil)() {
 		t.Fatal("a session elsewhere must not count")

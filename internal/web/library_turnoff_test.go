@@ -552,3 +552,34 @@ func TestTurningOffGetsPastAStoredOverlap(t *testing.T) {
 		t.Errorf("picks = %s, want %s", got, want)
 	}
 }
+
+// A save compares the program folders with context_paths on the disk. While one of
+// them does not answer, everything else about projects still does.
+func TestASaveOverAHungFolderHoldsNobodyUp(t *testing.T) {
+	g := newTurnOffRig(t)
+	tools := g.dir(t, "net/tools")
+	g.folder(t, "tools", tools)
+	p := config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, ContextPaths: []string{g.dir(t, "docs")},
+		Library: []config.LibraryPick{folderPick("tools")}}
+	looks := hungFolder(t, tools)
+	box.ToolReads.Answer = 3 * time.Second // long enough to see who waits
+	done := make(chan error, 1)
+	go func() { done <- g.pm.Save(p) }()
+	for looks.Load() == 0 {
+		select {
+		case err := <-done:
+			t.Fatalf("the save never looked at the folder: %v", err)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	read := make(chan struct{})
+	go func() { g.pm.Get("p"); close(read) }()
+	select {
+	case <-read:
+	case <-time.After(time.Second):
+		t.Error("a read of a project waits for the folder's disk")
+	}
+	if err := <-done; err != nil {
+		t.Errorf("Save = %v", err)
+	}
+}

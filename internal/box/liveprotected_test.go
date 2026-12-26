@@ -78,7 +78,6 @@ func TestWorkspaceShowsToolsFolderThroughBindMount(t *testing.T) {
 	base := ctxTmp(t)
 	tools, ws := filepath.Join(base, "over", "tools"), filepath.Join(base, "ws")
 	mkdirs(t, filepath.Join(tools, "lib"), filepath.Join(ws, "in"))
-	dirs := []ProtectedDir{ToolsDirProtected(tools)}
 	root := mountLine(1, 0, "8:1", "/", "/")
 	shown := map[string]string{ // a path in the workspace, where it is on the disk
 		ws: tools, filepath.Join(ws, "in"): filepath.Join(tools, "lib"), filepath.Join(ws, "tools"): tools}
@@ -108,26 +107,29 @@ func TestWorkspaceShowsToolsFolderThroughBindMount(t *testing.T) {
 			}
 		}
 		withMountInfo(t, c.table, nil, pairs)
-		for what, got := range map[string]string{
-			"ProtectedOverlap": ProtectedOverlap(ws, dirs),
-			"the spawn's rule": protectedOverlapResolved(ws, dirs),
-		} {
-			if c.how == "" && got != "" {
-				t.Errorf("%s: %s refuses: %s", c.name, what, got)
+		// CuliBox's own folders are compared so too (#474).
+		for _, d := range []ProtectedDir{ToolsDirProtected(tools), DataDirProtected(tools), PersonalConfigDirProtected(tools)} {
+			how := c.how
+			if !d.Strict && c.name == "one folder mounted in both" {
+				how = "" // the disk has to confirm it, and here it does not: see TestOwnFolderSharesAMountWithTheWorkspace
 			}
-			if c.how != "" && !strings.HasPrefix(got, c.how+"a "+ToolFolderKind+" in the library ("+tools+"), which ") {
-				t.Errorf("%s: %s = %q, want %q", c.name, what, got, c.how)
+			for what, got := range map[string]string{
+				"ProtectedOverlap": ProtectedOverlap(ws, []ProtectedDir{d}),
+				"the spawn's rule": protectedOverlapResolved(ws, []ProtectedDir{d}),
+			} {
+				if how == "" && got != "" {
+					t.Errorf("%s: %s refuses: %s", c.name, what, got)
+				}
+				if how != "" && !strings.HasPrefix(got, how+d.What+" ("+tools+"), which ") {
+					t.Errorf("%s: %s = %q, want %q", c.name, what, got, how)
+				}
 			}
-		}
-		// Only a folder of the Library is compared so.
-		if got := ProtectedOverlap(ws, []ProtectedDir{DataDirProtected(tools)}); got != "" {
-			t.Errorf("%s: the data directory is compared through mounts: %s", c.name, got)
 		}
 	}
 }
 
 // A mount table that cannot be read says nothing of a second path: refused while
-// there is a program folder, and not looked at when there is none.
+// there is a folder to compare with, and not looked at when there is none.
 func TestWorkspaceMountTableUnreadable(t *testing.T) {
 	base := ctxTmp(t)
 	tools, ws := filepath.Join(base, "tools"), filepath.Join(base, "ws")
@@ -135,8 +137,11 @@ func TestWorkspaceMountTableUnreadable(t *testing.T) {
 	withMountInfo(t, "", errors.New("denied"), nil)
 	reads, read := 0, hostMountInfo
 	hostMountInfo = func() ([]byte, error) { reads++; return read() }
-	if got := ProtectedOverlap(ws, []ProtectedDir{DataDirProtected(tools)}); got != "" || reads != 0 {
-		t.Errorf("without a program folder: %q, %d reads", got, reads)
+	if got := ProtectedOverlap(ws, []ProtectedDir{{}}); got != "" || reads != 0 {
+		t.Errorf("without a folder: %q, %d reads", got, reads)
+	}
+	if got := ProtectedOverlap(ws, []ProtectedDir{DataDirProtected(tools)}); !strings.Contains(got, "denied") || !strings.Contains(got, "CuliBox's data directory ("+tools+")") {
+		t.Errorf("beside CuliBox's own folder = %q, want one that names it and the cause", got)
 	}
 	two := []ProtectedDir{ToolsDirProtected(tools), ToolsDirProtected(filepath.Join(base, "tools2"))}
 	if got := ProtectedOverlap(ws, two); !strings.Contains(got, "denied") || !strings.Contains(got, ToolFolderKind) {
@@ -337,9 +342,7 @@ func TestWorkspaceIsOwnFolderUnderAnotherName(t *testing.T) {
 		t.Fatal(err)
 	}
 	oneFolderTwoNames(t, nfc, nfd)
-	reads, table := 0, hostMountInfo
-	hostMountInfo = func() ([]byte, error) { reads++; return nil, errors.New("denied") }
-	t.Cleanup(func() { hostMountInfo = table })
+	withMountInfo(t, mountLine(1, 0, "8:1", "/", "/"), nil, nil)
 	const is, holds, inside = "it is, under another name, ", "it contains, under another name, ", "it is inside, under another name, "
 	own, link, later := filepath.Join(nfc, "own"), filepath.Join(nfc, "home", ".claude"), filepath.Join(nfc, "later", "cfg")
 	for _, c := range []struct {
@@ -380,9 +383,6 @@ func TestWorkspaceIsOwnFolderUnderAnotherName(t *testing.T) {
 				t.Errorf("ProtectedOverlap, %s over %s: %q, want %q", ws, c.d.Path, got, want)
 			}
 		}
-	}
-	if reads != 0 {
-		t.Errorf("the mount table is read %d times without a program folder", reads)
 	}
 }
 

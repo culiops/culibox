@@ -839,6 +839,7 @@ func newDeleteFix(t *testing.T) *deleteFix {
 	d.git(t, "checkout", "-q", "main")
 	d.cameHomeFix = newCameHomeFix(t, d.repo)
 	d.c.hooks.env.Git = clone.ExecGit{Bin: bin}
+	d.c.hooks.dataDir = t.TempDir()
 	d.c.lockWait = 100 * time.Millisecond
 	return d
 }
@@ -1293,7 +1294,7 @@ func TestCameHomeDeleteRefusesALinkedBoxFolder(t *testing.T) {
 	}
 	_, err := d.c.DeleteBranches(context.Background(), "cl", "web", ask)
 	var un *web.CameHomeUnavailable
-	if !errors.As(err, &un) || !strings.Contains(un.Reason, "link") {
+	if !errors.As(err, &un) || un.Reason != ".git/refs/heads/box is a link, so git could write outside this repository; make it a real file or folder; nothing was deleted" {
 		t.Fatalf("err = %v; want a readable refusal", err)
 	}
 	if len(d.audits) != 0 {

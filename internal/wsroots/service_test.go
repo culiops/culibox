@@ -105,6 +105,29 @@ func TestAddRefusesLinkIntoForbidden(t *testing.T) {
 	}
 }
 
+// What only the disk says refuses an add too, with nothing saved.
+func TestAddAsksTheDisk(t *testing.T) {
+	r := newRig(t)
+	dir, beside := realDir(t), realDir(t)
+	r.svc.SetOnDisk(func(abs, home, dataDir string) string {
+		if home != r.home || dataDir != r.dataDir {
+			t.Errorf("asked with the home %q and the data folder %q", home, dataDir)
+		}
+		if abs == dir {
+			return "it is your home under another name"
+		}
+		return ""
+	})
+	_, err := r.svc.Add(dir, "web")
+	var re *RefusedError
+	if !errors.As(err, &re) || re.Reason != "it is your home under another name" || len(r.calls) != 0 {
+		t.Fatalf("Add = %v, audited %v", err, r.calls)
+	}
+	if _, err := r.svc.Add(beside, "web"); err != nil {
+		t.Fatalf("another folder: %v", err)
+	}
+}
+
 func TestAddRefusesCredentialFolderInHome(t *testing.T) {
 	r := newRig(t)
 	ssh := filepath.Join(r.home, ".ssh")

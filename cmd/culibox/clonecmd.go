@@ -173,7 +173,7 @@ func runClone(a cliArgs, cfg config.Config, home, goos string, cfgFiles []string
 		Base:      a.Base,
 		Image:     cfg.BoxImageOrDefault(), // D10: the global image, not a per-profile one
 		Instance:  cfg.BoxInstance(),
-		TempDir:   filepath.Join(dataDir, "clone-fetch"),
+		TempDir:   clone.FetchDir(dataDir),
 		Home:      home,
 		Protected: protected,
 

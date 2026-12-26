@@ -23,7 +23,7 @@ func noManagedSettings(t *testing.T) string {
 
 func (x *mergeFx) runHome(home string) *MergeResult {
 	x.t.Helper()
-	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+	return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: x.of, TempDir: x.t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 }
 
 func userSettingsHook(cmd string) string { return hookSettings(cmd) }
@@ -119,7 +119,7 @@ func TestMergeHomeUserClaudeConfigs(t *testing.T) {
 			before := x.tip()
 			x.box("main", map[string]string{c.change: "box\n"})
 			a := &auditRec{}
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: a.fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: a.fn, CloneTips: x.tips()})
 			switch c.want {
 			case "":
 				wantMerged(t, got)
@@ -228,7 +228,7 @@ func TestMergeHomeUserClaudeJSONProjectKey(t *testing.T) {
 		return x, filepath.Join(link, filepath.Base(x.of)), t.TempDir()
 	}
 	run := func(x *mergeFx, of, home string) *MergeResult {
-		return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: of, Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+		return MergeHome(context.Background(), newRec(x.t), MergeRequest{Of: of, TempDir: t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 	}
 	t.Run("the resolved path, clone_of through a link", func(t *testing.T) {
 		x, via, home := setup(t)

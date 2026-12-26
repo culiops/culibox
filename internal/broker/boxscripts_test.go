@@ -908,7 +908,7 @@ func TestCredAwsNoNameGuidance(t *testing.T) {
 	f := newFakeCredBroker(t)
 	js := filepath.Join(ghScriptDir(t), "agentbox-cred.js")
 	out, stderr, code := runNode(t, "", "", []string{js, "aws"}, f.env()...)
-	want := "agentbox: several AWS connections are bound — pick one with --profile <name> or AWS_PROFILE; run agentbox-env --list\n"
+	want := "agentbox: " + noDefaultAWS + "\n"
 	if code != 1 || stderr != want || out != "" {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, stderr)
 	}
@@ -919,6 +919,32 @@ func TestCredAwsNoNameGuidance(t *testing.T) {
 	_, stderr, code = runNode(t, "", "", []string{js, "aws"})
 	if code != 1 || stderr != want {
 		t.Fatalf("no env: code=%d stderr=%q", code, stderr)
+	}
+}
+
+// noDefaultAWS is what the [default] profile of a session with connections says.
+const noDefaultAWS = "the default AWS profile has no credentials; pick a connection with --profile <name> or AWS_PROFILE; run agentbox-env --list"
+
+// The generated [default] profile is there with one connection as with several
+// (#464), so its words must be true for both: it must not count the connections,
+// it must say how to pick one, and it hands out nothing.
+func TestAWSDefaultProfileGuidanceForAnyNumberOfConnections(t *testing.T) {
+	for _, conns := range [][]config.AWSConnection{twoConns()[:1], twoConns()} {
+		f := newFakeCredBroker(t)
+		js := filepath.Join(ghScriptDir(t), "agentbox-cred.js")
+		cfg := string(awsConfigFor(conns, "node "+js))
+		_, rest, ok := strings.Cut(cfg, "[default]\ncredential_process = node ")
+		if !ok {
+			t.Fatalf("%d connections: no [default] profile:\n%s", len(conns), cfg)
+		}
+		line, _, _ := strings.Cut(rest, "\n")
+		out, stderr, code := runNode(t, "", "", strings.Fields(line), f.env()...)
+		if code != 1 || out != "" || stderr != "agentbox: "+noDefaultAWS+"\n" {
+			t.Fatalf("%d connections: code=%d stdout=%q stderr=%q", len(conns), code, out, stderr)
+		}
+		if b, _ := f.seen(); len(b) != 0 {
+			t.Fatalf("%d connections: [default] made %d broker calls", len(conns), len(b))
+		}
 	}
 }
 

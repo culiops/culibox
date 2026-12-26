@@ -1484,6 +1484,14 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if err := m.checkContextPaths(p); err != nil {
 		return "", err
 	}
+	if !turnsOff {
+		m.mu.Lock()
+		folders := m.libraryFolders
+		m.mu.Unlock()
+		if err := checkFoldersReadable(p, folders); err != nil {
+			return "", err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := config.CheckGitHubApps(p, m.ghApps); err != nil {
@@ -1499,11 +1507,6 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	if m.libraryKnown != nil {
 		if err := config.CheckLibrary(p, cur.Library, m.libraryKnown); err != nil {
 			return "", fmt.Errorf("profile %q: %w", p.Name, err)
-		}
-	}
-	if !turnsOff {
-		if err := checkFoldersReadable(p, m.libraryFolders); err != nil {
-			return "", err
 		}
 	}
 	if err := config.CheckAWSConnections(p, m.awsConns); err != nil {
@@ -1687,16 +1690,19 @@ func (m *ProfileManager) ContextWarnings(p config.AgentConfig) []string {
 		out = append(out, fmt.Sprintf("context_paths %q contains files that look like secrets (%s); the box will be able to read and send them", path, list))
 	}
 	rt := config.Config{DefaultRuntime: m.defaultRuntime}
+	var names, cwds []string
 	for _, o := range m.All() {
 		// An in-place boxed profile writes its default_cwd; a clone profile
 		// writes its clone, not default_cwd's source.
 		if o.Name == p.Name || o.CloneOf != "" || strings.TrimSpace(o.DefaultCwd) == "" || rt.RuntimeFor(o) != config.RuntimeBox {
 			continue
 		}
-		cwd := filepath.Clean(strings.TrimSpace(o.DefaultCwd))
-		for _, path := range p.ContextPaths {
-			if box.Overlaps(path, cwd) {
-				out = append(out, fmt.Sprintf("context_paths %q overlaps the workspace of boxed profile %q; that box can write what this box reads", path, o.Name))
+		names, cwds = append(names, o.Name), append(cwds, filepath.Clean(strings.TrimSpace(o.DefaultCwd)))
+	}
+	for _, path := range p.ContextPaths {
+		for i, hit := range box.OverlapsEach(path, cwds) { // together: a disk that is away costs one time limit
+			if hit {
+				out = append(out, fmt.Sprintf("context_paths %q overlaps the workspace of boxed profile %q; that box can write what this box reads", path, names[i]))
 			}
 		}
 	}

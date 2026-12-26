@@ -950,7 +950,7 @@ func (r *recGit) Stream(ctx context.Context, dir string, env []string, stdin io.
 }
 
 // The environment and flag list of every git call, verbatim (brief Task 9),
-// plus GIT_ALLOC_LIMIT.
+// plus GIT_ALLOC_LIMIT and the fixed identity of clone.CleanEnv (#455).
 var wantFetchEnv = []string{
 	"PATH=/usr/bin:/bin",
 	"LC_ALL=C",
@@ -963,6 +963,10 @@ var wantFetchEnv = []string{
 	"GIT_ALLOW_PROTOCOL=https",
 	"GIT_NO_REPLACE_OBJECTS=1",
 	"GIT_GRAFT_FILE=/nonexistent/grafts",
+	"GIT_AUTHOR_NAME=CuliBox",
+	"GIT_AUTHOR_EMAIL=culibox@localhost",
+	"GIT_COMMITTER_NAME=CuliBox",
+	"GIT_COMMITTER_EMAIL=culibox@localhost",
 	"GIT_ATTR_NOSYSTEM=1",
 	"GIT_LFS_SKIP_SMUDGE=1",
 	"GIT_LITERAL_PATHSPECS=1",

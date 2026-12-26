@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -41,70 +38,6 @@ const deleteTxTimeout = 10 * time.Second
 // "what did the repo end up as" is not lost to a slow lock.
 const deleteRereadTimeout = 5 * time.Second
 
-// ErrBoxRefsLinked: refs/heads, refs/heads/box or a folder under it (or the
-// same under logs/) is a symbolic link in the repo's git dir. A delete of refs/heads/box/<name> would
-// then remove another ref (measured: box -> "." deleted refs/heads/<name>; a logs/ link removed the reflog of another branch), so
-// the whole request is refused and nothing is audited or deleted.
-var ErrBoxRefsLinked = errors.New("a refs folder of this repo is a link, so nothing was deleted")
-
-// refsLinked reports ErrBoxRefsLinked when refs/heads, refs/heads/box, the
-// folders between box/ and a requested branch, or the same folders under logs/
-// are symbolic links in the repo's common git dir (where refs live, also for a
-// linked worktree). refs itself is not checked: a git-new-workdir checkout
-// links it to the shared repo and is fine; a name can only be aliased through
-// refs/heads or below.
-func refsLinked(ctx context.Context, g Git, of string, list []BoxBranch) error {
-	out, err := g.Run(ctx, of, CleanEnv(), hardened("rev-parse", "--git-common-dir")...)
-	if err != nil {
-		return err
-	}
-	dir := strings.TrimSpace(string(out))
-	if dir == "" {
-		return fmt.Errorf("rev-parse --git-common-dir printed nothing")
-	}
-	if !filepath.IsAbs(dir) {
-		dir = filepath.Join(of, dir)
-	}
-	return refsFoldersLinked(dir, list)
-}
-
-// refsFoldersLinked is the Lstat part of refsLinked, over the git dir dir. A path
-// that does not exist, or has a regular file where a folder would be (the
-// reftable backend keeps refs/heads as a file), is not a link.
-func refsFoldersLinked(dir string, list []BoxBranch) error {
-	linked := func(rel string) (bool, error) {
-		fi, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(rel)))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return fi.Mode()&os.ModeSymlink != 0, nil
-	}
-	check := map[string]bool{}
-	for _, root := range []string{"refs/heads", "logs/refs/heads"} {
-		check[root] = true
-		check[root+"/box"] = true
-		for _, b := range list {
-			parts := strings.Split(b.Name, "/")
-			for i := 1; i < len(parts); i++ {
-				check[root+"/box/"+strings.Join(parts[:i], "/")] = true
-			}
-		}
-	}
-	for rel := range check {
-		l, err := linked(rel)
-		if err != nil {
-			return err
-		}
-		if l {
-			return ErrBoxRefsLinked
-		}
-	}
-	return nil
-}
-
 // DeleteMergedBoxBranches deletes the refs/heads/box/<Name> of want that are
 // still at their Tip, checked out in no worktree of of, and an ancestor of
 // baseSha, all in one `update-ref --stdin` transaction: every delete carries
@@ -122,8 +55,8 @@ func refsFoldersLinked(dir string, list []BoxBranch) error {
 // Only refs/heads/box/<name> can be named: a name must pass ValidBranch and a
 // tip a commit id before any git runs, names and ids travel on stdin and in
 // argv only after those checks. Host git, CleanEnv and hardenFlags (no grafts, replace refs or commit-graph).
-func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, before func(del []BoxBranch) error) (DeleteResult, error) {
-	return deleteBoxBranches(ctx, g, of, base, baseSha, want, true, before)
+func DeleteMergedBoxBranches(ctx context.Context, g StdinGit, dataDir, of, base, baseSha string, want []BoxBranch, before func(del []BoxBranch) error) (DeleteResult, error) {
+	return deleteBoxBranches(ctx, g, dataDir, of, base, baseSha, want, true, before)
 }
 
 // DiscardBoxBranch deletes the one branch refs/heads/box/<b.Name> although its
@@ -166,7 +99,7 @@ func DiscardBoxBranch(ctx context.Context, g StdinGit, dataDir, of, base, baseSh
 
 	var was []DeletedBranch
 	listed := false
-	res, err := deleteBoxBranches(ctx, g, of, base, baseSha, want, false, func([]BoxBranch) error {
+	res, err := deleteBoxBranches(ctx, g, dataDir, of, base, baseSha, want, false, func([]BoxBranch) error {
 		var err error
 		if was, err = l.read(); err != nil {
 			return err
@@ -224,7 +157,7 @@ func checkDelete(base, baseSha string, want []BoxBranch) ([]BoxBranch, error) {
 // deleteBoxBranches is the one body of DeleteMergedBoxBranches (mergedOnly) and
 // DiscardBoxBranch, so both have every guard. Without mergedOnly a branch need
 // not be an ancestor of baseSha; nothing else differs.
-func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string, want []BoxBranch, mergedOnly bool, before func(del []BoxBranch) error) (DeleteResult, error) {
+func deleteBoxBranches(ctx context.Context, g StdinGit, dataDir, of, base, baseSha string, want []BoxBranch, mergedOnly bool, before func(del []BoxBranch) error) (DeleteResult, error) {
 	res := DeleteResult{Deleted: []string{}, Kept: []KeptBranch{}}
 	list, err := checkDelete(base, baseSha, want)
 	if err != nil || len(list) == 0 {
@@ -237,10 +170,20 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string
 		return fmt.Errorf("delete box branches: %s", sanitizeN(err.Error(), maxLongErr))
 	}
 
-	if err := refsLinked(ctx, g, of, list); err != nil {
-		if errors.Is(err, ErrBoxRefsLinked) {
-			return res, err
-		}
+	repo, err := openHostRepo(ctx, g, of, FetchDir(dataDir))
+	if err != nil {
+		return res, fail(err)
+	}
+	defer repo.Close()
+	// The transaction also locks the base ref. A link is looked for now, before
+	// anything is audited, and again right before the transaction.
+	writes := gitWrites{refs: []string{"refs/heads/" + base}}
+	for _, b := range list {
+		writes.refs = append(writes.refs, boxRefPrefix+b.Name)
+	}
+	if err := repo.refuseLinks(writes); errors.Is(err, ErrBoxRefsLinked) {
+		return res, err
+	} else if err != nil {
 		return res, fail(err)
 	}
 	checkedOut, err := CheckedOutRefs(ctx, g, of)
@@ -292,7 +235,10 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string
 	// From here on the delete must not be cut short by the caller's context.
 	tctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deleteTxTimeout)
 	defer cancel()
-	_, err = g.RunStdin(tctx, of, CleanEnv(), strings.NewReader(tx.String()), hardened("update-ref", "--no-deref", "--stdin")...)
+	_, err = repo.writeStdin(tctx, g, writes, CleanEnv(), tx.String(), "update-ref", "--no-deref", "--stdin")
+	if errors.Is(err, ErrBoxRefsLinked) { // git did not run
+		return DeleteResult{Deleted: []string{}, Kept: res.Kept}, err
+	}
 	if err != nil {
 		// Say what the repo now shows, not what git's exit code suggests: a
 		// ref that is gone may have been deleted by this transaction.
@@ -343,7 +289,7 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, of, base, baseSha string
 // branch in another spelling. It only ever keeps more.
 func namedInUse(checkedOut map[string]bool, ref string) bool {
 	for other := range checkedOut {
-		if strings.EqualFold(other, ref) {
+		if foldEq(other, ref) {
 			return true
 		}
 	}

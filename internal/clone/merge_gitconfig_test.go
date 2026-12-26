@@ -302,7 +302,7 @@ func TestMergeHomeGlobalGitConfigDenied(t *testing.T) {
 			x := newMergeFx(t, "main")
 			c.setup(t, home, x.of)
 			x.box("main", map[string]string{c.file: "changed\n"})
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 			if !c.guarded {
 				wantMerged(t, got)
 				return
@@ -327,16 +327,22 @@ func TestMergeHomeRepoConfigIncludesFromHome(t *testing.T) {
 	x := newMergeFx(t, "main")
 	fixtureGit(t, x.of, "config", "include.path", "~/.hk.cfg")
 	x.box("main", map[string]string{"scripts/hooks/pre-commit": "#!/bin/sh\n"})
-	got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+	got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 	wantMergeReason(t, got, MergeGuarded)
 }
 
-// failConfigGit fails every `config` call, as an unreadable config would.
-type failConfigGit struct{ *recGit }
+// failConfigGit fails one of the merge's two reads of the repo's config, as an
+// unreadable config would: the one that copies it for the writing calls (own), or
+// the guard's, which names the work tree.
+type failConfigGit struct {
+	*recGit
+	own bool
+}
 
 func (f failConfigGit) Run(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
-	if slices.Contains(args, "config") {
-		return nil, errors.New("git merge: exit status 128: bad config line 3")
+	guard := slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_WORK_TREE=") })
+	if slices.Contains(args, "config") && guard != f.own {
+		return nil, errors.New("git config: exit status 128: bad config line 3")
 	}
 	return f.recGit.Run(ctx, dir, env, args...)
 }
@@ -347,14 +353,16 @@ func TestMergeHomeGitConfigErrorFailsTheMerge(t *testing.T) {
 	x := newMergeFx(t, "main")
 	before := x.tip()
 	x.box("main", map[string]string{"b.txt": "b"})
-	a := &auditRec{}
-	got := x.run(failConfigGit{newRec(t)}, a)
-	wantMergeReason(t, got, MergeFailed)
-	if !strings.HasPrefix(got.Detail, "cannot read git config") {
-		t.Fatalf("Detail = %q", got.Detail)
-	}
-	if x.tip() != before || len(a.calls) != 0 {
-		t.Fatal("merged or audited despite a config read failure")
+	for own, want := range map[bool]string{false: "cannot read git config", true: "cannot merge: cannot read the repository's git config: "} {
+		a := &auditRec{}
+		got := x.run(failConfigGit{newRec(t), own}, a)
+		wantMergeReason(t, got, MergeFailed)
+		if !strings.HasPrefix(got.Detail, want) {
+			t.Fatalf("Detail = %q, want %q", got.Detail, want)
+		}
+		if x.tip() != before || len(a.calls) != 0 {
+			t.Fatal("merged or audited despite a config read failure")
+		}
 	}
 	// The same for a broken repo config, with real git.
 	y := newMergeFx(t, "main")
@@ -366,7 +374,7 @@ func TestMergeHomeGitConfigErrorFailsTheMerge(t *testing.T) {
 	}
 	f.WriteString("[core\n")
 	f.Close()
-	wantMergeReason(t, MergeHome(context.Background(), newRec(t), MergeRequest{Of: y.of, Audit: (&auditRec{}).fn, CloneTips: tips}), MergeFailed)
+	wantMergeReason(t, MergeHome(context.Background(), newRec(t), MergeRequest{Of: y.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: tips}), MergeFailed)
 }
 
 // The reader costs one git call for the repo and one per global or system file
@@ -406,7 +414,7 @@ func TestMergeHomeGitConfigCallCount(t *testing.T) {
 	y := newMergeFx(t, "main")
 	y.box("main", map[string]string{"b.txt": "b"})
 	rec = newRec(t)
-	wantMerged(t, MergeHome(context.Background(), rec, MergeRequest{Of: y.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: y.tips()}))
+	wantMerged(t, MergeHome(context.Background(), rec, MergeRequest{Of: y.of, TempDir: t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: y.tips()}))
 	if n := count(rec); n != 4 {
 		t.Errorf("repo, ~/.gitconfig and system: %d config calls, want 4", n)
 	}

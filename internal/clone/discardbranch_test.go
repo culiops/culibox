@@ -27,7 +27,7 @@ func TestDiscardDeletesAnUnmergedBranchAndRemembersIt(t *testing.T) {
 	of, dd := deleteRepo(t), t.TempDir()
 	w := wantOf(t, of, "w")[0]
 	// The bulk delete still says no to the very same branch.
-	res, err := DeleteMergedBoxBranches(context.Background(), g, of, "main", baseOf(t, of), []BoxBranch{w}, func([]BoxBranch) error {
+	res, err := DeleteMergedBoxBranches(context.Background(), g, t.TempDir(), of, "main", baseOf(t, of), []BoxBranch{w}, func([]BoxBranch) error {
 		t.Fatal("before ran")
 		return nil
 	})
@@ -68,9 +68,10 @@ func TestDiscardDeletesAnUnmergedBranchAndRemembersIt(t *testing.T) {
 		t.Errorf("the discarded tip is not in the import record (%v)", err)
 	}
 	for _, c := range g.calls {
-		if c.dir != of || !slices.Equal(c.env, CleanEnv()) || !slices.Equal(c.args[:len(hardenFlags)], hardenFlags) {
-			t.Fatalf("a call not hardened: %+v", c)
+		if c.dir != of {
+			t.Fatalf("a call in another folder: %+v", c)
 		}
+		checkCallEnv(t, of, FetchDir(dd), c)
 	}
 }
 

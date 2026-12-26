@@ -210,7 +210,7 @@ func reverse(s []string) []string {
 
 // linkDenies is the set of repo paths the protected names really lead to.
 type linkDenies struct {
-	paths [][]string // components
+	paths foldedPaths
 	keys  map[string]bool
 	all   bool // a protected name is a link to the repo top
 }
@@ -226,23 +226,14 @@ func (d *linkDenies) add(p string) {
 	}
 	if k := foldKey(p); !d.keys[k] {
 		d.keys[k] = true
-		d.paths = append(d.paths, strings.Split(p, "/"))
+		d.paths = append(d.paths, strings.Split(k, "/"))
 	}
 }
 
-// denied reports whether p is at, under or a parent of a denied path,
-// case-folded like mergeDenied.
-func (d *linkDenies) denied(p string) bool {
-	if d.all {
-		return true
-	}
-	pc := strings.Split(p, "/")
-	for _, tc := range d.paths {
-		if foldPrefix(pc, tc) || foldPrefix(tc, pc) {
-			return true
-		}
-	}
-	return false
+// denied reports whether the path of pc (its foldComps) is at, under or a parent
+// of a denied path.
+func (d *linkDenies) denied(pc []string) bool {
+	return d.all || d.paths.touches(pc)
 }
 
 // ---- the protected set S
@@ -518,5 +509,5 @@ func linkErrQuiet(err error) string {
 // sameComps compares a resolved path with a spelling, ignoring "." and case.
 func sameComps(real, spelled []string) bool {
 	spelled = slices.DeleteFunc(slices.Clone(spelled), func(c string) bool { return c == "." || c == "" })
-	return slices.EqualFunc(real, spelled, strings.EqualFold)
+	return slices.EqualFunc(real, spelled, foldEq)
 }

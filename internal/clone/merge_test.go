@@ -21,7 +21,11 @@ type mergeFx struct {
 	br string
 }
 
-func newMergeFx(t *testing.T, br string) *mergeFx {
+func newMergeFx(t *testing.T, br string) *mergeFx { t.Helper(); return newMergeFxInit(t, br) }
+
+// newMergeFxInit is newMergeFx with options for git init. It skips the test on a
+// git that does not know them.
+func newMergeFxInit(t *testing.T, br string, opts ...string) *mergeFx {
 	t.Helper()
 	of := filepath.Join(t.TempDir(), "of")
 	if err := os.MkdirAll(of, 0o755); err != nil {
@@ -30,7 +34,12 @@ func newMergeFx(t *testing.T, br string) *mergeFx {
 	// The host's own managed Claude Code settings never join a test: TestMain points them
 	// at a file that is not there. A test that needs its own calls noManagedSettings.
 	x := &mergeFx{t: t, of: of, br: br}
-	fixtureGit(t, of, "init", "-q")
+	if len(opts) > 0 {
+		if _, err := newRec(t).Run(context.Background(), of, CleanEnv(), append([]string{"init", "-q"}, opts...)...); err != nil {
+			t.Skipf("git init %v: %v", opts, err)
+		}
+	}
+	fixtureGit(t, of, append([]string{"init", "-q"}, opts...)...)
 	fixtureGit(t, of, "symbolic-ref", "HEAD", "refs/heads/"+br)
 	x.commit("a", map[string]string{"a.txt": "a"})
 	return x
@@ -135,7 +144,7 @@ func (x *mergeFx) tips() map[string]string {
 
 func (x *mergeFx) run(g Git, a *auditRec) *MergeResult {
 	x.t.Helper()
-	return MergeHome(context.Background(), g, MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips()})
+	return MergeHome(context.Background(), g, MergeRequest{Of: x.of, TempDir: x.t.TempDir(), Audit: a.fn, CloneTips: x.tips()})
 }
 
 func wantMergeReason(t *testing.T, got *MergeResult, reason string) {
@@ -236,7 +245,7 @@ func TestMergeHomeOnlyThisClonesTip(t *testing.T) {
 			to := x.box("main", map[string]string{"b.txt": "b"})
 			rec := newRec(t)
 			a := &auditRec{}
-			got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: a.fn, CloneTips: c.tips(x, to)})
+			got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: a.fn, CloneTips: c.tips(x, to)})
 			if c.merge {
 				wantMerged(t, got)
 				if x.tip() != to {
@@ -297,7 +306,7 @@ func TestMergeHomeDetachedNeedsBoxWork(t *testing.T) {
 	y := newMergeFx(t, "main")
 	to := y.box("main", map[string]string{"b.txt": "b"})
 	fixtureGit(t, y.of, "checkout", "-q", "--detach")
-	got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: y.of, Audit: (&auditRec{}).fn,
+	got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: y.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn,
 		CloneTips: map[string]string{"main": strings.Repeat("0", 40)}})
 	if got != nil {
 		t.Fatalf("another clone's box/main: result = %+v, want nil", got)
@@ -328,7 +337,7 @@ func TestMergeHomeDetachedListsBranchesOnce(t *testing.T) {
 	tips["main"] = to
 	fixtureGit(t, x.of, "checkout", "-q", "--detach")
 	rec := newRec(t)
-	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, CloneTips: tips})
+	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: tips})
 	wantMergeReason(t, got, MergeDetached)
 	refs, others := 0, 0
 	for _, c := range rec.calls {
@@ -361,7 +370,7 @@ func TestMergeHomeDetachedListsBranchesOnce(t *testing.T) {
 	ytips["gone"] = y.tip() // a branch the host does not have, with no box/gone either
 	fixtureGit(t, y.of, "checkout", "-q", "--detach")
 	rec = newRec(t)
-	if got := MergeHome(context.Background(), rec, MergeRequest{Of: y.of, Audit: (&auditRec{}).fn, CloneTips: ytips}); got != nil {
+	if got := MergeHome(context.Background(), rec, MergeRequest{Of: y.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: ytips}); got != nil {
 		t.Fatalf("nothing waiting: result = %+v, want nil", got)
 	}
 	if len(rec.calls) != 2 { // symbolic-ref, for-each-ref
@@ -369,7 +378,7 @@ func TestMergeHomeDetachedListsBranchesOnce(t *testing.T) {
 	}
 	// No usable tip: no listing at all.
 	rec = newRec(t)
-	MergeHome(context.Background(), rec, MergeRequest{Of: y.of, Audit: (&auditRec{}).fn, CloneTips: map[string]string{"": "x", "b1": ""}})
+	MergeHome(context.Background(), rec, MergeRequest{Of: y.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, CloneTips: map[string]string{"": "x", "b1": ""}})
 	if len(rec.calls) != 1 {
 		t.Fatalf("calls = %d, want only the symbolic-ref", len(rec.calls))
 	}
@@ -406,7 +415,7 @@ func TestMergeHomeDetachedMalformedBranchList(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			x := newMergeFx(t, "main")
 			fixtureGit(t, x.of, "checkout", "-q", "--detach")
-			got := MergeHome(context.Background(), listGit{newRec(t), out}, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn,
+			got := MergeHome(context.Background(), listGit{newRec(t), out}, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn,
 				CloneTips: map[string]string{"main": id}})
 			wantMergeReason(t, got, MergeFailed)
 		})
@@ -414,7 +423,7 @@ func TestMergeHomeDetachedMalformedBranchList(t *testing.T) {
 	t.Run("a well-formed list that is empty", func(t *testing.T) {
 		x := newMergeFx(t, "main")
 		fixtureGit(t, x.of, "checkout", "-q", "--detach")
-		got := MergeHome(context.Background(), listGit{newRec(t), ""}, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn,
+		got := MergeHome(context.Background(), listGit{newRec(t), ""}, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn,
 			CloneTips: map[string]string{"main": id}})
 		if got != nil {
 			t.Fatalf("result = %+v, want nil", got)
@@ -783,7 +792,7 @@ func TestMergeHomeFlaggedMemo(t *testing.T) {
 		t.Fatal("the first pass did not inspect the range")
 	}
 	rec = newRec(t)
-	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, Prev: first, CloneTips: x.tips()})
+	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, Prev: first, CloneTips: x.tips()})
 	if got != first {
 		t.Fatalf("result = %+v, want Prev %+v", got, first)
 	}
@@ -805,7 +814,7 @@ func TestMergeHomeFlaggedMemo(t *testing.T) {
 	incomplete := &MergeResult{At: first.At, Branch: "main", From: first.From, To: first.To,
 		Reason: MergeFlagged, Detail: "the commits could not be fully inspected: could not inspect: x"}
 	rec = newRec(t)
-	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, Prev: incomplete, CloneTips: x.tips()})
+	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, Prev: incomplete, CloneTips: x.tips()})
 	wantMergeReason(t, got, MergeFlagged)
 	if got == incomplete || !inspected(rec) {
 		t.Fatal("an incomplete inspection was not run again")
@@ -815,7 +824,7 @@ func TestMergeHomeFlaggedMemo(t *testing.T) {
 	other := *first
 	other.To = strings.Repeat("0", 40)
 	rec = newRec(t)
-	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, Prev: &other, CloneTips: x.tips()})
+	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, Prev: &other, CloneTips: x.tips()})
 	wantMergeReason(t, got, MergeFlagged)
 	if got == &other || !inspected(rec) {
 		t.Fatal("a different range was not inspected")
@@ -950,7 +959,7 @@ func TestMergeHomeAuditFailsClosed(t *testing.T) {
 		before := x.tip()
 		x.box("main", map[string]string{"b.txt": "b"})
 		rec := newRec(t)
-		req := MergeRequest{Of: x.of, Audit: (&auditRec{err: errors.New("disk full")}).fn, CloneTips: x.tips()}
+		req := MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{err: errors.New("disk full")}).fn, CloneTips: x.tips()}
 		if nilAudit {
 			req.Audit = nil
 		}
@@ -1033,7 +1042,7 @@ func TestMergeHomeRetryWindow(t *testing.T) {
 	prev := &MergeResult{At: now.Add(-10 * time.Minute), Branch: "main", From: from, To: to, Reason: MergeFailed, Attempted: true, Detail: "x"}
 	rec := newRec(t)
 	a := &auditRec{}
-	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: a.fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
+	got := MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: a.fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
 	if got != prev {
 		t.Fatalf("result = %+v, want Prev unchanged", got)
 	}
@@ -1048,7 +1057,7 @@ func TestMergeHomeRetryWindow(t *testing.T) {
 
 	prev.At = now.Add(-31 * time.Minute)
 	rec = newRec(t)
-	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, Audit: a.fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
+	got = MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: a.fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
 	wantMerged(t, got)
 	if !mergeCalled(rec) || !got.At.Equal(now) {
 		t.Fatalf("not attempted after the window, or At = %v", got.At)
@@ -1065,7 +1074,7 @@ func TestMergeHomeRetryWindowIgnoresPreCheckFailure(t *testing.T) {
 		from := x.tip()
 		to := x.box("main", map[string]string{"b.txt": "b"})
 		prev := &MergeResult{At: now.Add(-time.Minute), Branch: "main", From: from, To: to, Reason: MergeFailed, Detail: detail}
-		got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Audit: (&auditRec{}).fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
+		got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: (&auditRec{}).fn, Prev: prev, Now: func() time.Time { return now }, CloneTips: x.tips()})
 		wantMerged(t, got)
 	}
 }
@@ -1075,13 +1084,25 @@ func TestMergeHomeHardened(t *testing.T) {
 	x := newMergeFx(t, "main")
 	x.box("main", map[string]string{"b.txt": "b"})
 	rec := newRec(t)
-	wantMerged(t, x.run(rec, &auditRec{}))
+	tmp := t.TempDir()
+	wantMerged(t, MergeHome(context.Background(), rec, MergeRequest{Of: x.of, TempDir: tmp, Audit: (&auditRec{}).fn, CloneTips: x.tips()}))
+	if left, _ := os.ReadDir(tmp); len(left) != 0 {
+		t.Errorf("left in TempDir: %v", left)
+	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if len(rec.calls) == 0 {
 		t.Fatal("no calls recorded")
 	}
+	own := 0
 	for _, c := range rec.calls {
+		// The calls that touch files run on the config CuliBox wrote (#456, #457).
+		if sub := gitSubcommand(c.args); sub == "status" || sub == "merge" {
+			own++
+			if !slices.ContainsFunc(c.env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_COMMON_DIR="+tmp+"/git-") }) {
+				t.Errorf("git %s runs on the repo's own config: env %q", sub, c.env)
+			}
+		}
 		if c.dir != x.of || !slices.Contains(c.args, "core.hooksPath=/dev/null") || !slices.Contains(c.env, "GIT_CONFIG_GLOBAL=/dev/null") {
 			t.Fatalf("call %q in %q env %q is not hardened", c.args, c.dir, c.env)
 		}
@@ -1091,6 +1112,9 @@ func TestMergeHomeHardened(t *testing.T) {
 		if slices.Contains(c.args, "merge") && !slices.Contains(c.env, "GIT_NO_REPLACE_OBJECTS=1") {
 			t.Fatalf("merge call env %q lacks GIT_NO_REPLACE_OBJECTS=1", c.env)
 		}
+	}
+	if own != 3 { // the status before the checks and before the merge, the merge
+		t.Errorf("%d status and merge calls, want 3", own)
 	}
 }
 
@@ -1206,7 +1230,7 @@ func TestMergeHomeGlobalHooksPathDenied(t *testing.T) {
 			c.setup(t, home)
 			x := newMergeFx(t, "main")
 			x.box("main", map[string]string{"scripts/hooks/pre-commit": "#!/bin/sh\n"})
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: (&auditRec{}).fn, CloneTips: x.tips()})
 			if !c.guarded {
 				wantMerged(t, got)
 				return
@@ -1429,7 +1453,7 @@ func TestMergeHomeIgnoredPathGuarded(t *testing.T) {
 			before := x.tip()
 			to := x.boxForce("main", map[string]string{c.change: "box"})
 			a := &auditRec{}
-			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, Home: home, Audit: a.fn, CloneTips: x.tips()})
+			got := MergeHome(context.Background(), newRec(t), MergeRequest{Of: x.of, TempDir: t.TempDir(), Home: home, Audit: a.fn, CloneTips: x.tips()})
 			if c.want == "" {
 				wantMerged(t, got)
 				if x.tip() != to {
@@ -1530,11 +1554,11 @@ func TestDenyFirstStopsAtMax(t *testing.T) {
 	}
 	entries = append(entries, mergeEntry{path: "p0"}) // a repeat is not a second hit
 	calls := 0
-	got := denyFirst(entries, 3, func(mergeEntry) bool { calls++; return true })
+	got, _ := denyFirst(t.Context(), entries, 3, func(mergeEntry) bool { calls++; return true })
 	if len(got) != 3 || calls != 3 {
 		t.Fatalf("got %q after %d calls, want 3 and 3", got, calls)
 	}
-	if got := denyFirst(entries, 3, func(e mergeEntry) bool { return e.path == "p5" }); !slices.Equal(got, []string{"p5"}) {
+	if got, _ := denyFirst(t.Context(), entries, 3, func(e mergeEntry) bool { return e.path == "p5" }); !slices.Equal(got, []string{"p5"}) {
 		t.Fatalf("got %q, want [p5]", got)
 	}
 }
@@ -1613,7 +1637,7 @@ func TestMergeHomeGitlinkAfterFileDenied(t *testing.T) {
 func TestDenyFirstAsksEveryEntryOfARepeatedPath(t *testing.T) {
 	t.Parallel()
 	entries := []mergeEntry{{path: "a"}, {path: "a", gitlink: true}}
-	got := denyFirst(entries, 3, func(e mergeEntry) bool { return e.gitlink })
+	got, _ := denyFirst(t.Context(), entries, 3, func(e mergeEntry) bool { return e.gitlink })
 	if !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("got %q", got)
 	}
@@ -1629,7 +1653,7 @@ func TestMergeHomeOverrideHeld(t *testing.T) {
 	mark := func(tip string) []OverrideMark { return []OverrideMark{{Branch: "main", Tip: tip, At: time.Now()}} }
 	run := func(x *mergeFx, g Git, a *auditRec, marks []OverrideMark) *MergeResult {
 		t.Helper()
-		return MergeHome(context.Background(), g, MergeRequest{Of: x.of, Audit: a.fn, CloneTips: x.tips(), Overrides: marks})
+		return MergeHome(context.Background(), g, MergeRequest{Of: x.of, TempDir: t.TempDir(), Audit: a.fn, CloneTips: x.tips(), Overrides: marks})
 	}
 
 	t.Run("the tip itself", func(t *testing.T) {
