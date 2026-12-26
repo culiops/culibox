@@ -57,12 +57,13 @@ function appsGhReads(g) {
   return "Reads " + appsGhJoin(words) + " of " + n + (n === 1 ? " repository (" : " repositories (") + appsGhJoin(owners.map((o) => o.owner)) + ")";
 }
 
-// appsGhTrim: the summary's lines without those this part says itself.
+// appsGhTrim: the summary's lines without those this part says itself. "Reads no cloud account" goes too: it is what the summary has while the project
+// has no GitHub connection the app can use, and it is no answer to what the app reads.
 function appsGhTrim(r, lines) {
   const g = appsGhOf(r);
   if (!g) return lines;
   const reads = appsGhReads(g).toLowerCase();
-  return lines.filter((l) => l.toLowerCase() !== reads && !/^does not cover /i.test(l));
+  return lines.filter((l) => l.toLowerCase() !== reads && !/^(does not cover |reads no cloud account$)/i.test(l));
 }
 
 // appsGhOwn: a need this part draws with its press, so the list "Before it can run" does not say it as well. A website only in a project with a
@@ -80,7 +81,10 @@ function appsGhBlocked(r) {
   if (missing.some((u) => u.kind === "github" || u.kind === "github_token")) return APPS_GH_NEED_CONN;
   const perms = missing.filter((u) => u.kind === "github_permission");
   if (!perms.length) return "";
-  return perms.every((u) => u.fix === "allow_github") ? "Allow it for apps first" : "It asks GitHub for more than an app may have";
+  if (!perms.every((u) => u.fix === "allow_github")) return "It asks GitHub for more than an app may have";
+  const words = new Map(appsGhObjs(r.github && r.github.permissions).map((p) => [p.key, appsGhStr(p.words)]));
+  const keys = [...new Set(perms.flatMap((u) => appsGhStrs(u.permissions)))];
+  return "Let apps read " + (appsGhJoin(keys.map((k) => words.get(k) || k)) || "this") + " first";
 }
 
 // appsGhList: what stands behind the See of the reads: the preview's own targets, which the press is bound to. Without a digest it has none: then
@@ -240,6 +244,10 @@ async function appsGhPress(st, id, go) {
     return;
   }
   await pfappenPreview();
+  if (!err || pfappenSt !== st) return;
+  // The refusal stands at the end of the dialog, which a phone may not show.
+  const said = pfappenFind(document.getElementById("appen-body"), "err");
+  if (said && typeof said.scrollIntoView === "function") said.scrollIntoView({ block: "nearest" });
 }
 
 // appsGhAllowHost: the website joins the project's own list, in a save of the project as it was shown (its rev is the preview's).
@@ -295,6 +303,17 @@ function appsGhSee(st, which, what) {
   return pfappSeeButton(b, st.gh.see[which], what);
 }
 
+// appsGhRow: a line with its buttons at its end; they stay together, and go under the line where there is no room beside it.
+function appsGhRow(p, ...btns) {
+  const row = pfappenMk("div", "appgh-row");
+  row.append(p);
+  if (!btns.length) return row;
+  const acts = pfappenMk("span", "appgh-acts");
+  acts.append(...btns);
+  row.append(acts);
+  return row;
+}
+
 function appsGhLines(cls, items, one) {
   const ul = pfappenMk("ul", cls + "-list t-sm");
   for (const x of items) {
@@ -308,14 +327,10 @@ const appsGhRepo = (name) => pfappenMk("span", "mono", name);
 
 function appsGhNeedNode(st, n) {
   const box = pfappenMk("div", "appgh-need");
-  const row = pfappenMk("div", "appgh-row");
-  row.append(pfappenMk("p", "appgh-need-t c-amber t-sm", n.text));
-  if (n.press) {
-    row.append(appsGhBtn(st, Object.assign({ press: true }, n.press), () => appsGhPress(st, n.press.id, () => (n.need.kind === "egress"
-      ? appsGhAllowHost(st, n.need.host, appsGhStr(st.shown.reply.rev))
-      : api(pfappenPath(st.project, st.app, "allow-github"), pfappenPost({ rev: appsGhStr(n.need.rev) }))))));
-  }
-  box.append(row);
+  const press = n.press ? [appsGhBtn(st, Object.assign({ press: true }, n.press), () => appsGhPress(st, n.press.id, () => (n.need.kind === "egress"
+    ? appsGhAllowHost(st, n.need.host, appsGhStr(st.shown.reply.rev))
+    : api(pfappenPath(st.project, st.app, "allow-github"), pfappenPost({ rev: appsGhStr(n.need.rev) })))))] : [];
+  box.append(appsGhRow(pfappenMk("p", "appgh-need-t c-amber t-sm", n.text), ...press));
   if (n.note) box.append(pfappenMk("p", "appgh-need-note muted t-sm", n.note));
   if (n.locked) box.append(pfappenMk("p", "appgh-locked muted t-sm", n.locked));
   return box;
@@ -323,13 +338,9 @@ function appsGhNeedNode(st, n) {
 
 function appsGhElsewhereNode(st, e) {
   const box = pfappenMk("div", "appgh-else");
-  const row = pfappenMk("div", "appgh-row");
-  row.append(pfappenMk("p", "appgh-else-t t-sm", e.text), appsGhSee(st, "elsewhere", "the repositories of your other projects"));
-  if (e.add.length) {
-    row.append(appsGhBtn(st, { id: "add", label: "Add them", out: "Adding…", press: true }, () => appsGhPress(st, "add", () =>
-      api(pfappenPath(st.project, st.app, "add-repos"), pfappenPost({ rev: appsGhStr(st.shown.reply.rev), repos: e.add })))));
-  }
-  box.append(row);
+  const add = e.add.length ? [appsGhBtn(st, { id: "add", label: "Add them", out: "Adding…", press: true }, () => appsGhPress(st, "add", () =>
+    api(pfappenPath(st.project, st.app, "add-repos"), pfappenPost({ rev: appsGhStr(st.shown.reply.rev), repos: e.add }))))] : [];
+  box.append(appsGhRow(pfappenMk("p", "appgh-else-t t-sm", e.text), appsGhSee(st, "elsewhere", "the repositories of your other projects"), ...add));
   if (e.open) {
     box.append(appsGhLines("appgh-else", e.items, (x) => [appsGhRepo(x.repo)]
       .concat(x.where ? pfappenMk("span", "appgh-where muted", x.where) : [], x.why ? pfappenMk("span", "appgh-whynot muted", x.why) : [])));
@@ -342,22 +353,24 @@ function appsGhCheckNode(st, c) {
   if (!c.asking && !c.again) return null;
   const box = pfappenMk("div", "appgh-check");
   box.setAttribute("role", "status");
+  const again = c.again ? [appsGhBtn(st, { id: "check", label: "Check again", out: "" }, () => appsGhCheck(st, true))] : [];
+  // Beside the one line there is, when that has no link of its own; else under the lines.
+  const beside = c.ok || (c.lines.length === 1 && !c.lines[0].link);
   if (c.asking) box.append(pfappenMk("p", "appgh-asking muted t-sm", "Asking GitHub…"));
-  if (c.ok) box.append(pfappenMk("p", "appgh-check-ok muted t-sm", "Checked on GitHub: it can read all of this."));
+  if (c.ok) box.append(appsGhRow(pfappenMk("p", "appgh-check-ok muted t-sm", "Checked on GitHub: it can read all of this."), ...again));
   for (const l of c.lines) {
-    const row = pfappenMk("div", "appgh-row");
-    row.append(pfappenMk("p", "appgh-check-t c-amber t-sm", l.text));
+    const btns = beside ? again : [];
     if (l.link) {
       const a = pfappenMk("a", "btn btn-sm", l.link.label);
       a.setAttribute("href", l.link.url);
       a.setAttribute("target", "_blank");
       a.setAttribute("rel", "noopener noreferrer");
       a.dataset.k = "gh:link:" + l.text;
-      row.append(a);
+      btns.push(a);
     }
-    box.append(row);
+    box.append(appsGhRow(pfappenMk("p", "appgh-check-t c-amber t-sm", l.text), ...btns));
   }
-  if (c.again) box.append(appsGhBtn(st, { id: "check", label: "Check again", out: "" }, () => appsGhCheck(st, true)));
+  if (!beside) box.append(...again);
   return box;
 }
 
@@ -368,9 +381,7 @@ function appsGhNodes(st) {
   if (!v) return { reads: [], rest: [] };
   const reads = pfappenMk("div", "appgh appgh-top");
   if (v.reads) {
-    const p = pfappenMk("p", "appgh-reads t-sm", v.reads.text);
-    p.append(appsGhSee(st, "reads", "what it reads, and in which repositories"));
-    reads.append(p);
+    reads.append(appsGhRow(pfappenMk("p", "appgh-reads t-sm", v.reads.text), appsGhSee(st, "reads", "what it reads, and in which repositories")));
     if (v.reads.open) reads.append(pfappSeeBox(v.reads.see));
   }
   if (v.alerts) reads.append(pfappenMk("p", "appgh-alerts muted t-sm", v.alerts));
@@ -389,9 +400,8 @@ function appsGhConfirmNodes(st) {
   const c = appsGhConfirm(st);
   if (!c) return null;
   const lead = pfappenMk("p", "appen-lead c-amber t-sm", c.lead);
-  const out = [lead];
+  const out = [c.items.length ? appsGhRow(lead, appsGhSee(st, "repos", "the repositories that were added")) : lead];
   if (c.items.length) {
-    lead.append(appsGhSee(st, "repos", "the repositories that were added"));
     if (c.open) out.push(appsGhLines("appgh-new", c.items, (n) => [appsGhRepo(n)]));
   }
   out.push(pfappenMk("p", "appgh-wait t-sm", c.wait));

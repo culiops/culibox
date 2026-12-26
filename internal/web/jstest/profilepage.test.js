@@ -9384,7 +9384,7 @@ const alsoRow = (t) => rowFor(t, "access", "GitHub", ALSO);
 test("what apps may also read is a line of the GitHub part, and stays when another field of the block is saved", async () => {
   const t = cloudPage({}, ALERTS_DOC);
   await t.box.pfvShow("aws-ops");
-  assert.strictEqual(readLine(t, ALSO).textContent, ALSO + " · Remove");
+  assert.strictEqual(readLine(t, ALSO).textContent, ALSO + " Remove");
   edit(t, "access");
   assert.strictEqual(byText(alsoRow(t), "button", "Remove").length, 1);
   assert.ok(unsavedNote(t).hidden, "opening a form is no change");

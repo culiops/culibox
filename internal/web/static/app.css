@@ -3225,6 +3225,8 @@
     #app-enable-modal .dbd.pad > * { margin: 0 0 12px; overflow-wrap: anywhere; }
     #app-enable-modal .dbd.pad > *:last-child { margin-bottom: 0; }
     #app-enable-modal ul { margin: 0; padding-left: 18px; line-height: 1.5; }
+    /* The body takes the keyboard when a button in it is gone (pfappenFrame): its ring stands inside, the dialog would cut it at the sides. */
+    #app-enable-modal #appen-body:focus-visible { outline-offset: -2px; }
     #app-enable-modal .banner { gap: 8px; }
     #app-enable-modal .banner > p { margin: 0; }
     #app-enable-modal .field { display: flex; flex-direction: column; gap: 6px; }
@@ -3237,12 +3239,10 @@
     #app-enable-modal .appgh { display: grid; gap: 12px; min-width: 0; }
     #app-enable-modal .appgh-top { gap: 6px; }
     #app-enable-modal .appgh p { margin: 0; }
-    #app-enable-modal .appgh > div { display: grid; gap: 4px; min-width: 0; }
-    #app-enable-modal .appgh .appgh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-    #app-enable-modal .appgh-row > p { flex: 1 1 240px; min-width: 0; }
-    #app-enable-modal .appgh-row > .btn { flex: none; }
-    #app-enable-modal .appgh-see { margin-left: 6px; }
-    #app-enable-modal .appgh-row > .appgh-see { margin-left: 0; }
+    #app-enable-modal .appgh > div:not(.appgh-row) { display: grid; gap: 4px; min-width: 0; }
+    #app-enable-modal .appgh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+    #app-enable-modal .appgh-row > p { flex: 1 1 160px; min-width: 0; margin: 0; }
+    #app-enable-modal .appgh-acts { display: flex; flex: none; gap: 8px; }
     #app-enable-modal .appgh-check > .btn { justify-self: start; }
     #app-enable-modal .appgh-where { margin-left: 8px; }
     #app-enable-modal .appgh-whynot { display: block; }

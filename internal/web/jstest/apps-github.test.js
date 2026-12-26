@@ -39,7 +39,7 @@ const apiErr = (msg, status, code, body) => Object.assign(new Error(msg), { stat
 
 function page(over) {
   const dom = { activeElement: null, hidden: false };
-  const mk = (tag) => new EvNode(tag, dom);
+  const mk = (tag) => Object.assign(new EvNode(tag, dom), { scrollIntoView() { box.shown.push(this.textContent); } });
   const dlg = mk("dialog");
   dlg.open = false;
   dlg.showModal = () => { dlg.open = true; };
@@ -50,7 +50,7 @@ function page(over) {
   dom.createTextNode = (t) => new Text(String(t));
   const box = Object.assign({
     document: dom, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, URL, isFinite, encodeURIComponent, console,
-    hooks: {}, previews: [], posts: [], fail: {}, hold: {}, checks: [], check: OK, moved: [], late: [], reloads: [], saves: [],
+    hooks: {}, previews: [], shown: [], posts: [], fail: {}, hold: {}, checks: [], check: OK, moved: [], late: [], reloads: [], saves: [],
     profiles: [{ name: "shop", editable: true, source: "runtime" }], doc: { name: "shop", bin: "claude", egress_allow: ["a.example.com"], rev: "rev-of-the-preview" },
     awscEntries: [], pfappCatalog: null,
     withRev: FORM.withRev, withSchema: FORM.withSchema, staleSave: FORM.staleSave, pfSchema: { get: () => "s1" },
@@ -107,7 +107,7 @@ const confirm = async (problem, r, over, card) => {
 
 test("what it reads on GitHub: one sentence with the names behind See, and who does not get the alerts", async () => {
   const t = await turnOn();
-  assert.deepStrictEqual(texts(body(t), "appgh-reads"), ["Reads Dependabot alerts, code and metadata of 3 repositories (acme).See"]);
+  assert.deepStrictEqual(texts(body(t), "appgh-reads"), ["Reads Dependabot alerts, code and metadata of 3 repositories (acme)."]);
   assert.deepStrictEqual(texts(body(t), "appgh-alerts"), ["Only apps of this project that you approved get the alerts, not its sessions."]);
   // The summary's own sentence of it is not said a second time; the rest of the summary is.
   assert.deepStrictEqual(summary(t), ["Reaches api.github.com and www.cisa.gov", "Writes nothing", "Runs on schedule 17 */4 * * * (host time)", "No paid API fees", "No agent run"]);
@@ -123,7 +123,7 @@ test("what it reads on GitHub: one sentence with the names behind See, and who d
 test("several owners, and an app that reads no alerts", async () => {
   const gh = github({ owners: [{ owner: "acme", app: "main", repos: ["shop-web"] }, { owner: "acme-labs", app: "main", repos: ["old-tool"] }], permissions: [{ key: "contents", words: "code" }] });
   const t = await turnOn(reply({ github: gh, summary: "Reads code of 2 repositories (acme and acme-labs) · writes nothing" }));
-  assert.deepStrictEqual(texts(body(t), "appgh-reads"), ["Reads code of 2 repositories (acme and acme-labs).See"]);
+  assert.deepStrictEqual(texts(body(t), "appgh-reads"), ["Reads code of 2 repositories (acme and acme-labs)."]);
   assert.deepStrictEqual(texts(body(t), "appgh-alerts"), []);
   assert.deepStrictEqual(summary(t), ["Writes nothing"]);
 });
@@ -143,7 +143,7 @@ test("a permission that is missing: the line, its button, and Turn on off with t
   assert.deepStrictEqual(texts(body(t), "appgh-need-t"), ["This project does not let apps read Dependabot alerts yet."]);
   assert.strictEqual(byCls(body(t), "appen-unmet").length, 0, "not in the other list as well");
   assert.strictEqual(go(t).disabled, true);
-  assert.deepStrictEqual(texts(body(t), "appen-why"), ["Allow it for apps first"]);
+  assert.deepStrictEqual(texts(body(t), "appen-why"), ["Let apps read Dependabot alerts first"], "not the words of a button of another line");
   await go(t).onclick();
   assert.deepStrictEqual(t.box.posts, [], "a stale click turns nothing on");
   await press(t, "Allow for apps");
@@ -158,6 +158,29 @@ test("a permission that is missing: the line, its button, and Turn on off with t
   assert.deepStrictEqual(texts(body(t), "appen-why"), []);
   await go(t).onclick();
   assert.deepStrictEqual([t.box.posts[1][1].needs_hash, t.box.posts[1][1].power_digest], ["h2", "d2"]);
+});
+
+test("a press that was refused brings its words into view: they stand at the end, which a phone may not show", async () => {
+  const t = await turnOn(reply({ unmet: [PERMISSION] }), { fail: { "allow-github": apiErr("the store is not there", 503, "") } });
+  await press(t, "Allow for apps");
+  assert.deepStrictEqual(t.box.shown, [], "not before the preview is on screen again");
+  await answer(t, reply({ unmet: [PERMISSION] }));
+  assert.deepStrictEqual(t.box.shown, ["The store is not there"]);
+  // One that went well moves nothing.
+  t.box.fail = {};
+  await press(t, "Allow for apps");
+  await answer(t, reply());
+  assert.strictEqual(t.box.shown.length, 1);
+});
+
+test("a button that is gone after its press leaves the keyboard in the dialog, and never on a button that would do something else", async () => {
+  const t = await turnOn(reply({ unmet: [PERMISSION] }));
+  btn(t, "Allow for apps").focus();
+  await press(t, "Allow for apps");
+  assert.strictEqual(t.dom.activeElement.textContent, "Allow for apps", "still there while the preview is read again");
+  await answer(t, reply());
+  assert.strictEqual(t.dom.activeElement, body(t));
+  assert.strictEqual(body(t).getAttribute("tabindex"), "-1");
 });
 
 test("while a press is out nothing else can be pressed, and the dialog stays open for the answer", async () => {
@@ -181,8 +204,9 @@ test("while a press is out nothing else can be pressed, and the dialog stays ope
 });
 
 test("a project that only a token reaches, or none: the server's words, no press, and Turn on is off", async () => {
-  const t = await turnOn(reply({ unmet: [TOKEN], targets: [], power_digest: "", github: github({ owners: [], skipped: ["acme"] }), summary: "Writes nothing",
+  const t = await turnOn(reply({ unmet: [TOKEN], targets: [], power_digest: "", github: github({ owners: [], skipped: ["acme"] }), summary: "Reads no cloud account · writes nothing",
     sources: [{ name: "github", label: "GitHub", on: false, aws: false }] }));
+  assert.deepStrictEqual(summary(t), ["Writes nothing"], "it is an app that reads GitHub: that it reads no cloud account is no answer to what it reads");
   assert.deepStrictEqual(texts(body(t), "appen-unmet"), ["Before it can run:CuliBox cannot limit the personal access token of acme to this app: use a GitHub App connection"]);
   assert.deepStrictEqual(texts(body(t), "appgh-reads"), []);
   assert.deepStrictEqual(texts(body(t), "appgh-skipped"), [], "the line above says it");
@@ -361,6 +385,30 @@ test("a check that failed says so, and can be asked again", async () => {
   assert.strictEqual(go(t).disabled, false);
 });
 
+test("Check again stands beside a line that has no link of its own, and under the lines when there are more", async () => {
+  const beside = (t) => btn(t, "Check again").parent.parent.all("p", []).map((p) => p.textContent);
+  const lacks = { owner: "acme", state: "app_lacks", missing: ["Dependabot alerts"], url: SETTINGS };
+  for (const [check, want] of [
+    [OK, ["Checked on GitHub: it can read all of this."]],
+    [apiErr("x", 502, ""), ["GitHub could not be asked now."]],
+  ]) {
+    const t = await turnOn(reply(), { check });
+    assert.strictEqual(btn(t, "Check again").parent.parent.className, "appgh-row");
+    assert.deepStrictEqual(beside(t), want);
+  }
+  for (const owners of [[lacks], [lacks, { owner: "acme-labs", state: "unknown", missing: [], url: "", text: "GitHub could not be asked now" }]]) {
+    const t = await turnOn(reply(), { check: { owners } });
+    assert.strictEqual(btn(t, "Check again").parent.className, "appgh-check");
+  }
+});
+
+test("the buttons of a line stay together", async () => {
+  const t = await turnOn(reply({ github: github({ elsewhere: [{ repo: "acme/docs-site", projects: ["docs"], can_add: true }] }) }));
+  const acts = btn(t, "Add them").parent;
+  assert.strictEqual(acts.className, "appgh-acts");
+  assert.deepStrictEqual(acts.children.map((b) => b.textContent), ["See", "Add them"]);
+});
+
 test("only an https://github.com/ address becomes a link", async () => {
   for (const url of ["", "http://github.com/a", "https://github.com.evil.example/a", "https://github.com@evil.example/", "javascript:alert(1)", "//github.com/a", "https://GitHub.com:444/a", null, 5]) {
     const t = await turnOn(reply(), { check: { owners: [{ owner: "acme", state: "app_lacks", missing: ["Dependabot alerts"], url }] } });
@@ -404,7 +452,7 @@ test("a confirm for added repositories names them, and says that nothing is watc
 test("many added repositories: the count, and the names behind See", async () => {
   const repos = ["acme/docs-site", "acme/old-tool", "acme/shop-api", "acme/shop-web"];
   const t = await confirm(Object.assign({}, ADDED, { repos }), reply({ existing: true, enabled: true, keeps_approval: true }));
-  assert.deepStrictEqual(texts(body(t), "appen-lead"), ["This project has 4 repositories this app was not allowed to read yet.See"]);
+  assert.deepStrictEqual(texts(body(t), "appen-lead"), ["This project has 4 repositories this app was not allowed to read yet."]);
   buttons(t).find((b) => b.textContent === "See").onclick();
   await tick();
   assert.deepStrictEqual(texts(byCls(body(t), "appgh-new-list")[0], "appgh-new-item"), repos);

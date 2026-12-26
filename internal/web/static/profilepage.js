@@ -616,19 +616,19 @@ function pfvDrawAccess(b, known) {
     }
     for (const it of r.items) {
       const p = pfvMk("p", "pfv-aval");
-      const remove = () => {
+      const remove = (sep) => {
         const rm = pfvDrawLink("Remove", "pfv-rm");
         rm.setAttribute("aria-label", "Remove " + it.src.kind + " " + it.src.name);
         rm.onclick = () => pfvOpenRemove(b.id, it.src);
-        p.append(" · ", rm);
+        p.append(sep, rm);
       };
       p.append(...pfvMonoNodes(it.text, known));
       if (it.tag) p.append(" ", pfvMk("span", "pfv-tag", it.tag));
       if (it.missing) {
         p.append(" · ", pfvMk("span", "pfv-miss", PFV_MISSING));
-        if (b.edit) remove();
+        if (b.edit) remove(" · ");
       } else if (it.remove) {
-        if (b.edit) remove();
+        if (b.edit) remove(" ");
       } else if (it.scope) {
         p.append(" · ");
         const cut = it.danger ? it.scope.indexOf(it.danger) : -1;

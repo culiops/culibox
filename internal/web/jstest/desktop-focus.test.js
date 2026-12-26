@@ -116,7 +116,10 @@ const THIN_ALLOW = [
 ];
 const allowed = new Set(THIN_ALLOW.map(([s]) => s));
 // app.css's own inset ring, kept: it is already 2px wide (the global ring) at -2px.
-const APP_INSET = [[".viewer-content:focus-visible", INSET + "the scroller is flush with its pane, whose overflow clips an outside ring (app.css says so)"]];
+const APP_INSET = [
+  [".viewer-content:focus-visible", INSET + "the scroller is flush with its pane, whose overflow clips an outside ring (app.css says so)"],
+  ["#app-enable-modal #appen-body:focus-visible", INSET + "the dialog's body is as wide as the dialog, which clips an outside ring at both sides"],
+];
 
 // thin: "selector { prop: value }" for every ring declaration narrower than 2px or closer than 2px.
 function thin(rules) {

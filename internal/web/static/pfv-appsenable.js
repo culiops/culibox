@@ -316,6 +316,7 @@ function pfappenTerm(f, pick, off) {
 function pfappenErrNode(text) {
   const err = pfappenMk("p", "dlg-err", text);
   err.setAttribute("role", "alert");
+  err.dataset.k = "err";
   return err;
 }
 
@@ -344,8 +345,10 @@ function pfappenFrame(o) {
   const key = at && at.dataset && typeof host.contains === "function" && host.contains(at) ? at.dataset.k || "" : "";
   host.replaceChildren(...o.kids);
   if (key) {
-    const again = pfappenFind(host, key);
-    if (again && typeof again.focus === "function") again.focus();
+    // A button that is gone after its press: the keyboard stays in the dialog, on no button (a held Enter would press it).
+    const again = pfappenFind(host, key) || host;
+    if (again === host) host.setAttribute("tabindex", "-1");
+    if (typeof again.focus === "function") again.focus();
   }
 }
 
