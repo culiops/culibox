@@ -55,11 +55,12 @@ var pathEscapes = map[string]int{
 	"internal/bundle/layout.go HomeDir": 1,
 	// homeCredentialPaths, the deny list of CLAUDE.md imports and of a copy from
 	// this machine (a deny, never a read or a write): ~/.config/gh, gcloud, op,
-	// doctl and seven browser profiles; ~/.local/share keyrings and kwalletd;
-	// ~/Library keychains, five browser folders under Application Support,
-	// Safari, Cookies and Safari's container (#435).
-	"internal/bundle/bundle.go literal .config": 11,
-	"internal/bundle/bundle.go literal .local":  2,
+	// doctl, git's and containers' logins (#452) and seven browser profiles;
+	// ~/.local/share keyrings, kwalletd and OpenCode's login (#452); ~/Library
+	// keychains, five browser folders under Application Support, Safari, Cookies
+	// and Safari's container (#435).
+	"internal/bundle/bundle.go literal .config": 13,
+	"internal/bundle/bundle.go literal .local":  3,
 	"internal/bundle/bundle.go literal Library": 9,
 	// The own-login detector reads the daemon user's gh hosts.yml (~/.config/gh unless
 	// GH_CONFIG_DIR or XDG_CONFIG_HOME say otherwise) for a `user:` line, presence only
