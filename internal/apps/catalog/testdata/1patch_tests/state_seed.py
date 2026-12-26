@@ -77,15 +77,18 @@ class Case(unittest.TestCase):
             conn.close()
 
     def put_repo(self, name, status="ok", answer=None, signs=None, handled_by=None, status_at=NOW, listed_at=NOW,
-                 medium_low=0):
+                 medium_low=0, failing_at="as status_at"):
         found = signs or {}
         asked = sp_rules.question_id(name, found)
         if handled_by:
             status = status_at = None
+        if failing_at == "as status_at":
+            failing_at = status_at if status in ("failed", "cut") else None
         self.write("insert or replace into repo(repo, status, status_at, listed_at, private, signs, asked_id, "
-                   "asked_signs, answer, handled_by, medium_low) values (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                   "asked_signs, answer, handled_by, medium_low, failing_at) "
+                   "values (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
                    name, status, status_at, listed_at, json.dumps({"found": found, "missed": False}), asked,
-                   json.dumps(sorted(found)), answer, handled_by, medium_low)
+                   json.dumps(sorted(found)), answer, handled_by, medium_low, failing_at)
         if name not in self.covered:
             self.covered.append(name)
             self.meta("covered", self.covered)

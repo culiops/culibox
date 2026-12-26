@@ -10,7 +10,8 @@ import sp_db
 STATE = os.path.join("state", "state.db")
 
 COLUMNS = {
-    "repo": "repo status status_at listed_at private signs asked_id asked_signs answer handled_by medium_low",
+    "repo": "repo status status_at listed_at private signs asked_id asked_signs answer handled_by medium_low "
+            "failing_at",
     "alert": "repo number id aliases purl package ecosystem manifest affected fixed severity scope epss first_seen "
              "closed_at",
     "fix": "key gen known",

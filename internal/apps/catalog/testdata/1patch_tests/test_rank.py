@@ -212,6 +212,44 @@ class IdTests(RankCase):
         self.on_cisa("CVE-2026-0002")  # another of its CVEs, for the first time
         self.assertEqual(self.ids()[(WEB, "Web")], after[:-1] + "3")
 
+    def gen(self):
+        return int(self.ids()[(WEB, "Web")].rpartition("-")[2])
+
+    def test_a_first_patched_version_makes_a_new_id_once(self):
+        self.write("update alert set fixed = null where id = ?", self.first)
+        self.write("delete from fix")
+        self.assertEqual(self.gen(), 1)
+        self.write("update alert set fixed = '2.0.0' where id = ?", self.first)
+        self.assertEqual(self.gen(), 2)
+        for fixed in (None, "2.0.0", "2.0.1"):
+            self.write("update alert set fixed = ? where id = ?", fixed, self.first)
+            self.assertEqual(self.gen(), 2, fixed)
+
+    def test_gone_and_back_makes_a_new_id_once(self):
+        self.write("update alert set closed_at = ?", NOW)
+        self.assertEqual(self.ids(), {})
+        self.assertEqual(self.ids(), {})
+        self.write("update alert set closed_at = null")
+        self.assertEqual(self.gen(), 2)
+        self.assertEqual(self.gen(), 2)
+
+    def test_what_was_not_read_to_the_end_is_not_gone(self):
+        for status in ("cut", "failed", "alerts_off", "unreadable", "archived", None):
+            self.write("update repo set status = ?", status)
+            self.write("update alert set closed_at = ?", NOW)
+            self.ids()
+            self.write("update alert set closed_at = null")
+            self.assertEqual(self.gen(), 1, status)
+
+    def test_a_repository_that_left_or_is_handled_elsewhere_is_not_gone(self):
+        self.meta("covered", [])
+        self.assertEqual(self.ids(), {})
+        self.meta("covered", [WEB])
+        self.write("update repo set handled_by = 'Web', status = null")
+        self.assertEqual(self.ids(), {})
+        self.write("update repo set handled_by = null, status = 'ok'")
+        self.assertEqual(self.gen(), 1)
+
     def test_a_new_fix_that_is_already_listed_starts_at_one(self):
         self.on_cisa("CVE-2026-0900")
         self.ids()

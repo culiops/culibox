@@ -28,6 +28,8 @@ MAX_ALERT_LINES = 100
 MAX_SET_ASIDE_IDS = 50
 # A repository that did not answer, or a list that was cut, needs the person after this long.
 STALE_SECONDS = 24 * 3600
+# And CISA's list, after this long without a read.
+CISA_STALE_SECONDS = 7 * 24 * 3600
 
 # Cn too: Python's tables are older than Go's, so a character Go calls a format character can be unknown here.
 _DROPPED = ("Cc", "Cf", "Zl", "Zp", "Cs", "Cn")
@@ -99,11 +101,18 @@ def fit(entries, limit, separator="\n"):
     return separator.join(out), len(entries) - len(out)
 
 
-def bullets(lines, limit):
-    text, left = fit(lines, limit)
+def bullets(entries, limit, cut="- and %(n)d more."):
+    """entries are (line, alerts it speaks of): the lines that fit, and one that counts the rest and their alerts."""
+    text, left = fit([line for line, _ in entries], limit)
     if left:
-        text += "\n- and %d more." % left
+        alerts = sum(a for _, a in entries[len(entries) - left:])
+        more = cut % {"n": left, "alerts": count(alerts, "alert")}
+        text = text + "\n" + more if text else more
     return text
+
+
+def size(texts):
+    return sum(len(text.encode("utf-8")) + 2 for text in texts)
 
 
 # ---- what there is to say ----
@@ -145,10 +154,11 @@ def fix_title(fix):
     fixable = [a for a in alerts if a["fixed"]]
     what = "update %s" % packages(fixable) if fixable else "no fix yet for %s" % packages(alerts)
     critical = sum(a["severity"] == "critical" for a in alerts)
-    title = "%s: %s. %s%s." % (where, what, count(len(alerts), "alert"), ", %d critical" % critical if critical else "")
+    counts = count(len(alerts), "alert") + (", %d critical" % critical if critical else "")
     if any(a["exploited"] for a in alerts):
-        title += " Attackers use one now."
-    return title
+        counts += ", attackers use one now"
+    # The warning and the counts first: a title is cut at its end.
+    return "%s: %s. %s%s." % (where, counts, what[:1].upper(), what[1:])
 
 
 def fix_where(fix):
@@ -166,18 +176,29 @@ def alert_line(alert):
     return line + (" " + md(alert["id"], 40) if alert["id"] else "")
 
 
+def old_list(repo):
+    """Why the list of a repository that was not read to its end is not all there is now."""
+    status, at = repo["status"], when(repo["listed_at"])
+    if status == sp_rules.CUT:
+        return "The list was not read to its end, so there may be more alerts."
+    if status == sp_rules.ARCHIVED:
+        return "This repository is archived on GitHub, so this list from %s is not read again." % at
+    if status == sp_rules.ALERTS_OFF:
+        return "Dependabot alerts are off for this repository, so this list is from %s." % at
+    if status == sp_rules.UNREADABLE:
+        return "This repository cannot be read now. This list is from %s." % at
+    return "Not read this time: this list is from %s." % at
+
+
 def fix_block(number, fix):
     repo = fix["repo"]
     out = ["### %d. %s" % (number, fix_where(fix)), "",
            "On the internet: yes, you said so." if repo["answer"] == sp_rules.ON_INTERNET
            else "On the internet: you have not answered yet, so it is treated as if it is."]
     if repo["status"] != sp_rules.OK:
-        if repo["status"] == sp_rules.CUT:
-            out += ["", "The list was not read to its end, so there may be more alerts."]
-        else:
-            out += ["", "Not read this time: this list is from %s." % when(repo["listed_at"])]
-            if repo["name_missing"]:
-                out += ["", "It was renamed or taken out of the GitHub App."]
+        out += ["", old_list(repo)]
+        if repo["name_missing"] and repo["status"] != sp_rules.CUT:
+            out += ["", "It was renamed or taken out of the GitHub App."]
     shown = fix["alerts"][:MAX_ALERT_LINES]
     out += [""] + [alert_line(a) for a in shown]
     rest = fix["alerts"][len(shown):]
@@ -188,31 +209,29 @@ def fix_block(number, fix):
 
 
 def not_read(repo, missing, now):
-    """(id, title, what to do) when this repository alone needs the person, else None."""
+    """(id, words, what to do) when this repository alone needs the person, else None. words hold %s for its name."""
     name, status = repo["repo"], repo["status"]
-    short = plain(name, 90)
-    renamed = name.lower() in missing
-    stale = status in (sp_rules.FAILED, sp_rules.CUT) and age(repo["status_at"], now) >= STALE_SECONDS
-    since = when(repo["status_at"])
+    stale = status in (sp_rules.FAILED, sp_rules.CUT) and age(repo["failing_at"], now) >= STALE_SECONDS
+    at = repo["failing_at"] if stale else repo["status_at"]
+    since = when(at)
     if status == sp_rules.ALERTS_OFF:
-        kind, title = "off", "Dependabot alerts are off for %s, so it is not watched." % short
+        kind, words = "off", "Dependabot alerts are off for %s, so it is not watched."
         todo = "Turn on Dependabot alerts in the repository's settings on GitHub."
     elif status == sp_rules.UNREADABLE:
-        kind, title = "unread", "%s cannot be read, so it is not watched." % short
+        kind, words = "unread", "%s cannot be read, so it is not watched."
         todo = "Check that the GitHub App may reach this repository."
     elif stale and status == sp_rules.CUT:
-        kind, title = "stale", "The alerts of %s have not been read to the end since %s." % (short, since)
+        kind, words = "stale", "The alerts of %%s have not been read to the end since %s." % since
         todo = "Open its alerts on GitHub and work through them there."
     elif stale:
-        kind, title = "stale", "%s has not been read since %s." % (short, since)
+        kind, words = "stale", "%%s has not been read since %s." % since
         todo = "Run the app again. If this stays, check the repository on GitHub."
     else:
         return None
-    if renamed and status != sp_rules.CUT:
-        title = "%s was renamed or taken out of the GitHub App, so it is not watched." % short
+    if name.lower() in missing and status != sp_rules.CUT:
+        words = "%s was renamed or taken out of the GitHub App, so it is not watched."
         todo = "Put its new name in the project, or add it to the GitHub App again."
-    ident = "%s-%s-%s" % (kind, rank.short_hash(name.lower()), day(repo["status_at"]))
-    return ident, title, todo
+    return "%s-%s-%s" % (kind, rank.short_hash(name.lower()), day(at)), words, todo
 
 
 def problems_of(conn, watched, now):
@@ -230,21 +249,36 @@ def problems_of(conn, watched, now):
         got = not_read(repo, missing, now)
         if got:
             repo["problem"] = True
-            ident, title, todo = got
+            ident, words, todo = got
             last = " The last list is from %s." % when(repo["listed_at"]) if repo["listed_at"] else ""
-            line = "- %s %s%s" % (md(title, 250), md(todo), last)
+            # A title shortens a long name; the report has it whole.
+            line = "- %s %s%s" % (md(words % repo["repo"], 300), md(todo), last)
             if repo["status"] in (sp_rules.ALERTS_OFF, sp_rules.UNREADABLE):
                 line += " First seen %s." % when(repo["status_at"])
-            out.append({"id": ident, "title": title, "line": line})
+            out.append({"id": ident, "title": words % plain(repo["repo"], 90), "line": line})
     for key, names in sorted(folded.items()):
         owner, since = refused[key]["owner"], refused[key]["since"]
         title = "CuliBox got no GitHub access for %s, so %s not watched." % (
             plain(owner, 60), count(len(names), "repository is", "repositories are"))
-        line = "- %s Check the project's GitHub connection. First seen %s. Not read: %s%s." % (
-            md(title), when(since), ", ".join(md(n) for n in names[:20]),
-            " and %d more" % (len(names) - 20) if len(names) > 20 else "")
+        line = "- %s Check the project's GitHub connection. First seen %s. Not read: %s." % (
+            md(title), when(since), ", ".join(md(n) for n in names))
         out.insert(0, {"id": "owner-%s-%s" % (rank.short_hash(key), day(since)), "title": title, "line": line})
-    return out
+    cisa = cisa_problem(conn, now)
+    return out + [cisa] if cisa else out
+
+
+def cisa_problem(conn, now):
+    """CISA's list not read for 7 days: nothing new can be marked as used by attackers, and nobody would know."""
+    began = sp_rules.get_meta(conn, "cisa_failed_at")
+    if age(began, now) < CISA_STALE_SECONDS:
+        return None
+    last = sp_rules.get_meta(conn, "cisa_at")
+    title = "The list of holes attackers use (from CISA) could not be read since %s, so this report cannot mark %s." % (
+        when(began), "new ones" if last else "them")
+    # No text from a stranger is in the title: only these words and a date.
+    line = "- %s %s%s" % (title, md("Check that the project allows www.cisa.gov, then run the app again."),
+                          " The list read on %s is still used." % when(last) if last else "")
+    return {"id": "cisa-%s" % day(began), "title": title, "line": line}
 
 
 def watched_line(repo, alerts):
@@ -369,107 +403,135 @@ def summary_lines(got, needs, more):
     return "\n".join(out)
 
 
-def other_sections(got):
-    """The sections that are not fix blocks, each held to a size: {title: text}, only those with something to say."""
-    out = {}
+def questions_section(got, room):
     questions = got["questions"]
-    if questions:
-        unanswered = [question_line(r) for r in questions if r["answer"] is None]
-        text = ["A repository on the internet is listed first. Until you answer, it is treated as if it is."]
-        if unanswered:
-            text.append(bullets(unanswered, 30 << 10))
-        if len(unanswered) < len(questions):
-            text.append("To change an earlier answer, open Set aside under Findings.")
-        out["Is this on the internet?"] = "\n\n".join(text)
+    if not questions:
+        return ""
+    unanswered = [(question_line(r), 0) for r in questions if r["answer"] is None]
+    text = ["Until you answer, a repository is treated as if it is on the internet."]
+    if unanswered:
+        text.append(bullets(unanswered, min(30 << 10, room)))
+    if len(unanswered) < len(questions):
+        text.append("To change an earlier answer, open Set aside under Findings.")
+    return "\n\n".join(text)
 
-    # Every repository without a fix block; one that a problem line is about only for its alerts.
-    above = {f["repo"]["repo"] for f in got["fixes"] if not f["skipped"]}
-    lines = [watched_line(r, got["alerts"].get(r["repo"], [])) for r in got["watched"]
-             if r["repo"] not in above and (r["repo"] in got["alerts"] or not r["problem"])]
-    if lines:
-        out["Watched only"] = bullets(lines, 30 << 10)
 
-    others = sum(r["medium_low"] or 0 for r in got["watched"])
-    partial = any(r["status"] != sp_rules.OK or r["medium_low"] is None for r in got["watched"])
-    if others:
-        out["Medium and low"] = "%s%s medium or low. They are not listed here." % (
-            "At least " if partial else "", count(others, "open alert is", "open alerts are"))
-    if got["elsewhere"]:
-        out["Not covered"] = "These repositories are not watched by this app here.\n\n" + bullets(
-            [not_covered_line(e) for e in got["elsewhere"]], 15 << 10)
-    if got["handled"]:
-        out["Handled by another project"] = bullets(
-            ["- %s: watched by this app in project %s." % (md(r["repo"]), md(r["handled_by"], 80))
-             for r in got["handled"]], 10 << 10)
+def watched_entries(got):
+    """(repo, line, alerts) of every repository that may need a line under Watched only: one that was not read to
+    its end, and one without a fix block (one that a problem line is about only for its alerts)."""
+    blocks = {f["repo"]["repo"] for f in got["fixes"] if not f["skipped"]}
+    out = []
+    for repo in got["watched"]:
+        alerts = got["alerts"].get(repo["repo"], [])
+        if repo["problem"]:
+            listed = bool(alerts) and repo["repo"] not in blocks
+        else:
+            listed = repo["status"] != sp_rules.OK or repo["repo"] not in blocks
+        if listed:
+            out.append((repo, watched_line(repo, alerts), len(alerts)))
     return out
 
 
-def set_aside(got):
-    lines = []
+def medium_low(got):
+    others = sum(r["medium_low"] or 0 for r in got["watched"])
+    if not others:
+        return ""
+    partial = any(r["status"] != sp_rules.OK or r["medium_low"] is None for r in got["watched"])
+    return "%s%s medium or low. They are not listed here." % (
+        "At least " if partial else "", count(others, "open alert is", "open alerts are"))
+
+
+def skipped_entries(got):
+    out = []
     for fix in got["fixes"]:
         if fix["skipped"]:
             ids = [a["id"] for a in fix["alerts"] if a["id"]]
             more = " and %d more" % (len(ids) - MAX_SET_ASIDE_IDS) if len(ids) > MAX_SET_ASIDE_IDS else ""
-            lines.append("- %s: you skipped %s: %s%s. It comes back when something new joins it." % (
+            out.append(("- %s: you skipped %s: %s%s. It comes back when there is something new to act on." % (
                 fix_where(fix), count(len(fix["alerts"]), "alert"),
-                ", ".join(md(i, 40) for i in ids[:MAX_SET_ASIDE_IDS]), more))
-    lines += [p["line"] + " You chose to leave it." for p in got["problems"] if p["left"]]
-    return bullets(lines, 20 << 10) if lines else ""
+                ", ".join(md(i, 40) for i in ids[:MAX_SET_ASIDE_IDS]), more), len(fix["alerts"])))
+    return out
 
 
 def markdown(got, needs, more):
-    others = other_sections(got)
-    aside = set_aside(got)
-    open_problems = [p["line"] for p in got["problems"] if not p["left"]]
-    problems = bullets(open_problems, 40 << 10) if open_problems else ""
+    """report.md, within MD_LIMIT. What names a repository that was not read is always written, whatever its size;
+    everything else shares what room is left."""
     head = summary_lines(got, needs, more)
-
+    problems = "\n".join(p["line"] for p in got["problems"] if not p["left"])
+    left = "\n".join(p["line"] + " You chose to leave it." for p in got["problems"] if p["left"])
+    watched = watched_entries(got)
     footer = ["Lists as of: GitHub %s, CISA %s." % (
         when(got["collected_at"]),
         "not read yet" if not got["cisa_at"] else
         when(got["cisa_at"]) + ("" if got["cisa_read"] else " (not read this time)"))]
     footer.append("Times are UTC. CISA is the US agency that lists the holes attackers are using.")
 
-    # The fix blocks take what the rest leaves: the rest is never cut for them.
-    used = len("\n".join([head, problems, aside] + list(others.values()) + footer).encode("utf-8"))
-    room = MD_LIMIT - used - 4096
+    # 4096: the headings and the fixed sentences.
+    room = MD_LIMIT - 4096 - size([head, problems, left] + footer
+                                  + [line for repo, line, _ in watched if repo["status"] != sp_rules.OK])
+
+    def take(text):
+        nonlocal room
+        room = max(room - size([text]), 0)
+        return text
+
+    questions = take(questions_section(got, room))
+    read_lines = take(bullets([(line, n) for repo, line, n in watched if repo["status"] == sp_rules.OK],
+                              min(30 << 10, room), "- and %(n)d more, with %(alerts)s."))
+    skipped = take(bullets(skipped_entries(got), min(20 << 10, room),
+                           "- and %(n)d more skipped entries, with %(alerts)s."))
+    not_covered = take(bullets([(not_covered_line(e), 0) for e in got["elsewhere"]], min(15 << 10, room)))
+    handled = take(bullets([("- %s: watched by this app in project %s." % (md(r["repo"]), md(r["handled_by"], 80)), 0)
+                            for r in got["handled"]], min(10 << 10, room)))
+
+    # The fix blocks in the order of urgency, so that what does not fit is what can wait longest.
     open_fixes = [f for f in got["fixes"] if not f["skipped"]]
-    fixable = [f for f in open_fixes if any(a["fixed"] for a in f["alerts"])]
-    no_fix = [f for f in open_fixes if not any(a["fixed"] for a in f["alerts"])]
-    # One numbering for both, in the order of urgency.
-    blocks = [fix_block(n, f) for n, f in enumerate(fixable + no_fix, 1)]
-    written = []
-    for group, size in ((fixable, blocks[:len(fixable)]), (no_fix, blocks[len(fixable):])):
-        text, left = fit(size, room)
-        room -= len(text.encode("utf-8"))
-        if left:
-            hidden = group[len(group) - left:]
-            text += "\n%s, with %s, not written here. GitHub lists them in each repository, under Security." % (
-                count(left, "more entry is", "more entries are"), count(sum(len(f["alerts"]) for f in hidden), "alert"))
-        written.append(text.strip("\n"))
-    todo, waiting = written
+    _, unwritten = fit([fix_block(len(open_fixes), f) for f in open_fixes], room, "\n\n")
+    written = open_fixes[:len(open_fixes) - unwritten]
+    fixable = [f for f in written if any(a["fixed"] for a in f["alerts"])]
+    no_fix = [f for f in written if not any(a["fixed"] for a in f["alerts"])]
+    todo = "\n".join(fix_block(n, f) for n, f in enumerate(fixable, 1)).strip("\n")
+    waiting = "\n".join(fix_block(n, f) for n, f in enumerate(no_fix, len(fixable) + 1)).strip("\n")
+
+    # A repository that was not read and whose every block is written is named there.
+    hidden = {f["repo"]["repo"] for f in open_fixes[len(written):]}
+    in_blocks = {f["repo"]["repo"] for f in written} - hidden
+    watched_lines = [line for repo, line, _ in watched
+                     if repo["status"] != sp_rules.OK and repo["repo"] not in in_blocks]
+    watched_text = "\n".join(watched_lines + ([read_lines] if read_lines else []))
 
     needs_text = []
     if todo:  # above the list of what was not read, so that it does not read as a part of it
         needs_text.append("In a numbered entry, update each package to at least the version shown. CuliBox changes "
-                          "nothing itself. Skip sets an entry aside until something new joins it.")
+                          "nothing itself. Skip sets an entry aside until there is something new to act on.")
     if problems:
         needs_text += ["### Not read", problems]
     if todo:
         needs_text.append(todo)
     if no_fix:
         needs_text.append("%s under No fix yet, further down." % count(len(no_fix), "entry is", "entries are"))
+    if unwritten:
+        needs_text.append("%s, with %s, not written here: the least urgent ones. GitHub lists them in each repository, "
+                          "under Security." % (
+                              count(unwritten, "more entry is", "more entries are"),
+                              count(sum(len(f["alerts"]) for f in open_fixes[len(written):]), "alert")))
     unanswered = sum(r["answer"] is None for r in got["questions"])
     if unanswered:
         needs_text.append("%s under Is this on the internet?, below." % count(unanswered, "question is",
                                                                               "questions are"))
-    sections = [("Needs you", "\n\n".join(needs_text) or "Nothing.")]
-    sections.append(("Is this on the internet?", others.get("Is this on the internet?")))
-    sections.append(("No fix yet", "No version fixes these yet. Replace the package, or press Skip.\n\n" + waiting
-                     if waiting else ""))
-    sections.append(("Set aside by you", aside))
-    sections += [(title, others.get(title)) for title in
-                 ("Watched only", "Medium and low", "Not covered", "Handled by another project")]
+
+    sections = [
+        ("Needs you", "\n\n".join(needs_text) or "Nothing."),
+        ("Is this on the internet?", questions),
+        ("No fix yet", "No version fixes these yet. Replace the package, or press Skip.\n\n" + waiting
+         if waiting else ""),
+        ("Set aside by you", "\n".join(text for text in (left, skipped) if text)),
+        ("Watched only", watched_text),
+        ("Medium and low", medium_low(got)),
+        ("Not covered", "These repositories are not watched by this app here.\n\n" + not_covered
+         if not_covered else ""),
+        ("Handled by another project", handled),
+    ]
     parts = [head] + ["## %s\n\n%s" % (title, text) for title, text in sections if text] + ["\n\n".join(footer)]
     return "\n\n".join(parts) + "\n"
 

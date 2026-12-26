@@ -13,6 +13,7 @@ from unittest import mock
 
 import helpers
 import collect
+import report
 import sp_db
 import sp_rules
 from fake_github import FakeBroker, FakeGitHub, send
@@ -566,6 +567,50 @@ class AnswerTests(Case):
         self.repo(WEB, [alert(1)], has_pages=True)
         row = self.step()
         self.assertEqual((row["asked_id"], row["answer"]), (asked, "on_internet"))
+
+
+class FailingSinceTests(Case):
+    """Since when a repository's reads fail or are cut, which is not since when it is not ok."""
+
+    def read(self, status=None):
+        """One run: a whole read, or one that ends with this status."""
+        self.later()
+        if status == "failed":
+            self.put("/repos/" + OLD, {"message": "boom"}, 500)
+        else:
+            self.repo(OLD, archived=status == "archived")
+        if status == "alerts_off":
+            self.put(alerts_path(OLD), {"message": "Dependabot alerts are disabled for this repository."}, 403)
+        self.repo(WEB)
+        self.run_step([OLD, WEB])
+        return self.row(OLD)["failing_at"]
+
+    def test_set_by_a_failed_read_and_cleared_by_any_other(self):
+        for other in (None, "archived", "alerts_off"):
+            self.assertIsNone(self.read(other), other)
+            began = self.read("failed")
+            self.assertEqual(began, self.now(), other)
+            self.assertEqual(self.read("failed"), began, other)
+            self.assertIsNone(self.read(other), other)
+
+    def test_one_failed_read_of_an_old_trouble(self):
+        for trouble, group in (("archived", None), ("alerts_off", "off-")):
+            self.read(trouble)
+            self.later(40 * 24)
+            self.read(trouble)
+            first = self.report()
+            self.read("failed")
+            self.assertEqual(self.report(), [], trouble)
+            self.read(trouble)
+            self.assertEqual(self.report(), first, trouble)
+            self.assertEqual([i[:4] for i in first], [group] if group else [], trouble)
+
+    def report(self):
+        """The ids of what was not read."""
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(report.main(clock=self.clock), 0)
+        with open(os.path.join("out", "report.json"), encoding="utf-8") as f:
+            return [x["id"] for x in json.load(f)["findings"] if x["group"] == "not-read"]
 
 
 class OwnerTests(Case):

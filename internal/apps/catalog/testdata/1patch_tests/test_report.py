@@ -29,7 +29,7 @@ class FindingTests(Case):
         fix = got[fix_id]
         self.assertEqual(fix["options"], [{"id": "skip", "label": "Skip"}])
         self.assertTrue(fix["needs_you"])
-        self.assertEqual(fix["title"], "acme/shop-web (web): update left-pad and 1 more. 2 alerts, 1 critical.")
+        self.assertEqual(fix["title"], "acme/shop-web (web): 2 alerts, 1 critical. Update left-pad and 1 more.")
         self.assertIn("shop.example.com", section(md, "Is this on the internet?").replace("\\", ""))
         needs = section(md, "Needs you")
         self.assertIn("### 1. acme/shop-web, folder web (npm)", needs)
@@ -69,7 +69,7 @@ class FindingTests(Case):
         md, got = self.run_both()
         fix_id, = self.group("fix")
         self.assertTrue(got[fix_id]["needs_you"])
-        self.assertEqual(got[fix_id]["title"], "acme/shop-web: no fix yet for left-pad. 1 alert.")
+        self.assertEqual(got[fix_id]["title"], "acme/shop-web: 1 alert. No fix yet for left-pad.")
         self.assertIn("acme/shop-web", section(md, "No fix yet"))
         self.assertNotIn("###", section(md, "Needs you"))
         self.assertIn("No fix yet", section(md, "Needs you"))
@@ -210,6 +210,33 @@ class NotReadTests(Case):
         md, _ = self.run_both()
         self.assertIn("- acme/shop-web: not read this time. 1 open alert: 1 high.", section(md, "Watched only"))
 
+    def test_an_old_trouble_and_one_failed_read_is_not_stale(self):
+        november = "2026-11-01T00:00:00Z"
+        self.put_repo(OLD, status="failed", status_at=november, failing_at=NOW)
+        md, got = self.run_both()
+        self.assertEqual(got, {})
+        self.assertIn("- acme/old-tool: not read this time.", section(md, "Watched only"))
+        self.later(24)
+        _, finding = self.one()
+        self.assertRegex(finding["id"], r"^stale-[0-9a-f]{16}-20261226$")
+        self.assertIn("since 2026-12-26 14:17", finding["title"])
+
+    def test_archived_or_off_with_old_alerts_says_so(self):
+        self.put_repo(WEB, status="archived")
+        self.put_repo(API, status="alerts_off")
+        self.put_repo(DOCS, status="unreadable")
+        for name in (WEB, API, DOCS):
+            self.put_alert(name)
+        md, _ = self.run_both()
+        self.assertNotIn("Not read this time", md)
+        blocks = {name: block for block in section(md, "Needs you").split("\n### ")
+                  for name in (WEB, API, DOCS) if block.partition("\n")[0].endswith("%s (npm)" % name)}
+        self.assertIn("archived on GitHub, so this list from 2026-12-26 14:17 is not read again", blocks[WEB])
+        self.assertIn("alerts are off for this repository, so this list is from 2026-12-26 14:17", blocks[API])
+        self.assertIn("cannot be read now. This list is from 2026-12-26 14:17", blocks[DOCS])
+        # Each is named by its entry, which says why it is old: no further line under Watched only.
+        self.assertEqual(section(md, "Watched only"), "")
+
     def test_a_refused_owner_is_one_finding(self):
         self.put_repo(WEB, status="unreadable")
         self.put_repo(API, status="unreadable")
@@ -266,6 +293,11 @@ class NotReadTests(Case):
         self.put_repo(WEB)
         self.run_both()
         self.assertEqual(self.group("not-read"), [])
+        # Off again the same day is the same id: a state that flips sends one message.
+        self.put_repo(WEB, status="alerts_off", status_at="2026-12-26T23:00:00Z")
+        _, flipped = self.one()
+        self.assertEqual(flipped["id"], first["id"])
+        self.put_repo(WEB)
         self.put_repo(WEB, status="alerts_off", status_at="2026-12-28T01:00:00Z")
         _, again = self.one()
         self.assertNotEqual(again["id"], first["id"])
@@ -318,6 +350,158 @@ class StateTests(Case):
         self.assertIn(ghsa, section(md, "Needs you"))
         self.assertEqual(len(self.group("fix")), 1)
         self.assertNotIn("GitHub lists no open", md)
+
+
+class CisaUnreadTests(Case):
+    def setUp(self):
+        super().setUp()
+        self.put_repo(WEB)
+
+    def finding(self):
+        md, got = self.run_both()
+        found = [i for i in self.group("not-read") + self.group("not-read", collapsed=True) if i.startswith("cisa-")]
+        return md, got[found[0]] if found else None
+
+    def test_not_read_for_7_days_needs_you(self):
+        self.finding()  # read on the first day
+        self.cisa_down()
+        self.later(24)
+        self.assertIsNone(self.finding()[1])
+        self.later(7 * 24 - 1)
+        self.assertIsNone(self.finding()[1])
+        self.later(1)
+        md, got = self.finding()
+        self.assertEqual(got["id"], "cisa-20261227")
+        self.assertEqual((got["needs_you"], got["options"]), (True, [{"id": "leave", "label": "Leave it"}]))
+        self.assertEqual(got["title"], "The list of holes attackers use (from CISA) could not be read since "
+                                       "2026-12-27 14:17, so this report cannot mark new ones.")
+        needs = section(md, "Needs you")
+        self.assertIn("could not be read since 2026-12-27 14:17", needs)
+        self.assertIn("www\\.cisa.gov", needs)
+        self.on_cisa("CVE-1999-0001")
+        self.assertIsNone(self.finding()[1])
+        self.cisa_down()
+        self.assertIsNone(self.finding()[1])
+
+    def test_never_read(self):
+        self.cisa_down()
+        self.assertIsNone(self.finding()[1])
+        self.later(7 * 24)
+        md, got = self.finding()
+        self.assertEqual(got["id"], "cisa-20261226")
+        self.assertTrue(got["title"].endswith("so this report cannot mark them."), got["title"])
+        self.answers.append((got["id"], "leave"))
+        md, got = self.finding()
+        self.assertEqual((got["collapsed"], got["needs_you"]), (True, False))
+        self.assertIn("could not be read since", section(md, "Set aside by you"))
+
+    def test_one_failed_read_after_a_long_pause_is_not_7_days(self):
+        self.finding()
+        self.cisa_down()
+        self.later(30 * 24)
+        self.assertIsNone(self.finding()[1])
+
+
+class RoomTests(Case):
+    """report.md has a size. What was not read is named whatever its size; the rest gives way."""
+
+    def named(self, md, names):
+        written = md.replace("\\", "")
+        self.assertEqual([n for n in names if not re.search(re.escape(n) + r"(?![0-9a-z])", written)], [])
+
+    def refused(self, total):
+        names = ["acme/repo-%03d" % i for i in range(total)]
+        for name in names:
+            self.put_repo(name, status="unreadable", listed_at=None)
+        self.meta("owners", {"acme": {"owner": "acme", "status": "refused", "since": NOW}})
+        md, _ = self.run_both()
+        self.named(md, names)
+        self.answers.append((self.group("not-read")[0], "leave"))
+        md, _ = self.run_both()
+        self.named(md, names)
+
+    def test_30_repositories_of_a_refused_owner(self):
+        self.refused(30)
+
+    def test_100_repositories_of_a_refused_owner(self):
+        self.refused(100)
+
+    def test_every_repository_that_was_not_read_is_named(self):
+        long, names = "x" * 100, []
+        statuses = ("alerts_off", "unreadable", "failed", "cut", "archived")
+        for i in range(600):
+            name = "acme/%s-%03d" % (long, i)
+            names.append(name)
+            self.put_repo(name, status=statuses[i % 5], answer="not_on_internet" if i % 3 == 0 else None)
+        md, _ = self.run_both()
+        self.named(md, names)
+        self.assertLess(len(md.encode("utf-8")), 256 << 10)
+
+    def big_blocks(self, n, **alert):
+        for i in range(n):
+            name = "acme/big-%02d" % i
+            self.put_repo(name)
+            for _ in range(100):
+                self.put_alert(name, package="p" * 90, fixed="1" * 50, **alert)
+
+    def test_a_repository_whose_entry_does_not_fit_is_still_named(self):
+        self.big_blocks(20)
+        self.put_repo("acme/zz-failed", status="failed")
+        self.put_alert("acme/zz-failed", epss=0)
+        md, _ = self.run_both()
+        self.assertNotIn("### 20.", md)
+        self.assertIn("- acme/zz-failed: not read this time.", section(md, "Watched only"))
+
+    def test_the_most_urgent_entries_are_the_ones_written(self):
+        self.big_blocks(20)
+        self.put_repo("acme/zz-hot", answer="on_internet")
+        ghsa = self.put_alert("acme/zz-hot", fixed=None)
+        md, _ = self.run_both()
+        self.assertIn(ghsa, section(md, "No fix yet"))
+        written = len(re.findall(r"^### [0-9]+\. ", md, re.M))
+        self.assertLess(written, 21)
+        self.assertIn("%d more entries" % (21 - written), md)
+        # The written ones are the first of the order: no less urgent entry stands where a more urgent one was left.
+        self.assertEqual(re.findall(r"acme/big-([0-9]+)", section(md, "Needs you")),
+                         ["%02d" % i for i in range(written - 1)])
+
+    def test_left_is_not_lost_behind_the_skipped_and_the_cut_are_counted(self):
+        long = "f" * 150
+        self.put_repo(WEB)
+        for n in range(300):
+            self.put_alert(WEB, manifest="%s%03d/a.json" % (long, n))
+        self.run_both()
+        self.answers += [(i, "skip") for i in self.group("fix")]
+        self.put_repo(OLD, status="alerts_off")
+        self.run_both()
+        self.answers += [(i, "leave") for i in self.group("not-read")]
+        md, _ = self.run_both()
+        aside = section(md, "Set aside by you")
+        self.assertIn("off for acme/old-tool", aside)
+        shown = len(re.findall(r"you skipped", aside))
+        self.assertLess(shown, 300)
+        self.assertIn("and %d more skipped entries, with %d alerts." % (300 - shown, 300 - shown), aside)
+
+
+class TitleTests(Case):
+    def test_the_warning_and_the_counts_are_never_cut(self):
+        self.on_cisa("CVE-2026-0001")
+        name = "acme/" + "r" * 100
+        self.put_repo(name)
+        for fixed in ("2.0.0", None):
+            self.put_alert(name, "critical", package="p" * 200, manifest="f" * 150 + "/a", fixed=fixed,
+                           cve="CVE-2026-0001")
+        _, got = self.run_both()
+        title = got[self.group("fix")[0]]["title"]
+        self.assertIn(": 2 alerts, 2 critical, attackers use one now. Update p", title)
+
+    def test_the_sentence_over_the_questions_is_true(self):
+        self.put_repo(WEB)
+        self.put_alert(WEB)
+        md, _ = self.run_both()
+        self.assertIn("Until you answer, a repository is treated as if it is on the internet.",
+                      section(md, "Is this on the internet?"))
+        self.assertNotIn("is listed first", md)
 
 
 class WholeTests(Case):
@@ -398,7 +582,8 @@ class WholeTests(Case):
         self.assertIn("Lists as of:", md)
 
 
-HOSTILE = "a\u200b\u202eb\u2028c\u2029d\x00\x07\U000e0041\U00013439 [x](http://evil.example) <img src=x> www.evil.example me@evil.example `t` | ~ # *"
+HOSTILE = ("a\u200b\u202eb\u2028c\u2029d\x00\x07\U000e0041\U00013439 [x](http://evil.example) <img src=x> "
+           "www.evil.example me@evil.example `t` | ~ # *")
 
 
 class StrangerTests(Case):

@@ -1,9 +1,10 @@
 """The app's state file: one SQLite database, schema v1. Names follow OSV's where it has one.
 
 Dates are TEXT in ISO 8601. A repository's name is one whatever its case, as it is at GitHub.
-repo: one row per repository; status_at is since when it has its status, listed_at when its alerts were last read.
+repo: one row per repository; status_at is since when it is not ok (or is ok), failing_at since when its reads fail
+or are cut (null otherwise), listed_at when its alerts were last read.
 alert: what GitHub listed; aliases is JSON; closed_at is set once a whole list no longer holds it.
-fix: one row per repository, manifest folder and ecosystem; known is JSON, gen goes up when something new joins.
+fix: one row per repository, manifest folder and ecosystem; known is JSON, gen goes up when something new comes.
 exploited: every CVE ever seen on CISA's list. meta: everything else, by name."""
 import re
 import sqlite3
@@ -13,7 +14,7 @@ SCHEMA_VERSION = 1
 _TABLES = """
 create table if not exists repo(
     repo text collate nocase primary key, status text, status_at text, listed_at text, private integer,
-    signs text, asked_id text, asked_signs text, answer text, handled_by text, medium_low integer);
+    signs text, asked_id text, asked_signs text, answer text, handled_by text, medium_low integer, failing_at text);
 create table if not exists alert(
     repo text collate nocase not null, number integer not null, id text, aliases text, purl text, package text,
     ecosystem text, manifest text, affected text, fixed text, severity text, scope text, epss real,

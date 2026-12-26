@@ -1,7 +1,7 @@
 """rank: what to look at first. It reads CISA's list of vulnerabilities that attackers use, and numbers each fix.
 
 A fix is one repository, one folder of a manifest and one ecosystem: what one change would repair. Its number (gen)
-goes up when something new joins it, so that a fix the person skipped comes back. rank starts no fix."""
+goes up when there is something new to act on, so that a fix the person skipped comes back. rank starts no fix."""
 import hashlib
 import json
 import os
@@ -100,24 +100,43 @@ def fixes(conn):
     return sorted(found.values(), key=_fix_order)
 
 
+def _advisory(alert):
+    return alert["id"] or "#%d" % alert["number"]
+
+
 def _number(conn):
-    """Give each open fix its gen: one higher when an advisory it never had joins it, or when one of its CVEs is on
-    CISA's list for the first time. What it had is never forgotten, so a list that was short once changes nothing."""
+    """Give each open fix its gen: one higher when an advisory it never had joins it, when one it had gets its first
+    patched version, when one of its CVEs is on CISA's list for the first time, or when it was gone and is back.
+    What it had is never forgotten, so a list that was short once changes nothing."""
     found = fixes(conn)
     for fix in found:
-        ids = {a["id"] or "#%d" % a["number"] for a in fix["alerts"]}
+        ids = {_advisory(a) for a in fix["alerts"]}
+        patched = {_advisory(a) for a in fix["alerts"] if a["fixed"]}
         hot = {cve for a in fix["alerts"] for cve in a["exploited"]}
         row = conn.execute("select gen, known from fix where key = ?", (fix["key"],)).fetchone()
         gen, known = 1, {}
         if row is not None:
             gen, known = row[0], json.loads(row[1])
-        had, counted = set(known.get("advisories", [])), set(known.get("exploited", []))
-        if row is not None and (ids - had or hot - counted):
+        had, had_patch = set(known.get("advisories", [])), set(known.get("patched", []))
+        counted = set(known.get("exploited", []))
+        if row is not None and (known.get("gone") or ids - had or (patched & had) - had_patch or hot - counted):
             gen += 1
+        now_known = {"advisories": sorted(had | ids), "patched": sorted(had_patch | patched),
+                     "exploited": sorted(counted | hot)}
         conn.execute("insert or replace into fix(key, gen, known) values (?, ?, ?)",
-                     (fix["key"], gen, json.dumps({"advisories": sorted(had | ids), "exploited": sorted(counted | hot)},
-                                                  ensure_ascii=False)))
+                     (fix["key"], gen, json.dumps(now_known, ensure_ascii=False)))
+    _mark_gone(conn, {fix["key"] for fix in found})
     return len(found)
+
+
+def _mark_gone(conn, open_keys):
+    """A fix is gone when its repository was read to the end and nothing is open in it. A list that was cut or not
+    read, and a repository that is not this app's to read, say nothing about it."""
+    read = {r["repo"].lower() for r in sp_rules.repos(conn) if not r["handled_by"] and r["status"] == sp_rules.OK}
+    for key, known in conn.execute("select key, known from fix").fetchall():
+        if key not in open_keys and key.partition("\n")[0] in read:
+            conn.execute("update fix set known = ? where key = ?",
+                         (json.dumps(dict(json.loads(known), gone=True), ensure_ascii=False), key))
 
 
 def main(clock=time.time):
@@ -136,9 +155,13 @@ def main(clock=time.time):
     try:
         sp_db.migrate(conn)
         try:
+            # cisa_at: the last read. cisa_failed_at: the first try that failed since then, or ever.
             if listed is not None:
                 conn.executemany("insert or ignore into exploited(cve) values (?)", [(c,) for c in sorted(listed)])
                 sp_rules.set_meta(conn, "cisa_at", now)
+                sp_rules.set_meta(conn, "cisa_failed_at", None)
+            elif sp_rules.get_meta(conn, "cisa_failed_at") is None:
+                sp_rules.set_meta(conn, "cisa_failed_at", now)
             sp_rules.set_meta(conn, "cisa_read", listed is not None)
             count = _number(conn)
             conn.commit()

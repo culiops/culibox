@@ -89,7 +89,7 @@
     {
       "id": "fix-b197fd234d51c25e-1",
       "group": "fix",
-      "title": "acme/shop-web (abcd [x](http://evil.example) <img src=x): update abcd [x](http://evil.example) <img src=x> `|`. 1 alert, 1 critical. Attackers use one now.",
+      "title": "acme/shop-web (abcd [x](http://evil.example) <img src=x): 1 alert, 1 critical, attackers use one now. Update abcd [x](http://evil.example) <img src=x> `|`.",
       "collapsed": false,
       "needs_you": true,
       "options": [
@@ -102,7 +102,7 @@
     {
       "id": "fix-18ce7f753eb9912b-1",
       "group": "fix",
-      "title": "acme/shop-web: no fix yet for nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn. 1 alert.",
+      "title": "acme/shop-web: 1 alert. No fix yet for nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.",
       "collapsed": false,
       "needs_you": true,
       "options": [
@@ -115,7 +115,7 @@
     {
       "id": "fix-bda5077f6d2b801e-1",
       "group": "fix",
-      "title": "acme/shop-web (web): update left-pad. 1 alert.",
+      "title": "acme/shop-web (web): 1 alert. Update left-pad.",
       "collapsed": true,
       "needs_you": false,
       "options": [

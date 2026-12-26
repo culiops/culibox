@@ -162,14 +162,17 @@ def _read(api, parts, late, clock):
 
 def _keep(conn, name, got, now):
     """Write what _read gave into the repository's rows."""
-    before, since, asked, asked_signs, answer, old_signs = conn.execute(
-        "select status, status_at, asked_id, asked_signs, answer, signs from repo where repo = ?", (name,)).fetchone()
+    before, since, asked, asked_signs, answer, old_signs, failing = conn.execute(
+        "select status, status_at, asked_id, asked_signs, answer, signs, failing_at from repo where repo = ?",
+        (name,)).fetchone()
     status = got["status"]
     # status_at is since when it is not ok (or ok): from one trouble to another it stays.
     if not since or (before == sp_rules.OK) != (status == sp_rules.OK):
         since = now
-    conn.execute("update repo set status = ?, status_at = ?, private = coalesce(?, private) where repo = ?",
-                 (status, since, got.get("private"), name))
+    # failing_at is since when reads fail or are cut: an older trouble of another kind does not count towards it.
+    failing = (failing or now) if status in (sp_rules.FAILED, sp_rules.CUT) else None
+    conn.execute("update repo set status = ?, status_at = ?, failing_at = ?, private = coalesce(?, private) "
+                 "where repo = ?", (status, since, failing, got.get("private"), name))
     listed = got.get("alerts")
     if listed is None:
         return
@@ -221,14 +224,14 @@ def _collect(conn, covered, elsewhere, answers, clock, sleep):
     # A repository that is not covered has no status: if it comes back, its trouble did not last meanwhile.
     for name, in conn.execute("select repo from repo").fetchall():
         if name.lower() not in covered:
-            conn.execute("update repo set status = null, status_at = null where repo = ?", (name,))
+            conn.execute("update repo set status = null, status_at = null, failing_at = null where repo = ?", (name,))
 
     todo = []
     for name, handled_by in covered.values():
         conn.execute("insert or ignore into repo(repo) values (?)", (name,))
         if handled_by:  # the other project reads it: here it has no status
-            conn.execute("update repo set repo = ?, handled_by = ?, status = null, status_at = null where repo = ?",
-                         (name, handled_by, name))
+            conn.execute("update repo set repo = ?, handled_by = ?, status = null, status_at = null, failing_at = null "
+                         "where repo = ?", (name, handled_by, name))
             continue
         conn.execute("update repo set repo = ?, handled_by = null, status_at = coalesce(status_at, ?) where repo = ?",
                      (name, now, name))
