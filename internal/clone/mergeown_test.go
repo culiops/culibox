@@ -127,6 +127,68 @@ func TestMergeRefusesALinkInGitDir(t *testing.T) {
 	}
 }
 
+// #455: a merge also writes refs it is not told about: each one HEAD goes through
+// to the branch, the one ORIG_HEAD names, and refs/stash for an autostash that an
+// earlier merge left (which it applies). Each is refused before the audit row.
+func TestMergeRefusesRefsThatLeadElsewhere(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		files map[string]string
+		link  string
+		want  string
+	}{
+		"HEAD through another ref": {map[string]string{"HEAD": "ref: refs/heads/via\n", "refs/heads/via": "ref: refs/heads/main\n"},
+			"logs/refs/heads/via", ".git/HEAD"},
+		"ORIG_HEAD names a ref":       {map[string]string{"ORIG_HEAD": "ref: refs/heads/evil\n"}, "logs/refs/heads/evil", ".git/ORIG_HEAD"},
+		"ORIG_HEAD names a new ref":   {map[string]string{"ORIG_HEAD": "ref:refs/heads/evil"}, "", ".git/ORIG_HEAD"},
+		"an autostash is left":        {map[string]string{"MERGE_AUTOSTASH": "TIP\n"}, "logs/refs/stash", ".git/MERGE_AUTOSTASH"},
+		"an autostash that names one": {map[string]string{"MERGE_AUTOSTASH": "ref: refs/heads/main\n"}, "", ".git/MERGE_AUTOSTASH"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			x := newMergeFx(t, "main")
+			x.box("main", map[string]string{"b.txt": "b\n"})
+			from := x.tip()
+			for rel, c := range tc.files {
+				writeGit(t, x.of, rel, strings.ReplaceAll(c, "TIP", from))
+			}
+			outside, was := func() string { return "" }, ""
+			if tc.link != "" {
+				outside = linkOut(t, x.of, tc.link, true)
+				was = outside()
+			}
+			a := &auditRec{}
+			res := x.run(newRec(t), a)
+			wantMergeReason(t, res, MergeFailed)
+			if !strings.Contains(res.Detail, tc.want+" ") || res.Attempted || len(a.calls) != 0 {
+				t.Errorf("result = %+v, audited %q; want the refusal that names %s", res, a.calls, tc.want)
+			}
+			if now := outside(); now != was {
+				t.Errorf("the merge wrote outside the repo:\n%s\nwas:\n%s", now, was)
+			}
+			if x.tip() != from || refExists(t, x.of, "refs/heads/evil") || refExists(t, x.of, "refs/stash") {
+				t.Error("the refused merge changed a ref")
+			}
+		})
+	}
+}
+
+// An old git, and core.preferSymlinkRefs, make HEAD a link to the branch. A merge
+// does not write HEAD, so that is no reason to refuse.
+func TestMergeWithHEADAsALink(t *testing.T) {
+	t.Parallel()
+	x := newMergeFx(t, "main")
+	x.box("main", map[string]string{"b.txt": "b\n"})
+	head := filepath.Join(x.of, ".git", "HEAD")
+	if err := os.Remove(head); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, "refs/heads/main", head)
+	if res := x.run(newRec(t), &auditRec{}); res == nil || !res.Merged {
+		t.Fatalf("result = %+v, want merged", res)
+	}
+}
+
 // The merge looks again itself: a link made after the check, here while the
 // audit row is written, is refused, and the audit log says the merge failed.
 func TestMergeRefusesALinkMadeMeanwhile(t *testing.T) {

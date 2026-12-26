@@ -3,6 +3,7 @@ package clone
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -77,6 +78,7 @@ func TestFetchRefusesALinkInGitDir(t *testing.T) {
 	hash := newFetchHash(t)
 	places := append(refPlaces("refs/heads/box/"+branch), "objects", "objects/pack", "objects/info", "objects/ab", "shallow")
 	places = append(places, refPlaces(quarantinePrefix+hash+"/"+branch)...)
+	places = append(places, "logs/HEAD") // written too when HEAD names one of the two refs
 	slices.Sort(places)
 	for _, rel := range slices.Compact(places) {
 		t.Run(strings.ReplaceAll(rel, "/", "."), func(t *testing.T) {
@@ -85,7 +87,7 @@ func TestFetchRefusesALinkInGitDir(t *testing.T) {
 			x.inClone("branch", "-m", "feat", branch)
 			x.req.Branch = branch
 			real := strings.ReplaceAll(rel, hash, x.req.Clone.Hash())
-			file := strings.HasSuffix(rel, branch) || rel == "packed-refs" || rel == "shallow"
+			file := strings.HasSuffix(rel, branch) || rel == "packed-refs" || rel == "shallow" || rel == "logs/HEAD"
 			outside := linkOut(t, x.of, real, file)
 			was := outside()
 			_, err := x.fetch()
@@ -181,6 +183,7 @@ func TestDeleteRefusesALinkInGitDir(t *testing.T) {
 	t.Parallel()
 	const branch = "team/m"
 	places := append(refPlaces("refs/heads/box/"+branch), refPlaces("refs/heads/main")...)
+	places = append(places, "logs/HEAD") // HEAD is on main, which the transaction verifies
 	slices.Sort(places)
 	for _, rel := range slices.Compact(places) {
 		t.Run(strings.ReplaceAll(rel, "/", "."), func(t *testing.T) {
@@ -189,7 +192,7 @@ func TestDeleteRefusesALinkInGitDir(t *testing.T) {
 			fixtureGit(t, of, "branch", "-M", "main")
 			fixtureGit(t, of, "branch", "box/"+branch)
 			want, base := wantOf(t, of, branch), baseOf(t, of)
-			outside := linkOut(t, of, rel, strings.HasSuffix(rel, branch) || strings.HasSuffix(rel, "/main") || rel == "packed-refs")
+			outside := linkOut(t, of, rel, strings.HasSuffix(rel, branch) || strings.HasSuffix(rel, "/main") || rel == "packed-refs" || rel == "logs/HEAD")
 			was := outside()
 			res, err := DeleteMergedBoxBranches(context.Background(), newRec(t), t.TempDir(), of, "main", base, want,
 				func([]BoxBranch) error { t.Error("audited"); return nil })
@@ -352,5 +355,96 @@ func TestDeleteRunsNoConfigHook(t *testing.T) { // #457
 	}
 	if ran() {
 		t.Fatal("a hook from the repo's config ran during a delete")
+	}
+}
+
+// writeGit writes a file of of's .git.
+func writeGit(t *testing.T, of, rel, content string) {
+	t.Helper()
+	at := filepath.Join(of, ".git", filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(at, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The quarantine ref can hold the name of another ref, and git writes that one
+// then: a branch of the user, or one whose folder or reflog is a link. A return
+// drops such a ref first, and never follows it.
+func TestFetchNeverFollowsASymbolicQuarantine(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ target, link string }{
+		"the user's branch":                 {"refs/heads/main", ""},
+		"no such branch":                    {"refs/heads/evil", ""},
+		"a branch whose reflog is a link":   {"refs/heads/evil", "logs/refs/heads/evil"},
+		"a branch in a folder that is one":  {"refs/heads/ext/main", "refs/heads/ext"},
+		"HEAD on the user's branch":         {"HEAD", ""},
+		"itself through HEAD (a log of it)": {"", "logs/HEAD"},
+	} {
+		for _, ff := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s ff=%v", name, ff), func(t *testing.T) {
+				t.Parallel()
+				x := newFetchFx(t)
+				x.req.FastForwardOnly, x.req.RefuseCheckedOut = ff, ff
+				quarantine := quarantinePrefix + x.req.Clone.Hash() + "/feat"
+				main := x.hostTip("main")
+				outside, was := func() string { return "" }, ""
+				if tc.link != "" {
+					outside = linkOut(t, x.of, tc.link, !strings.HasSuffix(tc.link, "/ext"))
+					was = outside()
+				}
+				if tc.target != "" {
+					writeGit(t, x.of, quarantine, "ref: "+tc.target+"\n")
+				} else {
+					writeGit(t, x.of, "HEAD", "ref: "+quarantine+"\n")
+				}
+				_, err := x.fetch()
+				if refused := tc.target == ""; (err != nil) != refused {
+					t.Errorf("err = %v, want refused = %v", err, refused)
+				}
+				if err == nil && x.hostTip("box/feat") != x.cloneTip() {
+					t.Error("box/feat did not come home")
+				}
+				if got := x.hostTip("main"); got != main {
+					t.Errorf("the user's main is now %s, was %s", got, main)
+				}
+				if refExists(t, x.of, "refs/heads/evil") {
+					t.Error("the ref it named was made")
+				}
+				if now := outside(); now != was {
+					t.Errorf("the fetch wrote outside the repo:\n%s\nwas:\n%s", now, was)
+				}
+				if tc.target != "" {
+					if _, err := os.Lstat(filepath.Join(x.of, ".git", filepath.FromSlash(quarantine))); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("the quarantine ref is still there (%v)", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A missing logs folder gets the mode git would give it: refs' own, so a repo
+// that a group shares stays writable for the group.
+func TestMissingLogsFolderHasTheModeOfRefs(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []fs.FileMode{0o755, 0o700, 0o775 | fs.ModeSetgid} {
+		dir := t.TempDir()
+		refs := filepath.Join(dir, "refs")
+		if err := os.Mkdir(refs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(refs, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := (&hostRepo{gitDir: dir}).ready(gitWrites{}); err != nil {
+			t.Fatal(err)
+		}
+		st, err := os.Stat(filepath.Join(dir, "logs"))
+		if err != nil || st.Mode()&^fs.ModeDir != mode {
+			t.Errorf("logs is %v (%v), want %v", st.Mode(), err, mode)
+		}
 	}
 }
