@@ -196,9 +196,65 @@ var ErrWorkspaceHeld = errors.New("workspace held")
 // On macOS the comparison ignores case, like ProtectedOverlap: APFS does by
 // default, so /Users/a/Proj is /Users/a/proj. A case-sensitive APFS volume
 // therefore sees a false overlap; that is the safe side and is accepted.
-// Unicode normalisation (NFC/NFD) is not folded.
+//
+// Paths that are apart can still lead to one folder (a Unicode form of a name, a
+// bind mount, a link), so the disk is asked then: whether one folder is the other
+// or a parent of it, by identity and by the mount table (#474). A part of one that
+// is mounted in the other is not looked for: projects share folders so. A folder
+// that is gone, or whose disk does not answer in time (ToolReads), leaves the
+// answer to the paths. A folder on a disk that hangs is not one on a disk that
+// answers, and taking it to overlap would close every folder of this machine for
+// as long as one disk is away.
 func Overlaps(a, b string) bool {
-	return overlaps(a, b, runtime.GOOS == "darwin")
+	return OverlapsAny(a, []string{b})
+}
+
+// OverlapsAny reports whether dir overlaps one of others (Overlaps). All are looked
+// at together, so the ones on disks that do not answer cost one time limit.
+func OverlapsAny(dir string, others []string) bool {
+	return slices.Contains(overlapping(dir, others), true)
+}
+
+// overlapping is Overlaps of dir with each of others.
+func overlapping(dir string, others []string) []bool {
+	out := make([]bool, len(others))
+	apart := false
+	for i, o := range others {
+		out[i] = overlaps(dir, o, runtime.GOOS == "darwin")
+		apart = apart || !out[i]
+	}
+	if !apart || !filepath.IsAbs(dir) {
+		return out
+	}
+	d, err := lookInTime(ToolReads, dir, func() (diskPath, error) { return readFolderIDs(dir) })
+	if err != nil {
+		return out
+	}
+	onDisk(out, others, func(hm HostMounts, o diskPath) bool {
+		return hm.covers(o, dirOnDisk{diskPath: d}) || hm.covers(d, dirOnDisk{diskPath: o})
+	})
+	return out
+}
+
+// onDisk sets each of out that is false to what hit says of that one of folders as
+// the disk has it. One that cannot be read, or not in time, stays false.
+func onDisk(out []bool, folders []string, hit func(HostMounts, diskPath) bool) {
+	hm, err := ReadHostMounts()
+	if err != nil {
+		hm = HostMounts{read: true} // identity alone
+	}
+	var wg sync.WaitGroup
+	for i, f := range folders {
+		if !out[i] && filepath.IsAbs(f) {
+			wg.Go(func() {
+				out[i], _ = lookInTime(ToolReads, f, func() (bool, error) {
+					at, err := readFolderIDs(f)
+					return err == nil && hit(hm, at), nil
+				})
+			})
+		}
+	}
+	wg.Wait()
 }
 
 // Within reports whether child is parent or below it, comparing whole
@@ -232,11 +288,18 @@ func knownWorkspace(w string) bool { return filepath.IsAbs(w) }
 // for its TTL) must not block. dir is the symlink-resolved path. It returns the
 // first holder's name.
 func OtherInstanceHolds(boxes []BoxInfo, dir, instance string) (holder string, busy bool) {
+	var folders []string
+	for _, b := range boxes {
+		if holdsWorkspace(b.State) && !b.Unreadable && b.Instance != instance {
+			folders = append(folders, b.Workspace)
+		}
+	}
+	over := overlapsWith(dir, folders)
 	for _, b := range boxes {
 		if !holdsWorkspace(b.State) {
 			continue
 		}
-		if b.Unreadable || !knownWorkspace(b.Workspace) || (b.Instance != instance && Overlaps(b.Workspace, dir)) {
+		if b.Unreadable || !knownWorkspace(b.Workspace) || (b.Instance != instance && over(b.Workspace)) {
 			return b.Name, true
 		}
 	}
@@ -2230,18 +2293,26 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 	if err != nil {
 		return WithNext(fmt.Errorf("%w: listing boxes for the workspace check: %v", ErrBoxUnavailable, err), NextRetry)
 	}
+	// Two plain boxes are never checked, so nothing is asked about them.
+	pairs := func(b BoxInfo) bool {
+		return b.Name != name && holdsWorkspace(b.State) && (b.Unreadable || exclusive || b.Exclusive)
+	}
+	var folders []string
 	for _, b := range boxes {
-		if b.Name == name || !holdsWorkspace(b.State) {
+		if pairs(b) {
+			folders = append(folders, b.Workspace)
+		}
+	}
+	over := overlapsWith(cwd, folders)
+	for _, b := range boxes {
+		if !pairs(b) {
 			continue
 		}
 		if b.Unreadable {
 			return fmt.Errorf("%w: container %q carries CuliBox labels that cannot be read, so it may be using %s. "+
 				"Remove that container, or use a separate folder or worktree.", ErrWorkspaceHeld, b.Name, cwd)
 		}
-		if knownWorkspace(b.Workspace) && !Overlaps(b.Workspace, cwd) {
-			continue
-		}
-		if !exclusive && !b.Exclusive {
+		if !over(b.Workspace) {
 			continue
 		}
 		if b.Instance != m.opts.Instance {
@@ -2264,8 +2335,16 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 		}
 	}
 	// After the loop: removing an idle box above can leave an ended hold.
-	for _, h := range m.endedHolds() {
-		if h.name == name || (knownWorkspace(h.ws) && !Overlaps(h.ws, cwd)) {
+	ended := m.endedHolds()
+	folders = nil
+	for _, h := range ended {
+		if h.name != name {
+			folders = append(folders, h.ws)
+		}
+	}
+	over = overlapsWith(cwd, folders)
+	for _, h := range ended {
+		if h.name == name || !over(h.ws) {
 			continue
 		}
 		if !knownWorkspace(h.ws) {
@@ -2280,8 +2359,14 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 	hostHolds := m.hostHolds
 	m.mu.Unlock()
 	if hostHolds != nil {
-		for _, h := range hostHolds() {
-			if knownWorkspace(h.Workspace) && !Overlaps(h.Workspace, cwd) {
+		holds := hostHolds()
+		folders = nil
+		for _, h := range holds {
+			folders = append(folders, h.Workspace)
+		}
+		over = overlapsWith(cwd, folders)
+		for _, h := range holds {
+			if !over(h.Workspace) {
 				continue
 			}
 			if h.Ended {
@@ -2291,6 +2376,23 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 		}
 	}
 	return nil
+}
+
+// overlapsWith says of each of folders, the workspaces of other boxes and sessions,
+// whether it overlaps cwd. One that is not known (knownWorkspace) does. All are
+// looked at here, in one time limit, because opMu is held.
+func overlapsWith(cwd string, folders []string) func(ws string) bool {
+	over := map[string]bool{}
+	var known []string
+	for _, f := range folders {
+		if over[f] = true; knownWorkspace(f) {
+			known = append(known, f)
+		}
+	}
+	for i, hit := range overlapping(cwd, known) {
+		over[known[i]] = hit
+	}
+	return func(ws string) bool { return over[ws] }
 }
 
 // heldByWindow refuses a spawn into cwd while a session in it may write to AWS.
@@ -2599,30 +2701,32 @@ func (m *Manager) ClaimCovering(ctx context.Context, cwd, self string, also ...s
 }
 
 // judge reads the folder a claim is about, under opMu and so with a time limit
-// (ToolReads): real names it in the refusals, and hit says whether a box over the
-// workspace ws matters for it.
-type judge func() (real string, hit func(ws string) bool, err error)
+// (ToolReads): real names it in the refusals, and hits says of each of the
+// workspaces ws whether a box over it matters for that folder.
+type judge func() (real string, hits func(ws []string) []bool, err error)
 
 // overlapJudge is the write window's (ClaimForGrant, GrantBlocker): cwd resolved,
 // and a box matters when its workspace overlaps it either way (a window covers
 // everything below its folder).
 func overlapJudge(cwd string) judge {
-	return func() (string, func(string) bool, error) {
+	return func() (string, func([]string) []bool, error) {
 		real, err := lookInTime(ToolReads, cwd, func() (string, error) { return filepath.EvalSymlinks(cwd) })
 		if err != nil {
 			return "", nil, fmt.Errorf("box: resolving workspace %q: %w", cwd, err)
 		}
-		return real, func(ws string) bool { return Overlaps(ws, real) }, nil
+		return real, func(ws []string) []bool { return overlapping(real, ws) }, nil
 	}
 }
 
 // coveringJudge is ClaimCovering's: each path is walked (WalkPath), and a box
 // matters when its workspace covers where a walk ends or a folder one looked a
-// name up in. real is where the first path's walk ends.
+// name up in, by its path or, as in Overlaps, by what the disk says. real is where
+// the first path's walk ends.
 func coveringJudge(paths []string, fold bool) judge {
-	return func() (string, func(string) bool, error) {
+	return func() (string, func([]string) []bool, error) {
 		var real string
 		var forms []string
+		var dirs []dirOnDisk
 		for i, p := range paths {
 			w, err := lookInTime(ToolReads, p, func() (Walk, error) { return WalkPath(p) })
 			if err != nil {
@@ -2632,14 +2736,22 @@ func coveringJudge(paths []string, fold bool) judge {
 				real = w.Folder
 			}
 			forms = append(forms, w.Forms()...)
-		}
-		return real, func(ws string) bool {
-			for _, f := range forms {
-				if workspaceCovers(ws, f, fold) {
-					return true
-				}
+			// What cannot be read leaves the answer to the paths.
+			if d, err := lookInTime(ToolReads, p, func() (dirOnDisk, error) { return readDirOnDisk(p) }); err == nil {
+				dirs = append(dirs, d)
 			}
-			return false
+		}
+		return real, func(ws []string) []bool {
+			out := make([]bool, len(ws))
+			for i, w := range ws {
+				out[i] = slices.ContainsFunc(forms, func(f string) bool { return workspaceCovers(w, f, fold) })
+			}
+			if len(dirs) > 0 && slices.Contains(out, false) {
+				onDisk(out, ws, func(hm HostMounts, w diskPath) bool {
+					return slices.ContainsFunc(dirs, func(d dirOnDisk) bool { return hm.covers(w, d) })
+				})
+			}
+			return out
 		}, nil
 	}
 }
@@ -2676,7 +2788,7 @@ func (m *Manager) lockOp(ctx context.Context) error {
 // ClaimCovering (remove true; caller holds opMu). judge reads the folder and says
 // which boxes matter.
 func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judge judge) (GrantBlock, error) {
-	real, hit, err := judge()
+	real, hits, err := judge()
 	if err != nil {
 		return GrantBlock{}, err
 	}
@@ -2697,6 +2809,16 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 		}
 		return GrantBlock{}, fmt.Errorf("box: listing boxes: %w", err)
 	}
+	var folders []string
+	for _, b := range boxes {
+		if b.Name != self && holdsWorkspace(b.State) && !b.Unreadable && knownWorkspace(b.Workspace) {
+			folders = append(folders, b.Workspace)
+		}
+	}
+	hit := map[string]bool{}
+	for i, h := range hits(folders) {
+		hit[folders[i]] = h
+	}
 	for _, b := range boxes {
 		if b.Name == self || !holdsWorkspace(b.State) {
 			continue
@@ -2706,7 +2828,7 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 			return GrantBlock{Why: fmt.Sprintf("container %q carries CuliBox labels that cannot be read, so it may use %s; remove it first", b.Name, real)}, nil
 		case !knownWorkspace(b.Workspace):
 			return GrantBlock{Why: fmt.Sprintf("a box (instance %s) has no usable workspace label, so it may use %s; stop it first", b.Instance, real)}, nil
-		case !hit(b.Workspace):
+		case !hit[b.Workspace]:
 			continue
 		case !b.Claims:
 			return GrantBlock{Why: fmt.Sprintf("a box started by an older CuliBox (instance %s) uses %s; stop it or upgrade that instance first", b.Instance, b.Workspace)}, nil

@@ -241,7 +241,7 @@ func hangFolders(t *testing.T, dir string) (back func()) {
 	back = sync.OnceFunc(func() { close(gone) })
 	old := box.ToolReads
 	box.ToolReads = &box.FolderReads{Answer: 200 * time.Millisecond, Check: 200 * time.Millisecond, Look: func(p string) error {
-		if box.Overlaps(p, dir) {
+		if box.Within(p, dir, false) || box.Within(dir, p, false) { // by path: Overlaps looks at the disk itself
 			<-gone
 		}
 		return nil
