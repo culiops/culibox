@@ -1695,8 +1695,8 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 	if latest != nil && !damaged(latest) {
 		if ok, why := covers(latest, pw); !ok {
 			words := changedWords(latest, pw)
-			if held(in, latest, s.cfg.Now()) && onlyMoreRepos(latest, pw) {
-				why = "" // the approval stays for the confirm, as in pauseIfChanged
+			if staysForConfirm(in, latest, pw, s.cfg.Now()) {
+				why = ""
 			}
 			return s.pauseLocked(in, latest, words, why)
 		}

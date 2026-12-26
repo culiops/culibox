@@ -419,8 +419,12 @@ func TestManyRepositoriesAdded(t *testing.T) {
 	r.setOwners(ghOwner("acme", repos...))
 	r.tick(t)
 	why := r.get(t, in.ID).PauseReason
-	if !strings.HasPrefix(why, ReasonReposAdded+" (acme/00-") || strings.Count(why, "acme/") != 3 || !strings.HasSuffix(why, " and 17 more)") {
+	if !strings.HasPrefix(why, ReasonReposAdded+" (20 repositories, such as acme/00-") || strings.Count(why, "acme/") != 3 {
 		t.Errorf("paused: %q", why)
+	}
+	paused := r.rowsOf(ActionPaused)
+	if len(paused) != 1 || !strings.HasPrefix(paused[0], ReasonReposAdded+" (20 repositories, such as acme/00-") || len(paused[0]) > maxAuditDetail || len(why) <= maxAuditDetail {
+		t.Errorf("audit %q; want the count of a list that is cut", paused)
 	}
 	r.confirm(t)
 	rows := r.rowsOf(ActionPermissionRenewed)
@@ -430,6 +434,19 @@ func TestManyRepositoriesAdded(t *testing.T) {
 	}
 	if got := len(reposOf(t, r.latest(t, in.ID).Power, "acme")); got != 21 {
 		t.Errorf("%d repositories are approved", got)
+	}
+}
+
+func TestReposAddedWords(t *testing.T) {
+	for want, added := range map[string][]string{
+		" (acme/a)":                                         {"acme/a"},
+		" (2 repositories: acme/a, acme/b)":                 {"acme/a", "acme/b"},
+		" (3 repositories: acme/a, acme/b, acme/c)":         {"acme/a", "acme/b", "acme/c"},
+		" (4 repositories, such as acme/a, acme/b, acme/c)": {"acme/a", "acme/b", "acme/c", "acme/d"},
+	} {
+		if got := reposAddedWords(added); got != ReasonReposAdded+want {
+			t.Errorf("%v: %q", added, got)
+		}
 	}
 }
 
@@ -610,13 +627,18 @@ func TestRepositoryRemovedBeforeTheApproval(t *testing.T) {
 	if err := r.svc.ApproveShown("proj", "fixture", run.ID, long, "web"); !errors.Is(err, ErrNeedsChanged) {
 		t.Fatalf("the longer list: %v", err)
 	}
+	// Nothing is approved without its row, and the record changes only after its
+	// own: with that one written it is still in trial, for the list on screen.
 	was := r.latest(t, in.ID)
-	r.au.failOn = ActionApproved
-	if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); err == nil || r.latest(t, in.ID).State != permission.Trial || r.get(t, in.ID).ApprovedHash != "" {
-		t.Fatalf("with the audit down: %v, record %s", err, r.latest(t, in.ID).State)
-	}
-	if q := r.latest(t, in.ID); q.ID != was.ID {
-		t.Fatalf("record %s, was %s: changed with the audit down", q.ID, was.ID)
+	for _, down := range []string{ActionPermissionAsked, ActionApproved} {
+		r.au.failOn = down
+		if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); err == nil {
+			t.Fatalf("%s: approved with the audit down", down)
+		}
+		q := r.want(t, in.ID, is{state: permission.Trial})
+		if replaced := q.ID != was.ID; replaced != (down == ActionApproved) || replaced && !slices.Equal(reposOf(t, q.Power, "acme"), []string{"shop-web"}) {
+			t.Fatalf("%s: record %s for %v, was %s", down, q.ID, reposOf(t, q.Power, "acme"), was.ID)
+		}
 	}
 	r.au.failOn = ""
 	if err := r.svc.ApproveShown("proj", "fixture", run.ID, r.card(t, in.ID), "web"); err != nil {
@@ -634,6 +656,33 @@ func TestRepositoryRemovedBeforeTheApproval(t *testing.T) {
 	r.tick(t)
 	if got := r.get(t, in.ID); got.PauseReason != ReasonReposAdded+" (acme/shop-api)" {
 		t.Errorf("paused %q", got.PauseReason)
+	}
+}
+
+// A run that starts while the approval is looked at: it is refused, and no row says
+// that something was approved.
+func TestRepositoryRemovedAndARunStarts(t *testing.T) {
+	r := githubRig(t, githubCatalog(t, nil), "shop-web", "shop-api")
+	in, _ := r.into(t, permission.Trial)
+	run := r.trialRun(t, in, store.StateSucceeded, "ok", nil)
+	r.setOwners(ghOwner("acme", "shop-web"))
+	sh, was := r.card(t, in.ID), r.latest(t, in.ID)
+	project, started := r.svc.cfg.Project, false
+	r.svc.cfg.Project = func(name string) (needs.Project, error) { // read after the newest trial
+		if !started {
+			started = true
+			r.startRun(t, in)
+		}
+		return project(name)
+	}
+	if err := r.svc.ApproveShown("proj", "fixture", run.ID, sh, "web"); !errors.Is(err, ErrRunning) || !started {
+		t.Fatalf("ApproveShown = %v; want ErrRunning", err)
+	}
+	if q := r.want(t, in.ID, is{state: permission.Trial}); q.ID != was.ID {
+		t.Errorf("record %s, was %s", q.ID, was.ID)
+	}
+	if rows := r.rowsOf(ActionApproved); len(rows) != 0 {
+		t.Errorf("the log says approved: %q", rows)
 	}
 }
 

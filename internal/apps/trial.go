@@ -235,8 +235,9 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 //   - shown is the live needs hash and power now, and that hash is the
 //     confirmed one (ErrNeedsChanged).
 //
-// The app_approved audit row (run id and hash) is written first; if that
-// fails nothing is approved. browserOnly is the API's job (slice F).
+// The app_approved audit row (run id and hash) is written before the approval; if
+// that fails nothing is approved, and a record that lost repositories stays in
+// trial without them. browserOnly is the API's job (slice F).
 func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,23 +250,16 @@ func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor
 	}
 	now := s.cfg.Now()
 	r := c.request
-	shorter := r.Power.Digest() != c.power.Digest() // repositories were taken out since (approveChecks)
-	if shorter {
+	if r.Power.Digest() != c.power.Digest() { // repositories were taken out since (approveChecks)
 		if r, err = s.newTrial(c.in, r.NeedsHash, c.power, r.Term); err != nil {
 			return err
 		}
 		if err := s.grant(c.in, r, actor, "repositories were taken out since the trial · after request "+c.request.ID); err != nil {
 			return err
 		}
-	}
-	trial := r
-	r.EndsAt = r.Term.End(now)
-	if err := s.recordRequest(ActionApproved, c.in, r, actor, "trial run "+c.run.ID+" · needs "+c.live); err != nil {
-		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
-	}
-	if shorter {
-		// Still in trial, for what was on screen; another trial may have started since.
-		err := s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: c.in.ID, LatestID: c.request.ID, Old: permission.Void, Request: trial,
+		// Still in trial, for what was on screen. It goes first, since another trial may
+		// have started: then no row says that a record nobody stored was approved.
+		err := s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: c.in.ID, LatestID: c.request.ID, Old: permission.Void, Request: r,
 			TakeTrials: true, Idle: true}})
 		if errors.Is(err, store.ErrBusy) {
 			return ErrRunning
@@ -273,6 +267,10 @@ func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor
 		if err != nil {
 			return err
 		}
+	}
+	r.EndsAt = r.Term.End(now)
+	if err := s.recordRequest(ActionApproved, c.in, r, actor, "trial run "+c.run.ID+" · needs "+c.live); err != nil {
+		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
 	}
 	done, err := s.cfg.Store.ApproveTrial(c.in.ID, c.in.Version, c.live, c.run.ID, actor, approvedHere, now)
 	if err != nil {

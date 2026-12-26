@@ -55,7 +55,7 @@ const (
 	ReasonSigningChanged = "How this app signs in to AWS changed since you approved it: confirm it again"
 	ReasonStopped        = "The approval was stopped: renew it to let the app run again"
 	// ReasonReposAdded: the project's GitHub connection names repositories that the
-	// approval does not; at most three of them follow (reposAddedWords).
+	// approval does not; how many, and at most three names, follow (reposAddedWords).
 	ReasonReposAdded = "This project has repositories this app was not allowed to read yet: confirm it"
 	// ReasonGitHubAppChanged is ReasonSigningChanged for the repositories of an owner.
 	ReasonGitHubAppChanged = "The GitHub App of this project changed since you approved it: confirm it again"
@@ -421,10 +421,16 @@ func covers(r *permission.Request, live permission.Power) (bool, string) {
 	return permission.Covers(r.Power, live)
 }
 
+// staysForConfirm says whether the approval of in stays, for a person to confirm,
+// although it does not cover live: it is in force, and all that is missing is more
+// repositories to read. No trial has to show anything new then, and the gate, every
+// step and every credential refuse the longer list until the confirm.
+func staysForConfirm(in store.Instance, r *permission.Request, live permission.Power, now time.Time) bool {
+	return held(in, r, now) && onlyMoreRepos(r, live)
+}
+
 // onlyMoreRepos says whether all that r does not cover of live is more
-// repositories to read. An approval in force is then kept until a person confirms
-// them: no trial has to show anything new, and the gate, every step and every
-// credential refuse the longer list until then.
+// repositories to read.
 func onlyMoreRepos(r *permission.Request, live permission.Power) bool {
 	if r == nil {
 		return false
@@ -475,13 +481,18 @@ func changedWords(r *permission.Request, live permission.Power) string {
 	return ReasonSigningChanged
 }
 
+// reposAddedWords are ReasonReposAdded for these repositories, the count before the
+// names: the audit row of the pause is cut.
 func reposAddedWords(added []string) string {
 	const most = 3
-	names := strings.Join(added[:min(most, len(added))], ", ")
-	if more := len(added) - most; more > 0 {
-		names += fmt.Sprintf(" and %d more", more)
+	what := strings.Join(added[:min(most, len(added))], ", ")
+	switch n := len(added); {
+	case n > most:
+		what = fmt.Sprintf("%d repositories, such as %s", n, what)
+	case n > 1:
+		what = fmt.Sprintf("%d repositories: %s", n, what)
 	}
-	return ReasonReposAdded + " (" + names + ")"
+	return ReasonReposAdded + " (" + what + ")"
 }
 
 // addedRow is added for an audit row: the count first, since the row is cut.
@@ -1285,7 +1296,7 @@ type projectNow struct {
 
 // pauseIfChanged pauses an instance that is on when its record does not cover
 // what its confirmed choices reach now; the record is then void. An approval in
-// force that misses only repositories to read stays (onlyMoreRepos). One that waits
+// force that misses only repositories to read stays (staysForConfirm). One that waits
 // for a confirm already only loses its record: what it waits for says nothing
 // about how the app signs in. With drift it also pauses one whose project changed
 // to the same or less, and keeps its record. What cannot be read is no change.
@@ -1307,7 +1318,7 @@ func (s *Service) pauseIfChanged(in store.Instance, drift bool) (projectNow, err
 			void = why
 			if live.same {
 				reason = changedWords(latest, live.power)
-				more = held(in, latest, s.cfg.Now()) && onlyMoreRepos(latest, live.power)
+				more = staysForConfirm(in, latest, live.power, s.cfg.Now())
 			}
 		}
 	}
