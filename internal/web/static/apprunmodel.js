@@ -200,8 +200,10 @@ function appRunMeasures(detail) {
   };
   let mintRows;
   if (!Array.isArray(ms.mints)) mintRows = ["Could not be read"];
-  else if (!ms.mints.length) mintRows = ["None"];
-  else mintRows = ms.mints.filter((x) => x && typeof x === "object").map(appRunMintRow);
+  else {
+    mintRows = ms.mints.filter((x) => x && typeof x === "object" && x.provider !== "github").map(appRunMintRow);
+    if (!mintRows.length) mintRows = ["None"];
+  }
   const actions = Object.keys(appRunObj(ms.declared_actions)).sort().map((src) => {
     const list = Array.isArray(ms.declared_actions[src]) ? ms.declared_actions[src].filter((a) => typeof a === "string") : [];
     return src + ": " + (list.length ? list.join(", ") : "none");

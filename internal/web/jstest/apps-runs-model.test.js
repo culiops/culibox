@@ -224,6 +224,15 @@ test("full access, a cut list, unreadable credentials, no credentials and declar
   assert.deepStrictEqual(v.mints.rows, ["None"]);
 });
 
+test("a GitHub token is no AWS credential issued", () => {
+  const d = DETAIL();
+  const gh = { provider: "github", connection: "", owner: "acme", repos: 3, outcome: "minted", full_access: false, count: 2 };
+  d.measured.mints = [{ provider: "aws", connection: "prod", outcome: "minted", full_access: false, count: 1 }, gh];
+  assert.deepStrictEqual(m("appRunMeasures", d).mints.rows, ["prod: 1 issued"]);
+  d.measured.mints = [gh];
+  assert.deepStrictEqual(m("appRunMeasures", d).mints.rows, ["None"]);
+});
+
 test("a run that is not a trial says what this run did; no paid API and no agent step are said too; an undeclared host is flagged", () => {
   const d = DETAIL({ run: RUN({ trigger: "schedule" }) });
   d.measured.paid = [];

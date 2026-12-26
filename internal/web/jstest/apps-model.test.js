@@ -340,6 +340,17 @@ test("appsTrialLines: what the trial really did, from the run detail", () => {
   assert.deepStrictEqual(M.appsTrialFallback(card()), []);
 });
 
+test("appsTrialLines: AWS credentials and GitHub tokens are counted apart", () => {
+  const gh = (owner, count, outcome) => ({ provider: "github", connection: "", owner, repos: 3, outcome: outcome || "minted", full_access: false, count });
+  const lines = (mints) => M.appsTrialLines({ run: run(), measured: { hosts_reached: {}, mints } }).filter((l) => l.includes("minted"));
+  const aws = { provider: "aws", connection: "prod", outcome: "minted", full_access: false, count: 2 };
+  assert.deepStrictEqual(lines([aws, gh("acme", 2), gh("acme-labs", 1), gh("acme", 3), gh("acme", 5, "revoked"), gh("acme-labs", 1, "not_installed")]),
+    ["AWS credentials minted: prod (2)", "GitHub tokens minted: acme (5), acme-labs (1)"]);
+  assert.deepStrictEqual(lines([gh("acme", 1)]), ["AWS credentials minted: none", "GitHub tokens minted: acme (1)"], "an owner is no AWS connection");
+  assert.deepStrictEqual(lines([gh("acme", 1, "not_installed")]), ["AWS credentials minted: none", "GitHub tokens minted: none"]);
+  assert.deepStrictEqual(lines([aws]), ["AWS credentials minted: prod (2)"]);
+});
+
 test("money and host time", () => {
   assert.strictEqual(M.appsMoney(0), "$0.00");
   assert.strictEqual(M.appsMoney(12.5), "$12.50");

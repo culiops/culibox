@@ -699,7 +699,8 @@ function appsBlockModel(list, catalog) {
 }
 
 // appsTrialLines: what the trial run really did (GET …/runs/{run}), short: the outcome, the websites reached, the AWS credentials minted,
-// the money charged, the agent's spend against its budget, and any step whose AWS access was not limited. F4's run detail has the rest.
+// the GitHub tokens for each owner (when it asked for any), the money charged, the agent's spend against its budget, and any step whose
+// AWS access was not limited. F4's run detail has the rest.
 function appsTrialLines(detail) {
   const d = detail && typeof detail === "object" ? detail : {};
   const m = d.measured && typeof d.measured === "object" ? d.measured : {};
@@ -707,9 +708,17 @@ function appsTrialLines(detail) {
   if (d.run) out.push("Outcome: " + appsRunWords(d.run));
   const hosts = m.hosts_reached && typeof m.hosts_reached === "object" ? Object.keys(m.hosts_reached).sort() : [];
   out.push("Websites reached: " + (hosts.length ? hosts.map((h) => h + " (" + appsNum(m.hosts_reached[h]) + ")").join(", ") : "none"));
+  const onGitHub = (x) => x.provider === "github";
+  const mints = appsObjs(m.mints);
+  const aws = mints.filter((x) => !onGitHub(x));
   if (!Array.isArray(m.mints)) out.push("AWS credentials minted: could not be read");
-  else if (!m.mints.length) out.push("AWS credentials minted: none");
-  else out.push("AWS credentials minted: " + m.mints.map((x) => appsStr(x.connection) + " (" + appsNum(x.count) + (x.full_access === true ? ", full access" : "") + ")").join(", "));
+  else if (!aws.length) out.push("AWS credentials minted: none");
+  else out.push("AWS credentials minted: " + aws.map((x) => appsStr(x.connection) + " (" + appsNum(x.count) + (x.full_access === true ? ", full access" : "") + ")").join(", "));
+  if (mints.some(onGitHub)) {
+    const owners = new Map();
+    for (const x of mints) if (onGitHub(x) && x.outcome === "minted") owners.set(appsStr(x.owner), (owners.get(appsStr(x.owner)) || 0) + appsNum(x.count));
+    out.push("GitHub tokens minted: " + (owners.size ? Array.from(owners, ([owner, n]) => owner + " (" + n + ")").join(", ") : "none"));
+  }
   out.push("Paid API: " + appsMoney(m.charged_usd) + " charged");
   out.push("Agent: " + appsMoney(m.agent_cost_usd) + (appsNum(m.agent_budget_usd) > 0 ? " of its " + appsMoney(m.agent_budget_usd) + " budget" : ""));
   const loose = Array.isArray(m.not_narrowed) ? m.not_narrowed.filter((s) => typeof s === "string" && s !== "") : [];
