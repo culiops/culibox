@@ -259,7 +259,7 @@ func (s Store) MergeScan(key string, base Record, scanAt time.Time, r Report) (R
 func sameListing(a, b Record) bool {
 	return a.Truncated == b.Truncated && slices.EqualFunc(a.Flags, b.Flags, func(x, y Flag) bool {
 		return x.Path == y.Path && x.Detail == y.Detail && x.SHA256 == y.SHA256 && x.HashNote == y.HashNote &&
-			x.Target == y.Target && slices.Equal(x.Classes, y.Classes)
+			x.Target == y.Target && x.NoShebang == y.NoShebang && slices.Equal(x.Classes, y.Classes)
 	})
 }
 
@@ -538,6 +538,7 @@ func cleanFlag(f Flag) Flag {
 		classes[i] = Class(SanitizePath(string(c)))
 	}
 	f.Classes = classes
+	f.NoShebang = noShebangFlag(f)
 	return f
 }
 

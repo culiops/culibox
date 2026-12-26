@@ -341,18 +341,24 @@ func rank(c Class) int {
 
 // A script with no "#!" line comes after every other known class. A mount that
 // sets the exec bit on every file makes each text file one, and they must not
-// push a "#!" script or an archive out of a capped list. It is told by its
-// detail, which the record keeps, because its class is that of any script.
+// push a "#!" script or an archive out of a capped list.
 const (
 	rankNoShebang = 6
 	rankUnknown   = 7
 )
 
+// noShebangFlag reports whether f's script class comes from the exec bit alone,
+// its class being that of any script. The record keeps the mark (Flag.NoShebang);
+// a record stored before the mark existed has the sentence alone.
+func noShebangFlag(f Flag) bool {
+	return slices.Contains(f.Classes, ClassScript) && (f.NoShebang || strings.HasPrefix(f.Detail, noShebangDetail))
+}
+
 func bestRank(f Flag) int {
 	best := rankUnknown
 	for _, c := range f.Classes {
 		r := rank(c)
-		if c == ClassScript && strings.HasPrefix(f.Detail, noShebangDetail) {
+		if c == ClassScript && noShebangFlag(f) {
 			r = rankNoShebang
 		}
 		best = min(best, r)

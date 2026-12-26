@@ -51,6 +51,44 @@ test("handbackRows: set-id and symlink flags are never grouped and come before t
   assert.strictEqual(rows[2].counts["exec-script"], 30);
 });
 
+// A flag for a file with the exec bit and no "#!" line, as the daemon marks it.
+const bare = (path) => flag(path, ["exec-script"], { no_shebang: true });
+
+test("handbackRows: files with no #! line never fold a program or a script into their group (#423)", () => {
+  const flags = [flag("t/prog", ["executable"]), flag("t/go.sh", ["exec-script"])];
+  for (let i = 0; i < 25; i++) flags.push(bare("t/f" + i));
+  const rows = hb.handbackRows(rec(flags));
+  assert.deepStrictEqual(rows.map((r) => r.kind === "group" ? "group" : r.path), ["t/prog", "t/go.sh", "group"]);
+  assert.strictEqual(rows[2].noShebang, true);
+  assert.strictEqual(rows[2].dir, "t");
+  assert.strictEqual(rows[2].files.length, 25);
+  assert.deepStrictEqual(rows[2].counts, { executable: 0, "exec-script": 25, archive: 0 });
+});
+
+test("handbackRows: each kind is counted on its own per folder, 20 stay rows and 21 fold (#423)", () => {
+  const prog = (i) => flag("d/p" + i, ["executable"]);
+  const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+  const no = (i) => bare("d/t" + i);
+  // 15 and 15 are 30 weak flags in one folder, but neither kind is over the limit.
+  assert.ok(hb.handbackRows(rec([...many(15, prog), ...many(15, no)])).every((r) => r.kind === "file"));
+  assert.strictEqual(hb.handbackRows(rec(many(20, no))).length, 20);
+  assert.strictEqual(hb.handbackRows(rec(many(21, no))).length, 1);
+  // Programs over the limit fold among themselves; the three files with no #! line stay rows.
+  const rows = hb.handbackRows(rec([...many(21, prog), ...many(3, no)]));
+  assert.deepStrictEqual(rows.map((r) => r.kind), ["group", "file", "file", "file"]);
+  assert.strictEqual(rows[0].noShebang, undefined);
+  assert.strictEqual(rows[0].files.length, 21);
+  // Both over the limit: two groups, each with its own files.
+  const two = hb.handbackRows(rec([...many(21, prog), ...many(22, no)]));
+  assert.deepStrictEqual(two.map((r) => [r.kind, r.noShebang === true, r.files.length]), [["group", false, 21], ["group", true, 22]]);
+});
+
+test("handbackRows: a set-id file with no #! line stays its own row (#423)", () => {
+  const flags = [flag("t/su", ["exec-script", "setuid-setgid"], { no_shebang: true })];
+  for (let i = 0; i < 21; i++) flags.push(bare("t/f" + i));
+  assert.deepStrictEqual(hb.handbackRows(rec(flags)).map((r) => r.kind), ["file", "group"]);
+});
+
 test("handbackRows: a file row carries what the panel shows", () => {
   const rows = hb.handbackRows(rec([flag("a/b.pdf", ["extension-mismatch"], { detail: "ELF in a .pdf", sha256: "ab12", hash_note: "not hashed: larger than 64 MiB" })]));
   assert.deepStrictEqual(rows, [{ kind: "file", path: "a/b.pdf", classes: ["extension-mismatch"], detail: "ELF in a .pdf", sha256: "ab12", hashNote: "not hashed: larger than 64 MiB", target: "" }]);

@@ -110,6 +110,18 @@ test("a large directory is one collapsed group whose files are listed inside", a
   assert.strictEqual(pg.byId["hb-body"].querySelectorAll(".hb-file").length, 25);
 });
 
+test("the group of files with no #! line says what they are, beside the program and the script (#423)", async () => {
+  const pg = page();
+  const flags = [flag("t/prog", ["executable"]), flag("t/go.sh", ["exec-script"]),
+    ...Array.from({ length: 25 }, (_, i) => flag("t/f" + i, ["exec-script"], { no_shebang: true }))];
+  pg.state.records = [REC({ flags })];
+  await pg.ctx.openHandback();
+  const body = pg.byId["hb-body"];
+  assert.deepStrictEqual(body.querySelectorAll(".hb-gsum").map((n) => n.textContent), ["t — 25 files with the exec bit and no #! line"]);
+  assert.deepStrictEqual(body.querySelectorAll(".hb-path").slice(0, 2).map((n) => n.textContent), ["t/prog", "t/go.sh"]);
+  assert.strictEqual(body.querySelectorAll(".hb-file").length, 27);
+});
+
 test("Mark reviewed POSTs, drops the section, refreshes the list and the profiles", async () => {
   const pg = page();
   pg.state.records = [REC({ flags: [flag("x", ["archive"])] })];

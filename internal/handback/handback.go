@@ -35,6 +35,10 @@ type Flag struct {
 	SHA256   string  `json:"sha256,omitempty"`
 	HashNote string  `json:"hash_note,omitempty"`
 	Target   string  `json:"target,omitempty"`
+	// NoShebang marks a script that is one only by its exec bit: it has no "#!"
+	// line. It ranks after every other class, and the page groups such files
+	// apart, so they cannot fold a program or a "#!" script away (#423).
+	NoShebang bool `json:"no_shebang,omitempty"`
 }
 
 // Report is the result of one inspection. Truncated is a human sentence naming
