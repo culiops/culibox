@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/findings"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/schedule"
@@ -74,7 +75,7 @@ const (
 	AppsSkippedStepText = "did not run: its condition was false"
 
 	appsBodyMax      = 16 << 10
-	appsFindingsMax  = 4 << 20 // report.json read for the open-finding count
+	appsFindingsMax  = findings.MaxBytes // report.json read for the open-finding count
 	appsRunsDefault  = 50
 	appsRunsMax      = 200
 	appsFindingsRuns = 20  // ended runs looked at for the newest report.json
