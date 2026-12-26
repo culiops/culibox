@@ -1020,7 +1020,9 @@ type confirmFate struct {
 	unread string
 }
 
-// confirmFateOf is the one rule of ReconfirmShown and KeepsApproval.
+// confirmFateOf is the one rule of ReconfirmShown and KeepsApproval. The record has
+// to cover what the app may do, but for more repositories to read, which are then
+// on screen (onlyMoreRepos).
 func confirmFateOf(in store.Instance, latest *permission.Request, r *resolved, pw permission.Power, now time.Time) confirmFate {
 	f := confirmFate{grew: grows(in, r.app)}
 	var live *needs.Resolution
@@ -1030,7 +1032,7 @@ func confirmFateOf(in store.Instance, latest *permission.Request, r *resolved, p
 		live, f.same, f.unread = nil, false, "its stored choices could not be read"
 	}
 	f.carry = f.unread == "" && !f.grew && projectSideSame(live, f.same, r.res)
-	if ok, _ := covers(latest, pw); !ok {
+	if ok, _ := covers(latest, pw); !ok && !onlyMoreRepos(latest, pw) {
 		f.carry = false
 	}
 	f.over = f.carry && (!in.Enabled || !held(in, latest, now)) // turning on makes the record of an app that is off
@@ -1081,9 +1083,9 @@ func (s *Service) ReconfirmAcked(project, app string, picks map[string]string, a
 // approval moves to a new record with the same start and end only when it is
 // held, the app asks for no more than was confirmed (needs.Grows), the project
 // side is what was confirmed (projectSideSame) and the record covers it, so who
-// it signs in as is the same too. Anything else is a new trial, for the term
-// the person chose last. An app that is off gets no record: turning it on makes
-// one.
+// it signs in as is the same too; repositories to read may be more. Anything else
+// is a new trial, for the term the person chose last. An app that is off gets no
+// record: turning it on makes one.
 func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]string, params map[string]any, shown Shown, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1172,7 +1174,13 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 		if err != nil {
 			return err
 		}
-		if err := s.grant(in, req, actor, "confirmed again"); err != nil {
+		more := "confirmed again"
+		if latest != nil {
+			if added, _ := permission.OnlyMoreRepos(latest.Power, pw); len(added) > 0 {
+				more += " · " + addedRow(added)
+			}
+		}
+		if err := s.grant(in, req, actor, more); err != nil {
 			return err
 		}
 		c.Request = &req
@@ -1681,11 +1689,16 @@ func (s *Service) upgradeLocked(in store.Instance, app *catalog.App) error {
 		log.Printf("apps: %s/%s: %v", in.Project, in.App, err)
 		return s.pauseLocked(in, latest, signingWords(err), "")
 	}
-	// The hash does not see who the app signs in as, nor how that is narrowed. An
-	// update never takes a change of them in, also when it ends an earlier wait.
+	// The hash does not see who the app signs in as, how that is narrowed, nor which
+	// repositories it reads. An update never takes a change of them in, also when it
+	// ends an earlier wait.
 	if latest != nil && !damaged(latest) {
 		if ok, why := covers(latest, pw); !ok {
-			return s.pauseLocked(in, latest, ReasonSigningChanged, why)
+			words := changedWords(latest, pw)
+			if held(in, latest, s.cfg.Now()) && onlyMoreRepos(latest, pw) {
+				why = "" // the approval stays for the confirm, as in pauseIfChanged
+			}
+			return s.pauseLocked(in, latest, words, why)
 		}
 	}
 	picksJSON, onJSON := picksAndOn(res)
@@ -1814,8 +1827,9 @@ func (s *Service) pauseLocked(in store.Instance, latest *permission.Request, rea
 
 // Fits says whether the project can run app m as it stands: preview's
 // resolver with no picks has nothing unmet (connections, websites, the agent
-// account), and an app that reads AWS has at least one AWS source on (a
-// source waiting for a pick is on). Local reads only (p is already read).
+// account), and an app that reads AWS or GitHub has at least one source of
+// them on (a source waiting for a pick is on). Local reads only (p is already
+// read).
 func Fits(m *manifest.Manifest, p needs.Project) bool {
 	if m == nil {
 		return false
@@ -1826,7 +1840,7 @@ func Fits(m *manifest.Manifest, p needs.Project) bool {
 	}
 	reads, on := false, false
 	for _, st := range res.Sources {
-		if m.Sources[st.Name].AWS != nil {
+		if src := m.Sources[st.Name]; src.AWS != nil || src.GitHub != nil {
 			reads = true
 			on = on || st.On
 		}

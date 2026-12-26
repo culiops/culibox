@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
@@ -53,6 +54,11 @@ const (
 	ReasonNotYet         = "The approval starts in the future, so this computer's clock may be wrong: check the date"
 	ReasonSigningChanged = "How this app signs in to AWS changed since you approved it: confirm it again"
 	ReasonStopped        = "The approval was stopped: renew it to let the app run again"
+	// ReasonReposAdded: the project's GitHub connection names repositories that the
+	// approval does not; at most three of them follow (reposAddedWords).
+	ReasonReposAdded = "This project has repositories this app was not allowed to read yet: confirm it"
+	// ReasonGitHubAppChanged is ReasonSigningChanged for the repositories of an owner.
+	ReasonGitHubAppChanged = "The GitHub App of this project changed since you approved it: confirm it again"
 	// ReasonOtherPower: what is asked for is not what the approval allows.
 	ReasonOtherPower = "What this app may do is not what you approved: look at it and confirm it again"
 	// ReasonReplaced: the approval a run started under has a successor.
@@ -63,6 +69,8 @@ const (
 	ReasonRecordDamaged = "The approval of this app could not be read: look at what it may do and confirm it again"
 	// ReasonSigningUnknown: the account or the identity cannot be read now.
 	ReasonSigningUnknown = "How this app signs in to AWS cannot be read now: check its AWS connection"
+	// ReasonGitHubUnknown is the same of the project's GitHub connection.
+	ReasonGitHubUnknown = "What this app may read on GitHub cannot be said now: check the GitHub connection of this project"
 
 	// approvedHere is Request.ApprovedWhere of a press in this CuliBox.
 	approvedHere = "CuliBox"
@@ -130,10 +138,11 @@ func dayWords(t time.Time) string { return t.Local().Format("2 Jan 2006") }
 
 // PowerOf is what m, resolved as res, may do: for each connection a source that
 // is on uses, how sg says it signs in now, limited to the actions of those
-// sources; the hosts; and the paid APIs. prev is the power of the app's latest
-// record (nil: none). It is an error when the account or the identity is not
-// known, or the account is not the one res shows: such a power would cover
-// nothing.
+// sources; for each owner on GitHub its repositories and what is done there, which
+// res says and sg is never asked; the hosts; and the paid APIs. prev is the power
+// of the app's latest record (nil: none). It is an error when the account or the
+// identity is not known, or the account is not the one res shows, or what a GitHub
+// source may read cannot be said (errGitHubPower): such a power would cover nothing.
 func PowerOf(m *manifest.Manifest, res *needs.Resolution, sg Signer, project, app string, prev *permission.Power) (permission.Power, error) {
 	if m == nil || res == nil || sg == nil {
 		return permission.Power{}, errors.New("apps: no needs or no way of signing to read the power of")
@@ -141,6 +150,7 @@ func PowerOf(m *manifest.Manifest, res *needs.Resolution, sg Signer, project, ap
 	p := permission.Power{Format: permission.ReadFormat, Hosts: slices.Clone(res.Hosts)}
 	actions, accounts := map[string][]string{}, map[string]string{}
 	var conns []string
+	var github []permission.Target
 	for _, st := range res.Sources {
 		src := m.Sources[st.Name]
 		if !st.On {
@@ -149,6 +159,12 @@ func PowerOf(m *manifest.Manifest, res *needs.Resolution, sg Signer, project, ap
 		if pa := src.PaidAPI; pa != nil {
 			p.PaidAPIs = append(p.PaidAPIs, permission.PaidAPI{Name: pa.Name, USDPerRequest: pa.USDPerRequest,
 				PerMonthUSD: pa.PerMonthUSD, PerRunRequests: pa.PerRunRequests})
+		}
+		if st.GitHub {
+			var err error
+			if github, err = addGitHub(github, st); err != nil {
+				return permission.Power{}, err
+			}
 		}
 		if !st.AWS || src.AWS == nil {
 			continue // no cloud, or no connection chosen yet
@@ -177,10 +193,42 @@ func PowerOf(m *manifest.Manifest, res *needs.Resolution, sg Signer, project, ap
 		t.Actions = acts
 		p.Targets = append(p.Targets, t)
 	}
+	p.Targets = append(p.Targets, github...)
 	if ok, why := permission.Covers(p, p); !ok {
 		return permission.Power{}, fmt.Errorf("apps: what the app may do cannot be said: %s", why)
 	}
 	return p, nil
+}
+
+// errGitHubPower: what a source may read on GitHub cannot be said.
+var errGitHubPower = errors.New("apps: what the app may read on GitHub cannot be said")
+
+// addGitHub adds what st may do to have, one target for each owner. The sources of
+// an app have the same owners, the project's, so only the actions of an owner that
+// is there already are put together; one that comes twice in another way is refused.
+func addGitHub(have []permission.Target, st needs.SourceState) ([]permission.Target, error) {
+	for _, o := range st.Owners {
+		t := permission.GitHubTarget(o.Owner, o.App, o.ClientID, o.Repos, st.Permissions)
+		if ok, why := (permission.Power{Targets: []permission.Target{t}}).CoversTarget(t); !ok {
+			return nil, fmt.Errorf("%w: %s", errGitHubPower, why)
+		}
+		at := slices.IndexFunc(have, func(h permission.Target) bool { return h.Connection == t.Connection })
+		switch {
+		case at < 0:
+			have = append(have, t)
+		case have[at].Identity != t.Identity || !slices.Equal(have[at].Repos, t.Repos):
+			return nil, fmt.Errorf("%w: the project names the owner %q twice", errGitHubPower, o.Owner)
+		default:
+			have[at].Actions = permission.GitHubTarget(o.Owner, o.App, o.ClientID, o.Repos, append(have[at].Actions, t.Actions...)).Actions
+		}
+	}
+	return have, nil
+}
+
+func onGitHub(t permission.Target) bool { return t.Provider == permission.ProviderGitHub }
+
+func onlyOnGitHub(p permission.Power) bool {
+	return len(p.Targets) > 0 && !slices.ContainsFunc(p.Targets, func(t permission.Target) bool { return !onGitHub(t) })
 }
 
 func targetOf(p *permission.Power, connection string) *permission.Target {
@@ -287,10 +335,14 @@ type SigningChange struct {
 	Approved bool
 }
 
-// SigningChanges compares the connections that both r and now name.
+// SigningChanges compares the AWS connections that both r and now name: its words
+// are about a sign-in to AWS. Another GitHub App is another needs hash.
 func SigningChanges(r *permission.Request, now permission.Power) []SigningChange {
 	var out []SigningChange
 	for _, t := range now.Targets {
+		if onGitHub(t) {
+			continue
+		}
 		was := targetOf(prevPower(r), t.Connection)
 		if was != nil && (was.Account != t.Account || was.Identity != t.Identity || was.NarrowedBy != t.NarrowedBy) {
 			out = append(out, SigningChange{Was: *was, Now: t, Approved: !r.ApprovedAt.IsZero() && r.ApprovedWhere != approvedOlder})
@@ -367,6 +419,78 @@ func covers(r *permission.Request, live permission.Power) (bool, string) {
 		return false, "there is no record"
 	}
 	return permission.Covers(r.Power, live)
+}
+
+// onlyMoreRepos says whether all that r does not cover of live is more
+// repositories to read. An approval in force is then kept until a person confirms
+// them: no trial has to show anything new, and the gate, every step and every
+// credential refuse the longer list until then.
+func onlyMoreRepos(r *permission.Request, live permission.Power) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := permission.OnlyMoreRepos(r.Power, live)
+	return ok
+}
+
+// fewerRepos says whether live is what r allows with repositories taken out, and
+// nothing else.
+func fewerRepos(r *permission.Request, live permission.Power) bool {
+	if ok, _ := covers(r, live); !ok {
+		return false
+	}
+	was := r.Power
+	was.Targets = slices.Clone(was.Targets)
+	for i, t := range was.Targets {
+		if now := targetOf(&live, t.Connection); onGitHub(t) && now != nil {
+			was.Targets[i].Repos = now.Repos
+		}
+	}
+	return was.Digest() == live.Digest()
+}
+
+// changedWords say what changed when r does not cover live although the needs are
+// the confirmed ones: the first target that differs says it.
+func changedWords(r *permission.Request, live permission.Power) string {
+	was := prevPower(r)
+	if was == nil {
+		was = &permission.Power{}
+	}
+	for _, t := range live.Targets {
+		if ok, _ := was.CoversTarget(t); ok {
+			continue
+		}
+		if !onGitHub(t) {
+			return ReasonSigningChanged
+		}
+		if more, _ := permission.OnlyMoreRepos(*was, permission.Power{Targets: []permission.Target{t}}); len(more) == 0 {
+			return ReasonGitHubAppChanged
+		}
+		added, _ := permission.OnlyMoreRepos(*was, live)
+		return reposAddedWords(added)
+	}
+	if slices.ContainsFunc(live.Targets, onGitHub) {
+		return ReasonOtherPower
+	}
+	return ReasonSigningChanged
+}
+
+func reposAddedWords(added []string) string {
+	const most = 3
+	names := strings.Join(added[:min(most, len(added))], ", ")
+	if more := len(added) - most; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	return ReasonReposAdded + " (" + names + ")"
+}
+
+// addedRow is added for an audit row: the count first, since the row is cut.
+func addedRow(added []string) string {
+	what := "repositories"
+	if len(added) == 1 {
+		what = "repository"
+	}
+	return fmt.Sprintf("%d more %s: %s", len(added), what, strings.Join(added, ", "))
 }
 
 func checkTerm(t permission.Term) error {
@@ -598,6 +722,9 @@ func (s *Service) lostLimits(r permission.Request) ([]*broker.NarrowingError, er
 	var out []*broker.NarrowingError
 	for _, m := range marks {
 		ne := &broker.NarrowingError{Connection: m.Connection, Code: m.Code, Lost: m.Lost}
+		if t := targetOf(&r.Power, m.Connection); t != nil && onGitHub(*t) {
+			continue // its limit is GitHub's
+		}
 		if n, err := narrowingOf(r, m.Connection); err == nil && n == permission.PerTask && ne.Lasting() {
 			out = append(out, ne)
 		}
@@ -734,10 +861,11 @@ func (s *Service) AcceptedAfter(q permission.Request, requestID string) bool {
 // withoutLimit is pw with connection not narrowed; false when pw does not say
 // that it is narrowed for each task, or when that is not something AWS did to a
 // credential that is not narrowed by itself: the signer, asked with no earlier
-// record, must name the same identity, not narrowed.
+// record, must name the same identity, not narrowed. AWS did nothing to a GitHub
+// target, and the signer is not asked about one.
 func (s *Service) withoutLimit(in store.Instance, pw permission.Power, connection string) (permission.Power, bool) {
 	at := slices.IndexFunc(pw.Targets, func(t permission.Target) bool { return t.Connection == connection })
-	if at < 0 || pw.Targets[at].NarrowedBy != permission.PerTask {
+	if at < 0 || onGitHub(pw.Targets[at]) || pw.Targets[at].NarrowedBy != permission.PerTask {
 		return permission.Power{}, false
 	}
 	was := pw.Targets[at]
@@ -851,7 +979,7 @@ func (s *Service) resigned(sg Signer, in store.Instance, r *permission.Request, 
 	p := r.Power
 	p.Targets = slices.Clone(p.Targets)
 	for i, old := range p.Targets {
-		if old.Connection != connection {
+		if old.Connection != connection || onGitHub(old) {
 			continue
 		}
 		t, err := sg.Target(in.Project, connection, in.App, slices.Clone(old.Actions), &old)
@@ -1070,9 +1198,10 @@ func (s *Service) startTrial(id string, term permission.Term, more string) error
 	// The first record of an app takes the trial that waits for its approval over
 	// from the CuliBox that kept no records. Who that trial signed in as is not
 	// known, as for an approval of that CuliBox (adoptApproval); here a person
-	// still approves, with who it signs in as now on screen.
+	// still approves, with who it signs in as now on screen. Which repositories it
+	// read is not known either, and there a new trial is asked.
 	return s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: id, LatestID: idOf(latest), Old: permission.Void, Request: r,
-		TakeTrials: latest == nil}})
+		TakeTrials: latest == nil && !slices.ContainsFunc(live.power.Targets, onGitHub)}})
 }
 
 func idOf(r *permission.Request) string {
@@ -1084,11 +1213,16 @@ func idOf(r *permission.Request) string {
 
 // adoptApproval makes the record of an approval a person gave in an older
 // CuliBox: 90 days from now, for what the project gives now, and only while
-// that is what was approved.
+// that is what was approved. The needs hash says so, and it leaves the
+// repositories out: with a GitHub target nobody knows which ones were approved,
+// so the app starts a trial.
 func (s *Service) adoptApproval(in store.Instance, latest *permission.Request, now time.Time) error {
 	live, err := s.readLive(in, latest)
 	if err != nil || !live.same || live.perr != nil {
 		return nil
+	}
+	if slices.ContainsFunc(live.power.Targets, onGitHub) {
+		return s.startTrial(in.ID, permission.Term90Days, "the approval of "+approvedOlder+" names no repositories")
 	}
 	r, err := s.newApproval(in, in.NeedsHash, live.power, permission.Term90Days, in.ApprovedTrialRun, "", approvedOlder, now)
 	if err != nil {
@@ -1150,7 +1284,8 @@ type projectNow struct {
 }
 
 // pauseIfChanged pauses an instance that is on when its record does not cover
-// what its confirmed choices reach now; the record is then void. One that waits
+// what its confirmed choices reach now; the record is then void. An approval in
+// force that misses only repositories to read stays (onlyMoreRepos). One that waits
 // for a confirm already only loses its record: what it waits for says nothing
 // about how the app signs in. With drift it also pauses one whose project changed
 // to the same or less, and keeps its record. What cannot be read is no change.
@@ -1166,14 +1301,18 @@ func (s *Service) pauseIfChanged(in store.Instance, drift bool) (projectNow, err
 	if err != nil {
 		return projectNow{}, nil // the run says it in its own words
 	}
-	reason, void := ReasonProjectChanged, ""
-	if live.same {
-		reason = ReasonSigningChanged
-	}
+	reason, void, more := ReasonProjectChanged, "", false
 	if latest != nil && live.perr == nil {
 		if ok, why := covers(latest, live.power); !ok {
 			void = why
+			if live.same {
+				reason = changedWords(latest, live.power)
+				more = held(in, latest, s.cfg.Now()) && onlyMoreRepos(latest, live.power)
+			}
 		}
+	}
+	if more { // the needs hash is the same, so nothing below would see it
+		return projectNow{changed: reason}, s.pauseLocked(in, latest, reason, "")
 	}
 	if void == "" && (in.Paused == PausedNeedReconfirm || !drift || !ReconfirmWaits(in, live.res, live.same)) {
 		return projectNow{unread: live.perr}, nil

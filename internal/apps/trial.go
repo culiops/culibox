@@ -153,7 +153,7 @@ func (s *Service) Live(in store.Instance) Live {
 // what the app may do now, while the live hash is the confirmed one. The words
 // say what to do: a Hold its own, an approval that ended, was stopped or starts
 // in the future its own, a project or a way of signing that changed
-// (ReasonChangedSinceApproval, ReasonSigningChanged), and the trial's words for
+// (ReasonChangedSinceApproval, changedWords), and the trial's words for
 // everything else. A live hash that cannot be worked out leaves it open: the
 // runner refuses that run with its own words. It reads nothing, so it is safe
 // under the scheduler's lock.
@@ -183,10 +183,13 @@ func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
 		return false, ReasonChangedSinceApproval
 	}
 	if !lv.PowerKnown {
+		if onlyOnGitHub(r.Power) {
+			return false, ReasonGitHubUnknown
+		}
 		return false, ReasonSigningUnknown
 	}
 	if ok, _ := covers(r, lv.Power); !ok {
-		return false, ReasonSigningChanged
+		return false, changedWords(r, lv.Power)
 	}
 	return true, ""
 }
@@ -226,7 +229,9 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 //   - the instance is not waiting for a reconfirm (ErrApproveReconfirm);
 //   - its record is in trial (ErrNotInTrial), trialRun was claimed under that
 //     very record, and it is for the power the app has now (ErrTrialOutdated:
-//     the trial ran before a confirm, or as another role, for example);
+//     the trial ran before a confirm, or as another role, for example). A
+//     repository taken out since then is no reason: the record then loses it too,
+//     so what is approved is what was shown;
 //   - shown is the live needs hash and power now, and that hash is the
 //     confirmed one (ErrNeedsChanged).
 //
@@ -244,9 +249,30 @@ func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor
 	}
 	now := s.cfg.Now()
 	r := c.request
+	shorter := r.Power.Digest() != c.power.Digest() // repositories were taken out since (approveChecks)
+	if shorter {
+		if r, err = s.newTrial(c.in, r.NeedsHash, c.power, r.Term); err != nil {
+			return err
+		}
+		if err := s.grant(c.in, r, actor, "repositories were taken out since the trial · after request "+c.request.ID); err != nil {
+			return err
+		}
+	}
+	trial := r
 	r.EndsAt = r.Term.End(now)
 	if err := s.recordRequest(ActionApproved, c.in, r, actor, "trial run "+c.run.ID+" · needs "+c.live); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
+	}
+	if shorter {
+		// Still in trial, for what was on screen; another trial may have started since.
+		err := s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: c.in.ID, LatestID: c.request.ID, Old: permission.Void, Request: trial,
+			TakeTrials: true, Idle: true}})
+		if errors.Is(err, store.ErrBusy) {
+			return ErrRunning
+		}
+		if err != nil {
+			return err
+		}
 	}
 	done, err := s.cfg.Store.ApproveTrial(c.in.ID, c.in.Version, c.live, c.run.ID, actor, approvedHere, now)
 	if err != nil {
@@ -272,7 +298,7 @@ func (s *Service) Approvable(project, app, trialRun string) (string, error) {
 
 // approvable is a trial run that can be approved: live is the live needs hash,
 // which equals the confirmed one and the run's, and power the live power, which
-// is the record's.
+// is the record's, but for repositories that were taken out since.
 type approvable struct {
 	in      store.Instance
 	run     store.Run
@@ -340,8 +366,10 @@ func (s *Service) approveChecks(project, app, trialRun string) (approvable, erro
 	if live.perr != nil {
 		return none, fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)
 	}
-	// The approval is for what the trial ran with, all of it and nothing more.
-	if latest.Power.Digest() != live.power.Digest() {
+	// The approval is for what the trial ran with, all of it and nothing more. Only
+	// fewer repositories need no other trial: the needs hash does not see them go, so
+	// nothing would ever ask for one.
+	if latest.Power.Digest() != live.power.Digest() && !fewerRepos(latest, live.power) {
 		return none, ErrTrialOutdated
 	}
 	return approvable{in: in, run: run, live: live.res.NeedsHash, power: live.power, request: *latest}, nil
