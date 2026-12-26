@@ -647,13 +647,17 @@ func sortedUnique(in []string) []string {
 }
 
 // Grows reports whether next asks for more than old already had confirmed: an
-// action, a host (not already covered by a wildcard old held), a source, a
-// credential kind (AWS access or a paid API on a source that had none, a first
-// agent step), a schedule that fires more often (see scheduleGrows), or more
-// money or time: a higher paid-API price or cap (per_month_usd, per_run_requests,
-// usd_per_request, backfill_requests) or step limit (usd, minutes).
-// Fewer or equal needs, lower caps and limits, a model change and a change of the
-// time of day are not growth. A nil old is "nothing confirmed yet", a nil next asks for
+// action, a GitHub permission, a host (not already covered by a wildcard old
+// held), a source, a credential kind (AWS access, GitHub access or a paid API on
+// a source that had none, a first agent step), a source on a step that did not
+// use it (see sourceUseGrows), something new fed to a step that holds a
+// credential (see credInputsGrow), a schedule that fires more often (see
+// scheduleGrows), or more money or time: a higher paid-API price or cap
+// (per_month_usd, per_run_requests, usd_per_request, backfill_requests) or step
+// limit (usd, minutes).
+// Fewer or equal needs, lower caps and limits, a model change, a change of
+// notify or of a label, the order of steps or inputs and a change of the time of
+// day are not growth. A nil old is "nothing confirmed yet", a nil next asks for
 // nothing.
 //
 // Grows and NeedsHash have different jobs. need_reconfirm on a CuliBox
@@ -684,6 +688,16 @@ func Grows(old, next *manifest.Manifest) bool {
 				}
 			}
 		}
+		if ns.GitHub != nil {
+			if os.GitHub == nil {
+				return true
+			}
+			for k, level := range ns.GitHub.Permissions {
+				if os.GitHub.Permissions[k] != level {
+					return true
+				}
+			}
+		}
 		oldEgress := Egress{Allow: os.Egress}
 		for _, h := range ns.Egress {
 			if !oldEgress.Covers(h) {
@@ -697,7 +711,7 @@ func Grows(old, next *manifest.Manifest) bool {
 			return true
 		}
 	}
-	if stepLimitsGrow(old, next) {
+	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) {
 		return true
 	}
 	if hasAgent(next) && !hasAgent(old) {
@@ -717,24 +731,154 @@ func paidGrows(old, next manifest.PaidAPI) bool {
 		next.USDPerRequest > old.USDPerRequest || next.BackfillRequests > old.BackfillRequests
 }
 
+// longestStepMinutes is how long a code step that names no limit may run
+// (stepbox.MaxStepTime; a test pins that).
+const longestStepMinutes = 60
+
 // stepLimitsGrow reports whether a step may now spend more money or run longer
 // than the confirmed manifest allowed. A step the old manifest did not have
-// counts from zero, so a new step with a limit is growth.
+// counts from zero, so a new step with a limit is growth. A code step that was
+// there before and names no limit, then or now, counts as the longest.
 func stepLimitsGrow(old, next *manifest.Manifest) bool {
-	oldLimits := map[string]manifest.Limits{}
-	if old != nil {
-		for _, st := range old.Steps {
-			oldLimits[st.ID] = st.Limits
-		}
-	}
+	oldSteps := stepsByID(old)
 	for _, st := range next.Steps {
-		ol := oldLimits[st.ID]
-		if st.Limits.USD > ol.USD || st.Limits.Minutes > ol.Minutes {
+		os, known := oldSteps[st.ID]
+		was, now := os.Limits.Minutes, st.Limits.Minutes
+		if known {
+			was, now = stepMinutes(os), stepMinutes(st)
+		}
+		if st.Limits.USD > os.Limits.USD || now > was {
 			return true
 		}
 	}
 	return false
 }
+
+func stepMinutes(st manifest.Step) int {
+	if st.Kind == "code" && st.Limits.Minutes == 0 {
+		return longestStepMinutes
+	}
+	return st.Limits.Minutes
+}
+
+func stepsByID(m *manifest.Manifest) map[string]manifest.Step {
+	out := map[string]manifest.Step{}
+	if m != nil {
+		for _, st := range m.Steps {
+			out[st.ID] = st
+		}
+	}
+	return out
+}
+
+// sourceUseGrows reports whether a step uses a source it did not use before: a
+// source's credential and hosts reach only the steps that name it. A step is
+// known by its id, so a renamed one counts from nothing.
+func sourceUseGrows(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		had := stepUses(old, oldSteps[st.ID])
+		for name := range stepUses(next, st) {
+			if !had[name] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stepUses names the sources a step of m takes, reading `sources` as the runner
+// does: only a code step takes any, and "all" is each of them.
+func stepUses(m *manifest.Manifest, st manifest.Step) map[string]bool {
+	uses := map[string]bool{}
+	if m == nil || st.Kind != "code" {
+		return uses
+	}
+	for name := range m.Sources {
+		if st.Sources == "all" || st.Sources == name {
+			uses[name] = true
+		}
+	}
+	return uses
+}
+
+// credInputsGrow reports whether a step that holds AWS or GitHub access is fed
+// something it was not fed before (see fedBy): it acts on what it reads, and
+// that may come from a step that runs a stranger's code.
+func credInputsGrow(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		if !holdsCredential(next, st) {
+			continue
+		}
+		had := fedBy(old, oldSteps[st.ID])
+		for from := range fedBy(next, st) {
+			if !had[from] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func holdsCredential(m *manifest.Manifest, st manifest.Step) bool {
+	for name := range stepUses(m, st) {
+		if src := m.Sources[name]; src.AWS != nil || src.GitHub != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// fedBy names what reaches st: its own inputs, the state when it takes it, and
+// every step whose output can get to it, directly or through steps between,
+// since a step between hands on what it reads. A step is read by the steps that
+// name it as an input and, when it writes the state, by each step that takes the
+// state, in this run or a later one, so the order of steps does not matter. A
+// file handed on beside output.json is named too. state.migrate is no step here:
+// nothing feeds it, and counting it would stop an app at its first state
+// upgrade. A step id has no space, so the names cannot be taken for each other.
+func fedBy(m *manifest.Manifest, st manifest.Step) map[string]bool {
+	fed := map[string]bool{}
+	if takesState(st) {
+		fed["the state"] = true
+	}
+	for _, in := range st.Inputs {
+		fed["input "+in] = true
+	}
+	steps := stepsByID(m)
+	seen := map[string]bool{st.ID: true} // its own output is not new to it
+	todo := []manifest.Step{st}
+	reach := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			fed[id] = true
+			todo = append(todo, steps[id])
+		}
+	}
+	for len(todo) > 0 {
+		s := todo[0]
+		todo = todo[1:]
+		for _, in := range s.Inputs {
+			reach(in)
+			for _, f := range steps[in].Files {
+				if f != "output.json" {
+					fed[in+" file "+f] = true
+				}
+			}
+		}
+		if takesState(s) {
+			for _, w := range m.Steps {
+				if w.State == "write" {
+					reach(w.ID)
+				}
+			}
+		}
+	}
+	return fed
+}
+
+func takesState(st manifest.Step) bool { return st.State == "read" || st.State == "write" }
 
 // scheduleGrows reports whether next fires more often than old. Only the
 // minute and hour values may change without growth (a time-of-day change); a
