@@ -230,10 +230,10 @@ func (d *linkDenies) add(p string) {
 	}
 }
 
-// denied reports whether p is at, under or a parent of a denied path,
-// case-folded like mergeDenied.
-func (d *linkDenies) denied(p string) bool {
-	return d.all || d.paths.touches(p)
+// denied reports whether the path of pc (its foldComps) is at, under or a parent
+// of a denied path.
+func (d *linkDenies) denied(pc []string) bool {
+	return d.all || d.paths.touches(pc)
 }
 
 // ---- the protected set S

@@ -658,13 +658,12 @@ func compAfter(pc []string, base string) (string, bool) {
 	return pc[n], true
 }
 
-// denied reports whether p (repo-relative, slash-separated) is, or is under, an
-// entry plainWord would have denied in one of the folders: the component of p
+// denied reports whether the path of pc (its foldComps, repo-relative) is, or is under, an
+// entry plainWord would have denied in one of the folders: the component of pc
 // right after the folder is the word, the word with a script extension, or, for
 // a tool word, "<word>.*" or ".<word>*" (plainWord's rules, case-folded); or
 // that component matches a recipe glob kept for the folder.
-func (pm *plainMatcher) denied(p string) bool {
-	pc := foldComps(p)
+func (pm *plainMatcher) denied(pc []string) bool {
 	for base, pps := range pm.byBase {
 		c, ok := compAfter(pc, base)
 		if !ok {
@@ -834,7 +833,7 @@ func cleanRaw(tok string) string {
 // configRefDenies reads the host's agent, direnv, mise, hook manager and editor
 // configs, and the user's Claude Code config (home), for the repo paths they
 // name (scanConfigRefs) and returns whether a repo-relative path from the range
-// is at, under or a parent of one of them (importDenied's rule, case-folded),
+// is at, under or a parent of one of them (foldedPaths.touches),
 // with the concrete list for the symlink check. It makes no git call. The error
 // is a user file that is there and cannot be read or parsed: the merge then does
 // not happen.
@@ -849,8 +848,8 @@ func (m *merger) configRefDenies(home string, hooks []string) (*refDenies, error
 	for _, p := range repoDenyPaths(sink.of, sink.envRaws) {
 		quiet[foldKey(path.Clean(p))] = true
 	}
-	return &refDenies{quiet: quiet, denied: func(p string) bool {
-		return named.touches(p) || sink.pm.denied(p)
+	return &refDenies{quiet: quiet, denied: func(pc []string) bool {
+		return named.touches(pc) || sink.pm.denied(pc)
 	}, paths: refs}, nil
 }
 
@@ -858,7 +857,7 @@ func (m *merger) configRefDenies(home string, hooks []string) (*refDenies, error
 // range, paths is the concrete list for the symlink check, quiet is the fold
 // keys of the paths an environment value named: a refusal never shows them.
 type refDenies struct {
-	denied func(p string) bool
+	denied func(pc []string) bool
 	paths  []string
 	quiet  map[string]bool
 }

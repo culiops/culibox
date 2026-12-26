@@ -57,12 +57,12 @@ func TestToolRule(t *testing.T) {
 	} {
 		r := newToolRule(c.of, c.dirs)
 		for _, p := range c.deny {
-			if !r.denied(p) {
+			if !r.denied(foldComps(p)) {
 				t.Errorf("%s: %s passes, want denied", c.name, p)
 			}
 		}
 		for _, p := range c.pass {
-			if r.denied(p) {
+			if r.denied(foldComps(p)) {
 				t.Errorf("%s: %s is denied, want it to pass", c.name, p)
 			}
 		}
@@ -86,13 +86,13 @@ func TestToolRuleSameDirectory(t *testing.T) {
 		return os.Stat(p)
 	}
 	r := toolRuleWith(of, []string{"/data" + of + "/tools", "/data" + of + "/gone/bin"}, stat, box.ToolReads)
-	if !r.denied("tools/x") || !r.denied("gone/bin/x") || r.denied("a.txt") {
+	if !r.denied(foldComps("tools/x")) || !r.denied(foldComps("gone/bin/x")) || r.denied(foldComps("a.txt")) {
 		t.Errorf("rule = %+v, want tools and gone/bin and nothing else", r)
 	}
-	if r := toolRuleWith(of, []string{"/data" + base + "/work"}, stat, box.ToolReads); !r.denied("a.txt") {
+	if r := toolRuleWith(of, []string{"/data" + base + "/work"}, stat, box.ToolReads); !r.denied(foldComps("a.txt")) {
 		t.Errorf("rule = %+v, want every path: the folder holds the repository", r)
 	}
-	if r := toolRuleWith(of, []string{"/data" + base + "/other"}, stat, box.ToolReads); r.denied("a.txt") {
+	if r := toolRuleWith(of, []string{"/data" + base + "/other"}, stat, box.ToolReads); r.denied(foldComps("a.txt")) {
 		t.Errorf("rule = %+v, want nothing", r)
 	}
 }
@@ -130,18 +130,18 @@ func TestToolRuleLinkedPrograms(t *testing.T) {
 		t.Fatal(r.err)
 	}
 	for _, p := range []string{"src/deploy.sh", "src", "v1/run", "cur", "lib/x", "tools/deploy"} {
-		if !r.denied(p) {
+		if !r.denied(foldComps(p)) {
 			t.Errorf("%s passes, want denied", p)
 		}
 	}
 	// A folder's link to a place that holds the repository is not a program, and
 	// deeper links are not followed.
 	for _, p := range []string{"src/other.sh", "v1/other", "only-deep", "a.txt"} {
-		if r.denied(p) {
+		if r.denied(foldComps(p)) {
 			t.Errorf("%s is denied, want it to pass", p)
 		}
 	}
-	if r := newToolRule(of, []string{bin}); r.denied("src/deploy.sh") {
+	if r := newToolRule(of, []string{bin}); r.denied(foldComps("src/deploy.sh")) {
 		t.Error("src/deploy.sh is denied by a folder that has no link to it")
 	}
 }
@@ -225,12 +225,12 @@ func TestToolRuleGoneFolderAndLostLinks(t *testing.T) {
 	// A merge that makes a folder of the file puts its own program behind the
 	// link, so the file and the path under it are held back too.
 	for _, p := range []string{"tools", "tools/x", "tools/deep/x", "loop-a", "loop-b", "file", "file/run", "src/deploy.sh"} {
-		if !r.denied(p) {
+		if !r.denied(foldComps(p)) {
 			t.Errorf("%s passes, want denied", p)
 		}
 	}
 	for _, p := range []string{"src/other.sh", "file/other", "loop-c", "a.txt"} {
-		if r.denied(p) {
+		if r.denied(foldComps(p)) {
 			t.Errorf("%s is denied, want it to pass", p)
 		}
 	}
@@ -690,7 +690,7 @@ func TestToolRuleHungFolder(t *testing.T) {
 	if !errors.Is(r.err, box.ErrFolderNoAnswer) || !strings.Contains(r.err.Error(), box.ToolFolderKind) {
 		t.Errorf("err = %v, want one that says the folder does not answer", r.err)
 	}
-	if !r.denied("tools/x") || r.denied("src/x") {
+	if !r.denied(foldComps("tools/x")) || r.denied(foldComps("src/x")) {
 		t.Error("the paths the rule knows are not the ones held back")
 	}
 	if r := toolRuleWith(of, []string{base}, os.Stat, &box.FolderReads{Look: func(string) error { <-gone; return nil }}); !r.all {

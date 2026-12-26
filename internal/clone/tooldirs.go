@@ -163,14 +163,14 @@ func (t *toolRule) add(repo toolRepo, p string) {
 	}
 }
 
-// denied reports whether rel, a repo-relative path, is at or under a held-back
+// denied reports whether pc, the foldComps of a repo-relative path, is at or under a held-back
 // path, or at a parent of one: a link or a file there would send that path
 // elsewhere.
-func (t toolRule) denied(rel string) bool {
+func (t toolRule) denied(pc []string) bool {
 	if t.all {
 		return true
 	}
-	return t.under.touches(rel)
+	return t.under.touches(pc)
 }
 
 // toolRepo is the repository side of the comparison.

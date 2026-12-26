@@ -663,7 +663,7 @@ func TestConfigRefDeniesList(t *testing.T) {
 		"tools/mcp/server.js": true, "Tools/MCP/x.js": true, "tools/mcp": true, "tools": true, // a parent: a link there re-points the script
 		"tools/mcp.txt": false, "src/a.go": false, "PACKAGE.JSON": true,
 	} {
-		if got := deny(p); got != want {
+		if got := deny(foldComps(p)); got != want {
 			t.Errorf("deny(%q) = %v, want %v", p, got, want)
 		}
 	}
@@ -677,7 +677,7 @@ func TestConfigRefsNoRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	deny, refs := rd.denied, rd.paths
-	if len(refs) != 0 || deny("a") {
+	if len(refs) != 0 || deny(foldComps("a")) {
 		t.Fatalf("refs = %q", refs)
 	}
 }
@@ -818,7 +818,7 @@ func TestPlainMatcher(t *testing.T) {
 		"b.mk": true, "B.MK": true, "x.mk/y": true, "b.mkx": false, "src/b.mk": false,
 		"mk/rules-a.mk": true, "MK/Rules-B.Mk": true, "mk/rules-ab.mk": false, "mk/other.mk": false, "rules-a.inc": false,
 	} {
-		if got := pm.denied(p); got != want {
+		if got := pm.denied(foldComps(p)); got != want {
 			t.Errorf("denied(%q) = %v, want %v", p, got, want)
 		}
 	}

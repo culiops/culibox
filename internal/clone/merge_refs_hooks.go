@@ -293,10 +293,10 @@ func stripJSONC(b []byte) []byte {
 }
 
 var (
-	recipeKeyRE     = regexp.MustCompile(`^[A-Za-z0-9_./-]+:(?:\s+|$)`)
+	recipeKeyRE     = regexp.MustCompile(`^[A-Za-z0-9_./[:^ascii:]-]+:(?:\s+|$)`)
 	recipeIncludeRE = regexp.MustCompile(`^(include|-include|sinclude|import\??|mod\??)\s+(.*)$`)
 	taskIncludeRE   = regexp.MustCompile(`^\s*(?:-\s+)?taskfile:\s*(\S.*)$`)
-	taskEntryRE     = regexp.MustCompile(`^\s+[A-Za-z0-9_.-]+:\s+(\S.*)$`)
+	taskEntryRE     = regexp.MustCompile(`^\s+[A-Za-z0-9_.[:^ascii:]-]+:\s+(\S.*)$`)
 )
 
 // flowYAML reports whether a YAML value is written in flow form ({...} or [...]).

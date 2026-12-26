@@ -65,8 +65,9 @@ func foldEq(a, b string) bool {
 }
 
 // foldComps is the path p as the keys of its components. Rules asked about every
-// path of a range key the path once and hold their own paths keyed: a key costs
-// far more than a comparison when a name is not plain ASCII.
+// path of a range take it in this form (hostRules.fold keys it once for all of
+// them) and hold their own paths so: a key costs far more than a comparison when a
+// name is not plain ASCII.
 func foldComps(p string) []string { return strings.Split(foldKey(p), "/") }
 
 // foldedPaths is a list of paths, each as its foldComps.
@@ -80,12 +81,9 @@ func foldPaths(list []string) foldedPaths {
 	return f
 }
 
-// touches reports whether p is at, under or a parent of a path of the list.
-func (f foldedPaths) touches(p string) bool {
-	if len(f) == 0 {
-		return false
-	}
-	pc := foldComps(p)
+// touches reports whether the path of pc (its foldComps) is at, under or a parent
+// of a path of the list.
+func (f foldedPaths) touches(pc []string) bool {
 	for _, tc := range f {
 		if n := min(len(pc), len(tc)); slices.Equal(pc[:n], tc[:n]) {
 			return true

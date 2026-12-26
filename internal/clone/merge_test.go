@@ -1554,11 +1554,11 @@ func TestDenyFirstStopsAtMax(t *testing.T) {
 	}
 	entries = append(entries, mergeEntry{path: "p0"}) // a repeat is not a second hit
 	calls := 0
-	got := denyFirst(entries, 3, func(mergeEntry) bool { calls++; return true })
+	got, _ := denyFirst(t.Context(), entries, 3, func(mergeEntry) bool { calls++; return true })
 	if len(got) != 3 || calls != 3 {
 		t.Fatalf("got %q after %d calls, want 3 and 3", got, calls)
 	}
-	if got := denyFirst(entries, 3, func(e mergeEntry) bool { return e.path == "p5" }); !slices.Equal(got, []string{"p5"}) {
+	if got, _ := denyFirst(t.Context(), entries, 3, func(e mergeEntry) bool { return e.path == "p5" }); !slices.Equal(got, []string{"p5"}) {
 		t.Fatalf("got %q, want [p5]", got)
 	}
 }
@@ -1637,7 +1637,7 @@ func TestMergeHomeGitlinkAfterFileDenied(t *testing.T) {
 func TestDenyFirstAsksEveryEntryOfARepeatedPath(t *testing.T) {
 	t.Parallel()
 	entries := []mergeEntry{{path: "a"}, {path: "a", gitlink: true}}
-	got := denyFirst(entries, 3, func(e mergeEntry) bool { return e.gitlink })
+	got, _ := denyFirst(t.Context(), entries, 3, func(e mergeEntry) bool { return e.gitlink })
 	if !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("got %q", got)
 	}

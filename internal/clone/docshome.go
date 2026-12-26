@@ -117,9 +117,10 @@ func agentInstructionName(name string) bool {
 
 func docLike(name string) bool { return docsExts[strings.ToLower(path.Ext(name))] }
 
-// hasDotComponent reports whether a component of rel starts with ".".
+// hasDotComponent reports whether a component of rel starts with ".", also behind
+// a character some disks skip.
 func hasDotComponent(rel string) bool {
-	for _, c := range strings.Split(rel, "/") {
+	for _, c := range foldComps(rel) {
 		if strings.HasPrefix(c, ".") {
 			return true
 		}
@@ -869,7 +870,7 @@ func (d *docsRun) hostLoaded(rel string) bool {
 		return true
 	}
 	_, denied := d.rules.stageOne(rel, false)
-	return denied || d.rules.tools.denied(rel)
+	return denied || d.rules.tools.denied(d.rules.fold(rel))
 }
 
 // where names a refused path in the end-state line: the file name of an agent

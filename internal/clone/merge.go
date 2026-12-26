@@ -627,10 +627,13 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	if res != nil {
 		return res
 	}
-	denied := denyFirst(entries, maxMergePaths, func(e mergeEntry) bool {
+	denied, err := denyFirst(m.ctx, entries, maxMergePaths, func(e mergeEntry) bool {
 		_, ok := rules.stageOne(e.path, e.gitlink)
 		return ok
 	})
+	if err != nil {
+		return m.failed("cannot check the paths", err)
+	}
 	if len(denied) > 0 {
 		return m.result(MergeGuarded, "the commits touch files host tools load or run by themselves "+
 			"(agent, direnv and mise settings and the files they name, hooks, attributes, editor tasks, git config) or a submodule", denied)
@@ -642,7 +645,10 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 	if lres := m.buildLinks(rules); lres != nil {
 		return lres
 	}
-	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.links.denied(e.path) })
+	denied, err = denyFirst(m.ctx, entries, maxMergePaths, func(e mergeEntry) bool { return rules.links.denied(rules.fold(e.path)) })
+	if err != nil {
+		return m.failed("cannot check the paths", err)
+	}
 	if len(denied) > 0 {
 		return m.result(MergeGuarded, "the commits touch a file a protected name links to "+
 			"(agent, direnv and mise settings and the files they name, hooks, git config)", denied)
@@ -673,7 +679,10 @@ func (m *merger) check(r MergeRequest, now func() time.Time) *MergeResult {
 
 	// 4b'. No program folder of the Library, nor a file a link there leads to.
 	// After the rules above, so an older reason keeps its name.
-	denied = denyFirst(entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(e.path) })
+	denied, err = denyFirst(m.ctx, entries, maxMergePaths, func(e mergeEntry) bool { return rules.tools.denied(rules.fold(e.path)) })
+	if err != nil {
+		return m.failed("cannot check the paths", err)
+	}
 	if len(denied) > 0 {
 		res := m.result(MergeGuarded, mergeToolsDetail, denied)
 		res.Rule = MergeRuleTools
@@ -800,12 +809,24 @@ func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mer
 type hostRules struct {
 	gc          *gitConfigScan
 	gitDenied   foldedPaths // gc.denied
-	agentDenied func(p string) bool
+	hooks       foldedPaths // gc.hooks
+	agentDenied foldedPaths // importPaths
 	importPaths []string
 	rd          *refDenies
 	tools       toolRule
 	links       *linkDenies     // nil until buildLinks
 	ignore      map[string]bool // nil until setIgnored: the paths the ignore rules match
+	folded      map[string][]string
+}
+
+// fold is p's foldComps, worked out once however many rules are asked.
+func (r *hostRules) fold(p string) []string {
+	pc, ok := r.folded[p]
+	if !ok {
+		pc = foldComps(p)
+		r.folded[p] = pc
+	}
+	return pc
 }
 
 // hostRules reads the host's git config, CLAUDE.md imports and agent configs
@@ -816,7 +837,7 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 	if err != nil {
 		return nil, m.scanFailed("cannot read git config", err)
 	}
-	agentDenied, importPaths, err := m.agentImportDenies(home)
+	importPaths, err := m.importTargets(home)
 	if err != nil {
 		return nil, m.scanFailed("cannot list the CLAUDE.md files", err)
 	}
@@ -824,7 +845,8 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 	if err != nil {
 		return nil, m.scanFailed("cannot read the Claude Code config", err)
 	}
-	return &hostRules{gc: gc, gitDenied: foldPaths(gc.denied), agentDenied: agentDenied, importPaths: importPaths, rd: rd,
+	return &hostRules{gc: gc, gitDenied: foldPaths(gc.denied), hooks: foldPaths(gc.hooks),
+		agentDenied: foldPaths(importPaths), importPaths: importPaths, rd: rd, folded: map[string][]string{},
 		tools: listedToolRule(m.of, m.toolDirs, m.toolDirsErr)}, nil
 }
 
@@ -840,24 +862,29 @@ func (m *merger) buildLinks(r *hostRules) *MergeResult {
 }
 
 // stageOne is the guard's first test of one entry of a range, and the kind of
-// the first rule that matched, in the order the guard asks: a gitlink, the
+// the first rule that matched, in the order the guard asks: a gitlink, a name some
+// disk takes for .git (git refuses only the spellings it knows), the
 // MergeDeny tables and the hooks dirs, a git config file, a CLAUDE.md import,
 // a file an agent config names, a plain word of a git program value.
 func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 	if gitlink {
 		return KindSubmodule, true
 	}
-	if k, ok := mergeDeniedKind(p, r.gc.hooks); ok {
+	pc := r.fold(p)
+	if slices.Contains(pc, ".git") {
+		return KindGit, true
+	}
+	if k, ok := mergeDeniedComps(pc, r.hooks); ok {
 		return k, true
 	}
 	switch {
-	case r.gitDenied.touches(p):
+	case r.gitDenied.touches(pc):
 		return KindGit, true
-	case r.agentDenied(p):
+	case r.agentDenied.touches(pc):
 		return KindImport, true
-	case r.rd.denied(p):
+	case r.rd.denied(pc):
 		return KindNamed, true
-	case r.gc.plain.denied(p):
+	case r.gc.plain.denied(pc):
 		return KindGit, true
 	}
 	return "", false
@@ -879,13 +906,13 @@ func (r *hostRules) kind(p string, gitlink bool) (Kind, bool) {
 	if k, ok := r.stageOne(p, gitlink); ok {
 		return k, true
 	}
-	if r.links != nil && r.links.denied(p) {
+	if r.links != nil && r.links.denied(r.fold(p)) {
 		return KindLink, true
 	}
 	if r.ignore[p] {
 		return KindIgnored, true
 	}
-	if r.tools.denied(p) {
+	if r.tools.denied(r.fold(p)) {
 		return KindTools, true
 	}
 	return "", false
@@ -985,10 +1012,14 @@ func octalMode(s string) bool {
 // denyFirst returns the distinct paths of entries that deny says yes to, first
 // seen first, and stops asking after max of them: a refusal names a few
 // examples, so a range of thousands of paths costs no more than a few look-ups.
-func denyFirst(entries []mergeEntry, max int, deny func(mergeEntry) bool) []string {
+// The error is ctx's: a check that ran out of time says nothing about the rest.
+func denyFirst(ctx context.Context, entries []mergeEntry, max int, deny func(mergeEntry) bool) ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
 	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		// Every entry is asked: a path can appear twice in a range (a file, then a
 		// gitlink) and only one of its entries may be refused. Only hits dedup.
 		if seen[e.path] || !deny(e) {
@@ -1000,7 +1031,7 @@ func denyFirst(entries []mergeEntry, max int, deny func(mergeEntry) bool) []stri
 			break
 		}
 	}
-	return out
+	return out, nil
 }
 
 // mergeDenied reports whether p (a repo-relative path from the range) is a
@@ -1017,7 +1048,11 @@ func mergeDenied(p string, hookDirs []string) bool {
 // mergeDeniedKind is mergeDenied with the kind of the first rule that matched,
 // read in this order: dirs, names, patterns, top paths, top dirs, hooks dirs.
 func mergeDeniedKind(p string, hookDirs []string) (Kind, bool) {
-	comps := foldComps(p)
+	return mergeDeniedComps(foldComps(p), foldPaths(hookDirs))
+}
+
+// mergeDeniedComps is mergeDeniedKind with both sides keyed.
+func mergeDeniedComps(comps []string, hookDirs foldedPaths) (Kind, bool) {
 	for _, c := range comps {
 		for _, d := range MergeDenyDirs {
 			if c == foldKey(d) {
@@ -1046,13 +1081,13 @@ func mergeDeniedKind(p string, hookDirs []string) (Kind, bool) {
 			return mergeTopKinds[d], true
 		}
 	}
-	for _, hooks := range hookDirs {
-		if hooks == "." {
+	for _, hc := range hookDirs {
+		if len(hc) == 1 && hc[0] == "." {
 			return KindHooks, true
 		}
 		// At, under, or above it: a symlink at a parent (tools -> evil)
 		// re-points the hooks dir tools/hk at evil/hk.
-		if hooks != "" && foldPaths([]string{hooks}).touches(p) {
+		if (len(hc) > 1 || hc[0] != "") && (foldedPaths{hc}).touches(comps) {
 			return KindHooks, true
 		}
 	}
@@ -1089,7 +1124,8 @@ func hooksDirOf(of, home, v string) string {
 
 // absInside is the absolute path v relative to of, slash-separated, when v is
 // at or below of as spelled, through symlinks (of v, or of its parent when v
-// does not exist), or with case folded; "" otherwise.
+// does not exist), or with case folded; "" otherwise. The result is spelled as v
+// is: files are opened by it.
 func absInside(of, v string) string {
 	if rel := relInside(of, v); rel != "" {
 		return rel
@@ -1107,7 +1143,13 @@ func absInside(of, v string) string {
 			}
 		}
 	}
-	return relInside(foldKey(of), foldKey(v))
+	rel := relInside(foldKey(of), foldKey(v))
+	if rel == "" || rel == "." {
+		return rel
+	}
+	// Folding leaves the separators, so rel is the last components of v.
+	vc := strings.Split(filepath.ToSlash(filepath.Clean(v)), "/")
+	return strings.Join(vc[max(0, len(vc)-1-strings.Count(rel, "/")):], "/")
 }
 
 // relInside is v relative to dir, slash-separated, when v is at or below dir;
