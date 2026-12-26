@@ -179,10 +179,16 @@ const s3ExpressSession = "s3express:CreateSession"
 var s3ObjectContentReads = []string{"s3:GetObjectAnnotation", "s3:GetObjectVersionAnnotation",
 	"s3:GetObjectVersionAnnotationForReplication", "s3:GetObjectVersionForReplication"}
 
+// s3ObjectReads are all the reads of an S3 object and of what is stored with it.
+var s3ObjectReads = slices.Concat([]string{"s3:GetObject", "s3:GetObjectVersion"}, s3ObjectContentReads)
+
+// S3ObjectReads returns a copy of the S3 object reads the investigate scope
+// denies outside s3_read.
+func S3ObjectReads() []string { return slices.Clone(s3ObjectReads) }
+
 // s3ObjectReadDenies are the S3 object reads the investigate scope denies
 // outside s3_read, and directory bucket sessions everywhere.
-var s3ObjectReadDenies = slices.Concat([]string{"s3:GetObject", "s3:GetObjectVersion"}, s3ObjectContentReads,
-	[]string{s3ExpressSession})
+var s3ObjectReadDenies = append(S3ObjectReads(), s3ExpressSession)
 
 // kmsDecrypt is denied unless S3 asks for it (kms:ViaService).
 const kmsDecrypt = "kms:Decrypt"
