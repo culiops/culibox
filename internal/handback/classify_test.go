@@ -82,6 +82,8 @@ func TestClassify(t *testing.T) {
 		sc = ClassScript
 		ar = ClassArchive
 		si = ClassSetID
+
+		noShebang = "exec bit and no #! line: a shell runs it as a script"
 	)
 	tests := []struct {
 		name       string
@@ -164,9 +166,10 @@ func TestClassify(t *testing.T) {
 		{name: "tar marker too early", file: "x.txt", mode: 0o644, head: func() []byte { h := make([]byte, 512); copy(h[256:], "ustar"); return h }(), want: nil},
 		{name: "tar head too short for the marker", file: "x.tar", mode: 0o644, head: make([]byte, 260), want: nil},
 
-		{name: "setuid text file", file: "x.txt", mode: fs.ModeSetuid | 0o755, head: []byte("hello"), want: []Class{si}, detailWant: "setuid bit"},
-		{name: "setgid text file", file: "x.txt", mode: fs.ModeSetgid | 0o755, head: []byte("hello"), want: []Class{si}, detailWant: "setgid bit"},
-		{name: "setuid and setgid", file: "x.txt", mode: fs.ModeSetuid | fs.ModeSetgid | 0o755, head: []byte("hello"), want: []Class{si}, detailWant: "setuid and setgid bits"},
+		{name: "setuid text file", file: "x.txt", mode: fs.ModeSetuid | 0o755, head: []byte("hello"), want: []Class{sc, si}, detailWant: noShebang + "; setuid bit"},
+		{name: "setgid text file", file: "x.txt", mode: fs.ModeSetgid | 0o755, head: []byte("hello"), want: []Class{sc, si}, detailWant: noShebang + "; setgid bit"},
+		{name: "setuid and setgid", file: "x.txt", mode: fs.ModeSetuid | fs.ModeSetgid | 0o755, head: []byte("hello"), want: []Class{sc, si}, detailWant: noShebang + "; setuid and setgid bits"},
+		{name: "setuid text file nobody can run", file: "x.txt", mode: fs.ModeSetuid | 0o644, head: []byte("hello"), want: []Class{si}, detailWant: "setuid bit"},
 		{name: "setuid ELF", file: "su", mode: fs.ModeSetuid | 0o755, head: elfHead(le, 2), want: []Class{ex, si}, detailWant: "ELF executable; setuid bit"},
 		{name: "setuid ELF as pdf", file: "x.pdf", mode: fs.ModeSetuid | 0o755, head: elfHead(le, 2), want: []Class{mm, ex, si}, detailWant: "ELF executable, extension says PDF; setuid bit"},
 
@@ -325,5 +328,96 @@ func TestEditedScript(t *testing.T) {
 	}
 	if !PlainScript("run.sh", x, sh) || PlainScript("run.sh", 0o644, sh) || PlainScript("run.sh", x, elf) {
 		t.Error("PlainScript wrong on its basic cases")
+	}
+}
+
+// A file with the exec bit that the kernel refuses is handed to /bin/sh (POSIX
+// execvp, and every shell), so a text file needs no "#!" line to run (#423).
+func TestClassifyExecWithoutShebang(t *testing.T) {
+	const why = "exec bit and no #! line: a shell runs it as a script"
+	line := func(nulAt int) []byte { // a comment line with a NUL at index nulAt, then a command
+		return []byte("#" + strings.Repeat("a", nulAt-1) + "\x00\necho ran\n")
+	}
+	midRune := func() []byte { // the head ends inside a two-byte rune
+		h := []byte("echo " + strings.Repeat("é", HeadBytes))
+		return h[:HeadBytes]
+	}
+	cases := []struct {
+		name string
+		file string
+		mode fs.FileMode
+		head []byte
+		want bool
+	}{
+		{"shell commands", "run", 0o755, []byte("echo hi\n"), true},
+		{"owner exec only", "run", 0o700, []byte("echo hi\n"), true},
+		{"group exec only", "run", 0o610, []byte("echo hi\n"), true},
+		{"others exec only", "run", 0o601, []byte("echo hi\n"), true},
+		{"no exec bit", "run", 0o644, []byte("echo hi\n"), false},
+		{"one byte, no newline", "run", 0o755, []byte("x"), true},
+		{"only a newline", "run", 0o755, []byte("\n"), true},
+		{"a shebang that does not start the file", "run", 0o755, []byte(" #!/bin/sh\necho hi\n"), true},
+		{"CRLF", "run.bat", 0o755, []byte("echo hi\r\n"), true},
+		{"UTF-8 BOM", "run", 0o755, []byte("\xef\xbb\xbf\necho hi\n"), true},
+		{"UTF-8 BOM before a shebang", "run", 0o755, []byte("\xef\xbb\xbf#!/bin/sh\necho hi\n"), true},
+		{"UTF-16 little-endian with BOM", "run", 0o755, []byte("\xff\xfee\x00c\x00h\x00o\x00\n\x00"), true},
+		{"UTF-16 big-endian with BOM", "run", 0o755, []byte("\xfe\xff\x00e\x00c\x00h\x00o\x00\n"), true},
+		{"not UTF-8 (Latin-1)", "run", 0o755, []byte("# caf\xe9\necho hi\n"), true},
+		{"head cut in the middle of a rune", "run", 0o755, midRune(), true},
+		{"NUL after the first line", "run", 0o755, []byte("echo hi\nexit 0\n\x00\x00\x00"), true},
+		{"NUL after an empty first line", "run", 0o755, []byte("\n\x00\necho hi\n"), true},
+		{"NUL on the first line, past what a shell samples", "run", 0o755, line(80), true},
+		{"NUL on the first line, the last byte a shell samples", "run", 0o755, line(79), false},
+		{"NUL first", "run", 0o755, []byte("\x00\necho hi\n"), false},
+		{"JPEG", "a.jpg", 0o755, []byte("\xff\xd8\xff\xe0\x00\x10JFIF\x00"), false},
+		{"zip by design", "a.docx", 0o755, pad([]byte("PK\x03\x04\x14\x00"), 64), false},
+		// The zip magic alone must not hide shell text under an office name.
+		{"zip magic and text under an office name", "a.docx", 0o755, []byte("PK\x03\x04\necho hi\n"), true},
+		// A text extension on text is no disguise, so no mismatch.
+		{"text named md", "README.md", 0o755, []byte("# Title\n"), true},
+		{"text named pdf", "a.pdf", 0o755, []byte("echo hi\n"), true},
+		// /bin/sh runs nothing from an empty file.
+		{"empty", "run", 0o755, nil, false},
+		{"empty, zero length", "run", 0o755, []byte{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			classes, detail := Classify(tc.file, tc.mode, tc.head)
+			var want []Class
+			wantDetail := ""
+			if tc.want {
+				want, wantDetail = []Class{ClassScript}, why
+			}
+			if !reflect.DeepEqual(classes, want) || detail != wantDetail {
+				t.Errorf("Classify = %v %q, want %v %q", classes, detail, want, wantDetail)
+			}
+		})
+	}
+}
+
+// The #420 rule stays limited to "#!" scripts; RunsAsScript is the wider set a
+// base file may hold for an edit of a file with no "#!" line to stay quiet.
+func TestPlainScriptNeedsAShebang(t *testing.T) {
+	sh, bare := []byte("#!/bin/sh\necho hi\n"), []byte("echo hi\n")
+	const x = fs.FileMode(0o755)
+	if PlainScript("run", x, bare) || EditedScript("run", x, bare, x, bare) ||
+		EditedScript("run", x, sh, x, bare) || EditedScript("run", x, bare, x, sh) {
+		t.Error("a file with no #! line counts as a plain script of #420")
+	}
+	if !RunsAsScript("run", x, bare) || !RunsAsScript("run", x, sh) {
+		t.Error("RunsAsScript refuses a plain 0755 script")
+	}
+	for name, no := range map[string]bool{
+		"0644":              RunsAsScript("run", 0o644, bare),
+		"0775":              RunsAsScript("run", 0o775, bare),
+		"symlink":           RunsAsScript("run", fs.ModeSymlink|x, bare),
+		"setuid":            RunsAsScript("run", fs.ModeSetuid|x, bare),
+		"empty":             RunsAsScript("run", x, nil),
+		"ELF":               RunsAsScript("run", x, elfHead(binary.LittleEndian, 2)),
+		"disguised shebang": RunsAsScript("notes.txt", x, sh),
+	} {
+		if no {
+			t.Errorf("RunsAsScript(%s) = true", name)
+		}
 	}
 }

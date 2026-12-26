@@ -38,6 +38,15 @@ var zipByDesign = map[string]bool{
 	"docx": true, "xlsx": true, "pptx": true, "odt": true, "jar": true, "apk": true, "epub": true,
 }
 
+// shellSample is how far into a file's first line a shell looks for a NUL byte
+// before it takes a file the kernel refused for a binary. bash 5.2, dash 0.5.12
+// and zsh 5.9 look 128 bytes in; bash 3.2, the /bin/sh of macOS, looks 80 in.
+// The smaller window is used: it flags more.
+const shellSample = 80
+
+// noShebangDetail is the detail of a script that has no "#!" line.
+const noShebangDetail = "exec bit and no #! line: a shell runs it as a script"
+
 // Classify decides which classes a file belongs to from its base name, its
 // mode (exec and setuid/setgid bits) and the first HeadBytes of its content.
 // It is pure: no I/O, and it never parses past the head. detail is a short
@@ -51,6 +60,7 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 
 	var content Class
 	var what string
+	noShebang := false // only text with the exec bit: no "#!" line
 	exe := executableKind(head)
 	switch {
 	case exe != "":
@@ -59,16 +69,19 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 		// A shebang file nobody can run is just text; the exec bit is the signal.
 		content, what = ClassScript, "script with exec bit"
 	default:
-		if kind := archiveKind(head); kind != "" {
-			if kind == "zip" && zipByDesign[ext] {
-				break
-			}
+		// A zip under an office name is that format, not an archive to flag. It
+		// still falls to the text check: a real one has a NUL early on.
+		if kind := archiveKind(head); kind != "" && !(kind == "zip" && zipByDesign[ext]) {
 			content, what = ClassArchive, kind+" archive"
+		} else if mode&0o111 != 0 && shellText(head) {
+			content, what, noShebang = ClassScript, noShebangDetail, true
 		}
 	}
 
 	if content != "" {
-		if mismatchExt[ext] {
+		// No mismatch for a file that is only text with the exec bit: README.md
+		// at 0755 (a mount that sets the bit on everything) is what it says.
+		if mismatchExt[ext] && !noShebang {
 			classes = append(classes, ClassMismatch)
 			what += ", extension says " + strings.ToUpper(ext)
 		}
@@ -94,16 +107,46 @@ func Classify(name string, mode fs.FileMode, head []byte) (classes []Class, deta
 	return classes, detail
 }
 
-// PlainScript reports whether a file is a plain exec-bit script: its mode is
-// exactly a regular 0o755 (so no setuid/setgid bit, no symlink, no other
-// permission bits) and Classify gives exactly [ClassScript], with no
-// extension mismatch and no set-id class.
-func PlainScript(name string, mode fs.FileMode, head []byte) bool {
+// shellText reports whether a shell would run a file with this head as a
+// script when the kernel refuses to (ENOEXEC): POSIX execvp and every shell hand
+// such a file to /bin/sh, so it needs no "#!" line.
+//
+// An empty file is not: /bin/sh runs nothing from it. A NUL byte early in the
+// first line is what a shell itself takes for a binary. Nothing else is, so no
+// encoding is checked: a BOM, Latin-1 or binary data after a first line of text
+// all run. UTF-16 is text with NUL bytes, told by its BOM; a shell refuses it
+// when typed, but a program that starts it through execvp does not.
+//
+// That last path has no check at all, so a file with an early NUL can still be
+// run that way. It is taken for data: flagging it would flag nearly every
+// binary data file that carries the exec bit.
+func shellText(head []byte) bool {
+	if len(head) == 0 {
+		return false
+	}
+	if bytes.HasPrefix(head, []byte("\xff\xfe")) || bytes.HasPrefix(head, []byte("\xfe\xff")) {
+		return true
+	}
+	line, _, _ := bytes.Cut(head[:min(len(head), shellSample)], []byte("\n"))
+	return bytes.IndexByte(line, 0) < 0
+}
+
+// RunsAsScript reports whether a file is a regular 0o755 file (so no
+// setuid/setgid bit, no symlink, no other permission bits) whose only class is
+// ClassScript, with or without a "#!" line.
+func RunsAsScript(name string, mode fs.FileMode, head []byte) bool {
 	if mode != 0o755 {
 		return false
 	}
 	classes, _ := Classify(name, mode, head)
 	return slices.Equal(classes, []Class{ClassScript})
+}
+
+// PlainScript reports whether a file is a plain exec-bit "#!" script:
+// RunsAsScript with a "#!" line. The "edited script the base has" rule (#420)
+// stays on these.
+func PlainScript(name string, mode fs.FileMode, head []byte) bool {
+	return bytes.HasPrefix(head, []byte("#!")) && RunsAsScript(name, mode, head)
 }
 
 // EditedScript reports whether a path that a base branch already has as a

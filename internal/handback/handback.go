@@ -15,7 +15,8 @@ const (
 	ClassMismatch Class = "extension-mismatch"
 	// ClassExecutable: ELF, Mach-O (thin or fat) or PE, found by content.
 	ClassExecutable Class = "executable"
-	// ClassScript: a "#!" script that also has an exec bit.
+	// ClassScript: a "#!" script, or any other file a shell would run as one,
+	// that also has an exec bit.
 	ClassScript Class = "exec-script"
 	// ClassArchive: zip, gzip, bzip2, xz, zstd, 7z, rar or tar.
 	ClassArchive Class = "archive"
@@ -50,7 +51,7 @@ type Report struct {
 	Truncated  string `json:"truncated,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
 	// Edited lists the paths a branch scan held back from Flags because the base
-	// tip already has them as plain scripts and the box only edited them (#420).
+	// tip already has them as plain "#!" scripts and the box only edited them (#420).
 	// Raw, sorted, once each. Not stored in records; MergeScan ignores it.
 	Edited []string `json:"-"`
 }

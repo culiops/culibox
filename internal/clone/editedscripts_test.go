@@ -573,3 +573,82 @@ func countArg(calls []string, want string) int {
 	}
 	return n
 }
+
+const bareScript = "echo hi\n"
+
+// newBareFx is newScriptFx with a main that also holds what a repo from a mount
+// with the exec bit on everything looks like: text files at 0755, no "#!" line.
+func newBareFx(t *testing.T) *branchFx {
+	t.Helper()
+	x := newScriptFx(t)
+	fixtureGit(t, x.of, "checkout", "-q", "main")
+	x.write("run", bareScript, 0o755)
+	x.write("README.md", "# title\n", 0o755)
+	x.write("data.bin", "\x00\x01", 0o755)
+	x.commit("exec files with no #!")
+	x.base = x.rev("main")
+	fixtureGit(t, x.of, "checkout", "-q", "-B", "box")
+	return x
+}
+
+func TestInspectBranchNewExecWithoutShebangIsAFlag(t *testing.T) {
+	t.Parallel()
+	x := newBareFx(t)
+	x.write("tools/new", bareScript, 0o755)
+	x.write("tools/empty", "", 0o755)
+	x.write("tools/quiet", bareScript, 0o644)
+	x.commit("add")
+	rep := x.inspect(handback.DefaultLimits())
+	if f, ok := flagFor(rep, "tools/new"); !ok || !hasClass(f, handback.ClassScript) || len(rep.Flags) != 1 || len(rep.Edited) != 0 {
+		t.Fatalf("flags = %+v edited %q, want tools/new alone", rep.Flags, rep.Edited)
+	}
+}
+
+// What the base has with the exec bit, a box only edited: not a new file coming
+// home, whichever way the "#!" line went. It is not counted either: the count
+// and its list are #420's, for "#!" scripts.
+func TestInspectBranchEditOfAnExecFileWithoutShebangIsQuiet(t *testing.T) {
+	t.Parallel()
+	x := newBareFx(t)
+	x.write("run", bareScript+"echo more\n", 0o755)
+	x.write("README.md", "# title\nmore\n", 0o755)
+	x.write("scripts/x.sh", "echo the shebang is gone\n", 0o755)
+	x.commit("edit")
+	rep := x.inspect(handback.DefaultLimits())
+	if len(rep.Flags) != 0 || len(rep.Edited) != 0 || rep.Truncated != "" {
+		t.Fatalf("flags = %+v edited %q truncated %q, want none", rep.Flags, rep.Edited, rep.Truncated)
+	}
+	if l := x.list(); l.Error != "" || l.Count != 0 {
+		t.Fatalf("list = %+v, want empty", l)
+	}
+}
+
+func TestInspectBranchExecWithoutShebangStaysAFlagInDoubt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ path, content string }{
+		"gained the exec bit":       {"notes.txt", bareScript},
+		"base is a program":         {"bin/tool", bareScript},
+		"base is data":              {"data.bin", bareScript},
+		"gained a shebang":          {"run", shScript},
+		"a path the base never had": {"run2", bareScript},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newBareFx(t)
+			x.write(tc.path, tc.content, 0o755)
+			x.commit("change")
+			rep := x.inspect(handback.DefaultLimits())
+			if f, ok := flagFor(rep, tc.path); !ok || !hasClass(f, handback.ClassScript) || len(rep.Edited) != 0 {
+				t.Fatalf("flags = %+v edited %q, want %s flagged", rep.Flags, rep.Edited, tc.path)
+			}
+		})
+	}
+	t.Run("the base lookup fails", func(t *testing.T) {
+		x := newBareFx(t)
+		x.write("run", bareScript+"echo more\n", 0o755)
+		x.commit("edit")
+		rep := InspectBranch(context.Background(), lsTreeFailsGit{x.g}, x.of, x.base, "refs/heads/box", handback.DefaultLimits())
+		if f, ok := flagFor(rep, "run"); !ok || !hasClass(f, handback.ClassScript) {
+			t.Fatalf("flags = %+v, want the flag kept", rep.Flags)
+		}
+	})
+}

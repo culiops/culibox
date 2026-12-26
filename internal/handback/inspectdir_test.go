@@ -121,6 +121,28 @@ func TestInspectDirFlagsNewFiles(t *testing.T) {
 	}
 }
 
+// The walker applies the same rule as the clone scan to a file with the exec bit
+// and no "#!" line (#423).
+func TestInspectDirFlagsExecWithoutShebang(t *testing.T) {
+	root := t.TempDir()
+	put(t, root, "run", []byte("echo hi\n"), 0o755)
+	put(t, root, "selfextract", []byte("echo hi\nexit 0\n\x00\x00"), 0o755)
+	put(t, root, "quiet", []byte("echo hi\n"), 0o644)
+	put(t, root, "empty", nil, 0o755)
+	put(t, root, "data", []byte("\x00\x01\x02"), 0o755)
+
+	rep := scan(t, root, time.Now().Add(-time.Minute), DefaultLimits())
+	if rep.Truncated != "" || len(rep.Flags) != 2 {
+		t.Fatalf("flags = %+v truncated %q, want run and selfextract only", rep.Flags, rep.Truncated)
+	}
+	for _, name := range []string{"run", "selfextract"} {
+		f, ok := flagFor(rep, name)
+		if !ok || !hasClass(f, ClassScript) || !sha256Hex.MatchString(f.SHA256) {
+			t.Errorf("%s flag = %+v ok=%v, want a hashed exec-script", name, f, ok)
+		}
+	}
+}
+
 func TestInspectDirIgnoresOldFiles(t *testing.T) {
 	root := t.TempDir()
 	put(t, root, "report.pdf", elfExec(), 0o644)
