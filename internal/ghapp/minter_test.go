@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,6 +298,33 @@ func (f *ghFake) total() int {
 	return len(f.reqs)
 }
 
+// The fake's server goroutines write its maps: a test reads and changes them
+// through these, under the lock. A request whose connection was cut can still be
+// writing when the client returns.
+func (f *ghFake) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reqs)
+}
+
+func (f *ghFake) bearer(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bearers[key]
+}
+
+func (f *ghFake) body(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bodies[key]
+}
+
+func (f *ghFake) handle(key string, h http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.handlers[key] = h
+}
+
 func serve(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
@@ -426,16 +454,16 @@ func TestMinterReposMintsMetadataTokenAndRevokes(t *testing.T) {
 		t.Fatalf("RepoList = %+v", got)
 	}
 	want := []string{"GET /app/installations", "POST /app/installations/9/access_tokens", "GET /installation/repositories", "DELETE /installation/token"}
-	if strings.Join(f.reqs, "|") != strings.Join(want, "|") {
-		t.Fatalf("requests = %v, want %v", f.reqs, want)
+	if reqs := f.requests(); strings.Join(reqs, "|") != strings.Join(want, "|") {
+		t.Fatalf("requests = %v, want %v", reqs, want)
 	}
-	if b := f.bodies["POST /app/installations/9/access_tokens"]; b != `{"permissions":{"metadata":"read"}}` {
+	if b := f.body("POST /app/installations/9/access_tokens"); b != `{"permissions":{"metadata":"read"}}` {
 		t.Fatalf("token body = %s", b)
 	}
-	if h := f.bearers["GET /installation/repositories"]; h != "Bearer ghs_list" {
+	if h := f.bearer("GET /installation/repositories"); h != "Bearer ghs_list" {
 		t.Fatalf("list auth = %q", h)
 	}
-	if h := f.bearers["DELETE /installation/token"]; h != "Bearer ghs_list" {
+	if h := f.bearer("DELETE /installation/token"); h != "Bearer ghs_list" {
 		t.Fatalf("revoke auth = %q", h)
 	}
 }
@@ -478,9 +506,7 @@ func TestMinterReposDropsStaleCachedInstallation(t *testing.T) {
 	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"a"}, Permissions: map[string]string{"contents": "read"}}); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.handlers["POST /app/installations/9/access_tokens"] = serve(404, `{"message":"Not Found"}`)
-	f.mu.Unlock()
+	f.handle("POST /app/installations/9/access_tokens", serve(404, `{"message":"Not Found"}`))
 	if _, err := m.Repos(context.Background(), "app", "acme"); err == nil {
 		t.Fatal("want an error")
 	}
@@ -564,10 +590,10 @@ func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
 	f, c := newGHFake(t, map[string]http.HandlerFunc{
 		"GET /app/installations": serve(200, `[]`),
 	})
-	f.handlers["GET /app"] = func(w http.ResponseWriter, r *http.Request) {
+	f.handle("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		m.SetApps(app("cid2")) // redefined while this lookup is in flight
 		io.WriteString(w, `{"slug":"`+slug+`"}`)
-	}
+	})
 	m = NewMinter(app("cid"), c)
 	_, err := m.Installation(context.Background(), "app", "acme")
 	var ni *NotInstalledError
@@ -582,7 +608,7 @@ func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
 	}
 	// The new App's own answer carries its own link.
 	slug = "new-app"
-	f.handlers["GET /app"] = serve(200, `{"slug":"new-app"}`)
+	f.handle("GET /app", serve(200, `{"slug":"new-app"}`))
 	_, err = m.Installation(context.Background(), "app", "acme")
 	if !errors.As(err, &ni) || ni.InstallURL != "https://github.com/apps/new-app/installations/new" {
 		t.Fatalf("err = %v (%+v)", err, ni)
@@ -609,7 +635,7 @@ func TestMintForASessionRefusesAnAppPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"repositories":["shop-web"],"permissions":{"metadata":"read","vulnerability_alerts":"read"}}`
-	if got := f.bodies["POST /app/installations/9/access_tokens"]; got != want {
+	if got := f.body("POST /app/installations/9/access_tokens"); got != want {
 		t.Fatalf("CreateToken body = %s, want %s", got, want)
 	}
 
@@ -682,10 +708,10 @@ func TestMintDoesNotCacheInstallationOfRedefinedApp(t *testing.T) {
 	f, c := newGHFake(t, map[string]http.HandlerFunc{
 		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
 	})
-	f.handlers["GET /repos/acme/shop-web/installation"] = func(w http.ResponseWriter, r *http.Request) {
+	f.handle("GET /repos/acme/shop-web/installation", func(w http.ResponseWriter, r *http.Request) {
 		m.SetApps(app("cid2")) // redefined while this lookup is in flight
 		io.WriteString(w, `{"id":9}`)
-	}
+	})
 	m = NewMinter(app("cid"), c)
 	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, Permissions: map[string]string{"contents": "read"}}); err != nil {
 		t.Fatal(err)
