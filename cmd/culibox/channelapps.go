@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/store"
@@ -34,7 +35,9 @@ const (
 )
 
 // channelApps tells what the apps that are on have to say: a run that failed,
-// an approval that ended, a report that is ready. Nothing of it waits for an
+// an approval that ended, a report that is ready. An app with notify: needs_you
+// has no ready report to tell: it says what needs the person, that it waits for
+// a confirm, or that it has not looked for a day. Nothing of it waits for an
 // answer. Entries reads only the apps store. No word of an app's, or of an
 // agent's in it, is told, not in Read either: this text leaves the machine.
 type channelApps struct {
@@ -109,8 +112,11 @@ func (c *channelApps) Entries() []chat.Entry {
 }
 
 // channelNewsID names exactly one piece of news. An approval that is renewed is
-// another record.
+// another record, and each further 24 hours without a look is another time.
 func channelNewsID(n store.News) string {
+	if n.Silent {
+		return n.InstanceID + ":silent:" + strconv.FormatInt(n.At.Unix(), 10)
+	}
 	if n.RunID != "" {
 		return n.RunID + ":" + n.State
 	}
@@ -118,9 +124,20 @@ func channelNewsID(n store.News) string {
 }
 
 // words says what happened; "" when there is nothing to tell: a run that
-// finished without a report. c.mu is held.
+// finished without a report, or, with notify: needs_you, with nothing new that
+// needs the person; and a failure or a wait that was told already. c.mu is held.
 func (c *channelApps) words(n store.News) string {
 	switch {
+	case n.Silent:
+		return "has not looked for 24 hours"
+	case n.Again:
+		return ""
+	case n.State == store.StateSkipped:
+		return "waiting for you to confirm it"
+	case n.NeedsYou == 1:
+		return "1 thing needs you"
+	case n.NeedsYou > 1:
+		return strconv.Itoa(n.NeedsYou) + " things need you"
 	case n.RunID == "":
 		return "approval ended"
 	case n.State == store.StateFailed:
@@ -152,6 +169,9 @@ func (c *channelApps) keptReport(n store.News) (bool, error) {
 	if err != nil {
 		return false, nil // it stays unreadable
 	}
+	if m.Notify == manifest.NotifyNeedsYou {
+		return false, nil // it is heard only when something needs the person
+	}
 	steps, err := c.eng.Store.ListSteps(n.RunID)
 	if err != nil {
 		return false, err
@@ -182,9 +202,11 @@ var channelRunWords = map[runner.Class]string{
 }
 
 // Read says how the run failed, that the approval ended, or how many findings of
-// the report are open. All of it is in CuliBox's own words: a stored reason can
-// end in a program's output that was cut before it was stored, and the mask does
-// not know half a secret. The same can be true of any line of a report.
+// the report are open; for what needs the person, a wait for a confirm and a day
+// without a look, only where to see it. All of it is in CuliBox's own words: a
+// stored reason can end in a program's output that was cut before it was stored,
+// and the mask does not know half a secret. The same can be true of any line of a
+// report.
 func (c *channelApps) Read(ref, prompt string) (chat.Content, error) {
 	news, err := c.news()
 	if err != nil {
@@ -195,6 +217,8 @@ func (c *channelApps) Read(ref, prompt string) (chat.Content, error) {
 		return chat.Content{}, chat.ErrGone
 	}
 	switch n := news[i]; {
+	case n.Silent || n.State == store.StateSkipped || n.NeedsYou > 0:
+		return chat.Content{Text: "Open CuliBox to see what it is."}, nil
 	case n.RunID == "":
 		return chat.Content{Text: apps.EndedWords(n.At) + "."}, nil
 	case n.State == store.StateFailed:

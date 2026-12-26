@@ -89,6 +89,7 @@ type Store struct {
 	path     string
 	newerErr error // non-nil: the file is from a newer CuliBox; every write returns it
 	now      func() time.Time
+	speaks   sync.Map // confirmedVersion -> bool (speaksOnNeed)
 }
 
 // Open opens (creating if needed) the apps database at path.
@@ -1457,9 +1458,9 @@ func (s *Store) ClearPaused(id, ifPaused string) (bool, error) {
 }
 
 // Confirmed is what a person confirmed: the app version, the needs they saw
-// (JSON the store does not interpret), the hash of that summary, and the
-// choices behind it. ClearPaused, when set, clears the pause in the same
-// statement if it is still that one.
+// (JSON of which the store reads only notify, for ListNews), the hash of that
+// summary, and the choices behind it. ClearPaused, when set, clears the pause in
+// the same statement if it is still that one.
 type Confirmed struct {
 	Version        string
 	ConfirmedNeeds string
