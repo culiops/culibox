@@ -1445,6 +1445,13 @@ test("findings: the run page draws a Findings section under the report, a row fo
   assert.ok(open.length >= 2);
 });
 
+test("findings: an empty list is no findings after a run that finished, and says nothing after one that failed", async () => {
+  let t = await openDetail({ findings: { findings: [] } });
+  assert.deepStrictEqual(sectionOf(t).all((n) => n.tag === "p").map((n) => n.textContent), ["This report has no findings."]);
+  t = await openDetail({ findings: { findings: [] }, detail: DETAIL({ run: RUN({ state: "failed", class: "crash", reason: "the findings of this run cannot be read" }) }) });
+  assert.deepStrictEqual(sectionOf(t).all((n) => n.tag === "p").map((n) => n.textContent), ["This run failed, so an empty list does not mean that there is nothing."]);
+});
+
 test("findings: set-aside findings sit in a closed details 'Set aside (N)' that stays as the person left it across a repaint", async () => {
   const t = await openDetail({ findings: FINDINGS() });
   const det = byCls(sectionOf(t), "apprun-aside")[0];

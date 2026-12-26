@@ -249,6 +249,12 @@ test("open findings and the month's paid-API money", () => {
   assert.deepStrictEqual(f(0, "r"), ["No open findings"]);
   assert.deepStrictEqual(f(0, undefined), [], "no report yet: nothing to say");
   assert.deepStrictEqual(f(null, undefined), ["The last report could not be read"]);
+  // A run that failed says nothing about what it did not find: its report may be the very thing that failed. What it did find is still said, and
+  // so is what an older run found.
+  const failed = (n, run) => model(card({ open_findings: n, findings_run: run, last_run: { id: "r", state: "failed", class: "crash", reason: "the findings of this run cannot be read", ended: "2026-12-18T14:09:00Z" } })).lines.filter((l) => l.kind === "findings").map((l) => l.text);
+  assert.deepStrictEqual(failed(0, "r"), []);
+  assert.deepStrictEqual(failed(2, "r"), ["2 open findings"]);
+  assert.deepStrictEqual(failed(0, "older"), ["No open findings"]);
   const b = model(card({ budget: { month: "2026-12", spent_usd: 1.234, ceiling_usd: 5, base_usd: 5, raise_to_usd: 10, raised: false, can_raise: false } }));
   assert.ok(b.lines.some((l) => l.kind === "budget" && l.text === "Paid API this month: $1.23 of $5.00"));
 });

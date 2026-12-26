@@ -758,7 +758,8 @@ function appsCardModel(card, o) {
   if (needs > 0) lines.push({ kind: "needs", text: needs + (needs === 1 ? " thing needs you" : " things need you") });
   else if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
   else if (typeof c.open_findings === "number" && c.open_findings > 0) lines.push({ kind: "findings", text: c.open_findings + (c.open_findings === 1 ? " open finding" : " open findings") });
-  else if (c.open_findings === 0 && appsStr(c.findings_run) !== "") lines.push({ kind: "findings", text: "No open findings" });
+  // A run that failed says nothing about what it did not find: its report may be the very thing that failed.
+  else if (c.open_findings === 0 && appsStr(c.findings_run) !== "" && !(last && last.state === "failed" && last.id === c.findings_run)) lines.push({ kind: "findings", text: "No open findings" });
   if (c.budget && typeof c.budget === "object") lines.push({ kind: "budget", text: "Paid API this month: " + appsMoney(c.budget.spent_usd) + " of " + appsMoney(c.budget.ceiling_usd) });
 
   let signIn = null;

@@ -869,7 +869,12 @@ function apprunFindingsSection(st) {
   const sec = apprunSection("apprun-findings-sec", "Findings");
   if (f.state === "err") { sec.append(apprunAlert(f.msg)); return sec; }
   if (f.error) { sec.append(apprunMk("p", "apprun-findings-bad apprun-note-warn apprun-warn t-sm", APPRUN_FINDINGS_BAD)); return sec; }
-  if (f.open.length === 0 && f.setAside.length === 0) { sec.append(apprunMk("p", "t-sm muted", "This report has no findings.")); return sec; }
+  if (f.open.length === 0 && f.setAside.length === 0) {
+    // A failed run's list may be empty because the list is what failed: it is no "all clear".
+    const failed = !!(st.detail && st.detail.run && st.detail.run.state === "failed");
+    sec.append(apprunMk("p", "t-sm muted", failed ? "This run failed, so an empty list does not mean that there is nothing." : "This report has no findings."));
+    return sec;
+  }
   if (f.open.length === 0) sec.append(apprunMk("p", "t-sm muted", "Nothing is open: every finding is set aside."));
   for (const row of f.open) sec.append(apprunFindingRow(f, row));
   if (f.setAside.length > 0) {
