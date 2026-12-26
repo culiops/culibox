@@ -9426,6 +9426,29 @@ test("with the last owner it goes too, and a project that was read only has no R
   assert.strictEqual(readLine(ro, ALSO).textContent, ALSO);
 });
 
+test("Duplicate: what apps may also read is among what the copy gets, in the page's words, and goes into the copy", async () => {
+  const t = cloudPage({}, ALERTS_DOC);
+  await t.box.pfvShow("aws-ops");
+  await dupFromMenu(t);
+  const names = cloudNames(t);
+  assert.strictEqual(names.filter((n) => n === ALSO).length, 1);
+  assert.strictEqual(names.indexOf(ALSO), names.findIndex((n) => n.startsWith("culiops")) + 1, "right after the owners");
+  typeName(t, "aws-ops-copy");
+  await btn(t, "Create copy").click();
+  assert.deepStrictEqual(t.box.posts[0].github.app_permissions, { vulnerability_alerts: "read" });
+  // A project without it, and a copy that runs on this machine: no such line.
+  const none = cloudPage();
+  await none.box.pfvShow("aws-ops");
+  await dupFromMenu(none);
+  assert.doesNotMatch(rootOf(none).textContent, /Apps may also read/);
+  const host = cloudPage({}, ALERTS_DOC);
+  await host.box.pfvShow("aws-ops");
+  await dupFromMenu(host);
+  assert.match(rootOf(host).textContent, /Apps may also read/);
+  pickTier(host, "host");
+  assert.doesNotMatch(rootOf(host).textContent, /Apps may also read/);
+});
+
 test("what apps may also read, taken away by itself, asks for no new box", async () => {
   const t = cloudPage({}, ALERTS_DOC);
   await t.box.pfvShow("aws-ops");

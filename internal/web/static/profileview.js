@@ -519,7 +519,7 @@ function pfvMoreRows(view, doc, a, x) {
 // row the item is drawn from (what the read view's Remove opens the block with), scope its words with a small first letter.
 // Websites also lists, after its line, "<host> through CuliBox" for each of `through` (1b: the hosts CuliBox reaches for the box, for the
 // Library entries that need a token; the box itself does not reach them, so the line above stays as it is). Such an item has no src.
-// GitHub ends with what only apps may read (`also`: the binding's app_permissions), an item with a Remove of its own (remove).
+// GitHub ends with what only apps may read (`also`: the words of pfvDetailView's cloud block), an item with a Remove of its own (remove).
 function pfvAccessRows(view, cloud, reachable, through, also) {
   const short = pfvDep("shortPath", "./fsops.js");
   const low = (t) => (typeof t === "string" && t !== "" ? t.charAt(0).toLowerCase() + t.slice(1) : "");
@@ -534,10 +534,7 @@ function pfvAccessRows(view, cloud, reachable, through, also) {
   const aws = of(["AWS", "Old-style AWS"]).map((r) => item(r, r.kind === "AWS" ? "AWS " + r.name : "Old-style AWS setting" + (r.name ? " (" + r.name + ")" : "")));
   if (aws.length) rows.push({ kind: "Cloud", items: aws });
   const gh = of(["GitHub"]).map((r) => item(r, r.name + (r.sub ? " (" + String(r.sub).replace(/^repo /, "") + ")" : "")));
-  if (gh.length && also && typeof also === "object" && Object.keys(also).length) {
-    const text = pfvDep("appsGitHubAlso", "./appsmodel.js")(also);
-    gh.push({ text, tag: "", scope: "", missing: false, remove: true, src: { kind: "GitHub", name: text, also: true } });
-  }
+  if (also) gh.push({ text: also, tag: "", scope: "", missing: false, remove: true, src: { kind: "GitHub", name: also, also: true } });
   if (gh.length) rows.push({ kind: "GitHub", items: gh });
   const tok = of(["Token"]).map((r) => item(r, r.name));
   if (tok.length) rows.push({ kind: "Tokens", items: tok });
@@ -589,6 +586,8 @@ function pfvDetailView(o) {
   const cloudEdit = edit && !fixed("cloud");
   blocks.push({
     id: "cloud", label: "Cloud and tokens", edit: cloudEdit, add: cloudEdit ? "+ Add access" : "", rows: cloud, count: cloud.length, note: m.tokenNote,
+    // also: what only apps may read on GitHub (the binding's app_permissions), "" for nothing. No row: the block editor draws its own.
+    also: cloud.some((r) => r.kind === "GitHub") ? pfvDep("appsGitHubAlso", "./appsmodel.js")(doc.github && doc.github.app_permissions) : "",
     // The value, then its helper line (frame M2.1): the page draws them as a value and a muted line, the block in edit as one sentence.
     lines: cloud.length ? [] : ["Nothing yet", "It cannot use AWS, GitHub or any token."],
   });
@@ -777,7 +776,7 @@ function pfvReadView(o) {
   // The Library entries that need a token and would load: the Websites row says CuliBox reaches their hosts for the box (box projects only).
   const lib = tier === "box" && x.library && typeof x.library === "object" ? x.library : null;
   const through = lib ? pfvDep("libBearerHosts", "./librarymodel.js")(pfvLibPicks(doc.library), lib.entries, lib.tokens) : [];
-  const rows = pfvAccessRows(view, cloud.rows, reach.rows, through, doc.github && doc.github.app_permissions);
+  const rows = pfvAccessRows(view, cloud.rows, reach.rows, through, cloud.also);
   const access = { id: "access", label: "Access", edit, add: edit ? "+ Add access" : "", lines: [], rows, count: rows.length, note: "", cloud: cloud.rows, reach: reach.rows };
 
   // The account New session signs the project in with: its pin, else the one it would carry from the last start (boxLogin).
