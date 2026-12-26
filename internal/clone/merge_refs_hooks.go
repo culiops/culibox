@@ -50,7 +50,7 @@ func lefthookNames() []string {
 func hookScanDirs(hooks []string) []string {
 	dirs := []string{".husky"}
 	for _, h := range hooks {
-		if h = path.Clean(h); h != "." && h != "" && !slices.ContainsFunc(dirs, func(d string) bool { return strings.EqualFold(d, h) }) {
+		if h = path.Clean(h); h != "." && h != "" && !slices.ContainsFunc(dirs, func(d string) bool { return foldEq(d, h) }) {
 			dirs = append(dirs, h)
 		}
 	}
@@ -435,7 +435,7 @@ func (s *refSink) readRecipeName(rel, kind string) {
 		s.readRecipe(rel, kind)
 		return
 	}
-	pat = strings.ToLower(pat)
+	pat = foldKey(pat)
 	if _, err := path.Match(pat, ""); err != nil {
 		s.fail(errScanCap)
 		return
@@ -670,7 +670,7 @@ func (s *refSink) justMod(dir string, args []string) {
 		for _, d := range []string{dir, "."} {
 			rel := path.Join(d, c)
 			l := s.listing(path.Dir(rel))
-			if name, ok := l.names[strings.ToLower(path.Base(rel))]; ok {
+			if name, ok := l.names[foldKey(path.Base(rel))]; ok {
 				s.readRecipe(path.Join(path.Dir(rel), name), "just")
 			}
 			if dir == "." {

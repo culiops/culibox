@@ -105,9 +105,10 @@ var (
 	pythonishRE = regexp.MustCompile(`^(python[0-9.]*|pypy[0-9.]*|py|uv|uvx|pipx|poetry|pdm|hatch|rye)$`)
 	// A command that runs node reads "--import / -r / --require module".
 	nodeishRE = regexp.MustCompile(`^(node|nodejs|bun|deno|tsx|ts-node|npx)$`)
-	moduleRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$`)
+	moduleRE  = regexp.MustCompile(`^[\pL_][\pL\pM\pN_]*(\.[\pL_][\pL\pM\pN_]*)*$`)
 	// A plain word: no "/", no extension (a "." in it makes it a name, not a word).
-	plainWordRE = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9_@+-]{0,63}$`)
+	// Letters of every script count: a folder can have any name.
+	plainWordRE = regexp.MustCompile(`^[\pL\pN_@][\pL\pM\pN_@+-]{0,63}$`)
 )
 
 // dirFlags take a folder the command runs in or reads its project from.

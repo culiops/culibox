@@ -9,9 +9,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/handback"
@@ -799,6 +799,7 @@ func (m *merger) rangeEntries(logFrom, treeFrom, to string, emptyOK bool) ([]mer
 // load or run it (kind). check refuses on it; ListHostFiles (#405) lists by it.
 type hostRules struct {
 	gc          *gitConfigScan
+	gitDenied   foldedPaths // gc.denied
 	agentDenied func(p string) bool
 	importPaths []string
 	rd          *refDenies
@@ -823,7 +824,7 @@ func (m *merger) hostRules(home string) (*hostRules, *MergeResult) {
 	if err != nil {
 		return nil, m.scanFailed("cannot read the Claude Code config", err)
 	}
-	return &hostRules{gc: gc, agentDenied: agentDenied, importPaths: importPaths, rd: rd,
+	return &hostRules{gc: gc, gitDenied: foldPaths(gc.denied), agentDenied: agentDenied, importPaths: importPaths, rd: rd,
 		tools: listedToolRule(m.of, m.toolDirs, m.toolDirsErr)}, nil
 }
 
@@ -850,7 +851,7 @@ func (r *hostRules) stageOne(p string, gitlink bool) (Kind, bool) {
 		return k, true
 	}
 	switch {
-	case importDenied(p, r.gc.denied):
+	case r.gitDenied.touches(p):
 		return KindGit, true
 	case r.agentDenied(p):
 		return KindImport, true
@@ -1006,9 +1007,8 @@ func denyFirst(entries []mergeEntry, max int, deny func(mergeEntry) bool) []stri
 // file host tools trust: MergeDenyNames, MergeDenyPatterns, MergeDenyDirs,
 // MergeDenyTop, MergeDenyTopPaths, or at,
 // under or a parent of one of hookDirs (repo-relative directories, "." for the
-// whole repo). Case-insensitive throughout, by strings.EqualFold per path
-// component: on a case-insensitive file system (macOS) .Claude/ is .claude/,
-// and folding only adds refusals elsewhere.
+// whole repo). Names are compared by foldKey: on a case-insensitive file system
+// (macOS) .Claude/ is .claude/, and folding only adds refusals elsewhere.
 func mergeDenied(p string, hookDirs []string) bool {
 	_, ok := mergeDeniedKind(p, hookDirs)
 	return ok
@@ -1017,33 +1017,32 @@ func mergeDenied(p string, hookDirs []string) bool {
 // mergeDeniedKind is mergeDenied with the kind of the first rule that matched,
 // read in this order: dirs, names, patterns, top paths, top dirs, hooks dirs.
 func mergeDeniedKind(p string, hookDirs []string) (Kind, bool) {
-	comps := strings.Split(p, "/")
+	comps := foldComps(p)
 	for _, c := range comps {
 		for _, d := range MergeDenyDirs {
-			if strings.EqualFold(c, d) {
+			if c == foldKey(d) {
 				return mergeDirKinds[d], true
 			}
 		}
 	}
 	base := comps[len(comps)-1]
 	for _, n := range MergeDenyNames {
-		if strings.EqualFold(base, n) {
+		if base == foldKey(n) {
 			return mergeNameKinds[n], true
 		}
 	}
-	fb := foldKey(base)
 	for _, pat := range MergeDenyPatterns {
-		if ok, _ := path.Match(foldKey(pat), fb); ok {
+		if ok, _ := path.Match(foldKey(pat), base); ok {
 			return mergePatternKinds[pat], true
 		}
 	}
 	for _, tp := range MergeDenyTopPaths {
-		if foldPrefix(strings.Split(tp, "/"), comps) {
+		if tc := foldComps(tp); len(tc) <= len(comps) && slices.Equal(tc, comps[:len(tc)]) {
 			return mergeTopPathKinds[tp], true
 		}
 	}
 	for _, d := range MergeDenyTop {
-		if strings.EqualFold(comps[0], d) {
+		if comps[0] == foldKey(d) {
 			return mergeTopKinds[d], true
 		}
 	}
@@ -1053,41 +1052,11 @@ func mergeDeniedKind(p string, hookDirs []string) (Kind, bool) {
 		}
 		// At, under, or above it: a symlink at a parent (tools -> evil)
 		// re-points the hooks dir tools/hk at evil/hk.
-		if hooks != "" {
-			hc := strings.Split(hooks, "/")
-			if foldPrefix(hc, comps) || foldPrefix(comps, hc) {
-				return KindHooks, true
-			}
+		if hooks != "" && foldPaths([]string{hooks}).touches(p) {
+			return KindHooks, true
 		}
 	}
 	return "", false
-}
-
-// foldKey maps every letter of s to the smallest member of its case-folding
-// orbit, so two strings that strings.EqualFold match have the same key, and a
-// pattern keyed the same way matches what EqualFold would.
-func foldKey(s string) string {
-	return strings.Map(func(r rune) rune {
-		m := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			m = min(m, f)
-		}
-		return m
-	}, s)
-}
-
-// foldPrefix reports whether the path components pre are the first components
-// of p (or all of them), each compared with strings.EqualFold.
-func foldPrefix(pre, p []string) bool {
-	if len(pre) > len(p) {
-		return false
-	}
-	for i := range pre {
-		if !strings.EqualFold(pre[i], p[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 // mergeSystemGitConfig is the system git config the user's git reads. A var so
@@ -1138,7 +1107,7 @@ func absInside(of, v string) string {
 			}
 		}
 	}
-	return relInside(strings.ToLower(of), strings.ToLower(v))
+	return relInside(foldKey(of), foldKey(v))
 }
 
 // relInside is v relative to dir, slash-separated, when v is at or below dir;

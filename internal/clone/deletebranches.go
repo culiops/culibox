@@ -289,7 +289,7 @@ func deleteBoxBranches(ctx context.Context, g StdinGit, dataDir, of, base, baseS
 // branch in another spelling. It only ever keeps more.
 func namedInUse(checkedOut map[string]bool, ref string) bool {
 	for other := range checkedOut {
-		if strings.EqualFold(other, ref) {
+		if foldEq(other, ref) {
 			return true
 		}
 	}

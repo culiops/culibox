@@ -42,7 +42,7 @@ func (m *merger) agentImportDenies(home string) (func(p string) bool, []string, 
 	if err != nil {
 		return nil, nil, err
 	}
-	return func(p string) bool { return importDenied(p, targets) }, targets, nil
+	return foldPaths(targets).touches, targets, nil
 }
 
 // importTargets returns the repo-relative (slash-separated) paths of every
@@ -285,12 +285,5 @@ func readRegularMax(f *os.File, limit int) ([]byte, error) {
 // under or a parent of one of targets: a symlink at a parent re-points the
 // imported file. Case-insensitive, like mergeDenied.
 func importDenied(p string, targets []string) bool {
-	pc := strings.Split(p, "/")
-	for _, t := range targets {
-		tc := strings.Split(t, "/")
-		if foldPrefix(pc, tc) || foldPrefix(tc, pc) {
-			return true
-		}
-	}
-	return false
+	return foldPaths(targets).touches(p)
 }

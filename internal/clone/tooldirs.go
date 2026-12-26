@@ -27,8 +27,8 @@ const toolEntriesMax = 1000
 
 // toolRule says which paths of one repository a program folder holds or runs.
 type toolRule struct {
-	all   bool       // every path: a folder is the repository or holds it
-	under [][]string // the folders below the repository and what their programs link to, as path components
+	all   bool        // every path: a folder is the repository or holds it
+	under foldedPaths // the folders below the repository and what their programs link to, keyed
 	// err: a folder could not be read, so what its programs link to is unknown.
 	// The caller refuses, after the paths the rule does know.
 	err error
@@ -69,9 +69,8 @@ func listedToolRule(of string, dirs []string, listErr error) toolRule {
 // apart, a folder that differs only in case is held back as well, the safe
 // side), and by identity for a second mount of the same disk. A folder that is
 // not there counts too: the branch checked out now may not have it, and a merge
-// would make it. Not matched: another Unicode normalization of a name, and a
-// folder mounted by itself at a second path, with nothing of the repository
-// above it.
+// would make it. Not matched: a folder mounted by itself at a second path, with
+// nothing of the repository above it.
 //
 // An entry directly in a folder is a program a box calls by name, so one that
 // is a link holds back its target too. Links deeper in the folder, and what a
@@ -148,7 +147,7 @@ func (t *toolRule) addPath(repo toolRepo, dir string) {
 		if foldPrefix(dc, o) {
 			t.all = true
 		} else if foldPrefix(o, dc) {
-			t.under = append(t.under, dc[len(o):])
+			t.under = append(t.under, foldComps(strings.Join(dc[len(o):], "/")))
 		}
 	}
 }
@@ -159,7 +158,7 @@ func (t *toolRule) add(repo toolRepo, p string) {
 		if len(rel) == 0 {
 			t.all = true
 		} else {
-			t.under = append(t.under, rel)
+			t.under = append(t.under, foldComps(strings.Join(rel, "/")))
 		}
 	}
 }
@@ -171,16 +170,7 @@ func (t toolRule) denied(rel string) bool {
 	if t.all {
 		return true
 	}
-	if len(t.under) == 0 {
-		return false
-	}
-	comps := strings.Split(rel, "/")
-	for _, u := range t.under {
-		if foldPrefix(u, comps) || foldPrefix(comps, u) {
-			return true
-		}
-	}
-	return false
+	return t.under.touches(rel)
 }
 
 // toolRepo is the repository side of the comparison.

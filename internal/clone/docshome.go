@@ -108,11 +108,11 @@ var agentInstructionNames = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"
 
 func agentInstructionName(name string) bool {
 	for _, n := range agentInstructionNames {
-		if strings.EqualFold(name, n) {
+		if foldEq(name, n) {
 			return true
 		}
 	}
-	return strings.HasSuffix(strings.ToLower(name), ".mdc")
+	return strings.HasSuffix(foldKey(name), ".mdc")
 }
 
 func docLike(name string) bool { return docsExts[strings.ToLower(path.Ext(name))] }
@@ -172,7 +172,7 @@ func dotDirWanted(rel string) bool {
 
 func skipDocsDir(name string) bool {
 	for _, d := range docsSkipDirs {
-		if strings.EqualFold(name, d) {
+		if foldEq(name, d) {
 			return true
 		}
 	}

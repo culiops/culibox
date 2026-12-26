@@ -183,11 +183,11 @@ func (s *refSink) scanRepo(hooks []string) {
 	s.file(".vscode/tasks.json", scanVSCodeTasks)
 	miseSeen := map[string]bool{}
 	for _, f := range miseNames {
-		miseSeen[strings.ToLower(f)] = true
+		miseSeen[foldKey(f)] = true
 		s.file(f, scanMise)
 	}
 	for _, f := range s.topMiseFiles() {
-		if !miseSeen[strings.ToLower(f)] {
+		if !miseSeen[foldKey(f)] {
 			s.file(f, scanMise)
 		}
 	}
@@ -293,7 +293,7 @@ func (s *refSink) topMiseFiles() []string {
 	}
 	var out []string
 	for _, e := range ents {
-		n := strings.ToLower(e.Name())
+		n := foldKey(e.Name())
 		if e.IsDir() || !strings.HasSuffix(n, ".toml") {
 			continue
 		}
@@ -405,7 +405,7 @@ func (s *refSink) runScripts(r scriptRef) {
 		if recipeRunners[r.runner] {
 			l := s.listing(dir)
 			for _, f := range recipeFiles[r.runner] {
-				name, ok := l.names[strings.ToLower(f)]
+				name, ok := l.names[foldKey(f)]
 				if !ok {
 					continue
 				}
@@ -537,7 +537,7 @@ func (s *refSink) plainWord(pw plainWord) {
 				continue
 			}
 			l := s.listing(base)
-			w := strings.ToLower(pw.word) + "."
+			w := foldKey(pw.word) + "."
 			for i := sort.SearchStrings(l.sorted, w); i < len(l.sorted) && strings.HasPrefix(l.sorted[i], w); i++ {
 				s.addRaw(path.Join(base, l.names[l.sorted[i]]))
 			}
@@ -549,11 +549,11 @@ func (s *refSink) plainWord(pw plainWord) {
 		}
 		l := s.listing(base)
 		for _, cand := range append([]string{""}, scriptExts...) {
-			if name, ok := l.names[strings.ToLower(pw.word+cand)]; ok {
+			if name, ok := l.names[foldKey(pw.word+cand)]; ok {
 				s.addRaw(path.Join(base, name))
 			}
 		}
-		w := strings.ToLower(pw.word)
+		w := foldKey(pw.word)
 		if !pw.tool || len(w) < 2 || toolConfigSkip[w] {
 			continue
 		}
@@ -566,7 +566,7 @@ func (s *refSink) plainWord(pw plainWord) {
 }
 
 // plainPattern is one plain word looked up in a folder: word is
-// foldKey(strings.ToLower(word)); tool adds the tool-config prefix rule.
+// foldKey(word); tool adds the tool-config prefix rule.
 type plainPattern struct {
 	word    string
 	tool    bool
@@ -590,7 +590,7 @@ func (pm *plainMatcher) addSrc(base, word string) {
 		pm.byBase = map[string][]plainPattern{}
 	}
 	k := foldKey(base)
-	pp := plainPattern{word: foldKey(strings.ToLower(word)), srcOnly: true}
+	pp := plainPattern{word: foldKey(word), srcOnly: true}
 	if !slices.Contains(pm.byBase[k], pp) {
 		pm.byBase[k] = append(pm.byBase[k], pp)
 	}
@@ -602,7 +602,7 @@ func (pm *plainMatcher) add(base, word string, tool bool) {
 		pm.byBase = map[string][]plainPattern{}
 	}
 	k := foldKey(base)
-	pp := plainPattern{word: foldKey(strings.ToLower(word)), tool: tool}
+	pp := plainPattern{word: foldKey(word), tool: tool}
 	if !slices.Contains(pm.byBase[k], pp) {
 		pm.byBase[k] = append(pm.byBase[k], pp)
 	}
@@ -613,7 +613,7 @@ func (pm *plainMatcher) addGlob(base, pat string) {
 	if pm.globs == nil {
 		pm.globs = map[string][]string{}
 	}
-	k, g := foldKey(path.Clean(base)), foldKey(strings.ToLower(pat))
+	k, g := foldKey(path.Clean(base)), foldKey(pat)
 	if !slices.Contains(pm.globs[k], g) {
 		pm.globs[k] = append(pm.globs[k], g)
 	}
@@ -638,7 +638,7 @@ func (pm *plainMatcher) merge(o *plainMatcher) {
 	}
 }
 
-// compAfter returns the component of p (split, repo-relative) right after the
+// compAfter returns the component of p (its foldComps, repo-relative) right after the
 // folder base (a foldKey'd key of byBase or globs), case-folded; ok is false
 // when p is not under base.
 func compAfter(pc []string, base string) (string, bool) {
@@ -649,13 +649,13 @@ func compAfter(pc []string, base string) (string, bool) {
 			return "", false
 		}
 		for i := range bc {
-			if foldKey(pc[i]) != bc[i] {
+			if pc[i] != bc[i] {
 				return "", false
 			}
 		}
 		n = len(bc)
 	}
-	return foldKey(pc[n]), true
+	return pc[n], true
 }
 
 // denied reports whether p (repo-relative, slash-separated) is, or is under, an
@@ -664,7 +664,7 @@ func compAfter(pc []string, base string) (string, bool) {
 // a tool word, "<word>.*" or ".<word>*" (plainWord's rules, case-folded); or
 // that component matches a recipe glob kept for the folder.
 func (pm *plainMatcher) denied(p string) bool {
-	pc := strings.Split(p, "/")
+	pc := foldComps(p)
 	for base, pps := range pm.byBase {
 		c, ok := compAfter(pc, base)
 		if !ok {
@@ -686,7 +686,7 @@ func (pm *plainMatcher) denied(p string) bool {
 					return true
 				}
 			}
-			if pp.tool && len(w) >= 2 && !toolConfigSkip[strings.ToLower(w)] &&
+			if pp.tool && len(w) >= 2 && !toolConfigSkip[w] &&
 				(strings.HasPrefix(c, w+".") || strings.HasPrefix(c, "."+w)) {
 				return true
 			}
@@ -738,7 +738,7 @@ func (s *refSink) listing(base string) *dirListing {
 		return l
 	}
 	for _, e := range ents {
-		k := strings.ToLower(e.Name())
+		k := foldKey(e.Name())
 		if _, ok := l.names[k]; !ok {
 			l.names[k] = e.Name()
 			l.sorted = append(l.sorted, k)
@@ -844,22 +844,13 @@ func (m *merger) configRefDenies(home string, hooks []string) (*refDenies, error
 		return nil, err
 	}
 	refs := sink.paths()
-	split := make([][]string, len(refs))
-	for i, r := range refs {
-		split[i] = strings.Split(r, "/")
-	}
+	named := foldPaths(refs)
 	quiet := map[string]bool{}
 	for _, p := range repoDenyPaths(sink.of, sink.envRaws) {
 		quiet[foldKey(path.Clean(p))] = true
 	}
 	return &refDenies{quiet: quiet, denied: func(p string) bool {
-		pc := strings.Split(p, "/")
-		for _, tc := range split {
-			if foldPrefix(pc, tc) || foldPrefix(tc, pc) {
-				return true
-			}
-		}
-		return sink.pm.denied(p)
+		return named.touches(p) || sink.pm.denied(p)
 	}, paths: refs}, nil
 }
 
