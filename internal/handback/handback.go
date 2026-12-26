@@ -59,7 +59,8 @@ type Report struct {
 	// a line to show beside other flags, never a reason to list a record.
 	ExecAll bool `json:"exec_all,omitempty"`
 	// Edited lists the paths a branch scan held back from Flags because the base
-	// tip already has them as plain "#!" scripts and the box only edited them (#420).
+	// tip already has them as plain exec-bit scripts, with a "#!" line or none as
+	// now, and the box only edited them (#420, #423).
 	// Raw, sorted, once each. Not stored in records; MergeScan ignores it.
 	Edited []string `json:"-"`
 }

@@ -605,20 +605,23 @@ func TestInspectBranchNewExecWithoutShebangIsAFlag(t *testing.T) {
 }
 
 // A file the base has with the exec bit and no "#!" line, that a box edited and
-// left without one: not a new file coming home. It is not counted either: the
-// count and its list are #420's, for "#!" scripts.
-func TestInspectBranchEditOfAnExecFileWithoutShebangIsQuiet(t *testing.T) {
+// left without one, is not a new file coming home. It is not a flag, and it is
+// counted and listed with the edited scripts, like a "#!" one (founder decision
+// on #423): not silent.
+func TestInspectBranchEditOfAnExecFileWithoutShebangIsListedNotFlagged(t *testing.T) {
 	t.Parallel()
 	x := newBareFx(t)
 	x.write("run", bareScript+"echo more\n", 0o755)
 	x.write("README.md", "# title\nmore\n", 0o755)
+	x.write("scripts/x.sh", shScript+"echo more\n", 0o755)
 	x.commit("edit")
 	rep := x.inspect(handback.DefaultLimits())
-	if len(rep.Flags) != 0 || len(rep.Edited) != 0 || rep.Truncated != "" {
-		t.Fatalf("flags = %+v edited %q truncated %q, want none", rep.Flags, rep.Edited, rep.Truncated)
+	want := []string{"README.md", "run", "scripts/x.sh"}
+	if len(rep.Flags) != 0 || !slices.Equal(rep.Edited, want) || rep.Truncated != "" {
+		t.Fatalf("flags = %+v edited %q truncated %q, want none flagged and %q edited", rep.Flags, rep.Edited, rep.Truncated, want)
 	}
-	if l := x.list(); l.Error != "" || l.Count != 0 {
-		t.Fatalf("list = %+v, want empty", l)
+	if l := x.list(); l.Error != "" || l.Count != 3 || !slices.Equal(l.Paths, want) {
+		t.Fatalf("list = %+v, want the same three", l)
 	}
 }
 

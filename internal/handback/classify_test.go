@@ -414,14 +414,19 @@ func TestClassifyExecWithoutShebang(t *testing.T) {
 	}
 }
 
-// The #420 rule stays limited to "#!" scripts; RunsAsScript is the wider set a
-// base file may hold for an edit of a file with no "#!" line to stay quiet.
-func TestPlainScriptNeedsAShebang(t *testing.T) {
+// The "edited script the base has" rule (#420) covers a file with no "#!" line
+// too (founder decision on #423), but never a file that gained or lost the line.
+func TestEditedScriptAndTheShebangLine(t *testing.T) {
 	sh, bare := []byte("#!/bin/sh\necho hi\n"), []byte("echo hi\n")
 	const x = fs.FileMode(0o755)
-	if PlainScript("run", x, bare) || EditedScript("run", x, bare, x, bare) ||
-		EditedScript("run", x, sh, x, bare) || EditedScript("run", x, bare, x, sh) {
-		t.Error("a file with no #! line counts as a plain script of #420")
+	if PlainScript("run", x, bare) {
+		t.Error("a file with no #! line is a plain #! script")
+	}
+	if !EditedScript("run", x, bare, x, bare) || !EditedScript("run", x, sh, x, sh) {
+		t.Error("an edit that leaves the #! line as it was is not an edit")
+	}
+	if EditedScript("run", x, sh, x, bare) || EditedScript("run", x, bare, x, sh) {
+		t.Error("gaining or losing the #! line counts as an edit")
 	}
 	if !RunsAsScript("run", x, bare) || !RunsAsScript("run", x, sh) {
 		t.Error("RunsAsScript refuses a plain 0755 script")

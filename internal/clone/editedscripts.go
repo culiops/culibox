@@ -19,11 +19,9 @@ import (
 // set. Both judge the same input: the base..tip raw log against the base tip's
 // tree, through settleHeld below. Every doubt ends as a flag.
 //
-// #420 is about "#!" scripts. A file with no "#!" line is also flagged when it
-// has the exec bit (#423), and a repo from a mount that sets the bit on
-// everything has it on every file. So an edit of a base 0755 text file with no
-// "#!" line before and none after stays quiet, neither flagged nor listed, as
-// before the flag existed. Gaining or losing the "#!" line is always a flag: it
+// A script here is any file a shell would run as one: with a "#!" line, or with
+// the exec bit and none (#423). Both are listed and counted as edited, so an
+// edit is never silent. Gaining or losing the "#!" line is always a flag: it
 // changes what runs the file.
 
 // logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
@@ -38,7 +36,8 @@ func logEdited(rep handback.Report, ref, source string) {
 // MaxEditedRows is how many edited-script paths ListEditedScripts keeps; Count is the full number.
 const MaxEditedRows = 200
 
-// EditedScripts is the live list of the scripts a box only edited.
+// EditedScripts is the live list of the scripts a box only edited, with and
+// without a "#!" line.
 type EditedScripts struct {
 	Paths []string // raw (the key the file viewer looks up), sorted, at most MaxEditedRows
 	Count int      // how many in all
@@ -220,11 +219,11 @@ func (s *branchScan) keepInBase(base string) bool {
 	return true
 }
 
-// settleHeld splits the entries held back by done() in three: the paths of "#!"
-// scripts the base tip already has as such (edited: raw, sorted, once each), the
-// entries with no "#!" line whose path the base has as a script with none either
-// (dropped), and the held entries to flag as before (rest). Any failure, or no
-// time left, puts every held entry in rest and returns the error.
+// settleHeld splits the entries held back by done() in two: the paths of the
+// scripts the base tip already has in the same form, with a "#!" line or with
+// none (edited: raw, sorted, once each), and the held entries to flag as before
+// (rest). Any failure, or no time left, puts every held entry in rest and
+// returns the error.
 func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, err error) {
 	if len(s.held) == 0 {
 		return nil, nil, nil
@@ -269,7 +268,7 @@ func (s *branchScan) settleHeld(base string) (edited []string, rest []heldFlag, 
 		switch shebang, ok := have[p]; {
 		case !ok || h.shebang != shebang:
 			rest = append(rest, h)
-		case h.shebang && !listed[p]:
+		case !listed[p]:
 			listed[p] = true
 			edited = append(edited, p)
 		}

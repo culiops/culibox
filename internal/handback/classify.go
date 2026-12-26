@@ -143,17 +143,18 @@ func RunsAsScript(name string, mode fs.FileMode, head []byte) bool {
 }
 
 // PlainScript reports whether a file is a plain exec-bit "#!" script:
-// RunsAsScript with a "#!" line. The "edited script the base has" rule (#420)
-// stays on these.
+// RunsAsScript with a "#!" line.
 func PlainScript(name string, mode fs.FileMode, head []byte) bool {
 	return bytes.HasPrefix(head, []byte("#!")) && RunsAsScript(name, mode, head)
 }
 
 // EditedScript reports whether a path that a base branch already has as a
-// plain script was only edited by the box: PlainScript holds for both the
-// base version and the box's version at the same path.
+// script was only edited by the box: RunsAsScript holds for both the base
+// version and the box's version at the same path, and neither gained nor lost
+// its "#!" line.
 func EditedScript(name string, baseMode fs.FileMode, baseHead []byte, newMode fs.FileMode, newHead []byte) bool {
-	return PlainScript(name, baseMode, baseHead) && PlainScript(name, newMode, newHead)
+	return RunsAsScript(name, baseMode, baseHead) && RunsAsScript(name, newMode, newHead) &&
+		PlainScript(name, baseMode, baseHead) == PlainScript(name, newMode, newHead)
 }
 
 // executableKind names the ELF, Mach-O or PE kind in head, or "" if it is none.

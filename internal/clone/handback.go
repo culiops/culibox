@@ -177,7 +177,7 @@ type heldFlag struct {
 	detail  string
 	sum     string
 	note    string
-	shebang bool // a "#!" script (#420); else one with no "#!" line (#423)
+	shebang bool // has a "#!" line; the base's file must match to count as edited
 }
 
 // flagOfHeld is the flag the entry would have raised: a held entry is always exactly [exec-script].
