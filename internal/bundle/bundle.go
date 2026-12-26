@@ -70,7 +70,7 @@ const (
 // ReasonImportChanged. Fixed strings: never where the link leads.
 const (
 	ReasonLinkDenied     = "leads to credentials, keys, agent transcripts or CuliBox's own files, or to a folder that holds some"
-	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so a box gets nothing from there; keep the file in a folder of its own and link to it from both"
+	ReasonLinkOtherAgent = "leads into another coding agent's own folder, which also holds its login and its chats, so nothing but Codex's AGENTS.md and prompts reaches a box from there; keep the file in a folder of its own and link to it from both"
 	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
 	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
 	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
@@ -302,6 +302,7 @@ func (m *Manager) bundleGuard() *HostGuard {
 	}
 	deny := m.hostDeny(home, own)
 	g := newHostGuard(m.opts.Source, home, deny)
+	g.homeNames = map[string][]string{}
 	for _, d := range deny {
 		rel, err := filepath.Rel(home, d)
 		if err != nil {
@@ -311,7 +312,8 @@ func (m *Manager) bundleGuard() *HostGuard {
 		// Only names a program chose: a hidden folder, or one of the fixed list.
 		// A folder the user named (a data_dir ~/data) means nothing elsewhere.
 		if strings.HasPrefix(rel, ".") && !strings.HasPrefix(rel, "..") && rel != "." || slices.Contains(homeCredentialPaths, rel) {
-			g.homeNames = append(g.homeNames, strings.ToLower(rel))
+			n := "/" + strings.ToLower(rel)
+			g.homeNames[path.Base(n)] = append(g.homeNames[path.Base(n)], n)
 		}
 	}
 	for _, d := range otherAgentFolders {
@@ -319,6 +321,9 @@ func (m *Manager) bundleGuard() *HostGuard {
 		g.agentDirs = append(g.agentDirs, p)
 		if fi, err := os.Stat(p); err == nil {
 			g.agentIDs = append(g.agentIDs, fi)
+			if r, err := filepath.EvalSymlinks(p); err == nil {
+				g.agentDirs = append(g.agentDirs, r)
+			}
 		}
 	}
 	return g
@@ -367,6 +372,14 @@ const codexFolder = ".codex"
 
 var otherAgentFolders = []string{codexFolder}
 
+// codexShared are the two entries of codexFolder that hold no login and that
+// people share with Claude Code by a link, the file and the folder: the
+// bundle's walk follows a link to them (founder, 2026-12-26).
+const (
+	codexSharedFile   = "AGENTS.md"
+	codexSharedFolder = "prompts"
+)
+
 // homeCredentialPaths are credential stores (and other places that hold a
 // secret) under the home that are not already covered by box.HostSocketDirs
 // (which holds .ssh, .docker and the like). They are slash paths. A CLAUDE.md
@@ -378,7 +391,7 @@ var homeCredentialPaths = []string{
 	".config/op", ".oci", ".config/doctl", ".pgpass",
 	// Git and package-registry tokens.
 	".netrc", ".git-credentials", ".npmrc", ".pypirc", ".cargo/credentials.toml", ".m2/settings.xml",
-	".gem/credentials",
+	".gem/credentials", ".config/git/credentials", ".cargo/credentials", ".config/containers/auth.json",
 	// Secret stores and keyrings (Linux and macOS).
 	".gnupg", ".vault-token", ".password-store", ".local/share/keyrings", ".local/share/kwalletd",
 	"Library/Keychains",
@@ -387,7 +400,7 @@ var homeCredentialPaths = []string{
 	// another agent's folder whole.
 	".claude/projects", ".claude/history.jsonl",
 	".claude/file-history", ".claude/session-env", ".claude/sessions", ".claude/shell-snapshots", ".claude/backups",
-	codexFolder,
+	codexFolder, ".local/share/opencode/auth.json",
 	// Flatpak app data: each app's own home, browsers' profiles included.
 	".var/app",
 	// Browser profiles (cookies and saved logins), Linux then macOS.

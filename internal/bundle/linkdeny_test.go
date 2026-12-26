@@ -1,6 +1,7 @@
 package bundle
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -900,23 +901,186 @@ func TestBundleConfigFileInADotfilesRepo(t *testing.T) {
 	}
 }
 
-// The user whose CLAUDE.md or commands live in another agent's folder is told
-// that, not that their rules are a credential.
-func TestBundleLinkIntoAnotherAgentsFolder(t *testing.T) {
-	home, src, m := linkSource(t)
-	impWrite(t, filepath.Join(home, ".codex", "AGENTS.md"), "rules\n")
-	impWrite(t, filepath.Join(home, ".codex", "prompts", "p.md"), "p\n")
-	if err := os.Remove(filepath.Join(src, "CLAUDE.md")); err != nil {
-		t.Fatal(err)
+// Codex's AGENTS.md and prompts hold no login, so a CLAUDE.md or commands shared
+// with Codex come along (founder, 2026-12-26). They may be links themselves.
+func TestBundleCodexSharedFilesComeAlong(t *testing.T) {
+	for name, move := range map[string]func(t *testing.T, home, codex string){
+		"plain": func(*testing.T, string, string) {},
+		"the-folder-is-a-link": func(t *testing.T, home, codex string) {
+			real := filepath.Join(home, "dotfiles", "codex")
+			if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(codex, real); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, real, codex)
+		},
+		"both-are-links": func(t *testing.T, home, codex string) {
+			for _, n := range []string{"AGENTS.md", "prompts"} {
+				real := filepath.Join(home, "dotfiles", n)
+				if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(filepath.Join(codex, n), real); err != nil {
+					t.Fatal(err)
+				}
+				symlink(t, real, filepath.Join(codex, n))
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, src, m := linkSource(t)
+			codex := filepath.Join(home, ".codex")
+			impWrite(t, filepath.Join(codex, "AGENTS.md"), "rules\n")
+			impWrite(t, filepath.Join(codex, "prompts", "p.md"), "p\n")
+			impWrite(t, filepath.Join(codex, "prompts", "sub", "q.md"), "q\n")
+			move(t, home, codex)
+			if err := os.Remove(filepath.Join(src, "CLAUDE.md")); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, "../.codex/AGENTS.md", filepath.Join(src, "CLAUDE.md"))
+			symlink(t, filepath.Join(codex, "prompts"), filepath.Join(src, "commands", "codex"))
+			symlink(t, filepath.Join(codex, "prompts", "sub", "q.md"), filepath.Join(src, "commands", "q.md"))
+			b := ensure(t, m)
+			wantFile(t, b, "CLAUDE.md", "rules\n")
+			wantFile(t, b, "commands/codex/p.md", "p\n")
+			wantFile(t, b, "commands/codex/sub/q.md", "q\n")
+			wantFile(t, b, "commands/q.md", "q\n")
+			wantNoLinkDrops(t, b)
+		})
 	}
-	symlink(t, "../.codex/AGENTS.md", filepath.Join(src, "CLAUDE.md"))
-	symlink(t, filepath.Join(home, ".codex", "prompts"), filepath.Join(src, "commands", "codex"))
-	symlink(t, filepath.Join(home, ".aws"), filepath.Join(src, "commands", "aws"))
+}
+
+// The rest of the Codex folder stays out, whatever the way in: named, through
+// one of the two shared names, or by a name that only looks like one.
+func TestBundleRestOfTheCodexFolderStaysOut(t *testing.T) {
+	home, src, m := linkSource(t)
+	codex := filepath.Join(home, ".codex")
+	for _, p := range []string{"auth.json", "config.toml", "sessions/s.jsonl", "AGENTS.md.bak", "prompts2/p.md", "sessions/AGENTS.md"} {
+		impWrite(t, filepath.Join(codex, filepath.FromSlash(p)), "sekret\n")
+	}
+	impWrite(t, filepath.Join(codex, "prompts", "p.md"), "p\n")
+	symlink(t, "../auth.json", filepath.Join(codex, "prompts", "in.md"))
+	symlink(t, "auth.json", filepath.Join(codex, "AGENTS.md"))
+	symlink(t, codex, filepath.Join(home, "alias"))
+	other := filepath.Join(filepath.Dir(home), "disk", "me", ".codex")
+	impWrite(t, filepath.Join(other, "AGENTS.md"), "sekret\n")
+	want := map[string]string{"commands/all/in.md": "a link in prompts to the login"}
+	for i, p := range []string{".codex", ".codex/auth.json", ".codex/config.toml", ".codex/sessions", ".codex/sessions/AGENTS.md", ".codex/AGENTS.md",
+		".codex/AGENTS.md.bak", ".codex/prompts2", ".codex/prompts/in.md", ".codex/prompts/../auth.json", "alias/auth.json", "../disk/me/.codex/AGENTS.md"} {
+		n := fmt.Sprintf("commands/c%d", i)
+		symlink(t, home+"/"+p, filepath.Join(src, filepath.FromSlash(n)))
+		want[n] = p
+	}
+	symlink(t, filepath.Join(codex, "prompts"), filepath.Join(src, "commands", "all"))
 	b := ensure(t, m)
-	for n, want := range map[string]string{"CLAUDE.md": ReasonLinkOtherAgent, "commands/codex": ReasonLinkOtherAgent, "commands/aws": ReasonLinkDenied} {
-		if got := dropReason(b, n); got != want {
-			t.Errorf("%s: reason %q, want %q", n, got, want)
+	noSecret(t, b)
+	wantFile(t, b, "commands/all/p.md", "p\n")
+	for n, p := range want {
+		if got := dropReason(b, n); got != ReasonLinkOtherAgent {
+			t.Errorf("%s (%s): reason %q", n, p, got)
 		}
+	}
+}
+
+// deniedLinks are links to a file (or a folder) in a place of the list that is
+// itself a link to an ordinary place, as a dotfiles manager that links single
+// files makes them: what is there is still the credential.
+func deniedLinks(t *testing.T, home string) map[string]string {
+	t.Helper()
+	disk := filepath.Join(filepath.Dir(home), "disk", "me")
+	out := map[string]string{} // where a link leads -> the reason expected
+	for i, p := range []string{".aws/config", ".ssh/key", ".docker/daemon.json", ".config/gh/hosts.yml", ".gnupg/k", ".claude/projects/p/s.jsonl",
+		".local/share/culibox/x.secret", ".mozilla/p/cookies", ".config/gcloud/deep/er/c.json", ".npmrc2/../.kube/config"} {
+		real := filepath.Join(home, "dotfiles", fmt.Sprintf("s%d", i))
+		impWrite(t, real, "sekret\n")
+		symlink(t, real, filepath.Join(home, filepath.FromSlash(p)))
+		out[filepath.Join(home, filepath.FromSlash(p))] = ReasonLinkDenied
+	}
+	// A folder in a place, linked elsewhere; a link in that place's own words.
+	impWrite(t, filepath.Join(home, "dotfiles", "sso", "t.json"), "sekret\n")
+	symlink(t, "../dotfiles/sso", filepath.Join(home, ".aws", "sso"))
+	out[filepath.Join(home, ".aws", "sso")] = ReasonLinkDenied
+	out[filepath.Join(home, ".aws", "sso", "t.json")] = ReasonLinkDenied
+	// Two links in a row out of the place.
+	symlink(t, filepath.Join(home, ".aws", "config"), filepath.Join(home, "short"))
+	out[filepath.Join(home, "short")] = ReasonLinkDenied
+	// Another agent's.
+	symlink(t, "../dotfiles/s0", filepath.Join(home, ".codex", "auth.json"))
+	out[filepath.Join(home, ".codex", "auth.json")] = ReasonLinkOtherAgent
+	// Another home's: a file in a folder, a place that is a file, and one that is a folder.
+	impWrite(t, filepath.Join(disk, "dot", "aws", "credentials"), "sekret\n")
+	symlink(t, "../dot/aws/credentials", filepath.Join(disk, ".ssh", "id"))
+	symlink(t, "dot/aws/credentials", filepath.Join(disk, ".npmrc"))
+	symlink(t, "dot/aws", filepath.Join(disk, ".aws"))
+	for _, p := range []string{".ssh/id", ".npmrc", ".aws", ".aws/credentials"} {
+		out[filepath.Join(disk, filepath.FromSlash(p))] = ReasonLinkDenied
+	}
+	return out
+}
+
+func TestBundleDeniedFileThatIsALinkIsLeftOut(t *testing.T) {
+	home, src, m := linkSource(t)
+	places := deniedLinks(t, home)
+	if _, err := os.Stat("/proc/self/cwd"); err == nil {
+		// An ordinary file, named through what a program holds.
+		places["/proc/self/cwd/hostwalk.go"] = ReasonLinkSystem
+	}
+	want, i := map[string]string{}, 0
+	for p, reason := range places {
+		n := fmt.Sprintf("commands/l%d", i)
+		i++
+		symlink(t, p, filepath.Join(src, filepath.FromSlash(n)))
+		want[n] = p + "\x00" + reason
+	}
+	b := ensure(t, m)
+	noSecret(t, b)
+	for n, w := range want {
+		p, reason, _ := strings.Cut(w, "\x00")
+		if got := dropReason(b, n); got != reason {
+			t.Errorf("link to %s: reason %q, want %q", p, got, reason)
+		}
+	}
+	wantFile(t, b, "commands/own.md", "own command\n")
+}
+
+// Another home taken in whole, with places in it that are links themselves: the
+// walk comes to the link by its own name, not through one of yours.
+func TestBundlePlaceThatIsALinkInAnotherHome(t *testing.T) {
+	home, src, m := linkSource(t)
+	other := filepath.Join(filepath.Dir(home), "disk", "me")
+	impWrite(t, filepath.Join(other, "dot", "n.md"), "n\n")
+	impWrite(t, filepath.Join(filepath.Dir(home), "store", "f"), "sekret\n")
+	symlink(t, "../../store/f", filepath.Join(other, ".npmrc"))
+	symlink(t, "../../store", filepath.Join(other, ".aws"))
+	symlink(t, "../../../store/f", filepath.Join(other, ".config", "gh"))
+	symlink(t, other, filepath.Join(src, "agents", "all"))
+	b := ensure(t, m)
+	noSecret(t, b)
+	wantFile(t, b, "agents/all/dot/n.md", "n\n")
+	for _, p := range []string{".npmrc", ".aws", ".config/gh"} {
+		if got := dropReason(b, "agents/all/"+p); got != ReasonLinkDenied {
+			t.Errorf("%s: reason %q", p, got)
+		}
+	}
+}
+
+// A copy from this machine follows links by the same steps.
+func TestHostGuardDeniedFileThatIsALinkIsRefused(t *testing.T) {
+	home, _, m := linkSource(t)
+	i := 0
+	for p := range deniedLinks(t, home) {
+		i++
+		if err := walkWithLink(t, home, fmt.Sprintf("s%d", i), p, m.HostGuard()); !errors.Is(err, ErrLinkRefused) {
+			t.Errorf("link to %s: %v", p, err)
+		}
+	}
+	real := filepath.Join(home, "code", "ok.md")
+	impWrite(t, real, "ok\n")
+	symlink(t, real, filepath.Join(home, "code", "again.md"))
+	if err := walkWithLink(t, home, "fine", filepath.Join(home, "code", "again.md"), m.HostGuard()); err != nil {
+		t.Errorf("an ordinary chain: %v", err)
 	}
 }
 

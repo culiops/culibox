@@ -91,7 +91,8 @@ type heldDir struct {
 	root  *os.Root
 	path  string
 	chain []fs.FileInfo
-	kept  bool // the walk closes root at its end (hostWalk.held)
+	place string // why the folder itself is no place to go into, "" when it is (HostGuard.placeOf)
+	kept  bool   // the walk closes root at its end (hostWalk.held)
 }
 
 func (d heldDir) lstat(name string) (fs.FileInfo, error) {
@@ -148,6 +149,9 @@ type resolved struct {
 	leaf string
 	fi   fs.FileInfo
 	path string
+	// passed is why the way here is refused, whatever the end is: it went
+	// through a place of the list and out again by a link in it.
+	passed string
 }
 
 func (r *resolved) dir() heldDir { return r.dirs[len(r.dirs)-1] }
@@ -335,10 +339,10 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 			return err
 		}
 		defer d.close()
-		reason, bad := "", false
-		if w.lax() {
-			reason, bad = w.g.folderRefused(d)
-		} else {
+		// Being in a place of the list, or holding one, is refused to a copy
+		// only: for the bundle that is where the config folder lies.
+		reason, bad := d.place, d.place != ""
+		if !w.lax() {
 			reason, bad = w.g.heldRefused(d.path, d.chain)
 		}
 		if bad {
@@ -354,6 +358,9 @@ func (w *hostWalk) entry(parent heldDir, name, rel string, depth int) error {
 
 // link follows the link name in parent, at rel.
 func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
+	if reason, bad := w.g.anotherHome(filepath.Join(parent.path, name), parent.chain); bad {
+		return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
+	}
 	target, err := parent.readlink(name)
 	if err != nil {
 		return w.unresolved(rel, err)
@@ -377,7 +384,11 @@ func (w *hostWalk) link(parent heldDir, name, rel string, depth int) error {
 	if w.lax() {
 		refused = w.g.bundleLinkRefused
 	}
-	if reason, bad := refused(r.path, r.chain()); bad {
+	reason, bad := refused(r.path, r.chain())
+	if !bad && r.passed != "" {
+		reason, bad = r.passed, true
+	}
+	if bad {
 		return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 	}
 	// The walked folder itself too: a skill folder that is a link into a
@@ -465,7 +476,7 @@ func (w *hostWalk) file(parent heldDir, name string, fi fs.FileInfo, rel string)
 		return err
 	}
 	if w.lax() {
-		if reason, bad := w.g.anotherHome(filepath.Join(parent.path, name), parent.chain, true); bad {
+		if reason, bad := w.g.anotherHome(filepath.Join(parent.path, name), parent.chain); bad {
 			return &LinkError{Rel: rel, Reason: reason, Err: ErrLinkRefused}
 		}
 	}
@@ -500,7 +511,7 @@ func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldD
 	if err != nil {
 		chain := append(append([]fs.FileInfo{}, parent.chain...), fi)
 		if w.lax() && errors.Is(err, fs.ErrPermission) && othersOnly(chain) {
-			return heldDir{path: at, chain: chain}, nil
+			return heldDir{path: at, chain: chain, place: w.g.placeOf(at, chain)}, nil
 		}
 		return heldDir{}, err
 	}
@@ -510,7 +521,7 @@ func (w *hostWalk) openChild(parent heldDir, name string, fi fs.FileInfo) (heldD
 		return heldDir{}, ErrWalkChanged
 	}
 	chain := append(append([]fs.FileInfo{}, parent.chain...), st)
-	return heldDir{root: r, path: at, chain: chain}, nil
+	return heldDir{root: r, path: at, chain: chain, place: w.g.placeOf(at, chain)}, nil
 }
 
 // othersOnly is true when nobody but another user (root, in practice) can
@@ -563,7 +574,8 @@ func (w *hostWalk) step(parent heldDir, name string, fi fs.FileInfo) (heldDir, e
 // it is and spliced in, as the kernel resolves a path. It ends at a folder or
 // a file; a missing step is fs.ErrNotExist, a file used as a folder (a step
 // or a slash after it) ENOTDIR, more than maxResolveHops links or more than
-// maxResolveSteps folders deep ELOOP.
+// maxResolveSteps folders deep ELOOP. What it went through that the guard has on
+// its list is resolved.passed.
 func (w *hostWalk) resolve(abs string) (*resolved, error) {
 	st, err := w.slash.Stat(".")
 	if err != nil {
@@ -594,8 +606,15 @@ func (w *hostWalk) resolve(abs string) (*resolved, error) {
 		if err != nil {
 			return fail(err)
 		}
+		if r.passed == "" && top.place != "" && !w.g.sharedEntry(top, s) {
+			r.passed = top.place
+		}
 		switch {
 		case fi.Mode()&os.ModeSymlink != 0:
+			if r.passed == "" {
+				// What a place of another home is a link to has no such name.
+				r.passed, _ = w.g.anotherHome(filepath.Join(top.path, s), top.chain)
+			}
 			if hops++; hops > maxResolveHops {
 				return fail(syscall.ELOOP)
 			}
@@ -668,26 +687,70 @@ func systemPlace(p string) bool {
 	return false
 }
 
-// anotherHome is why the held place p, outside the home, is a place of the
-// list in some other home (another user's, a Windows one, a backup disk): its
-// path has the names of one as steps in a row (.aws, .config/gh), in any letter
-// case. With ends they must be its last steps: what the walk reaches without a
-// link is told at the place itself, not by where the config folder lies.
-func (g *HostGuard) anotherHome(p string, chain []fs.FileInfo, ends bool) (string, bool) {
-	at := strings.ToLower(filepath.ToSlash(p)) + "/"
-	for _, n := range g.homeNames {
-		if i := strings.LastIndex(at, "/"+n+"/"); i < 0 || ends && i+len(n)+2 != len(at) {
+// anotherHome is why the held place p, outside the home, is itself a place of
+// the list in some other home (another user's, a Windows one, a backup disk):
+// its last steps are the names of one (.aws, .config/gh), in any letter case.
+// What lies in such a folder is told by the way there (resolved.passed), or by
+// not going into it (heldDir.place).
+func (g *HostGuard) anotherHome(p string, chain []fs.FileInfo) (string, bool) {
+	at := strings.ToLower(filepath.ToSlash(p))
+	for _, n := range g.homeNames[path.Base(at)] {
+		if !strings.HasSuffix(at, n) {
 			continue
 		}
 		if g.homeID != nil && slices.ContainsFunc(chain, func(fi fs.FileInfo) bool { return os.SameFile(fi, g.homeID) }) {
 			return "", false // the list itself says what is refused in the home
 		}
-		if slices.Contains(otherAgentFolders, n) {
+		if slices.Contains(otherAgentFolders, n[1:]) {
 			return ReasonLinkOtherAgent, true
 		}
 		return ReasonImportDenied, true
 	}
 	return "", false
+}
+
+// placeOf is why the held folder p is itself a place of the list (by identity,
+// so a bind mount or a second name of one is), of systemPlaces, or of the list
+// in another home; "" when it is none.
+func (g *HostGuard) placeOf(p string, chain []fs.FileInfo) string {
+	if g == nil {
+		return ReasonImportDenied
+	}
+	same := func(id fs.FileInfo) bool { return os.SameFile(chain[len(chain)-1], id) }
+	switch {
+	case slices.ContainsFunc(g.agentIDs, same):
+		return ReasonLinkOtherAgent
+	case slices.ContainsFunc(g.denyIDs, same):
+		return ReasonImportDenied
+	case slices.ContainsFunc(systemPlaces, func(s string) bool { return strings.EqualFold(p, s) }):
+		return ReasonLinkSystem
+	}
+	reason, _ := g.anotherHome(p, chain)
+	return reason
+}
+
+// sharedEntry is true for the entry name of the held folder d when d is this
+// home's Codex folder and name one of the two a link may lead to.
+func (g *HostGuard) sharedEntry(d heldDir, name string) bool {
+	return (name == codexSharedFile || name == codexSharedFolder) &&
+		slices.ContainsFunc(g.agentIDs, func(id fs.FileInfo) bool { return os.SameFile(d.chain[len(d.chain)-1], id) })
+}
+
+// inShared is true when the held place p is Codex's AGENTS.md, a file, or its
+// prompts folder or something in it. chain has one identity for each step of p
+// and one for "/".
+func (g *HostGuard) inShared(p string, chain []fs.FileInfo) bool {
+	steps := strings.Split(strings.Trim(filepath.ToSlash(p), "/"), "/")
+	if len(steps) != len(chain)-1 {
+		return false
+	}
+	for i, s := range steps {
+		if !g.sharedEntry(heldDir{chain: chain[:i+1]}, s) {
+			continue
+		}
+		return s == codexSharedFolder && chain[i+1].IsDir() || i == len(steps)-1 && s == codexSharedFile && chain[i+1].Mode().IsRegular()
+	}
+	return false
 }
 
 // inAnotherAgents is true when the held place is another agent's folder of
@@ -719,23 +782,7 @@ func (g *HostGuard) bundleLinkRefused(p string, chain []fs.FileInfo) (string, bo
 	if systemPlace(p) {
 		return ReasonLinkSystem, true
 	}
-	return g.anotherHome(p, chain, false)
-}
-
-// folderRefused is why the bundle's walk does not enter the held folder d,
-// reached without a link: d is itself a place of the list (a bind mount of
-// one, say), of systemPlaces, or of the list in another home. Being in one, or
-// holding one, is not refused here: that is where the config folder lies.
-func (g *HostGuard) folderRefused(d heldDir) (string, bool) {
-	for _, id := range g.denyIDs {
-		if os.SameFile(d.chain[len(d.chain)-1], id) {
-			return ReasonImportDenied, true
-		}
-	}
-	if slices.ContainsFunc(systemPlaces, func(s string) bool { return strings.EqualFold(d.path, s) }) {
-		return ReasonLinkSystem, true
-	}
-	return g.anotherHome(d.path, d.chain, true)
+	return g.anotherHome(p, chain)
 }
 
 // heldDenied is the part of heldRefused that is not about the home.
@@ -743,15 +790,15 @@ func (g *HostGuard) heldDenied(p string, chain []fs.FileInfo) (string, bool) {
 	if reason, bad := pathologicalTarget(g.source, p); bad {
 		return reason, true
 	}
-	clean := filepath.Clean(p)
+	clean, shared := filepath.Clean(p), g.inShared(p, chain)
 	for _, d := range g.deny {
-		if within(clean, d) || within(d, clean) {
+		if (within(clean, d) || within(d, clean)) && !(shared && slices.Contains(g.agentDirs, d)) {
 			return ReasonImportDenied, true
 		}
 	}
 	for _, fi := range chain {
 		for _, d := range g.denyIDs {
-			if os.SameFile(fi, d) {
+			if os.SameFile(fi, d) && !(shared && slices.ContainsFunc(g.agentIDs, func(id fs.FileInfo) bool { return os.SameFile(id, d) })) {
 				return ReasonImportDenied, true
 			}
 		}

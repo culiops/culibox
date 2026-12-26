@@ -131,8 +131,8 @@ type HostGuard struct {
 	aboveIDs []fs.FileInfo // every folder above a deny path
 
 	// Set for the bundle's walk only (bundleGuard).
-	homeNames []string // places of the list as slash paths below a home, in lower case
-	agentDirs []string // the places that are another agent's folder
+	homeNames map[string][]string // places of the list, in lower case: last name -> "/" + slash path below a home
+	agentDirs []string            // the places that are another agent's folder, as given and resolved
 	agentIDs  []fs.FileInfo
 }
 
@@ -275,7 +275,8 @@ func (g *HostGuard) placeRefused(p string) (string, bool) {
 
 // within is true when p is dir or below it, by spelling.
 func within(p, dir string) bool {
-	return p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, string(filepath.Separator))+string(filepath.Separator))
+	dir = strings.TrimSuffix(dir, string(filepath.Separator))
+	return strings.HasPrefix(p, dir) && (len(p) == len(dir) || p[len(dir)] == filepath.Separator)
 }
 
 // homeRel is p as "~/<rel>" against one of the guard's home spellings, or ""
