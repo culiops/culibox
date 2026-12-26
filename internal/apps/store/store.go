@@ -89,7 +89,7 @@ type Store struct {
 	path     string
 	newerErr error // non-nil: the file is from a newer CuliBox; every write returns it
 	now      func() time.Time
-	// saidByConfirmed is confirmedVersion -> confirmedApp (confirmedSays).
+	// saidByConfirmed is confirmedKey -> confirmedApp (confirmedSays).
 	saidByConfirmed sync.Map
 }
 
@@ -157,6 +157,10 @@ func Open(path string) (*Store, error) {
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if err := s.markAllOff(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps store (turned off apps): %w", err)
 	}
 	tighten(path)
 	return s, nil
@@ -575,6 +579,9 @@ func (s *Store) UpdateInstance(in Instance) error {
 		if err := needOne(res); err != nil || in.Enabled {
 			return err
 		}
+		if err := s.markOff(tx, in.ID); err != nil {
+			return err
+		}
 		return closeLive(tx, in.ID, permission.Stopped)
 	}))
 }
@@ -652,6 +659,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = 'off:' || ?`, id); err != nil {
+			return err
 		}
 		res, err := tx.Exec(`DELETE FROM instances WHERE id = ?`, id)
 		if err != nil {
@@ -1379,6 +1389,9 @@ func (s *Store) SetEnabled(id string, enabled bool) error {
 		if err := needOne(res); err != nil || enabled {
 			return err
 		}
+		if err := s.markOff(tx, id); err != nil {
+			return err
+		}
 		return closeLive(tx, id, permission.Stopped)
 	})
 }
@@ -1552,6 +1565,9 @@ func (s *Store) SetConfirmed(id string, c Confirmed) error {
 			return err
 		}
 		if c.Enabled != nil && !*c.Enabled {
+			if err := s.markOff(tx, id); err != nil {
+				return err
+			}
 			return closeLive(tx, id, permission.Stopped)
 		}
 		return nil

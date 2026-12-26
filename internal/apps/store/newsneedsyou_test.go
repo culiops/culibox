@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,27 +68,33 @@ func TestListNewsNeedsYou(t *testing.T) {
 	}
 }
 
-// The notify of an app is read once for each confirmed version, not on every
-// question.
+// The stored manifest is read once for each text of it, not on every question,
+// and a change of notify alone is seen.
 func TestListNewsReadsNotifyOnce(t *testing.T) {
 	s, _ := openTemp(t)
 	in := needsNews(t, s, "i1", "cost")
 	now := reqT0.Add(25 * time.Hour)
-	if list := allNews(t, s, now); len(list) != 1 || !list[0].Silent {
-		t.Fatalf("news %+v, want silent", list)
+	read := func() (n int) {
+		s.saidByConfirmed.Range(func(any, any) bool { n++; return true })
+		return n
 	}
-	set := func(version string) {
-		if _, err := s.db.Exec(`UPDATE instances SET confirmed_needs = '{}', version = ? WHERE id = ?`, version, in.ID); err != nil {
-			t.Fatal(err)
+	for range 3 {
+		if list := allNews(t, s, now); len(list) != 1 || !list[0].Silent {
+			t.Fatalf("news %+v, want silent", list)
 		}
 	}
-	set(in.Version)
-	if list := allNews(t, s, now); len(list) != 1 {
-		t.Errorf("the same version was read again: %+v", list)
+	if n := read(); n != 1 {
+		t.Errorf("read %d times", n)
 	}
-	set("1.1.0")
+	// The same version and needs hash.
+	if _, err := s.db.Exec(`UPDATE instances SET confirmed_needs = '{"App":"cost"}' WHERE id = ?`, in.ID); err != nil {
+		t.Fatal(err)
+	}
 	if list := allNews(t, s, now); len(list) != 0 {
-		t.Errorf("a new version was not read: %+v", list)
+		t.Errorf("notify is gone, and was not seen: %+v", list)
+	}
+	if n := read(); n != 2 {
+		t.Errorf("read %d times, want twice", n)
 	}
 }
 
@@ -99,8 +106,9 @@ func TestNewsNeedsYouUsesIndexes(t *testing.T) {
 	}{
 		"before":    {newsBeforeQuery, []any{"r"}},
 		"approvals": {newsApprovalsQuery, []any{"i"}},
-		"newest":    {newsNewestQuery, []any{"i"}},
-		"running":   {newsRunningQuery, []any{"i"}},
+		"newest":    {newsNewestQuery, []any{"i", 0}},
+		"running":   {newsRunningQuery, []any{"i", 0}},
+		"off":       {newsOffQuery, []any{"i"}},
 		"success":   {newsSuccessQuery, []any{"i", 0}},
 		"failing":   {newsFailingQuery, []any{"i", 0, 0, 1}},
 	} {
@@ -128,5 +136,101 @@ func TestNewsNeedsYouUsesIndexes(t *testing.T) {
 			}
 		}
 		t.Logf("%s:\n%s", name, strings.Join(plan, "\n"))
+	}
+}
+
+// silentOn says whether the app is reported as not looking.
+func silentOn(t *testing.T, s *Store, now time.Time) bool {
+	t.Helper()
+	return slices.ContainsFunc(allNews(t, s, now), func(n News) bool { return n.Silent })
+}
+
+// Every way to turn an app off forgets what came before it, also with no live
+// record to stop.
+func TestListNewsAfterTurnedOff(t *testing.T) {
+	off, on := false, true
+	for name, turn := range map[string]func(s *Store, in Instance, to *bool) error{
+		"SetEnabled": func(s *Store, in Instance, to *bool) error { return s.SetEnabled(in.ID, *to) },
+		"UpdateInstance": func(s *Store, in Instance, to *bool) error {
+			in.Enabled = *to
+			return s.UpdateInstance(in)
+		},
+		"SetConfirmed": func(s *Store, in Instance, to *bool) error {
+			return s.SetConfirmed(in.ID, Confirmed{Version: in.Version, ConfirmedNeeds: in.ConfirmedNeeds, NeedsHash: in.NeedsHash, Enabled: to})
+		},
+	} {
+		s, _ := openTemp(t)
+		in := needsNews(t, s, "i1", "cost")
+		if err := s.ClearApproval(in.ID); err != nil { // no record is live
+			t.Fatal(err)
+		}
+		now := reqT0.Add(48 * time.Hour)
+		if !silentOn(t, s, now) {
+			t.Fatalf("%s: not silent before, so this says nothing", name)
+		}
+		clockAt(s, now)
+		if err := turn(s, in, &off); err != nil {
+			t.Fatal(err)
+		}
+		if err := turn(s, in, &on); err != nil {
+			t.Fatal(err)
+		}
+		if silentOn(t, s, now.Add(72*time.Hour)) {
+			t.Errorf("%s: an approval from before the app was turned off still counts", name)
+		}
+		if err := s.DeleteInstance(in.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		var left int
+		if err := s.db.QueryRow(`SELECT count(*) FROM meta WHERE key <> 'store_id'`).Scan(&left); err != nil || left != 0 {
+			t.Errorf("%s: %d rows of the deleted app are left in meta (%v)", name, left, err)
+		}
+	}
+}
+
+// An older CuliBox turns an app off and leaves no time of it: the next start
+// takes the time of that start.
+func TestListNewsAfterTurnedOffElsewhere(t *testing.T) {
+	s, path := openTemp(t)
+	start := time.Now().Add(-72 * time.Hour)
+	clockAt(s, start)
+	in := inst("i1", "proj", "cost")
+	in.ConfirmedNeeds = `{"App":"cost","Notify":"needs_you"}`
+	insertApproved(t, s, in)
+	if err := s.ClearApproval(in.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE instances SET enabled = 0 WHERE id = ?`, in.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetEnabled(in.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if silentOn(t, s, time.Now().Add(72*time.Hour)) {
+		t.Error("the approval from before counts again")
+	}
+}
+
+// A run that has been going for more than a day is not a look to wait for.
+func TestListNewsSilentBesideAStuckRun(t *testing.T) {
+	s, _ := openTemp(t)
+	in := needsNews(t, s, "i1", "cost")
+	now := reqT0.Add(48 * time.Hour)
+	run := Run{ID: "r-now", InstanceID: in.ID, Trigger: "schedule", State: StateRunning, NeedsHash: in.NeedsHash,
+		AppVersion: "1.0.0", CreatedAt: now.Add(-23 * time.Hour), StartedAt: now.Add(-23 * time.Hour)}
+	if err := s.InsertRun(run); err != nil {
+		t.Fatal(err)
+	}
+	if silentOn(t, s, now) {
+		t.Error("silent beside a run of 23 hours")
+	}
+	if !silentOn(t, s, now.Add(2*time.Hour)) {
+		t.Error("a run of 25 hours keeps the message away")
 	}
 }

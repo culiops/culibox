@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -49,17 +50,17 @@ const silentFor = 24 * time.Hour
 // for each only the newest runs and the newest approval, both by an index. Its
 // last part names every app that is on: one that has not run has no row above
 // and may still have something to tell (silent).
-const newsQuery = `SELECT i.id, i.project, i.app, r.id, r.state, '', COALESCE(r.ended_at, r.created_at), i.version, i.needs_hash, i.schedule_hhmm
+const newsQuery = `SELECT i.id, i.project, i.app, r.id, r.state, '', COALESCE(r.ended_at, r.created_at), i.confirmed_needs, i.schedule_hhmm
   FROM instances i CROSS JOIN runs r ON r.instance_id = i.id AND r.created_at >= ?1
   WHERE i.enabled = 1 AND r.trigger <> 'trial' AND (r.state IN ('succeeded', 'failed') AND r.ended_at > ?2 AND r.ended_at <= ?3
     OR r.state = 'skipped' AND r.class = 'skipped_reconfirm' AND r.created_at > ?2 AND r.created_at <= ?3)
 UNION ALL
-SELECT i.id, i.project, i.app, '', '', p.id, p.ends_at, i.version, i.needs_hash, i.schedule_hhmm
+SELECT i.id, i.project, i.app, '', '', p.id, p.ends_at, i.confirmed_needs, i.schedule_hhmm
   FROM instances i CROSS JOIN permission_requests p ON p.rowid =
     (SELECT MAX(n.rowid) FROM permission_requests n WHERE n.instance_id = i.id AND n.mode = 'reusable')
   WHERE i.enabled = 1 AND p.state IN ('approved', 'ended') AND p.ends_at > ?4 AND p.ends_at <= ?5
 UNION ALL
-SELECT i.id, i.project, i.app, '', '', '', 0, i.version, i.needs_hash, i.schedule_hhmm FROM instances i WHERE i.enabled = 1
+SELECT i.id, i.project, i.app, '', '', '', 0, i.confirmed_needs, i.schedule_hhmm FROM instances i WHERE i.enabled = 1
 ORDER BY 7, 4, 6`
 
 // The questions below are asked for apps with notify: needs_you only.
@@ -80,9 +81,13 @@ const (
 	// newsApprovalsQuery is the instance's approval records, newest first.
 	newsApprovalsQuery = `SELECT state, approved_at, created_at FROM permission_requests
   WHERE instance_id = ? AND mode = 'reusable' ORDER BY rowid DESC`
-	newsNewestQuery = `SELECT class FROM runs WHERE instance_id = ? AND trigger <> 'trial'
+	newsNewestQuery = `SELECT class FROM runs WHERE instance_id = ? AND created_at >= ? AND trigger <> 'trial'
   ORDER BY created_at DESC, rowid DESC LIMIT 1`
-	newsRunningQuery = `SELECT 1 FROM runs WHERE instance_id = ? AND state = 'running' LIMIT 1`
+	// newsRunningQuery finds a run that is going on and started after ?2: one
+	// whose end could not be written stays running until CuliBox starts again.
+	newsRunningQuery = `SELECT 1 FROM runs WHERE instance_id = ? AND state = 'running' AND created_at > ? LIMIT 1`
+	// newsOffQuery is when the instance was last turned off (markOff).
+	newsOffQuery     = `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'off:' || ?`
 	newsSuccessQuery = `SELECT COALESCE(ended_at, created_at) FROM runs
   WHERE instance_id = ? AND created_at >= ? AND state = 'succeeded' AND trigger <> 'trial'
   ORDER BY created_at DESC, rowid DESC LIMIT 1`
@@ -113,10 +118,7 @@ func (s *Store) ListNews(since, now time.Time) ([]News, error) {
 	var out []News
 	for _, r := range rows {
 		n := r.News
-		app, err := s.confirmedSays(r)
-		if err != nil {
-			return nil, err
-		}
+		app := s.confirmedSays(r)
 		speaks := app.needsYou
 		switch {
 		case n.RunID == "" && n.RequestID == "": // the app itself
@@ -162,10 +164,11 @@ func (s *Store) ListNews(since, now time.Time) ([]News, error) {
 	return out, nil
 }
 
-// newsRow is one row of newsQuery, with what names the confirmed version.
+// newsRow is one row of newsQuery, with the instance's stored manifest and time
+// of day.
 type newsRow struct {
 	News
-	version, needsHash, hhmm string
+	needs, hhmm string
 }
 
 // newsRows reads newsQuery whole, so no connection is held while the rows are
@@ -181,7 +184,7 @@ func (s *Store) newsRows(since, now time.Time) ([]newsRow, error) {
 	for rows.Next() {
 		var n newsRow
 		var at int64
-		if err := rows.Scan(&n.InstanceID, &n.Project, &n.App, &n.RunID, &n.State, &n.RequestID, &at, &n.version, &n.needsHash, &n.hhmm); err != nil {
+		if err := rows.Scan(&n.InstanceID, &n.Project, &n.App, &n.RunID, &n.State, &n.RequestID, &at, &n.needs, &n.hhmm); err != nil {
 			return nil, err
 		}
 		n.At = time.Unix(at, 0)
@@ -190,7 +193,11 @@ func (s *Store) newsRows(since, now time.Time) ([]newsRow, error) {
 	return out, rows.Err()
 }
 
-type confirmedVersion struct{ instance, version, needsHash string }
+// confirmedKey names one instance's stored manifest by its text.
+type confirmedKey struct {
+	instance string
+	needs    [sha256.Size]byte
+}
 
 // confirmedApp is what ListNews needs of a confirmed version's manifest.
 type confirmedApp struct {
@@ -199,32 +206,22 @@ type confirmedApp struct {
 }
 
 // confirmedSays reads the manifest the person confirmed, once for each
-// instance, version and needs hash. One that cannot be read is an app like any
-// other.
-func (s *Store) confirmedSays(r newsRow) (confirmedApp, error) {
-	k := confirmedVersion{r.InstanceID, r.version, r.needsHash}
+// instance and text of it. One that cannot be read is an app like any other.
+func (s *Store) confirmedSays(r newsRow) confirmedApp {
+	k := confirmedKey{r.InstanceID, sha256.Sum256([]byte(r.needs))}
 	if v, ok := s.saidByConfirmed.Load(k); ok {
-		return v.(confirmedApp), nil
-	}
-	var text string
-	err := s.db.QueryRow(`SELECT confirmed_needs FROM instances WHERE id = ? AND version = ? AND needs_hash = ?`,
-		r.InstanceID, r.version, r.needsHash).Scan(&text)
-	if errors.Is(err, sql.ErrNoRows) {
-		return confirmedApp{}, nil // deleted or confirmed again since: asked next time
-	}
-	if err != nil {
-		return confirmedApp{}, err
+		return v.(confirmedApp)
 	}
 	var m struct {
 		Notify   string
 		Schedule manifest.Schedule
 	}
 	var c confirmedApp
-	if json.Unmarshal([]byte(text), &m) == nil {
+	if json.Unmarshal([]byte(r.needs), &m) == nil {
 		c = confirmedApp{needsYou: m.Notify == manifest.NotifyNeedsYou, schedule: m.Schedule}
 	}
 	s.saidByConfirmed.Store(k, c)
-	return c, nil
+	return c
 }
 
 // toldToday reports whether the row just before this failure or wait is the same
@@ -244,10 +241,31 @@ func (s *Store) toldToday(n News, zone *time.Location) (bool, error) {
 	return state == beforeState && class == beforeClass && step == beforeStep && y == by && m == bm && d == bd, nil
 }
 
+// markOff keeps when the instance was turned off, also when no approval record
+// is live then to say so. It is a row of meta, which an older CuliBox leaves
+// alone.
+func (s *Store) markOff(tx *sql.Tx, instanceID string) error {
+	_, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('off:' || ?, ?)`, instanceID, s.now().Unix())
+	return err
+}
+
+// markAllOff is markOff for the apps that are off when the store is opened: an
+// older CuliBox turns one off and leaves no time of it, so the time is now.
+func (s *Store) markAllOff() error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT OR REPLACE INTO meta (key, value) SELECT 'off:' || id, ? FROM instances WHERE enabled = 0`, s.now().Unix())
+		return err
+	})
+}
+
 // approvedSince is when the instance was last approved, zero when it never was
-// or the person turned it off since. After such a stop, on is when it was turned
-// on again: nothing from before counts.
+// or not since the person turned it off. on is the earliest time anything counts
+// from after such a turn-off, zero without one.
 func (s *Store) approvedSince(instanceID string) (approved, on time.Time, err error) {
+	var off int64
+	if err := s.db.QueryRow(newsOffQuery, instanceID).Scan(&off); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return approved, on, err
+	}
 	rows, err := s.db.Query(newsApprovalsQuery, instanceID)
 	if err != nil {
 		return approved, on, err
@@ -260,29 +278,33 @@ func (s *Store) approvedSince(instanceID string) (approved, on time.Time, err er
 		if err := rows.Scan(&state, &at, &created); err != nil {
 			return approved, on, err
 		}
+		// A stopped record is what an older CuliBox leaves of a turn-off.
 		if state == permission.Stopped {
 			on = fromSec(first)
 			break
 		}
 		first = created
-		if approved.IsZero() {
+		if approved.IsZero() && at > off {
 			approved = fromSec(at)
 		}
+	}
+	if off > 0 && off >= toSec(on) {
+		on = fromSec(off + 1)
 	}
 	return approved, on, rows.Err()
 }
 
 // silent is the news that no normal run of the app succeeded for one or more full
 // 24 hours since the last that did, or since its approval when none did. Not
-// while the box VM is off by the person's hand, nor while a run is going on. It
-// is Again when a failure or a wait was told in the 24 hours of this news.
+// while the box VM is off by the person's hand, nor while a run of the last 24
+// hours is going on. It is Again when a failure or a wait was told in the 24 hours of this news.
 func (s *Store) silent(n News, since, now time.Time) (News, bool, error) {
 	approved, on, err := s.approvedSince(n.InstanceID)
 	if err != nil || approved.IsZero() {
 		return News{}, false, err
 	}
 	var class string
-	err = s.db.QueryRow(newsNewestQuery, n.InstanceID).Scan(&class)
+	err = s.db.QueryRow(newsNewestQuery, n.InstanceID, toSec(on)).Scan(&class)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return News{}, false, err
 	}
@@ -290,7 +312,7 @@ func (s *Store) silent(n News, since, now time.Time) (News, bool, error) {
 		return News{}, false, nil
 	}
 	var one int
-	switch err := s.db.QueryRow(newsRunningQuery, n.InstanceID).Scan(&one); {
+	switch err := s.db.QueryRow(newsRunningQuery, n.InstanceID, now.Add(-silentFor).Unix()).Scan(&one); {
 	case err == nil:
 		return News{}, false, nil
 	case !errors.Is(err, sql.ErrNoRows):
