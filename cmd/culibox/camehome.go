@@ -566,7 +566,7 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 	}
 
 	audited := 0
-	res, err := clone.DeleteMergedBoxBranches(ctx, g, cl.Of, base, baseSha, ask, func(del []clone.BoxBranch) error {
+	res, err := clone.DeleteMergedBoxBranches(ctx, g, c.hooks.dataDir, cl.Of, base, baseSha, ask, func(del []clone.BoxBranch) error {
 		if c.hooks.audit == nil {
 			return fmt.Errorf("%w: no audit store", web.ErrCameHomeAudit)
 		}
@@ -602,7 +602,7 @@ func (c *cameHome) DeleteBranches(ctx context.Context, profile, actor string, wa
 			log.Printf("came home: delete in %q not confirmed: %v", cl.Of, err)
 			return empty, &web.CameHomeUnavailable{Reason: clone.ErrDeleteUnconfirmed.Error()}
 		case errors.Is(err, clone.ErrBoxRefsLinked):
-			return empty, &web.CameHomeUnavailable{Reason: clone.ErrBoxRefsLinked.Error()}
+			return empty, &web.CameHomeUnavailable{Reason: err.Error() + "; nothing was deleted"}
 		}
 		return empty, err
 	}

@@ -232,7 +232,7 @@ func TestHostCallsRunNoRepoConfigProgram(t *testing.T) {
 	if got := x.tip(); got != tip {
 		t.Fatalf("main = %s after the merge, want %s", got, tip)
 	}
-	if _, err := DeleteMergedBoxBranches(ctx, g, x.of, "main", tip,
+	if _, err := DeleteMergedBoxBranches(ctx, g, t.TempDir(), x.of, "main", tip,
 		[]BoxBranch{{Name: "main", Tip: tip}}, nil); err != nil {
 		t.Fatalf("DeleteMergedBoxBranches: %v", err)
 	}

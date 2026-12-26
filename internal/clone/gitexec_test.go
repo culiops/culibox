@@ -282,7 +282,6 @@ func TestExecGitErrorNamesTheSubcommand(t *testing.T) {
 	}
 }
 
-
 func TestCleanEnvFixesIdentity(t *testing.T) {
 	t.Parallel()
 	for _, want := range []string{"GIT_AUTHOR_NAME=CuliBox", "GIT_AUTHOR_EMAIL=culibox@localhost",
