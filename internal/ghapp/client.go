@@ -64,7 +64,7 @@ type Token struct {
 	ExpiresAt time.Time
 }
 
-// Client is a minimal REST client for the three calls the broker needs.
+// Client is a minimal REST client for the calls CuliBox needs.
 type Client struct {
 	BaseURL string       // zero = https://api.github.com
 	HTTP    *http.Client // nil = 10 s timeout, redirects never followed
@@ -210,54 +210,102 @@ func (c Client) createToken(ctx context.Context, jwt string, id int64, body any)
 // auth), matching the account login case-insensitively. It reads at most
 // 1000 installations; past that it says so rather than claim "not installed".
 func (c Client) FindInstallation(ctx context.Context, jwt, owner string) (int64, error) {
+	in, err := c.findInstallation(ctx, jwt, owner)
+	return in.ID, err
+}
+
+// ghAccount is who owns an App or an installation.
+type ghAccount struct {
+	Login string `json:"login"`
+	Type  string `json:"type"` // unproven: "Organization" or "User"
+}
+
+// installationInfo is one entry of /app/installations. Permissions is what the
+// owner has accepted; it is decoded only for the entry that is wanted, so
+// another entry's cannot fail the search.
+type installationInfo struct {
+	ID          int64           `json:"id"`
+	Account     ghAccount       `json:"account"`
+	Permissions json.RawMessage `json:"permissions"`
+}
+
+func (c Client) findInstallation(ctx context.Context, jwt, owner string) (installationInfo, error) {
+	var none installationInfo
 	for page := 1; page <= installMaxPages; page++ {
 		path := fmt.Sprintf("/app/installations?per_page=%d&page=%d", installPageSize, page)
 		status, data, err := c.do(ctx, http.MethodGet, path, jwt, nil)
 		if err != nil {
-			return 0, err
+			return none, err
 		}
 		if status != http.StatusOK {
-			return 0, &APIError{Status: status, Msg: apiMessage(data)}
+			return none, &APIError{Status: status, Msg: apiMessage(data)}
 		}
-		var list []struct {
-			ID      int64 `json:"id"`
-			Account struct {
-				Login string `json:"login"`
-			} `json:"account"`
-		}
+		var list []installationInfo
 		// A JSON null decodes without error to a nil list: that is not "no
 		// installations" ([] is), so it must not read as "not installed".
 		if json.Unmarshal(data, &list) != nil || list == nil {
-			return 0, &APIError{Status: status, Msg: "malformed installations response"}
+			return none, &APIError{Status: status, Msg: "malformed installations response"}
 		}
 		for _, in := range list {
 			if in.ID != 0 && strings.EqualFold(in.Account.Login, owner) {
-				return in.ID, nil
+				return in, nil
 			}
 		}
 		if len(list) < installPageSize {
-			return 0, ErrNotInstalled
+			return none, ErrNotInstalled
 		}
 	}
-	return 0, &APIError{Msg: "more than 1000 installations; not searched further"}
+	return none, &APIError{Msg: "more than 1000 installations; not searched further"}
 }
 
 // AppSlug reads the App's own slug (App JWT auth).
 func (c Client) AppSlug(ctx context.Context, jwt string) (string, error) {
-	status, data, err := c.do(ctx, http.MethodGet, "/app", jwt, nil)
-	if err != nil {
-		return "", err
-	}
-	if status != http.StatusOK {
-		return "", &APIError{Status: status, Msg: apiMessage(data)}
-	}
 	var out struct {
 		Slug string `json:"slug"`
 	}
-	if json.Unmarshal(data, &out) != nil || !slugRe.MatchString(out.Slug) {
-		return "", &APIError{Status: status, Msg: "malformed app response"}
+	if err := c.getApp(ctx, jwt, &out); err != nil {
+		return "", err
+	}
+	if !slugRe.MatchString(out.Slug) {
+		return "", &APIError{Status: http.StatusOK, Msg: "malformed app response"}
 	}
 	return out.Slug, nil
+}
+
+// appInfo is what GET /app says about the App itself. Permissions is what the
+// App asks for. The slug and the owner are as GitHub sent them: check them
+// before use. Unproven against the live API: owner and permissions.
+type appInfo struct {
+	Slug        string            `json:"slug"`
+	Owner       ghAccount         `json:"owner"`
+	Permissions map[string]string `json:"permissions"`
+}
+
+func (c Client) appInfo(ctx context.Context, jwt string) (appInfo, error) {
+	var out appInfo
+	if err := c.getApp(ctx, jwt, &out); err != nil {
+		return appInfo{}, err
+	}
+	// Absent is not "asks for nothing" ({} is).
+	if out.Permissions == nil {
+		return appInfo{}, &APIError{Status: http.StatusOK, Msg: "malformed app response"}
+	}
+	return out, nil
+}
+
+// getApp decodes GET /app (App JWT auth) into out.
+func (c Client) getApp(ctx context.Context, jwt string, out any) error {
+	status, data, err := c.do(ctx, http.MethodGet, "/app", jwt, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return &APIError{Status: status, Msg: apiMessage(data)}
+	}
+	if json.Unmarshal(data, out) != nil {
+		return &APIError{Status: status, Msg: "malformed app response"}
+	}
+	return nil
 }
 
 // ListRepos lists the repositories an installation token reaches: names that
