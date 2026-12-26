@@ -139,7 +139,7 @@ class Api:
         self.owner = owner
         self._base = api_base()  # before a token is asked for
         self._sleep, self._clock, self._timeout = sleep, clock, timeout
-        self._waited = self._renewed = False
+        self._waited = self._renewed = self._asked_again = False
         self._fetch()
 
     def _fetch(self):
@@ -165,9 +165,17 @@ class Api:
         while True:
             headers = {"Authorization": "Bearer " + self._value, "Accept": "application/vnd.github+json",
                        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "CuliBox-app"}
-            status, said, raw = sp_io.request(self._base, path, headers=headers, limit=limit,
-                                              timeout=self._timeout,
-                                              through=sp_io.proxy() if self._base == GITHUB else "")
+            try:
+                status, said, raw = sp_io.request(self._base, path, headers=headers, limit=limit,
+                                                  timeout=self._timeout,
+                                                  through=sp_io.proxy() if self._base == GITHUB else "")
+            except sp_io.Lost:
+                # Once for the owner, like the wait for a rate limit: a step has its own time limit.
+                if self._asked_again:
+                    raise
+                self._asked_again = True
+                self._sleep(_AGAIN_WAIT)
+                continue
             if status == 401:
                 if self._renewed:
                     raise Unavailable("GitHub did not accept the token for %s" % self.owner)

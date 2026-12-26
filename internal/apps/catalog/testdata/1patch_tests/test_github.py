@@ -165,12 +165,14 @@ class ProxyTests(Case):
         broker = self.fake(FakeBroker())
         proxy = self.fake(FakeProxy(password="pw%40test%2F1"))
         self.env(broker=broker, proxy=proxy)
-        api = sp_github.Api("acme")
+        waits = []
+        api = sp_github.Api("acme", sleep=waits.append)
         with self.assertRaises(sp_github.Unavailable) as cm:
             api.get("/repos/acme/shop-web")
         self.assert_silent(cm.exception)
         proxy.wait()
-        head, = proxy.heads
+        head, again = proxy.heads  # it hangs up in the TLS handshake: a dropped connection, asked once more
+        self.assertEqual((again, waits), (head, [2]))
         lines = head.decode("latin-1").split("\r\n")
         self.assertEqual(lines[0].split()[:2], ["CONNECT", "api.github.com:443"])
         sent = [l for l in lines[1:] if l]
@@ -324,6 +326,25 @@ class GetTests(ApiCase):
         with self.assertRaises(sp_github.Unavailable) as cm:
             api.get("/slow")
         self.assert_silent(cm.exception)
+
+    def test_a_lost_read_is_asked_once_more(self):
+        for path, lost in (("/a", drop), ("/b", cut_short)):
+            self.github.on_call(path, lost)
+            self.github.on(path, [1])
+            del self.waits[:]
+            self.assertEqual(self.api().get(path)[::2], (200, [1]), lost.__name__)
+            self.assertEqual(self.waits, [2], lost.__name__)
+
+    def test_one_more_ask_for_an_owner(self):
+        for path in ("/a", "/b"):
+            self.github.on_call(path, drop)
+            self.github.on(path, [])
+        api = self.api()
+        self.assertEqual(api.get("/a")[0], 200)
+        with self.assertRaises(sp_github.Unavailable) as cm:
+            api.get("/b")
+        self.assert_silent(cm.exception)
+        self.assertEqual((self.waits, self.github.paths()), ([2], ["/a", "/a", "/b"]))
 
     def test_the_path_is_on_this_host(self):
         api = self.api()

@@ -284,12 +284,24 @@ class ReadingTests(Case):
         self.run_step([WEB, API], code=1)
         self.assertEqual([self.row(n)["status"] for n in (WEB, API)], ["failed", "failed"])
 
-    def test_a_dropped_read_of_github_fails_that_repository_alone(self):
+    def test_one_dropped_read_of_github_loses_nothing(self):
+        for path in ("/repos/" + WEB, alerts_path(WEB)):
+            self.repo(WEB, [alert(1)])
+            answer, = self.gh.routes[path]
+            self.gh.on_call(path, drop)
+            self.gh.routes[path].append(answer)
+            del self.waits[:]
+            self.run_step([WEB])
+            self.assertEqual((self.row(WEB)["status"], self.waits), ("ok", [2]), path)
+            self.later()
+
+    def test_a_read_dropped_twice_fails_that_repository_alone(self):
         self.repo(WEB, [alert(1)])
         self.repo(API)
-        self.gh.on_call("/repos/" + API, drop)
+        self.gh.on_call("/repos/" + API, drop)  # every time
         self.run_step([API, WEB])
         self.assertEqual([self.row(n)["status"] for n in (API, WEB)], ["failed", "ok"])
+        self.assertEqual(self.gh.paths().count("/repos/" + API), 2)
 
     def test_one_strange_repository_does_not_hide_the_others(self):
         self.repo(WEB, [alert(1)])

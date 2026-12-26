@@ -6,6 +6,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import threading
 from urllib.parse import unquote, urlsplit
 
@@ -26,8 +27,10 @@ class Lost(Unavailable):
     was asked."""
 
 
-# RemoteDisconnected is a ConnectionResetError. A refused connection is none of these: nothing was asked.
-_LOST = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, http.client.IncompleteRead)
+# RemoteDisconnected is a ConnectionResetError; the two of ssl are a drop inside TLS, its handshake too. A refused
+# connection is none of these: nothing was asked.
+_LOST = (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError, http.client.IncompleteRead,
+         ssl.SSLEOFError, ssl.SSLZeroReturnError)
 
 
 def read_input(step, name="output.json"):
