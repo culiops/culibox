@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -1387,6 +1388,9 @@ type SaveOpts struct {
 	// AckMergeHome is the user's say-so for turning clone_merge_home on (or
 	// pointing a profile that has it on at another repo). Never stored.
 	AckMergeHome bool
+	// AuditDetail, when set, is the detail of the "updated" row in place of the
+	// names of the changed fields.
+	AuditDetail string
 }
 
 // CreateWith is Create with the request's SaveOpts.
@@ -1423,6 +1427,65 @@ func (m *ProfileManager) UpdateWith(p config.AgentConfig, rev string, o SaveOpts
 		}
 		return nil
 	})
+}
+
+// ChangeGitHub changes the GitHub binding of the profile name, and nothing else of
+// it, if the profile is still at rev. change edits the binding it is given (a copy;
+// nil for none), knowing all profiles, and answers the detail of the audit row; ""
+// is nothing to do, and nothing is written. It returns the profile's revision after.
+//
+// A profile that the pages do not change is not changed here either: its stored copy
+// would hide what config.json says of it from then on.
+//
+// change runs under m.mu, so it must not call m: once to learn what to save, and
+// once more right before the row and the write, which happen only when it says the
+// same again.
+func (m *ProfileManager) ChangeGitHub(name, rev string, change func(b *config.GitHubBinding, all []config.AgentConfig) (detail string, err error)) (string, error) {
+	look := func() (p config.AgentConfig, detail string, err error) {
+		all := m.merged()
+		at := slices.IndexFunc(all, func(p config.AgentConfig) bool { return p.Name == name })
+		if at < 0 {
+			return p, "", ErrProfileGone
+		}
+		if m.readOnlyLocked(name) {
+			return p, "", errProfileReadOnly
+		}
+		if p = all[at]; rev == "" || profileRev(p) != rev {
+			return p, "", ErrProfileChanged
+		}
+		if p.GitHub != nil {
+			p.GitHub = p.GitHub.Clone()
+		}
+		detail, err = change(p.GitHub, all)
+		return p, detail, err
+	}
+	m.mu.Lock()
+	p, detail, err := look()
+	m.mu.Unlock()
+	if err != nil || detail == "" {
+		return rev, err
+	}
+	return m.save(p, SaveOpts{AuditDetail: detail}, func() error {
+		again, d, err := look()
+		if err == nil && (d != detail || !reflect.DeepEqual(again.GitHub, p.GitHub)) {
+			err = ErrProfileChanged
+		}
+		return err
+	})
+}
+
+// ReadOnly says whether the pages do not change the profile name: it was never saved
+// from them, and it is no locked built-in (ProfileView.Editable).
+func (m *ProfileManager) ReadOnly(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.readOnlyLocked(name)
+}
+
+func (m *ProfileManager) readOnlyLocked(name string) bool {
+	_, stored := m.store.Get(name)
+	_, locked := m.locked[name]
+	return !stored && !locked
 }
 
 // Save validates and persists a runtime profile, then refreshes the launcher.
@@ -1540,6 +1603,9 @@ func (m *ProfileManager) save(p config.AgentConfig, o SaveOpts, guard func() err
 	action, detail := "created", ""
 	if existed {
 		action, detail = "updated", changedFields(cur, m.scopeOptions(p))
+		if o.AuditDetail != "" {
+			detail = o.AuditDetail
+		}
 	}
 	if err := m.checkInPlaceHistoryLocked(p, cur.CloneOf, o); err != nil {
 		return "", err

@@ -119,7 +119,8 @@ type GitHubBinding struct {
 	AppPermissions map[string]string `json:"app_permissions,omitempty"`
 }
 
-const maxGitHubRepos = 100
+// MaxGitHubRepos is the most repositories one owner of a binding may name.
+const MaxGitHubRepos = 100
 
 var (
 	githubOwnerRe    = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
@@ -288,8 +289,8 @@ func (b GitHubBinding) Validate() error {
 		if len(o.Repos) == 0 {
 			return WithField(at+".repos", fmt.Errorf("github.owners[%d].repos needs at least one repository", i))
 		}
-		if len(o.Repos) > maxGitHubRepos {
-			return WithField(at+".repos", fmt.Errorf("github.owners[%d].repos has more than %d entries", i, maxGitHubRepos))
+		if len(o.Repos) > MaxGitHubRepos {
+			return WithField(at+".repos", fmt.Errorf("github.owners[%d].repos has more than %d entries", i, MaxGitHubRepos))
 		}
 		repos := map[string]bool{}
 		for j, r := range o.Repos {
