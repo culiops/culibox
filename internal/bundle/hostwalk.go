@@ -215,7 +215,7 @@ func (g *HostGuard) Walk(dir string, maxDirs int, visit func(HostFile) error) ([
 // Walk, but it goes on past what it cannot take. Each such entry is handed to
 // left with why (a LinkError, ErrWalkChanged, or the error of the file system)
 // and the rest still comes along, because it runs at every spawn with nobody
-// there to fix the folder first. What else differs from Walk, and why:
+// there to fix the folder first. Only a walkStop from visit ends it. What else differs from Walk, and why:
 //
 //   - A link may lead outside the home: a repo on another disk and a package
 //     store are normal places to keep agents in. Out there it refuses systemPlaces
@@ -434,7 +434,8 @@ func (w *hostWalk) dir(d heldDir, rel string, depth int) error {
 		}
 		sub := path.Join(rel, ent.Name())
 		if err := w.entry(d, ent.Name(), sub, depth+1); err != nil {
-			if !w.lax() {
+			var stop walkStop
+			if !w.lax() || errors.As(err, &stop) {
 				return err
 			}
 			w.left(sub, err)

@@ -74,6 +74,10 @@ const (
 	ReasonLinkSystem     = "leads into a system folder that holds what running programs use, secrets included"
 	ReasonLinkUnresolved = "leads to a place CuliBox cannot reach or check"
 	ReasonHardLinked     = "has a second name (a hard link), which could be a credential file; use a copy or a symbolic link instead"
+	ReasonOverCaps       = "bundle exceeded its size cap; a symlink is probably pulling in an unexpected tree"
+	ReasonOverCap        = "is larger than what a box's copy of your setup has room for (64 MB in all), so it and what comes after it are left out"
+	ReasonAfterCap       = "is left out, because the copy of your setup had reached its limit (64 MB, 4000 files) before it"
+	ReasonNotCopied      = "could not be copied whole, so it is left out; save it again to have the next new box try"
 	ReasonMoreLeftOut    = "holds more that is left out than is listed here"
 )
 
@@ -650,41 +654,24 @@ func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, import
 		lock.EntryResolves = prober.Resolves(entryCmds)
 	}
 	addDrop := func(d Drop) { lock.Dropped = append(lock.Dropped, d) }
-	var files int
-	var bytes int64
-	capped := false
+	files := &bundleCopy{to: tmp, max: maxBundleBytes, sums: lock.Files}
 
 	// Built again, not kept from the hash: probing the image can take a while,
 	// and a credential file saved meanwhile is a new file.
 	guard := m.bundleGuard()
+	full := false
 	for _, e := range allowlist {
 		if _, err := os.Lstat(filepath.Join(m.opts.Source, e.rel)); err != nil {
 			continue // absent entries are normal, not errors
 		}
+		if full {
+			addDrop(Drop{Kind: "symlink", Name: filepath.ToSlash(e.rel), Reason: ReasonAfterCap})
+			continue
+		}
 		err := m.walkAllowed(guard, e.rel, func(rel string, f HostFile) error {
-			files++
-			bytes += f.Info.Size()
-			if files > maxBundleFiles || bytes > maxBundleBytes {
-				if !capped {
-					capped = true
-					addDrop(Drop{Kind: "symlink", Name: filepath.ToSlash(e.rel),
-						Reason: "bundle exceeded its size cap; a symlink is probably pulling in an unexpected tree"})
-				}
-				return nil
-			}
-			in, err := f.Open()
-			if err != nil {
-				return err
-			}
-			defer in.Close()
-			sum, err := copyFile(in, filepath.Join(tmp, rel))
-			if err != nil {
-				return err
-			}
-			lock.Files[filepath.ToSlash(rel)] = sum
-			return nil
+			return files.add(e.rel, rel, f, addDrop)
 		}, addDrop)
-		if err != nil {
+		if full = errors.Is(err, errBundleFull); err != nil && !full {
 			return nil, err
 		}
 	}
@@ -750,24 +737,6 @@ func (m *Manager) materialize(hash, imageID, final string, mcp mcpSource, import
 		return nil, fmt.Errorf("bundle: publishing %s: %w", final, err)
 	}
 	return &Built{Dir: final, Hash: hash, Lock: lock}, nil
-}
-
-// copyFile copies with a fixed 0600/0700 mode: source modes are irrelevant in
-// the box and a restrictive host mode would make the file unreadable there.
-func copyFile(in io.Reader, to string) (string, error) {
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		return "", err
-	}
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", err
-	}
-	defer out.Close()
-	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func writeJSON(path string, v any) (string, error) {
