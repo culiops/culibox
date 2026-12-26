@@ -473,6 +473,11 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 		cctx, ccancel := context.WithTimeout(context.WithoutCancel(ctx), quarantineCleanup)
 		defer ccancel()
 		if qerr := repo.updateRef(cctx, g, quarantine, "--no-deref", "-d", quarantine); qerr != nil {
+			// A delete also fails with no such ref there (a packed-refs.lock that a
+			// killed git left): then there is nothing to tell the user to remove.
+			if left, lerr := g.Run(cctx, c.Of, CleanEnv(), hardened("for-each-ref", "--format=%(refname)", quarantine)...); lerr == nil && len(left) == 0 {
+				return
+			}
 			msg := fmt.Sprintf("could not remove %s from %s (%s); remove it: git -C %s update-ref --no-deref -d %s",
 				quarantine, c.Of, sanitizeN(qerr.Error(), maxLongErr), c.Of, quarantine)
 			if err != nil {
@@ -651,10 +656,15 @@ func Fetch(ctx context.Context, g Git, d Docker, r FetchRequest) (res FetchResul
 	// CleanEnv forbids: this call alone gets it back, and no other transport
 	// (fileOnlyEnv, #372).
 	//
-	// The ref goes first: git fetch would follow one that names another ref, and
-	// write that one.
-	if err := repo.updateRef(ctx, g, quarantine, "--no-deref", "-d", quarantine); err != nil {
-		return res, notMoved(ctx, r.Branch, err)
+	// A ref there that names another one goes first: git fetch would follow it, and
+	// write that one. git is asked, not the file, so a reftable repo has an answer
+	// too. A plain ref, left by a killed fetch, is written over: a delete needs
+	// packed-refs.lock, and one that a killed git left would keep all work in the
+	// copy. An ask that fails is not trusted: write looks at the ref again.
+	if _, err := hostGit("symbolic-ref", "-q", quarantine); err == nil {
+		if err := repo.updateRef(ctx, g, quarantine, "--no-deref", "-d", quarantine); err != nil {
+			return res, notMoved(ctx, r.Branch, err)
+		}
 	}
 	if _, err := repo.write(ctx, g, gitWrites{refs: []string{quarantine}, follows: true, objects: true}, append(fileOnlyEnv(), fetchReflog),
 		"-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true",

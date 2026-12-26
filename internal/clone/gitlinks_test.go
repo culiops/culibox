@@ -448,3 +448,91 @@ func TestMissingLogsFolderHasTheModeOfRefs(t *testing.T) {
 		}
 	}
 }
+
+// The mode goes to the folder that was just made, never through a link that took
+// its place: that would change the mode of a folder outside the repo.
+func TestLogsFolderModeNeverGoesThroughALink(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	outside := filepath.Join(dir, "outside")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := chmodFolder(filepath.Join(dir, "logs"), 0o777); err == nil {
+		t.Error("the mode of a link was set")
+	}
+	if st, err := os.Stat(outside); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("the folder outside is %v (%v), want 0700", st.Mode(), err)
+	}
+}
+
+// A git that was killed leaves packed-refs.lock, and then no ref can be deleted.
+// Work still comes home, each time: a plain quarantine ref is written over, not
+// deleted first. What stays is one warning about the ref left in the repo.
+func TestFetchPastAPackedRefsLockLeftBehind(t *testing.T) {
+	t.Parallel()
+	x := newFetchFx(t)
+	lock := filepath.Join(x.of, ".git", "packed-refs.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, file := range []string{"one.txt", "two.txt"} { // the second finds the first one's quarantine ref
+		x.commitInClone(file, "1", "add "+file)
+		res, err := x.fetch()
+		if err != nil {
+			t.Fatalf("fetch %d: %v", i, err)
+		}
+		if got, err := x.ofRev("refs/heads/box/feat"); err != nil || got != res.Tip {
+			t.Errorf("fetch %d: box/feat = %q (%v), want %q", i, got, err, res.Tip)
+		}
+		if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "could not remove "+quarantinePrefix) {
+			t.Errorf("fetch %d: warnings = %q, want the ref that stays", i, res.Warnings)
+		}
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := x.fetch(); err != nil || len(res.Warnings) != 0 {
+		t.Errorf("without the lock: warnings %q, err %v", res.Warnings, err)
+	}
+	if q := x.quarantineRefs(); q != "" {
+		t.Errorf("quarantine refs left: %q", q)
+	}
+}
+
+// A fetch that fails before the import made no ref, so it tells nobody to remove one.
+func TestFailedFetchNamesNoRefThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	x := newFetchFx(t)
+	if err := os.WriteFile(filepath.Join(x.of, ".git", "packed-refs.lock"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	x.dock.stderr = "boom"
+	if _, err := x.fetch(); err == nil || strings.Contains(err.Error(), "could not remove") {
+		t.Errorf("err = %v, want the container's failure alone", err)
+	}
+}
+
+// A quarantine ref that names another ref goes before the import, which would
+// follow it and write that one, there already or not.
+func TestFetchRemovesAQuarantineRefThatNamesAnother(t *testing.T) {
+	t.Parallel()
+	for _, victim := range []string{"refs/heads/victim", "refs/heads/not-there"} {
+		x := newFetchFx(t)
+		fixtureGit(t, x.of, "branch", "victim")
+		before, _ := x.ofRev(victim)
+		fixtureGit(t, x.of, "symbolic-ref", quarantinePrefix+x.req.Clone.Hash()+"/feat", victim)
+		if _, err := x.fetch(); err != nil {
+			t.Fatal(err)
+		}
+		if after, _ := x.ofRev(victim); after != before {
+			t.Errorf("%s = %q, was %q", victim, after, before)
+		}
+		if q := x.quarantineRefs(); q != "" {
+			t.Errorf("quarantine refs left: %q", q)
+		}
+	}
+}

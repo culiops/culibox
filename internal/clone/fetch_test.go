@@ -378,8 +378,8 @@ func TestFetchNeverRunsHostGitInTheClone(t *testing.T) {
 			}
 		}
 	}
-	if imports != 1 || writes != 4 { // the import, box/feat, the quarantine ref's removal before and after
-		t.Errorf("%d bundle imports and %d writing calls recorded, want 1 and 4", imports, writes)
+	if imports != 1 || writes != 3 { // the import, box/feat, the quarantine ref's removal
+		t.Errorf("%d bundle imports and %d writing calls recorded, want 1 and 3", imports, writes)
 	}
 }
 

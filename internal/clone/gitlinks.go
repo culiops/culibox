@@ -205,7 +205,18 @@ func (r *hostRepo) ready(w gitWrites) error {
 	if err != nil {
 		return err
 	}
-	return os.Chmod(logs, st.Mode()&(fs.ModePerm|fs.ModeSetgid))
+	return chmodFolder(logs, st.Mode()&(fs.ModePerm|fs.ModeSetgid))
+}
+
+// chmodFolder sets the mode of the folder p itself: a link that took its place
+// is not followed, as os.Chmod would.
+func chmodFolder(p string, mode fs.FileMode) error {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Chmod(mode)
 }
 
 // write runs one hardened git call that writes w in the repo, on the config
