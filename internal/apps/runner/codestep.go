@@ -277,20 +277,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 	if err := json.Unmarshal([]byte(cs.Instance.SourcesOn), &on); err != nil {
 		return nil, 0, fmt.Errorf("%w: sources on: %v", errChoices, err)
 	}
-	isOn := map[string]bool{}
-	for _, n := range on {
-		isOn[n] = true
-	}
-	var want []string
-	switch cs.Step.Sources {
-	case "all":
-		want = append(want, on...)
-	case "", "none":
-	default:
-		if isOn[cs.Step.Sources] {
-			want = []string{cs.Step.Sources}
-		}
-	}
+	want := stepSources(cs.Step, on)
 	sort.Strings(want)
 	month := now.Format("2006-01")
 	_, ceiling := apps.MonthCeiling(m, on, cs.Instance.CeilingOverride, month)

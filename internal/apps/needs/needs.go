@@ -787,15 +787,14 @@ func sourceUseGrows(old, next *manifest.Manifest) bool {
 	return false
 }
 
-// stepUses names the sources a step of m takes, reading `sources` as the runner
-// does: only a code step takes any, and "all" is each of them.
+// stepUses names the sources a step of m takes.
 func stepUses(m *manifest.Manifest, st manifest.Step) map[string]bool {
 	uses := map[string]bool{}
-	if m == nil || st.Kind != "code" {
+	if m == nil {
 		return uses
 	}
 	for name := range m.Sources {
-		if st.Sources == "all" || st.Sources == name {
+		if st.Uses(name) {
 			uses[name] = true
 		}
 	}

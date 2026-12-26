@@ -111,6 +111,15 @@ type Step struct {
 	RetryAgent   *Retry   `yaml:"retry_agent"` // checker step (D9)
 }
 
+// Uses reports whether the step takes this source: its hosts and its credential.
+// Only a code step takes any.
+func (s Step) Uses(source string) bool {
+	if s.Kind != "code" || s.Sources == "" || s.Sources == "none" {
+		return false
+	}
+	return s.Sources == "all" || s.Sources == source
+}
+
 // Limits bound one step.
 type Limits struct {
 	USD     float64 `yaml:"usd"`

@@ -978,20 +978,13 @@ func stepAWS(m *manifest.Manifest, res *needs.Resolution, used []string) []StepA
 
 // stepSources is the sources a code step uses: those the person turned on that
 // its `sources` names.
-func stepSources(st manifest.Step, on []string) []string {
-	if st.Kind != "code" {
-		return nil
+func stepSources(st manifest.Step, on []string) (used []string) {
+	for _, name := range on {
+		if st.Uses(name) {
+			used = append(used, name)
+		}
 	}
-	switch st.Sources {
-	case "all":
-		return on
-	case "", "none":
-		return nil
-	}
-	if slices.Contains(on, st.Sources) {
-		return []string{st.Sources}
-	}
-	return nil
+	return used
 }
 
 // unmetFor says whether u stops this step. An unread account stops every
