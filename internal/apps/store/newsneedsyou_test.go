@@ -74,27 +74,33 @@ func TestListNewsReadsNotifyOnce(t *testing.T) {
 	s, _ := openTemp(t)
 	in := needsNews(t, s, "i1", "cost")
 	now := reqT0.Add(25 * time.Hour)
-	read := func() (n int) {
-		s.saidByConfirmed.Range(func(any, any) bool { n++; return true })
-		return n
+	if list := allNews(t, s, now); len(list) != 1 || !list[0].Silent {
+		t.Fatalf("news %+v, want silent", list)
 	}
-	for range 3 {
-		if list := allNews(t, s, now); len(list) != 1 || !list[0].Silent {
-			t.Fatalf("news %+v, want silent", list)
-		}
-	}
-	if n := read(); n != 1 {
-		t.Errorf("read %d times", n)
-	}
-	// The same version and needs hash.
-	if _, err := s.db.Exec(`UPDATE instances SET confirmed_needs = '{"App":"cost"}' WHERE id = ?`, in.ID); err != nil {
-		t.Fatal(err)
+	// What that ask kept is changed by hand: an ask that read the text again would
+	// not see it.
+	kept := 0
+	s.saidByConfirmed.Range(func(k, _ any) bool { kept++; s.saidByConfirmed.Store(k, confirmedApp{}); return true })
+	if kept != 1 {
+		t.Fatalf("%d texts kept, want one", kept)
 	}
 	if list := allNews(t, s, now); len(list) != 0 {
-		t.Errorf("notify is gone, and was not seen: %+v", list)
+		t.Errorf("the same text was read again: %+v", list)
 	}
-	if n := read(); n != 2 {
-		t.Errorf("read %d times, want twice", n)
+	// Another text, with the same version and needs hash, is read.
+	set := func(needs string) {
+		t.Helper()
+		if _, err := s.db.Exec(`UPDATE instances SET confirmed_needs = ? WHERE id = ?`, needs, in.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`{"App":"cost","Notify":"needs_you","Version":"1.0.1"}`)
+	if list := allNews(t, s, now); len(list) != 1 || !list[0].Silent {
+		t.Errorf("a new text was not read: %+v", list)
+	}
+	set(`{"App":"cost"}`)
+	if list := allNews(t, s, now); len(list) != 0 {
+		t.Errorf("notify is gone, and was not seen: %+v", list)
 	}
 }
 
