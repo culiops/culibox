@@ -128,6 +128,13 @@ var (
 // account or kind, another agent account).
 const ReasonProjectChanged = "needs to be confirmed again: what this project provides changed since you confirmed"
 
+// GitHubNeeded: what the app reads on GitHub is not there yet, so turning it on
+// or confirming it is refused: it would find nothing and say so. Text is the
+// need's own words, of what the project lacks.
+type GitHubNeeded struct{ Text string }
+
+func (e *GitHubNeeded) Error() string { return e.Text }
+
 // Recorder writes the audit rows. *broker.Audit satisfies it; the error is
 // returned so a confirm can fail closed.
 type Recorder interface {
@@ -453,6 +460,17 @@ func (s *Service) PreviewAcked(project, app string, picks map[string]string, ack
 	return r.res, nil
 }
 
+// gitHubNeeded is the first thing the app needs on GitHub and does not have, nil
+// for none.
+func (r *resolved) gitHubNeeded() error {
+	for _, u := range r.res.Unmet {
+		if u.OnGitHub() {
+			return &GitHubNeeded{Text: u.Text}
+		}
+	}
+	return nil
+}
+
 // bind checks the shown hash and that no choice is left open.
 func (r *resolved) bind(shown string) error {
 	if shown == "" || subtle.ConstantTimeCompare([]byte(shown), []byte(r.res.NeedsHash)) != 1 {
@@ -537,8 +555,8 @@ func turnsOnUnconfirmed(res *needs.Resolution, confirmed []string) bool {
 }
 
 // needsDetail is the audit detail of a confirm: version, hash prefix, the
-// connections, actions and hosts that were on. Most important first, because
-// the audit keeps 200 bytes.
+// connections (for GitHub each owner and its App), actions and hosts that were
+// on. Most important first, because the audit keeps 200 bytes.
 func needsDetail(version string, res *needs.Resolution) string {
 	parts := []string{"v" + version, "needs " + res.NeedsHash[:12]}
 	for _, st := range res.Sources {
@@ -548,6 +566,13 @@ func needsDetail(version string, res *needs.Resolution) string {
 				acct = acct[:4] + "…"
 			}
 			parts = append(parts, fmt.Sprintf("%s=%s (%s)", st.Name, st.Connection, acct))
+		}
+		if st.GitHub {
+			var owners []string
+			for _, o := range st.Owners {
+				owners = append(owners, o.Owner+" ("+o.App+")")
+			}
+			parts = append(parts, st.Name+"=github "+strings.Join(owners, ", "))
 		}
 	}
 	if len(res.Actions) > 0 {
@@ -743,6 +768,9 @@ func (s *Service) EnableTerm(project, app string, picks, acked map[string]string
 	defer s.mu.Unlock()
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
+		return store.Instance{}, err
+	}
+	if err := r.gitHubNeeded(); err != nil {
 		return store.Instance{}, err
 	}
 	if err := r.bind(shown.NeedsHash); err != nil {
@@ -1104,6 +1132,9 @@ func (s *Service) ReconfirmShown(project, app string, picks, acked map[string]st
 	}
 	r, err := s.resolve(project, app, picks, acked)
 	if err != nil {
+		return err
+	}
+	if err := r.gitHubNeeded(); err != nil {
 		return err
 	}
 	if err := r.bind(shown.NeedsHash); err != nil {

@@ -10,7 +10,7 @@
 // founder's SSO line), Run now, Approve (after the trial's measurements are shown; it posts the run and hash the server gave) and Raise
 // (after a confirm; the amount is the server's). The fixes reuse what the page has: Add to Websites is the Access block with the host in a
 // new row (pfvAllowHost; Save writes the project with its rev), Accounts and Credentials are Settings tabs, Sign in is credentials.js's SSO
-// flow. Opening F3's confirm (reconfirm, another connection), F3's Turn on and F4's run detail go through hooks those tasks register
+// flow. "Allow for apps" changes the project itself (POST …/allow-github), so the project on screen is read again after it (pfappProjectMoved). Opening F3's confirm (reconfirm, another connection), F3's Turn on and F4's run detail go through hooks those tasks register
 // (pfappRegisterHook); until one is registered its button is not drawn, the card says the screen is not built yet and the console
 // names the hook once (pfappNoHook). F4's run history (hook runs) and Latest report (hook report) are ways in, not fixes: without them the card simply has no button.
 //
@@ -44,7 +44,9 @@ let pfappWatchUntil = 0;
 // kept: the button that had the keyboard and is off while its POST is out (its data-k): it has it again when it is back.
 const pfappUI = { kept: "", busy: {}, errs: {}, warns: {}, approve: null, see: new Set(), waits: new Map(), sso: new Map(), ssoRun: new Map(), ssoStarting: new Set(), ssoTimers: new Set(), unatt: new Set() };
 // What a pressed button says while its POST is out: an AWS sign-in can be renewed first, which takes a while.
-const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…", "accept-not-narrowed": "Allowing…" };
+const PFAPP_BUSY = { run: "Starting…", trial: "Starting…", disable: "Stopping…", approve: "Approving…", "accept-not-narrowed": "Allowing…", "allow-github": "Allowing…" };
+// The fixes that are a POST of their own: what the button says while it is out is PFAPP_BUSY's.
+const PFAPP_FIX_OP = { widen: "accept-not-narrowed", allow_github: "allow-github" };
 // The hooks later tasks fill: confirm(card, problem) opens F3's reconfirm / choose-a-connection dialog, enable(project, app) F3's Turn on,
 // renew(card, done) the renew dialog, runDetail(card, run) F4's run detail, runs(card) F4's run history (apprun.js), delete(card) F5's export-and-delete dialog (pfv-appsdelete.js).
 const pfappHooks = {};
@@ -142,6 +144,32 @@ async function pfappReload(name) {
 // when they are the ones on screen. Another project on screen is left as it is; this one's cards are read when it is shown again.
 function pfappAgain(project) {
   return pfappShowing(project) ? pfappReload(project) : Promise.resolve();
+}
+
+// pfappProject: the project's row of the list, null when it is not known.
+const pfappProject = (name) => (typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : []).find((p) => p && p.name === name) || null;
+
+// pfappProjectMoved: a press of an app changed the project itself: what the page or the phone's editor holds of it is read again, or its next Save
+// would be refused, and so are the cards. An editor that holds changes is left as it is: its Save says that the project changed.
+async function pfappProjectMoved(name) {
+  if (pfappDesk() && pfvState.name === name && !pfvState.openBlock) await pfvReload();
+  else {
+    if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
+    const clean = () => !pfappDesk() && pfappShowing(name) && typeof pfFormIsDirty === "function" && !pfFormIsDirty();
+    if (clean()) {
+      const doc = await api("/api/profiles/" + encodeURIComponent(name)).catch(() => null);
+      if (doc && clean()) fillForm(doc);
+    }
+  }
+  await pfappAgain(name);
+}
+
+// pfappSaved: the project was saved in one of its editors; was and now are its github before and after. The lines for the apps that wait for a
+// confirm because a repository was added (appsgithub.js), by the cards that are held, which are read again: the save may have changed them.
+function pfappSaved(name, was, now) {
+  const cards = pfappState.name === name && pfappState.list && Array.isArray(pfappState.list.apps) ? pfappState.list.apps : [];
+  if (cards.length) pfappAgain(name);
+  return appsGhWaits(cards, was, now);
 }
 
 // pfappLate: a dialog's change was refused after the dialog was gone: its words go on the app's card, as every refusal of a card does.
@@ -322,7 +350,7 @@ function pfappNotOn(a) {
 // pfappCard: one app's card: name, state chip and version; its words; the lines; the sign-in line; a line per problem with its one fix;
 // the one run button of its state; the Approve panel when open; the last refusal.
 function pfappCard(c, m, phone) {
-  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now(), readOnly: m.readOnly, unattended: pfappOffers(c) });
+  const v = appsCardModel(c, { vmOff: m.vmOff, vmOffText: m.vmOffText, phone, now: Date.now(), readOnly: m.readOnly, unattended: pfappOffers(c), profile: pfappProject(c.project) });
   const busy = !!pfappUI.busy[v.app];
   const el = pfvMk("div", "pfapp-app card-row");
   el.dataset.app = v.app;
@@ -492,7 +520,7 @@ function pfappSeeBox(see) {
   const box = pfvMk("div", "appsee");
   for (const g of see.groups) {
     const el = pfvMk("div", "appsee-group");
-    const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" ? "" : " mono"));
+    const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" || g.kind === "github" ? "" : " mono"));
     for (const item of g.items) ul.append(pfvMk("li", null, item));
     el.append(pfvMk("p", "appsee-head t-sm", g.head));
     if (g.signs) {
@@ -501,6 +529,11 @@ function pfappSeeBox(see) {
       el.append(p);
     }
     el.append(ul);
+    if (g.repos) {
+      const names = pfvMk("ul", "appsee-list t-sm mono");
+      for (const n of g.repos.items) names.append(pfvMk("li", null, n));
+      el.append(pfvMk("p", "appsee-head t-sm", g.repos.head), names);
+    }
     if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
     box.append(el);
   }
@@ -576,10 +609,14 @@ function pfappFixButton(c, p, phone, busy) {
     case "widen":
       go = () => pfappWiden(c, f);
       break;
+    case "allow_github":
+      go = () => pfappAllowGitHub(c, f);
+      break;
   }
   if (!go) return null;
-  const out = f.id === "widen" && pfappUI.busy[c.app] === "accept-not-narrowed";
-  const b = pfappBtn(out ? PFAPP_BUSY["accept-not-narrowed"] : f.label, "btn btn-sm", go, "fix:" + p.kind);
+  const op = PFAPP_FIX_OP[f.id];
+  const out = !!op && pfappUI.busy[c.app] === op;
+  const b = pfappBtn(out ? PFAPP_BUSY[op] : f.label, "btn btn-sm", go, "fix:" + p.kind);
   if (out) b.setAttribute("aria-busy", "true");
   b.disabled = busy;
   return b;
@@ -609,8 +646,7 @@ function pfappOwnChanged() {
 async function pfappAddHost(c, host, ask) {
   const said = await ask(c.project, host);
   if (said === "added" || said === "present") return said;
-  const list = typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : [];
-  const why = appsAddHostLocked(list.find((p) => p && p.name === c.project) || null, host);
+  const why = appsAddHostLocked(pfappProject(c.project), host);
   // On the card, in the refusal's place (a toast sits behind the phone's editor): it stays until the next change on this card.
   if (why) { pfappUI.errs[c.app] = why; pfappRepaint(); }
   return said;
@@ -685,6 +721,7 @@ async function pfappPost(c, op, body, prev) {
     // The project was left and opened again since the press: the refusal is said, and no sign-in opens by itself.
     const w = gen === pfappGen ? appsWaitNew({ op, project: c.project, app: c.app, gen, reply: e && e.body }, prev) : null;
     if (w) pfappWait(w);
+    else if (e && e.code === "project_changed") pfappUI.errs[key] = APPS_GH_CHANGED;
     else pfappUI.errs[key] = e && e.message ? String(e.message) : "The app could not be changed";
   }
   if (gen === pfappGen) delete pfappUI.busy[key];
@@ -822,6 +859,14 @@ async function pfappWiden(c, f) {
   if (pfappUI.busy[c.app]) return;
   if (!(await askConfirm(appsWidenAsk(c, f.connection)))) return;
   pfappPost(c, "accept-not-narrowed", f.body);
+}
+
+// pfappAllowGitHub: apps of this project may read what the problem on screen names. It posts that problem's own rev: a project that was changed
+// since is refused, and read again too.
+async function pfappAllowGitHub(c, f) {
+  if (pfappUI.busy[c.app]) return;
+  await pfappPost(c, "allow-github", f.body);
+  await pfappProjectMoved(c.project);
 }
 
 // --- sign-in (credentials.js's SSO flow, as spawnpanel.js uses it) ----------------------------------------------------------------------

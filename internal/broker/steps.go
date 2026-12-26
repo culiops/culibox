@@ -142,8 +142,8 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. Only what stepRegistry.mu guards, and
-// revoking, change after AddStep.
+// stepPrincipal is one registered step. Only what stepRegistry.mu guards, and what
+// is said to be under Broker.mu, changes after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection    // as granted; a step never elevates (serveStep never reads Elevate)
@@ -167,7 +167,10 @@ type stepPrincipal struct {
 	unnarrowed map[string]error
 	notLimited bool                // a credential left that is not limited to the step's actions; the same lock
 	missing    map[string][]string // per owner on GitHub, the granted repositories its App does not reach; the same lock
-	revoking   chan struct{}       // closes when the last revoke of its GitHub tokens that began is over; Broker.mu guards it
+	// revoking closes when the revokes of its GitHub tokens that a no began are over;
+	// unrevoked are those of them that failed. Broker.mu guards both.
+	revoking  chan struct{}
+	unrevoked []issued
 }
 
 // refusal is a no of the approval, the n-th that was noted of its step.
@@ -497,25 +500,17 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		sp.actions[c.Name] = slices.Clone(sc.Actions)
 		sp.conns = append(sp.conns, c)
 	}
-	var gone []*stepPrincipal
+	// One whose approval ended stays, refused, for StepRefused.
+	b.endSteps(func(old *stepPrincipal) bool { return !now.Before(old.expires) })
 	b.steps.mu.Lock()
 	if b.steps.steps == nil {
 		b.steps.steps = map[string]*stepPrincipal{}
-	}
-	for id, old := range b.steps.steps {
-		if !now.Before(old.expires) { // one whose approval ended stays, refused, for StepRefused
-			delete(b.steps.steps, id)
-			gone = append(gone, old)
-		}
 	}
 	_, held := b.steps.steps[g.ID]
 	if !held {
 		b.steps.steps[g.ID] = sp
 	}
 	b.steps.mu.Unlock()
-	for _, old := range gone {
-		b.endStep(old)
-	}
 	if held {
 		return "", fmt.Errorf("broker: step principal %s is still registered", g.ID)
 	}
@@ -527,15 +522,9 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 // AWS credentials already handed out stay valid until they expire (STS cannot
 // revoke them); the step box that held them is gone by then. The GitHub tokens it
 // was given are revoked before RemoveStep returns, or it waited for that as long as
-// one call may take (endStep): never call it with a lock held.
+// one call may take (endSteps): never call it with a lock held.
 func (b *Broker) RemoveStep(id string) {
-	b.steps.mu.Lock()
-	sp := b.steps.steps[id]
-	delete(b.steps.steps, id)
-	b.steps.mu.Unlock()
-	if sp != nil {
-		b.endStep(sp)
-	}
+	b.endSteps(func(sp *stepPrincipal) bool { return sp.id == id })
 }
 
 // stepOf is the registered principal of id, or nil.

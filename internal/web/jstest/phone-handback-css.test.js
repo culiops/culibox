@@ -318,5 +318,11 @@ test("the phone Apps block's chip undoes app.css's phone .chip the same way the 
   for (const p of props) {
     assert.notStrictEqual(declared(phone, "#pf-lib-block .chip", p), null, "the Library rule sets " + p);
     assert.strictEqual(declared(phone, "#pf-apps-block .chip", p), declared(phone, "#pf-lib-block .chip", p), p);
+    assert.strictEqual(declared(phone, "#app-runs-page .apprun-finding-head .chip", p), declared(phone, "#pf-lib-block .chip", p), "a finding's chip: " + p);
   }
+});
+
+test("Set aside of a run's findings opens at the tap height on the phone", () => {
+  assert.strictEqual(declared(phone, "#app-runs-page .apprun-aside-sum", "min-height"), "var(--tap)");
+  assert.strictEqual(declared(phone, "#app-runs-page .apprun-aside-sum", "box-sizing"), "border-box");
 });

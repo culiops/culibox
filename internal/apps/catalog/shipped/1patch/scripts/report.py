@@ -260,8 +260,11 @@ def problems_of(conn, watched, now):
         owner, since = refused[key]["owner"], refused[key]["since"]
         title = "CuliBox got no GitHub access for %s, so %s not watched." % (
             plain(owner, 60), count(len(names), "repository is", "repositories are"))
-        line = "- %s Check the project's GitHub connection. First seen %s. Not read: %s." % (
-            md(title), when(since), ", ".join(md(n) for n in names))
+        # A refusal does not say which of the two it is.
+        todo = ("On GitHub, check that the App of this project is installed for %s and may read Dependabot alerts, "
+                "code and metadata." % plain(owner, 60))
+        line = "- %s %s First seen %s. Not read: %s." % (
+            md(title), md(todo, 300), when(since), ", ".join(md(n) for n in names))
         out.insert(0, {"id": "owner-%s-%s" % (rank.short_hash(key), day(since)), "title": title, "line": line})
     cisa = cisa_problem(conn, now)
     return out + [cisa] if cisa else out

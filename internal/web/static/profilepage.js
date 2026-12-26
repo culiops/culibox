@@ -616,16 +616,19 @@ function pfvDrawAccess(b, known) {
     }
     for (const it of r.items) {
       const p = pfvMk("p", "pfv-aval");
+      const remove = (sep) => {
+        const rm = pfvDrawLink("Remove", "pfv-rm");
+        rm.setAttribute("aria-label", "Remove " + it.src.kind + " " + it.src.name);
+        rm.onclick = () => pfvOpenRemove(b.id, it.src);
+        p.append(sep, rm);
+      };
       p.append(...pfvMonoNodes(it.text, known));
       if (it.tag) p.append(" ", pfvMk("span", "pfv-tag", it.tag));
       if (it.missing) {
         p.append(" · ", pfvMk("span", "pfv-miss", PFV_MISSING));
-        if (b.edit) {
-          const rm = pfvDrawLink("Remove", "pfv-rm");
-          rm.setAttribute("aria-label", "Remove " + it.src.kind + " " + it.src.name);
-          rm.onclick = () => pfvOpenRemove(b.id, it.src);
-          p.append(" · ", rm);
-        }
+        if (b.edit) remove(" · ");
+      } else if (it.remove) {
+        if (b.edit) remove(" ");
       } else if (it.scope) {
         p.append(" · ");
         const cut = it.danger ? it.scope.indexOf(it.danger) : -1;
@@ -2625,6 +2628,7 @@ async function pfvSaveBlock(id, opts) {
   delete send.rev;
   delete send.schema;
   const body = withSchema(withRev(send, pfvState.doc), pfSchema.get());
+  const was = pfvState.doc.github;
   const put = () => cdSendProfile("/api/profiles/" + encodeURIComponent(name), "PUT", body);
   pfvState.saving = true;
   pfvState.warnings = [];
@@ -2660,7 +2664,7 @@ async function pfvSaveBlock(id, opts) {
       pfvState.doc = withSavedRev(doc, saved);
       pfvState.errors = ["Saved, but reloading it failed: " + (reloadErr && reloadErr.message ? reloadErr.message : "no answer")];
     }
-    pfvState.warnings = (movedLine ? [movedLine] : []).concat(pfvWarnLines(saved));
+    pfvState.warnings = (movedLine ? [movedLine] : []).concat(typeof pfappSaved === "function" ? pfappSaved(name, was, pfvState.doc.github) : [], pfvWarnLines(saved));
     // The first steps of a new profile end with its first change.
     pfvState.created = "";
     pfvMarkSaved(ids);

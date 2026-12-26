@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +25,24 @@ type fakeGHApps struct {
 	calls []string
 	list  ghapp.RepoList
 	err   error
+	// access answers AppAccess; with wait it answers when its context is done.
+	access ghapp.AppAccess
+	wait   bool
+}
+
+func (f *fakeGHApps) AppAccess(ctx context.Context, app, owner string, want map[string]string) (ghapp.AppAccess, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	call := "access " + app + " " + owner
+	for _, k := range slices.Sorted(maps.Keys(want)) {
+		call += " " + k + ":" + want[k]
+	}
+	f.calls = append(f.calls, call)
+	if f.wait {
+		<-ctx.Done()
+		return ghapp.AppAccess{}, ctx.Err()
+	}
+	return f.access, f.err
 }
 
 func (f *fakeGHApps) Installation(_ context.Context, app, owner string) (int64, error) {

@@ -12,12 +12,12 @@
 // missing, the founder's SSO line, at most two fields (a connection to pick, the app's settings), the A4 box of each full-access
 // connection, and one confirm. Every pick or tick asks the preview again; the confirm is off until the answer for what is picked and ticked
 // now is on screen, and posts that answer's needs_hash with exactly those picks and ticks (appsenable.js). A refusal's words are drawn as text
-// in the dialog. Done: the dialog closes and the Apps block is read again (pfappAgain), so the card shows the trial state the server gives.
+// in the dialog. An app that reads GitHub has a part of its own in it, with presses that change the project (appsgithub.js). Done: the dialog closes and the Apps block is read again (pfappAgain), so the card shows the trial state the server gives.
 //
 // A modal of its own (not a panel in the card): the cards are drawn again on every poll and POST, which would take the keyboard out of a
 // field or box mid-choice; and askDialog closes on its OK, so it cannot hold a summary that changes under a tick.
 //
-// Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*) and appsmodel.js are read bare; so are, at call
+// Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*), appsgithub.js and appsmodel.js are read bare; so are, at call
 // time, pfv-apps.js's pfappRegisterHook, pfappAgain, pfappLate and pfappCatalog, profilepage.js's pfvOnPage and pfvLeaveGuard, pfv-new.js's pfvNew,
 // shell.js's openSettings and app.js's api, profiles and awscEntries.
 
@@ -47,7 +47,7 @@ function pfappenErr(e, what) {
 }
 
 // pfappenOut: a press is out: the dialog is held open until the server has answered, because the answer is shown here.
-const pfappenOut = () => !!(pfappenRe ? pfappenRe.st.posting : pfappenSt && pfappenSt.posting);
+const pfappenOut = () => !!(pfappenRe ? pfappenRe.st.posting : pfappenSt && (pfappenSt.posting || pfappenSt.gh.busy));
 
 // pfappenAgain: the cards behind the dialog are read again, when they are still the ones on screen (pfv-apps.js).
 const pfappenAgain = (project) => { if (typeof pfappAgain === "function") pfappAgain(project); };
@@ -64,14 +64,15 @@ function pfappenWire(d) {
   if (go) go.onclick = () => (pfappenRe ? pfappenRenew() : pfappenGo());
 }
 
-// pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked. true when shown.
-function pfappenOpen(mode, project, app, lead) {
+// pfappenOpen: the dialog for mode ("enable" | "reconfirm") of app in project; lead is why a confirm-again is asked, repos the repositories it is
+// asked for. true when shown.
+function pfappenOpen(mode, project, app, lead, repos) {
   if (typeof document === "undefined" || typeof api !== "function") return false;
   const d = document.getElementById(PFAPPEN_ID);
   if (!d || typeof project !== "string" || project === "" || typeof app !== "string" || app === "") return false;
   pfappenWire(d);
   pfappenRe = null;
-  pfappenSt = appsEnNew({ mode, project, app, lead });
+  pfappenSt = appsEnNew({ mode, project, app, lead, repos });
   pfappenPaint();
   if (!d.open) d.showModal();
   pfappenPreview();
@@ -97,6 +98,7 @@ async function pfappenPreview() {
   // A tick the answer dropped (appsEnTake, A4): ask again with what is ticked now.
   if (appsEnStale(st)) return pfappenPreview();
   pfappenPaint();
+  appsGhCheck(st);
 }
 
 // pfappenRetry: Try again after a failed preview: its words go, and it is read again.
@@ -134,8 +136,8 @@ async function pfappenGo() {
       return;
     }
     // What it asks for changed under the dialog, or a connection is still to be chosen: read it again; the words stay with the new summary.
-    // The same when how it signs in could not be read: it may be readable now.
-    if (e && ["needs_changed", "needs_pick", "signing_unknown"].includes(e.code)) pfappenPreview();
+    // The same when how it signs in could not be read: it may be readable now; and when the project does not let it read GitHub any more.
+    if (e && ["needs_changed", "needs_pick", "signing_unknown", "github_needed"].includes(e.code)) pfappenPreview();
     else pfappenPaint();
     // The app is not in the state this dialog was opened on (turned on in another tab, or gone): the cards behind it are read again.
     if (e && e.status) pfappenAgain(st.project);
@@ -314,6 +316,7 @@ function pfappenTerm(f, pick, off) {
 function pfappenErrNode(text) {
   const err = pfappenMk("p", "dlg-err", text);
   err.setAttribute("role", "alert");
+  err.dataset.k = "err";
   return err;
 }
 
@@ -334,7 +337,7 @@ function pfappenFrame(o) {
   // Closing is held back while a press is out (pfappenOut).
   for (const id of ["appen-x", "appen-cancel"]) {
     const b = document.getElementById(id);
-    if (b) b.disabled = o.busy;
+    if (b) b.disabled = pfappenOut();
   }
   const host = document.getElementById("appen-body");
   if (!host) return;
@@ -342,8 +345,10 @@ function pfappenFrame(o) {
   const key = at && at.dataset && typeof host.contains === "function" && host.contains(at) ? at.dataset.k || "" : "";
   host.replaceChildren(...o.kids);
   if (key) {
-    const again = pfappenFind(host, key);
-    if (again && typeof again.focus === "function") again.focus();
+    // A button that is gone after its press: the keyboard stays in the dialog, on no button (a held Enter would press it).
+    const again = pfappenFind(host, key) || host;
+    if (again === host) host.setAttribute("tabindex", "-1");
+    if (typeof again.focus === "function") again.focus();
   }
 }
 
@@ -368,12 +373,16 @@ function pfappenPaint() {
   const st = pfappenSt;
   if (!st) return;
   const v = appsEnView(st);
+  const github = appsGhNodes(st);
+  const added = appsGhConfirmNodes(st);
   const kids = [];
-  if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
+  if (added) kids.push(...added);
+  else if (v.lead) kids.push(pfappenMk("p", "appen-lead c-amber t-sm", v.lead));
   // On top: the body scrolls on a phone, and the button is always in view.
   for (const line of v.own) kids.push(pfappenMk("p", "appen-own c-amber t-sm", line));
   for (const line of v.changed) kids.push(pfappenMk("p", "appen-changed c-amber t-sm", line));
   if (v.wait) kids.push(pfappenMk("p", "appen-wait muted t-sm", v.wait));
+  kids.push(...github.reads);
   if (v.summary.length) {
     const ul = pfappenMk("ul", "appen-sum t-sm");
     for (const line of v.summary) ul.append(pfappenMk("li", null, line));
@@ -385,6 +394,7 @@ function pfappenPaint() {
     kids.push(p);
   }
   if (v.actions) kids.push(pfappenMk("p", "appen-actions muted t-sm", v.actions));
+  kids.push(...github.rest);
   for (const line of v.off) kids.push(pfappenMk("p", "appen-off muted t-sm", line));
   if (v.unmet.length) {
     const box = pfappenMk("div", "appen-unmet");
@@ -480,6 +490,6 @@ if (typeof pfappRegisterHook === "function") {
     const c = card && typeof card === "object" ? card : {};
     const said = problem && typeof problem.text === "string" ? problem.text : "";
     const state = typeof c.state_text === "string" ? c.state_text : "";
-    return pfappenOpen("reconfirm", c.project, c.app, said || (state ? state.charAt(0).toUpperCase() + state.slice(1) : ""));
+    return pfappenOpen("reconfirm", c.project, c.app, said || (state ? state.charAt(0).toUpperCase() + state.slice(1) : ""), problem && problem.repos);
   });
 }

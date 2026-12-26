@@ -14,7 +14,9 @@ package web
 //   - A confirm is bound to what was shown: enable and reconfirm post the
 //     needs hash and the power digest of the preview with the same full-access
 //     ticks, approve and renew post those the card showed (apps_approval.go),
-//     delete posts the facts token, the limit raise posts the amount shown.
+//     delete posts the facts token, the limit raise posts the amount shown. Of the
+//     two that change the project (apps_github.go), add-repos posts its revision
+//     and allow-github the rev of the problem it answers.
 //   - A run, step or app named in the URL must belong to the project's
 //     instance; another project's run is "no such run".
 //   - Every file read from an instance or run folder goes through an os.Root
@@ -51,6 +53,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/permission"
 )
@@ -120,6 +123,14 @@ type AppsEngine struct {
 	// SSOConns names those of the project's connections that sign in through
 	// IAM Identity Center (the founder's F2 line). Nil: none known.
 	SSOConns func(ctx context.Context, project string, conns []string) []string
+	// Projects are the projects that the GitHub presses change (apps_github.go),
+	// and whose revision the preview and the card carry. Nil: those presses answer
+	// "not available" and there is no revision.
+	Projects AppsProjects
+	// ReposElsewhere are the repositories of all that project does not reach with a
+	// GitHub App and another project has. It only computes: it is called under the
+	// projects' lock. Nil: not known.
+	ReposElsewhere func(all []config.AgentConfig, project string) []AppRepoElsewhere
 	// Location is the host zone the schedule runs in (D7); nil = time.Local.
 	Location *time.Location
 	// Now is the clock; nil = time.Now.
@@ -190,10 +201,12 @@ func (e *AppsEngine) forgetAbsent(inst string, runs []store.Run) {
 	}
 }
 
-// findingsHit is a parsed report.json: its run, step and count.
+// findingsHit is a parsed report.json: its run, step and count, and the findings
+// that need the person.
 type findingsHit struct {
 	run, step string
 	n         int
+	needsYou  []string
 	// bad: the file does not follow the findings contract (the card has no count); remembered so a finished run's bad list is parsed once.
 	bad bool
 }
@@ -302,6 +315,10 @@ var appsPostOps = map[string]string{
 	"ceiling":    "raise the monthly limit",
 	"schedule":   "change the run time",
 	"delete":     "delete with its data",
+
+	appsAllowGitHubOp: "let apps read more on GitHub",
+	appsAddReposOp:    "add repositories to the project",
+	appsGitHubCheckOp: "ask GitHub what is missing",
 }
 
 // appsGetOps are the GETs below an app.
@@ -408,6 +425,10 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		if rt.op == appsGitHubCheckOp {
+			s.appsGitHubCheck(w, r, rt) // GitHub, and the budget of calls to it, are the server's
+			return
+		}
 		e.post(w, r, rt)
 		return
 	}
@@ -501,7 +522,11 @@ func (r appsConfirmReq) shown() apps.Shown {
 // decodeAppsBody decodes one JSON object of at most appsBodyMax bytes with no
 // unknown field. An empty body is {} (the POSTs that carry nothing).
 func decodeAppsBody(w http.ResponseWriter, r *http.Request, v any) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, appsBodyMax))
+	return decodeAppsBodyOf(w, r, v, appsBodyMax)
+}
+
+func decodeAppsBodyOf(w http.ResponseWriter, r *http.Request, v any, max int64) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, max))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request")
 		return false
@@ -536,6 +561,9 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		if !decodeAppsBody(w, r, &req) {
 			return
 		}
+		// Before what is resolved from it: a project that changes in between is then
+		// one the person did not see, and a press on it is refused.
+		at := e.projectNow(rt.project)
 		// A power that cannot be read now has no digest, and the list still says
 		// what is in the way; the confirm is then refused with those words.
 		res, pw, signing, err := svc.PreviewSigning(rt.project, rt.app, req.Picks, req.Acked)
@@ -547,7 +575,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 			writeAppsErr(w, err)
 			return
 		}
-		v := e.previewView(r.Context(), rt, res, pw)
+		v := e.previewView(r.Context(), rt, res, pw, at)
 		v.PowerDigest, v.Targets, v.Signing = digest, targetViews(pw.Targets), signingViews(signing)
 		if v.Existing && digest != "" {
 			if v.KeepsApproval, err = svc.KeepsApproval(rt.project, rt.app, req.Picks, req.Acked); err != nil {
@@ -568,6 +596,12 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		return
 	case appsAcceptOp:
 		e.acceptNotNarrowed(w, r, rt)
+		return
+	case appsAllowGitHubOp:
+		e.allowGitHub(w, r, rt)
+		return
+	case appsAddReposOp:
+		e.addRepos(w, r, rt)
 		return
 	case "reconfirm":
 		var req appsConfirmReq
@@ -683,8 +717,9 @@ func (e *AppsEngine) writeCardWith(w http.ResponseWriter, r *http.Request, rt ap
 		writeAppsErr(w, err)
 		return
 	}
+	rev := e.projectNow(rt.project).rev
 	p, perr := e.project(rt.project)
-	more["app"] = e.card(r.Context(), in, p, perr)
+	more["app"] = e.card(r.Context(), in, p, perr, rev)
 	writeJSON(w, status, more)
 }
 
@@ -703,6 +738,7 @@ func appsErrReply(err error) (int, map[string]any) {
 	}
 	var ref *schedule.Refused
 	var need *schedule.SignInNeeded
+	var gh *apps.GitHubNeeded
 	type code struct {
 		target error
 		status int
@@ -715,6 +751,9 @@ func appsErrReply(err error) (int, map[string]any) {
 		status, body := reply(http.StatusConflict, need.Text, "sign_in_needed")
 		body["source_profile"], body["connections"] = need.SignInProfile, need.Connections
 		return status, body
+	}
+	if errors.As(err, &gh) {
+		return reply(http.StatusConflict, gh.Text, "github_needed")
 	}
 	for _, c := range []code{
 		{apps.ErrNoProject, http.StatusNotFound, "project_missing"},
@@ -806,6 +845,13 @@ type AppsProblem struct {
 	// one in the approval.
 	RequestID   string `json:"request_id,omitempty"`
 	PowerDigest string `json:"power_digest,omitempty"`
+	// Permissions are the GitHub permissions that needs.FixAllowGitHub allows, and
+	// Rev is what its press posts: the project as this answer has it, and them
+	// (allowRev).
+	Permissions []string `json:"permissions,omitempty"`
+	Rev         string   `json:"rev,omitempty"`
+	// Repos are the repositories ("owner/repository") a pause waits for.
+	Repos []string `json:"repos,omitempty"`
 }
 
 type appSignInView struct {
@@ -889,7 +935,10 @@ type appCard struct {
 	Budget       *appBudgetView   `json:"budget,omitempty"`
 	Schedule     *appScheduleView `json:"schedule,omitempty"`
 	OpenFindings *int             `json:"open_findings"`
-	FindingsRun  string           `json:"findings_run,omitempty"`
+	// NeedsYou are those of them that only the person can move and has not answered;
+	// null when the report or the answers cannot be read.
+	NeedsYou    *int   `json:"needs_you"`
+	FindingsRun string `json:"findings_run,omitempty"`
 	// ReportRun is the newest ended run that kept a report.md (a plain file): the run the card's "Latest report" opens. None: absent.
 	ReportRun      string   `json:"report_run,omitempty"`
 	SSOConnections []string `json:"sso_connections"`
@@ -930,11 +979,12 @@ func (e *AppsEngine) list(w http.ResponseWriter, r *http.Request, project string
 		return
 	}
 	e.pruneFindings(all)
+	rev := e.projectNow(project).rev
 	p, perr := e.project(project)
 	cards := []appCard{}
 	for _, in := range all {
 		if in.Project == project {
-			cards = append(cards, e.card(r.Context(), in, p, perr))
+			cards = append(cards, e.card(r.Context(), in, p, perr, rev))
 		}
 	}
 	// read_only: nothing can be changed or run (a store a newer CuliBox made
@@ -1005,10 +1055,11 @@ func (e *AppsEngine) vmOff(ctx context.Context) (bool, bool) {
 	return v == "off", ok
 }
 
-// card builds an instance's card. p and perr are its project, read once.
-func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Project, perr error) appCard {
+// card builds an instance's card. p and perr are its project, read once, and rev is
+// the project's revision from just before.
+func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Project, perr error, rev string) appCard {
 	c := appCard{App: in.App, Project: in.Project, Version: in.Version, Enabled: in.Enabled,
-		Paused: in.Paused, PauseReason: in.PauseReason, Problems: []AppsProblem{}, SSOConnections: []string{}}
+		Paused: in.Paused, Problems: []AppsProblem{}, SSOConnections: []string{}}
 	cat := e.Svc.Catalog()
 	if cat != nil {
 		if a, ok := cat.Get(in.App); ok {
@@ -1042,7 +1093,10 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		}
 	}
 	e.forgetAbsent(in.ID, started)
-	c.OpenFindings, c.FindingsRun = e.findings(in, started)
+	var needsYou []string
+	if c.OpenFindings, needsYou, c.FindingsRun = e.findings(in, started); c.OpenFindings != nil {
+		c.NeedsYou = e.unanswered(in, needsYou)
+	}
 	c.ReportRun = e.reportRun(in, started)
 	if e.Sched != nil {
 		if n, err := e.Sched.RunNowLeft(in.ID); err == nil {
@@ -1060,17 +1114,22 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		c.Problems = append(c.Problems, AppsProblem{Kind: "app_missing",
 			Text: "This CuliBox no longer has this app, so it does not run; delete it to remove its data"})
 	}
+	// The live needs (R12: problems are derived on read, so they clear by
+	// themselves) and the E5 gate. The words of a pause are of now too.
+	lv := e.Svc.Live(in)
+	var added []string
+	in.PauseReason, added = apps.PauseNow(in, lv)
+	c.PauseReason = in.PauseReason
 	if errors.Is(perr, apps.ErrNoProject) {
 		c.State = "project_missing"
 		c.StateText = "The project of this app no longer exists, so it does not run; delete the app to remove its data"
 		return c
 	}
 	if in.Paused != "" {
-		c.Problems = append(c.Problems, pauseProblem(in, c.Budget))
+		pause := pauseProblem(in, c.Budget)
+		pause.Repos = added
+		c.Problems = append(c.Problems, pause)
 	}
-	// The live needs (R12: problems are derived on read, so they clear by
-	// themselves) and the E5 gate.
-	lv := e.Svc.Live(in)
 	var record *permission.Power
 	if lv.Request != nil {
 		record = &lv.Request.Power
@@ -1107,8 +1166,7 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 		confirm := in.Paused == apps.PausedNeedReconfirm
 		for _, u := range res.Unmet {
 			confirm = confirm || u.Fix == needs.FixChooseConnection
-			c.Problems = append(c.Problems, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix,
-				Source: u.Source, Host: u.Host, Connection: u.Connection})
+			c.Problems = append(c.Problems, unmetProblem(u, rev))
 		}
 		// Reconfirm takes a drifted instance too: offer it exactly then, once.
 		if !confirm && apps.ReconfirmWaits(in, res, same) {
@@ -1178,6 +1236,16 @@ func pauseWords(in store.Instance) string {
 // appsDriftedText is the card line of an instance whose live needs moved off
 // what was confirmed, without a pause.
 const appsDriftedText = "This project changed since you confirmed the app: confirm what it asks for now"
+
+// unmetProblem is a need the project does not meet; rev is the project's revision.
+func unmetProblem(u needs.Unmet, rev string) AppsProblem {
+	p := AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix, Source: u.Source, Host: u.Host, Connection: u.Connection,
+		Permissions: u.Permissions}
+	if u.Fix == needs.FixAllowGitHub {
+		p.Rev = allowRev(rev, u.Permissions)
+	}
+	return p
+}
 
 func pauseProblem(in store.Instance, b *appBudgetView) AppsProblem {
 	pr := AppsProblem{Kind: in.Paused, Text: pauseWords(in)}
@@ -1328,14 +1396,14 @@ func (e *AppsEngine) reportRun(in store.Instance, runs []store.Run) string {
 // instance's ended runs: the findings not set aside (collapsed false) of its
 // findings list (parseReportFindings). No report.json at all is 0; one that
 // cannot be read safely or does not follow the contract is unknown (nil).
-func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string) {
+func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (open *int, needsYou []string, run string) {
 	zero := 0
 	root, err := e.openInstanceRoot(in)
 	if errors.Is(err, fs.ErrNotExist) {
-		return &zero, ""
+		return &zero, nil, ""
 	}
 	if err != nil {
-		return nil, ""
+		return nil, nil, ""
 	}
 	defer root.Close()
 	looked := 0
@@ -1354,10 +1422,10 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 		if cached && hit.run == r.ID {
 			if fi, err := root.Lstat(filepath.Join("runs", r.ID, hit.step, "report.json")); err == nil && fi.Mode().IsRegular() {
 				if hit.bad {
-					return nil, r.ID
+					return nil, nil, r.ID
 				}
 				n := hit.n
-				return &n, r.ID
+				return &n, hit.needsYou, r.ID
 			}
 		}
 		if e.isAbsent(in.ID, r.ID, absentJSON) {
@@ -1368,7 +1436,7 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 		}
 		steps, err := e.Store.ListSteps(r.ID)
 		if err != nil {
-			return nil, r.ID
+			return nil, nil, r.ID
 		}
 		for _, st := range stepIDs(steps) {
 			b, err := readRunFile(root, r.ID, st, "report.json", appsFindingsMax)
@@ -1376,12 +1444,12 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 				continue
 			}
 			if err != nil {
-				return nil, r.ID
+				return nil, nil, r.ID
 			}
 			list, err := parseReportFindings(b)
 			hit := findingsHit{run: r.ID, step: st, bad: err != nil}
 			if err == nil {
-				hit.n = openFindingCount(list)
+				hit.n, hit.needsYou = openFindingCount(list), findings.NeedsYou(list)
 			}
 			e.findMu.Lock()
 			if e.findCache == nil {
@@ -1390,13 +1458,24 @@ func (e *AppsEngine) findings(in store.Instance, runs []store.Run) (*int, string
 			e.findCache[in.ID] = hit
 			e.findMu.Unlock()
 			if hit.bad {
-				return nil, r.ID
+				return nil, nil, r.ID
 			}
-			return &hit.n, r.ID
+			return &hit.n, hit.needsYou, r.ID
 		}
 		e.markAbsent(in.ID, r.ID, absentJSON) // every step said "not there" (any other answer returned above)
 	}
-	return &zero, ""
+	return &zero, nil, ""
+}
+
+// unanswered counts those of ids that the person has not answered yet; nil when the
+// answers cannot be read.
+func (e *AppsEngine) unanswered(in store.Instance, ids []string) *int {
+	n, err := e.Store.Unanswered(in.ID, ids)
+	if err != nil {
+		log.Printf("apps: answers of %s/%s: %v", in.Project, in.App, err)
+		return nil
+	}
+	return &n
 }
 
 // pruneFindings drops the cached counts, and what is remembered of runs without a report, of instances no longer there.
@@ -1717,8 +1796,13 @@ type appPaidView struct {
 	PerMonthUSD    float64 `json:"per_month_usd"`
 }
 
+// appMintView: Provider is "aws" or "github". A GitHub one has no connection but
+// the Owner, and in how many of its repositories the token was good.
 type appMintView struct {
+	Provider   string `json:"provider"`
 	Connection string `json:"connection"`
+	Owner      string `json:"owner,omitempty"`
+	Repos      int    `json:"repos,omitempty"`
 	Outcome    string `json:"outcome"`
 	AccountID  string `json:"account_id,omitempty"`
 	RoleARN    string `json:"role_arn,omitempty"`
@@ -1949,13 +2033,18 @@ func (e *AppsEngine) mints(in store.Instance, run store.Run, rows []store.Step) 
 	idx := map[string]int{}
 	for _, r := range got {
 		full := r.FullAccess != ""
-		key := fmt.Sprintf("%s|%s|%s|%s|%t", r.Entry, r.Outcome, r.AccountID, r.RoleARN, full)
+		provider := broker.NormalizeProvider(r.Provider)
+		owner := ""
+		if provider == broker.ProviderGitHub {
+			owner = r.Subject // a GitHub row has no entry: without the owner all of them would be one
+		}
+		key := fmt.Sprintf("%s|%s|%s|%d|%s|%s|%s|%t", provider, r.Entry, owner, r.Repos, r.Outcome, r.AccountID, r.RoleARN, full)
 		if i, ok := idx[key]; ok {
 			out[i].Count++
 			continue
 		}
 		idx[key] = len(out)
-		out = append(out, appMintView{Connection: r.Entry, Outcome: string(r.Outcome), AccountID: r.AccountID,
+		out = append(out, appMintView{Provider: provider, Connection: r.Entry, Owner: owner, Repos: r.Repos, Outcome: string(r.Outcome), AccountID: r.AccountID,
 			RoleARN: r.RoleARN, FullAccess: full, Count: 1})
 	}
 	return out, truncated
@@ -2084,12 +2173,17 @@ type appPreview struct {
 	// the press goes on with the approval it has; without it the app starts with a trial again (Service.KeepsApproval).
 	Existing      bool `json:"existing"`
 	KeepsApproval bool `json:"keeps_approval"`
+	// Rev is the project as this answer has it: what add-repos posts. GitHub
+	// is what the app reads there; absent for an app that reads nothing on GitHub.
+	Rev    string            `json:"rev"`
+	GitHub *appPreviewGitHub `json:"github,omitempty"`
 }
 
 // previewView is the preview reply. It reads (the instance's stored values),
-// never writes. pw is the power of res, empty when it is not known.
-func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.Resolution, pw permission.Power) appPreview {
-	v := appPreview{App: rt.app, NeedsHash: res.NeedsHash, Summary: res.Summary, Sources: []appPreviewSource{},
+// never writes. pw is the power of res, empty when it is not known; at is the
+// project from just before res.
+func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.Resolution, pw permission.Power, at projectAt) appPreview {
+	v := appPreview{App: rt.app, Rev: at.rev, NeedsHash: res.NeedsHash, Summary: res.Summary, Sources: []appPreviewSource{},
 		Picks: []appPick{}, Unmet: []AppsProblem{}, Actions: append([]string{}, res.Actions...),
 		Hosts: append([]string{}, res.Hosts...), Agent: res.Agent, Params: []appParamView{}}
 	for _, st := range res.Sources {
@@ -2105,8 +2199,7 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 		v.Picks = append(v.Picks, appPick{Source: p.Source, Options: append([]string{}, p.Options...)})
 	}
 	for _, u := range res.Unmet {
-		v.Unmet = append(v.Unmet, AppsProblem{Kind: u.Kind, Text: u.Text, Fix: u.Fix, Source: u.Source,
-			Host: u.Host, Connection: u.Connection})
+		v.Unmet = append(v.Unmet, unmetProblem(u, at.rev))
 	}
 	stored, hhmm := "", ""
 	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
@@ -2118,6 +2211,9 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 			v.Version = a.Version
 			v.Params = paramsView(a.Manifest, stored)
 			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
+			if want := gitHubReads(a.Manifest); len(want) > 0 {
+				v.GitHub = e.gitHubView(rt.project, res, want, at)
+			}
 		}
 	}
 	v.SSOConnections, v.Unattended = e.ssoConns(ctx, rt.project, res, &pw), e.Svc.OwnRoles(rt.app, pw)

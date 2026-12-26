@@ -219,6 +219,18 @@ test("auth: the run's own reason when it is not an AWS one (the agent account); 
   assert.strictEqual(M.appsRunWords({ state: "failed", class: "crash", reason: "step a: boom" }), M.appsRunWords({ state: "failed", class: "crash" }));
 });
 
+test("a run that failed after its last step says why, and never that a step stopped", () => {
+  const w = (reason, over) => M.appsRunWords(Object.assign({ state: "failed", class: "crash", reason }, over));
+  assert.strictEqual(w("the findings of this run cannot be read"), "failed, the findings of this run cannot be read");
+  assert.strictEqual(w("what needs you in this run could not be recorded"), "failed, what needs you in this run could not be recorded");
+  assert.strictEqual(w("step report: exited 1"), "failed, a step stopped with an error");
+  assert.strictEqual(w(""), "failed, a step stopped with an error");
+  // A row of a step is one step: its reason has no step's name in front.
+  assert.strictEqual(w("exited 1", { step: "report" }), "failed, a step stopped with an error");
+  const l = model(card({ last_run: run({ trigger: "schedule", state: "failed", class: "crash", reason: "the findings of this run cannot be read" }) })).lines.find((x) => x.kind === "last");
+  assert.strictEqual(l.text, "Last run, Fri 18 Dec 14:09: failed, the findings of this run cannot be read");
+});
+
 test("appsRunWords knows every class the runner and the scheduler write", () => {
   const classes = ["ok", "auth", "denied_tool", "budget_hit", "quota", "schema_invalid", "missing_file", "crash", "timeout", "need_unmet", "check_failed",
     "skipped_missed", "skipped_overlap", "skipped_reconfirm", "skipped_paused", "skipped_vm_off", "skipped_ended"];
@@ -237,6 +249,12 @@ test("open findings and the month's paid-API money", () => {
   assert.deepStrictEqual(f(0, "r"), ["No open findings"]);
   assert.deepStrictEqual(f(0, undefined), [], "no report yet: nothing to say");
   assert.deepStrictEqual(f(null, undefined), ["The last report could not be read"]);
+  // A run that failed says nothing about what it did not find: its report may be the very thing that failed. What it did find is still said, and
+  // so is what an older run found.
+  const failed = (n, run) => model(card({ open_findings: n, findings_run: run, last_run: { id: "r", state: "failed", class: "crash", reason: "the findings of this run cannot be read", ended: "2026-12-18T14:09:00Z" } })).lines.filter((l) => l.kind === "findings").map((l) => l.text);
+  assert.deepStrictEqual(failed(0, "r"), []);
+  assert.deepStrictEqual(failed(2, "r"), ["2 open findings"]);
+  assert.deepStrictEqual(failed(0, "older"), ["No open findings"]);
   const b = model(card({ budget: { month: "2026-12", spent_usd: 1.234, ceiling_usd: 5, base_usd: 5, raise_to_usd: 10, raised: false, can_raise: false } }));
   assert.ok(b.lines.some((l) => l.kind === "budget" && l.text === "Paid API this month: $1.23 of $5.00"));
 });
@@ -338,6 +356,17 @@ test("appsTrialLines: what the trial really did, from the run detail", () => {
   assert.deepStrictEqual(M.appsTrialLines({ run: run(), measured: { hosts_reached: {}, mints: [], mints_truncated: true, charged_usd: 0, agent_cost_usd: 0, agent_budget_usd: 0, not_narrowed: [] } })[2], "AWS credentials minted: none");
   assert.deepStrictEqual(M.appsTrialFallback(card({ last_trial: run() })), ["Outcome: finished", "Agent: $0.42"]);
   assert.deepStrictEqual(M.appsTrialFallback(card()), []);
+});
+
+test("appsTrialLines: AWS credentials and GitHub tokens are counted apart", () => {
+  const gh = (owner, count, outcome) => ({ provider: "github", connection: "", owner, repos: 3, outcome: outcome || "minted", full_access: false, count });
+  const lines = (mints) => M.appsTrialLines({ run: run(), measured: { hosts_reached: {}, mints } }).filter((l) => l.includes("minted"));
+  const aws = { provider: "aws", connection: "prod", outcome: "minted", full_access: false, count: 2 };
+  assert.deepStrictEqual(lines([aws, gh("acme", 2), gh("acme-labs", 1), gh("acme", 3), gh("acme", 5, "revoked"), gh("acme-labs", 1, "not_installed")]),
+    ["AWS credentials minted: prod (2)", "GitHub tokens minted: acme (5), acme-labs (1)"]);
+  assert.deepStrictEqual(lines([gh("acme", 1)]), ["AWS credentials minted: none", "GitHub tokens minted: acme (1)"], "an owner is no AWS connection");
+  assert.deepStrictEqual(lines([gh("acme", 1, "not_installed")]), ["AWS credentials minted: none", "GitHub tokens minted: none"]);
+  assert.deepStrictEqual(lines([aws]), ["AWS credentials minted: prod (2)"]);
 });
 
 test("money and host time", () => {

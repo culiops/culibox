@@ -1724,6 +1724,10 @@
     .pf-gh-repos { resize: vertical; }
     .pf-gh-rm { min-width: 36px; }
     #pf-gh-add { margin-bottom: 14px; }
+    /* What only apps of the project may read: a line with Remove, struck through once it goes with the next Save. */
+    .pf-gh-apps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0 0 14px; }
+    .pf-gh-apps[hidden] { display: none; }
+    .pf-gh-apps.gone > span { text-decoration: line-through; color: var(--muted); }
     /* The note under a personal-access-token owner takes the row's full width. */
     .pf-gh-owner { flex-wrap: wrap; }
     .pf-gh-pat-note { flex: 1 0 100%; margin: 0 0 4px; }
@@ -2876,7 +2880,7 @@
       #pf-options .fcol:has(> input[type="checkbox"]) { display: flex; align-items: center; gap: 8px; }
       #pf-options input[type="checkbox"] { width: var(--tap); height: var(--tap); margin: 0; flex: none; }
       .pitem { min-height: var(--tap); }
-      .plist-foot .btn, #pf-env-add, #pf-secret-add, #pf-gh-add, #pf-stale-reload { min-height: var(--tap); }
+      .plist-foot .btn, #pf-env-add, #pf-secret-add, #pf-gh-add, #pf-gh-apps-rm, #pf-stale-reload { min-height: var(--tap); }
       /* GitHub owner rows: the frow stacks, so the card's remove button goes
          full width under its fields instead of hanging off a column. */
       /* The desktop row is align-items:flex-start, which in this column-stacked
@@ -3221,6 +3225,8 @@
     #app-enable-modal .dbd.pad > * { margin: 0 0 12px; overflow-wrap: anywhere; }
     #app-enable-modal .dbd.pad > *:last-child { margin-bottom: 0; }
     #app-enable-modal ul { margin: 0; padding-left: 18px; line-height: 1.5; }
+    /* The body takes the keyboard when a button in it is gone (pfappenFrame): its ring stands inside, the dialog would cut it at the sides. */
+    #app-enable-modal #appen-body:focus-visible { outline-offset: -2px; }
     #app-enable-modal .banner { gap: 8px; }
     #app-enable-modal .banner > p { margin: 0; }
     #app-enable-modal .field { display: flex; flex-direction: column; gap: 6px; }
@@ -3229,6 +3235,17 @@
     #app-enable-modal .appen-term legend { padding: 0; margin: 0 0 4px; }
     #app-enable-modal .appen-term label { align-items: center; padding: 2px 0; cursor: pointer; }
     #app-enable-modal .appen-term label input { margin: 0; }
+    /* The part of an app that reads GitHub (appsgithub.js): a line with its press at its end, under the text where there is no room beside it. */
+    #app-enable-modal .appgh { display: grid; gap: 12px; min-width: 0; }
+    #app-enable-modal .appgh-top { gap: 6px; }
+    #app-enable-modal .appgh p { margin: 0; }
+    #app-enable-modal .appgh > div:not(.appgh-row) { display: grid; gap: 4px; min-width: 0; }
+    #app-enable-modal .appgh-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+    #app-enable-modal .appgh-row > p { flex: 1 1 160px; min-width: 0; margin: 0; }
+    #app-enable-modal .appgh-acts { display: flex; flex: none; gap: 8px; }
+    #app-enable-modal .appgh-check > .btn { justify-self: start; }
+    #app-enable-modal .appgh-where { margin-left: 8px; }
+    #app-enable-modal .appgh-whynot { display: block; }
     /* What an approval allows (pfv-apps.js pfappSeeBox), in the card, in the phone's project editor and in the renew dialog. */
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee { display: grid; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); overflow-wrap: anywhere; }
     :is(#pfv, #pf-apps-block, #app-enable-modal, #app-runs-page) .appsee-group { display: grid; gap: 2px; min-width: 0; }
@@ -3379,6 +3396,8 @@
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     /* The findings under the report (apprun.js): a row each, the buttons wrapping below the title when the width is short. */
     #app-runs-page .apprun-finding { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-runs-page .apprun-finding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 8px; min-width: 0; }
+    #app-runs-page .apprun-finding-head .chip { flex: none; }
     #app-runs-page .apprun-finding-title { font-weight: 500; }
     #app-runs-page .apprun-finding-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
     #app-runs-page .apprun-finding-btns { display: flex; flex-wrap: wrap; gap: 6px; }

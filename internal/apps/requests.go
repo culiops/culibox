@@ -495,6 +495,25 @@ func reposAddedWords(added []string) string {
 	return ReasonReposAdded + " (" + what + ")"
 }
 
+// PauseNow is why in is paused, for a person who looks at it now, and the
+// repositories behind that ("owner/repository"). The words a pause for more
+// repositories stored name those of the moment it paused; these name what lv has
+// and the record does not. Without a live list or a record they name none, and
+// reason is "" when nothing is missing any more. Any other pause keeps its words.
+func PauseNow(in store.Instance, lv Live) (reason string, added []string) {
+	if in.Paused != PausedNeedReconfirm || !strings.HasPrefix(in.PauseReason, ReasonReposAdded) {
+		return in.PauseReason, nil
+	}
+	if lv.Request == nil || !lv.PowerKnown {
+		return ReasonReposAdded, nil
+	}
+	if ok, _ := covers(lv.Request, lv.Power); ok {
+		return "", nil
+	}
+	added, _ = permission.OnlyMoreRepos(lv.Request.Power, lv.Power)
+	return changedWords(lv.Request, lv.Power), added
+}
+
 // addedRow is added for an audit row: the count first, since the row is cut.
 func addedRow(added []string) string {
 	what := "repositories"
@@ -1376,8 +1395,8 @@ func (s *Service) BeforeStep(ap broker.StepApproval) error {
 
 // Refusal is why an approval does not let a run, or a credential of it, go on:
 // Words for the person, and Err for errors.Is and errors.As (the permission
-// errors, store.ErrNoRequest, *broker.NarrowingError, *broker.AppRoleError, or a
-// store failure).
+// errors, store.ErrNoRequest, *broker.NarrowingError, *broker.AppRoleError,
+// *broker.GitHubGrantError, or a store failure).
 type Refusal struct {
 	Words string
 	Err   error
@@ -1395,9 +1414,12 @@ func Refused(err error, ends time.Time) error {
 	}
 	words := ReasonUnread
 	var ne *broker.NarrowingError
+	var ge *broker.GitHubGrantError
 	switch {
 	case errors.As(err, &ne):
 		words = narrowingWords(ne)
+	case errors.As(err, &ge):
+		words = gitHubWords(ge)
 	case ownRoleWords(err) != "":
 		words = ownRoleWords(err)
 	case errors.Is(err, permission.ErrEnded):
@@ -1431,6 +1453,15 @@ func narrowingWords(e *broker.NarrowingError) string {
 		return fmt.Sprintf("The time AWS gave for the limited access to the connection %q does not fit this computer's clock, so it got no access: check the date and time here, then run the app again", e.Connection)
 	}
 	return fmt.Sprintf("AWS could not limit the connection %q to this app's reads just now (%s), so it got no access: run the app again", e.Connection, e.Code)
+}
+
+// gitHubWords say why GitHub gave an app no token for an owner, and what helps. The
+// install page is not in them: they are kept in the run history as plain text.
+func gitHubWords(e *broker.GitHubGrantError) string {
+	if e.Kind == broker.GitHubNotInstalled {
+		return fmt.Sprintf("The GitHub App of this project is not installed on %s, so this app got no access to it: install it there, then run the app again", e.Owner)
+	}
+	return fmt.Sprintf("GitHub did not give this app the access it needs to %[1]s: allow it on the GitHub App and accept it for %[1]s, or take a repository the App is not installed on out of this project", e.Owner)
 }
 
 // Approvals is what the broker asks for every credential of an app's step. It

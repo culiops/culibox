@@ -9,7 +9,8 @@
 //   ended            -> Renew, on the line that says so
 //   anything else    -> no run button
 // A problem's fix: add_host, open_accounts, add_connection, check_aws_config, choose_connection and reconfirm (both open F3's confirm),
-// raise_ceiling (to the server's raise_to_usd), accept-not-narrowed (asks once more: appsWidenAsk). migration_failed has words and no button; every other kind is words only.
+// raise_ceiling (to the server's raise_to_usd), accept-not-narrowed (asks once more: appsWidenAsk), allow_github (posts the problem's own rev).
+// migration_failed has words and no button; every other kind is words only.
 // pfv-apps.js draws the model. Classic script: no require in the page; the names below are page globals (apps-model.test.js, vm test).
 
 // The founder's line for an instance that uses an AWS connection signing in through IAM Identity Center (plan §8, F2, exact text).
@@ -34,6 +35,8 @@ const APPS_TERM_DAYS = 90;
 const APPS_OLDER = "an older CuliBox";
 // The ways of narrowing that limit a step to the app's own reads. Any other word, or none, is shown as not limited.
 const APPS_LIMITED = ["per_task", "premade_role"];
+// The editor's lock sentence for a built-in template (app.js PF_LOCK_TEXT).
+const APPS_BUILTIN_TEXT = "Built-in template \u2014 read only. Duplicate it to make one you own.";
 const APPS_MISSED_TEXT = "Last run missed: your AWS sign-in had expired.";
 const APPS_NONE_LEFT_WHY = "No runs left today: the limit counts Run now and Run trial together";
 
@@ -53,7 +56,13 @@ const APPS_FIX = {
   choose_connection: { id: "confirm", label: "Choose a connection" },
   reconfirm: { id: "confirm", label: "Review and confirm" },
   "accept-not-narrowed": { id: "widen", label: "Allow it without the limit" },
+  allow_github: { id: "allow_github", label: "Allow for apps" },
 };
+// GitHub's permissions in the server's words (internal/config/github.go githubPermissionWords).
+const APPS_GITHUB_WORDS = new Map([
+  ["actions", "Actions"], ["checks", "checks"], ["contents", "code"], ["pull_requests", "pull requests"], ["issues", "issues"],
+  ["metadata", "metadata"], ["statuses", "commit statuses"], ["vulnerability_alerts", "Dependabot alerts"],
+]);
 const APPS_LOST_TEXT = "AWS no longer lets CuliBox limit this connection, so the app does not run.";
 
 const APPS_OWN_ON = "Runs without you.";
@@ -121,11 +130,15 @@ function appsOtherSignIn(run) {
   return reason !== "" && !/\bAWS\b/.test(reason);
 }
 
-// appsRunWords: how a run ended ("finished", "skipped, the box VM was off"), "" for no run.
+// appsRunWords: how a run ended ("finished", "skipped, the box VM was off"), "" for no run. A run can fail with every step done (what it found
+// could not be read, say): its reason then names no step (the runner writes "step <id>: ..." for one), and is what is said. The row of a step
+// (it has `step`) is a step, whatever its reason.
 function appsRunWords(run) {
   if (!run || typeof run !== "object") return "";
   const st = appsStr(run.state);
   if (st === "running") return APPS_STATE_WORDS.running;
+  const why = appsStr(run.reason).trim();
+  if (appsStr(run.class) === "crash" && appsStr(run.step) === "" && why !== "" && !why.startsWith("step ")) return "failed, " + why;
   if (appsStr(run.class) === "auth" && appsOtherSignIn(run)) return "stopped, " + appsStr(run.reason).trim();
   return APPS_CLASS_WORDS[appsStr(run.class)] || APPS_STATE_WORDS[st] || st;
 }
@@ -214,16 +227,77 @@ function appsUntil(a) {
 // appsEnd: the end of an approval, to compare: ms, Infinity for one with no end, NaN (later than nothing) when it cannot be read.
 const appsEnd = (a) => (a.term === "until_stopped" && a.ends === "" ? Infinity : Date.parse(a.ends));
 
+// --- an app on GitHub: a target of its approval is one owner, read through a GitHub App ---
+
+const appsOnGitHub = (t) => t.provider === "github";
+const appsJoin = (list) => (list.length > 1 ? list.slice(0, -1).join(", ") + " and " + list[list.length - 1] : list.join(""));
+
+// appsGitHubWords: a permission in GitHub's own words; a name nobody knows is said as it is.
+const appsGitHubWords = (key) => APPS_GITHUB_WORDS.get(key) || key;
+
+// appsGitHubReads: these permissions ("contents" or "contents:read") in words, in the order of the server's sentence. One that is not only read says so.
+function appsGitHubReads(perms) {
+  return appsStrs(perms).map((p) => {
+    const [key, level] = p.split(":");
+    return appsGitHubWords(key) + (level && level !== "read" ? " (" + level + ")" : "");
+  }).sort();
+}
+// appsGitHubList: the same as one phrase: "Dependabot alerts, code and metadata".
+const appsGitHubList = (perms) => appsJoin(appsGitHubReads(perms));
+
+// appsGitHubAlso: what apps of a project may read and its sessions may not (app_permissions), for both editors of a project. "" for none.
+function appsGitHubAlso(perms) {
+  const keys = perms && typeof perms === "object" ? Object.keys(perms) : [];
+  return keys.length ? "Apps may also read: " + appsGitHubReads(keys).join(", ") : "";
+}
+
+// appsGitHubAs: the words after "signs in" for a target on GitHub: 'to acme as the GitHub App "main"'. Its identity is "github-app:<name>:<client id>";
+// whole: with the id, which tells two Apps of one name apart.
+function appsGitHubAs(t, whole) {
+  const [kind, name, ...id] = appsStr(t.identity).split(":");
+  if (kind !== "github-app" || !name) return "";
+  return "to " + appsStr(t.account) + ' as the GitHub App "' + name + '"' + (whole ? " (" + id.join(":") + ")" : "");
+}
+
+// appsGitHubSigning: appsSigningLines for one owner on GitHub.
+function appsGitHubSigning(was, now, then) {
+  if (appsStr(was.identity) === appsStr(now.identity)) return "";
+  const whole = appsGitHubAs(was) === appsGitHubAs(now);
+  const said = appsGitHubAs(now, whole);
+  return "It signed in " + (appsGitHubAs(was, whole) || "as someone CuliBox cannot read") + " " + then + ", and signs in "
+    + (said === "" ? "as someone CuliBox cannot read" : said.slice(said.indexOf(" as ") + 1)) + " now.";
+}
+
+// appsGitHubMayRead: "3 things in 10 repositories of acme and 2 of acme-labs". "" for no read.
+function appsGitHubMayRead(targets) {
+  const reads = new Set(targets.flatMap((t) => appsStrs(t.actions)));
+  if (!reads.size) return "";
+  const of = targets.map((t, i) => {
+    const n = appsStrs(t.repos).length;
+    return n + (i ? "" : n === 1 ? " repository" : " repositories") + " of " + appsStr(t.account);
+  });
+  return appsCount(reads.size, "thing") + " in " + appsJoin(of) + (targets.every(appsLimited) ? "" : ", but its runs are not limited to them");
+}
+
+// appsGitHubLocked: why "Allow for apps" is not offered: the project cannot be changed from here ("" when it can, or is not known). perms: the
+// permissions it would have added.
+function appsGitHubLocked(profile, perms) {
+  if (!profile || typeof profile !== "object" || profile.editable !== false) return "";
+  if (profile.source !== "config") return APPS_BUILTIN_TEXT;
+  return appsStr(profile.name) + " is set in config.json: add " + appsJoin(appsStrs(perms)) + " to app_permissions of its github there, or Duplicate it to change it.";
+}
+
 // appsMayRead: 'May read 5 things in account "sandbox", until 24 Mar 2027', only for an approval in force ("" for any other). The count is
 // of different reads (the case of an action does not make another one), over every account the app reads. Where AWS does not limit its runs to
-// those reads the sentence says so: they get all that the permission set allows.
+// those reads the sentence says so: they get all that the permission set allows. What it reads on GitHub follows, with its own count.
 function appsMayRead(a) {
   const until = appsUntil(a);
   if (a.state !== "approved" || until === "") return "";
   const reads = new Set();
   const accounts = new Set();
   const wide = new Set();
-  for (const t of appsObjs(a.targets)) {
+  const onGitHub = appsGitHubMayRead(appsObjs(a.targets).filter(appsOnGitHub));
+  for (const t of appsObjs(a.targets).filter((x) => !appsOnGitHub(x))) {
     const actions = appsStrs(t.actions);
     for (const x of actions) reads.add(appsStr(t.provider) + " " + x.toLowerCase());
     if (!actions.length) continue;
@@ -235,8 +309,10 @@ function appsMayRead(a) {
     const names = [...accounts];
     const last = names.pop();
     const but = !wide.size ? "" : ", but its runs" + (wide.size < accounts.size ? " on " + [...wide].join(" and ") : "") + " are not limited to them";
-    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but + ", " + until;
+    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but
+      + (onGitHub ? " and " + onGitHub : "") + ", " + until;
   }
+  if (onGitHub) return "May read " + onGitHub + ", " + until;
   const hosts = appsStrs(a.hosts).length;
   return hosts ? "May reach " + appsCount(hosts, "website") + ", " + until : "";
 }
@@ -260,9 +336,13 @@ function appsSignsAs(t, whole) {
   return "as " + id;
 }
 
-// appsSignsLine: who the app signs in as on one connection: {text, full}. named: the line says which connection. full is the whole name, ""
-// when the text has all of it.
+// appsSignsLine: who the app signs in as on one connection: {text, full}. named: the line says which connection (one on GitHub always names its
+// owner). full is the whole name, "" when the text has all of it.
 function appsSignsLine(t, named) {
+  if (appsOnGitHub(t)) {
+    const on = appsGitHubAs(t);
+    return { text: on === "" ? "CuliBox cannot read who it signs in to " + appsStr(t.account) + " as" : "Signs in " + on, full: "" };
+  }
   const on = named ? 'On "' + appsStr(t.connection) + '" ' : "";
   const as = appsSignsAs(t);
   if (as === "") return { text: on + "CuliBox cannot read who it signs in as", full: "" };
@@ -276,6 +356,7 @@ function appsSigningLines(signing, named) {
   return appsObjs(signing).map((c) => {
     const [was, now] = [c.was, c.now].map((t) => (t && typeof t === "object" ? t : {}));
     const then = c.approved === true ? "when you approved it" : "before";
+    if (appsStr(c.connection).startsWith("github:")) return appsGitHubSigning(was, now, then);
     const on = named ? 'On "' + appsStr(c.connection) + '" it ' : "It ";
     const moved = appsStr(was.account) !== appsStr(now.account);
     const out = [];
@@ -292,9 +373,9 @@ function appsSigningLines(signing, named) {
 }
 
 // appsSeeList: what stands behind See, and in the renew dialog.
-//   -> {groups: [{kind: "actions" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note}], approved}
-// One "actions" group for each account: who the app signs in as there, and its note says whether a step gets these reads only. approved is ""
-// before it is approved.
+//   -> {groups: [{kind: "actions" | "github" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note, repos?}], approved}
+// One "actions" group for each account and one "github" group for each owner: who the app signs in as there, and its note says whether a step gets
+// these reads only. repos ({head, items}) are the repositories of a "github" group, which has its reads in words. approved is "" before it is approved.
 function appsSeeList(approval) {
   const a = approval && typeof approval === "object" ? approval : {};
   const groups = [];
@@ -302,6 +383,15 @@ function appsSeeList(approval) {
     const name = appsStr(t.connection);
     const id = appsStr(t.account);
     const limited = appsLimited(t);
+    if (appsOnGitHub(t)) {
+      const repos = appsStrs(t.repos);
+      groups.push({
+        kind: "github", head: id + " on GitHub", signs: appsSignsLine(t), items: appsGitHubReads(t.actions).map(appsUp), limited,
+        note: limited ? "Limited to these reads in these repositories" : "Not limited to these reads",
+        repos: { head: repos.length === 1 ? "1 repository" : repos.length + " repositories", items: repos },
+      });
+      continue;
+    }
     groups.push({
       kind: "actions", head: "Account " + (name ? '"' + name + '"' + (id ? " (" + id + ")" : "") : id), signs: appsSignsLine(t), items: appsStrs(t.actions),
       limited, note: limited ? "Limited to these reads" : "Not limited to these reads",
@@ -316,6 +406,13 @@ function appsSeeList(approval) {
   const where = appsStr(a.approved_where);
   return { groups, approved: day === "" ? "" : where === APPS_OLDER ? "Approved in " + where + "." + (a.term === "90d" ? " Its " + APPS_TERM_DAYS + " days count from " + day + "." : "")
     : "Approved " + day + (where ? " in " + where : "") };
+}
+
+// appsLive: the approval as a press on this card would give it: with the targets of now (live_targets), which can be more than were approved. null when
+// they could not be read: the old ones are never shown in their place. An older server sends none: the approval as it is.
+function appsLive(a) {
+  if (!a || a.live_targets === undefined) return a;
+  return Array.isArray(a.live_targets) ? Object.assign({}, a, { targets: a.live_targets }) : null;
 }
 
 // appsTermField: the choice of how long, for the Turn on and the renew dialog.
@@ -363,8 +460,10 @@ function appsRenewNew(card, o) {
   const n = appsApprovalNotice(card, o);
   if (!n || !n.button || n.button.off) return null;
   const a = appsApproval(card);
+  const live = appsLive(a);
+  if (!live) return null;
   return {
-    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), end: appsEnd(a), see: appsSeeList(a), hash: card.needs_hash, digest: a.power_digest,
+    project: appsStr(card.project), app: appsStr(card.app), id: appsStr(a.id), end: appsEnd(a), see: appsSeeList(live), hash: card.needs_hash, digest: a.power_digest,
     term: APPS_TERMS[0].value, posting: false, err: "", said: "", gone: false,
   };
 }
@@ -419,7 +518,7 @@ function appsApproveSentence(card, now) {
 
 // appsApproveSee: what stands behind See where a trial is approved: the press approves exactly this list. null when the card has none.
 function appsApproveSee(card) {
-  const a = appsApproval(card);
+  const a = appsLive(appsApproval(card));
   const see = a ? appsSeeList(a) : null;
   return see && see.groups.length ? see : null;
 }
@@ -509,7 +608,8 @@ function appsOffAsk(card) {
   const c = card && typeof card === "object" ? card : {};
   const a = appsApproval(c);
   if (a) {
-    const targets = appsObjs(a.targets);
+    const github = appsObjs(a.targets).some(appsOnGitHub);
+    const targets = appsObjs(a.targets).filter((t) => !appsOnGitHub(t));
     // Only a role's access is always short. AWS may limit a permission set only since the last run, and the record does not keep that.
     const wide = targets.filter((t) => !appsLimited(t));
     const either = targets.filter((t) => appsLimited(t) && !appsStr(t.identity).startsWith("arn:"));
@@ -517,11 +617,14 @@ function appsOffAsk(card) {
     const on = (list) => " on " + list.map((t) => '"' + (appsStr(t.connection) || appsStr(t.account)) + '"').join(" and ");
     const notes = [], has = "Access a run already has";
     if (wide.length) notes.push(has + on(wide) + " is not limited, and can last for hours after this.");
-    if (either.length) notes.push(has + (either.length < targets.length ? on(either) : "") + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.");
-    if (short) notes.push(has + (short < targets.length ? " on the other connections" : "") + " ends within 15 minutes.");
+    if (either.length) notes.push(has + (either.length < targets.length || github ? on(either) : "") + " ends within 15 minutes, or can last for hours if AWS did not limit it yet when the run got it.");
+    if (short) notes.push(has + (short < targets.length ? " on the other connections" : github ? " on AWS" : "") + " ends within 15 minutes.");
+    // A step's token is ended with the step; GitHub ends one that could not be after an hour.
+    if (github) notes.push(has + " on GitHub ends with its step, after an hour at most.");
+    const access = !github ? "AWS access" : targets.length ? "access to AWS or GitHub" : "access to GitHub";
     return {
       title: "Stop " + appsStr(c.app) + "?",
-      body: "It stops now: nothing starts after this, and a run in progress gets no new AWS access. Its data, runs and settings stay.",
+      body: "It stops now: nothing starts after this, and a run in progress gets no new " + access + ". Its data, runs and settings stay.",
       notes, confirmLabel: "Stop",
     };
   }
@@ -544,8 +647,9 @@ function appsWidenAsk(card, connection) {
   };
 }
 
-// appsProblem: one problem as {kind, text, fix, note}. text is "" when it would repeat the state line (a paused or held card's words).
-function appsProblem(p, c, phone, readOnly) {
+// appsProblem: one problem as {kind, text, fix, note, repos}. text is "" when it would repeat the state line (a paused or held card's words). profile:
+// the project's row of the list, for a fix that would change it. repos: the repositories a confirm is about.
+function appsProblem(p, c, phone, readOnly, profile) {
   const kind = appsStr(p.kind);
   const fix = appsStr(p.fix);
   // The server's words for a lost connection end "...: choose another"; the card's button says "Choose a connection" right after them, so the
@@ -557,7 +661,7 @@ function appsProblem(p, c, phone, readOnly) {
   if (fix === "add_connection" && phone === true) text = text.replace(/,?\s*and it has no other\s*$/i, ", and it has no other connection. Add one on a computer in Settings, Projects, Access.");
   if (kind === "narrowing_lost" && text === "") text = APPS_LOST_TEXT;
   text = appsUp(text);
-  const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "" };
+  const out = { kind, text: text === appsUp(appsStr(c.state_text)) ? "" : text, fix: null, note: "", repos: appsStrs(p.repos) };
   if (fix === "raise_ceiling") {
     const b = c.budget && typeof c.budget === "object" ? c.budget : null;
     // The amount is the server's (Budget.RaiseToUSD); with none to read there is no button rather than a guess.
@@ -567,6 +671,10 @@ function appsProblem(p, c, phone, readOnly) {
     // not the approval's.
     const body = { request_id: appsStr(p.request_id), needs_hash: appsStr(c.needs_hash), power_digest: appsStr(p.power_digest) };
     if (!readOnly && Object.values(body).every(Boolean)) out.fix = Object.assign({}, APPS_FIX[fix], { connection: appsStr(p.connection), body });
+  } else if (fix === "allow_github") {
+    // The rev is the problem's: it is of the project and of the permissions that this problem names.
+    out.note = readOnly ? "" : appsGitHubLocked(profile, p.permissions);
+    if (!readOnly && out.note === "" && appsStr(p.rev) !== "") out.fix = Object.assign({}, APPS_FIX[fix], { body: { rev: p.rev } });
   } else if (APPS_FIX[fix]) {
     out.fix = Object.assign({}, APPS_FIX[fix]);
     if (fix === "add_host") out.fix.host = appsStr(p.host);
@@ -581,7 +689,8 @@ function appsProblem(p, c, phone, readOnly) {
   return out;
 }
 
-// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the words of a fix the phone does not have), now (ms, for the token's end)}.
+// appsCardModel: one card. o: {vmOff, vmOffText (the list's), phone (the words of a fix the phone does not have), now (ms, for the token's end),
+// profile (the project's row of the list, null when it is not known)}.
 //   -> {app, project, version, summary, state, chip, tone, stateText, lines: [{kind, text, button?}], own, see, time, signIn, problems, actions, reportRun, power, del}
 // Lines about the approval carry their one button (null when there is none now): "approval" has See, which opens `see` (appsSeeList) in place;
 // "ends", "ended" and "future" have Renew; "missed" has Run now, the very object that is also in actions, to be drawn once. signIn.here: the sign-in
@@ -644,9 +753,13 @@ function appsCardModel(card, o) {
   // F5: scheduled runs are skipped while the person has the VM off; only an approved instance runs on its schedule.
   if (state === "approved" && !readOnly && x.vmOff === true) lines.push({ kind: "vm", text: appsStr(x.vmOffText) || APPS_VM_OFF_TEXT });
   if (last && last.state !== "running" && !lastTold) lines.push({ kind: "last", text: appsRunLine(c.last_run) });
-  if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
+  // What waits for the person says more than how much was found, so it is said in its place. null: not known, never none.
+  const needs = appsNum(c.needs_you);
+  if (needs > 0) lines.push({ kind: "needs", text: needs + (needs === 1 ? " thing needs you" : " things need you") });
+  else if (c.open_findings === null) lines.push({ kind: "findings", text: "The last report could not be read" });
   else if (typeof c.open_findings === "number" && c.open_findings > 0) lines.push({ kind: "findings", text: c.open_findings + (c.open_findings === 1 ? " open finding" : " open findings") });
-  else if (c.open_findings === 0 && appsStr(c.findings_run) !== "") lines.push({ kind: "findings", text: "No open findings" });
+  // A run that failed says nothing about what it did not find: its report may be the very thing that failed.
+  else if (c.open_findings === 0 && appsStr(c.findings_run) !== "" && !(last && last.state === "failed" && last.id === c.findings_run)) lines.push({ kind: "findings", text: "No open findings" });
   if (c.budget && typeof c.budget === "object") lines.push({ kind: "budget", text: "Paid API this month: " + appsMoney(c.budget.spent_usd) + " of " + appsMoney(c.budget.ceiling_usd) });
 
   let signIn = null;
@@ -659,7 +772,7 @@ function appsCardModel(card, o) {
     const here = si.fix === "sso_login" && profile !== "";
     signIn = { text: si.text, until, profile, button: x.phone !== true && here, here };
   }
-  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone, readOnly)).concat(appsOwnProblems(c, readOnly));
+  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && typeof p === "object").map((p) => appsProblem(p, c, x.phone, readOnly, x.profile || null)).concat(appsOwnProblems(c, readOnly));
   // R16: the run time and its one control, when the app's schedule has a single time of day (schedule.time_editable); the server moves the
   // schedule (Scheduler.Retime). Not for an instance that is off or whose project is gone.
   let time = null;
@@ -699,7 +812,8 @@ function appsBlockModel(list, catalog) {
 }
 
 // appsTrialLines: what the trial run really did (GET …/runs/{run}), short: the outcome, the websites reached, the AWS credentials minted,
-// the money charged, the agent's spend against its budget, and any step whose AWS access was not limited. F4's run detail has the rest.
+// the GitHub tokens for each owner (when it asked for any), the money charged, the agent's spend against its budget, and any step whose
+// AWS access was not limited. F4's run detail has the rest.
 function appsTrialLines(detail) {
   const d = detail && typeof detail === "object" ? detail : {};
   const m = d.measured && typeof d.measured === "object" ? d.measured : {};
@@ -707,9 +821,17 @@ function appsTrialLines(detail) {
   if (d.run) out.push("Outcome: " + appsRunWords(d.run));
   const hosts = m.hosts_reached && typeof m.hosts_reached === "object" ? Object.keys(m.hosts_reached).sort() : [];
   out.push("Websites reached: " + (hosts.length ? hosts.map((h) => h + " (" + appsNum(m.hosts_reached[h]) + ")").join(", ") : "none"));
+  const onGitHub = (x) => x.provider === "github";
+  const mints = appsObjs(m.mints);
+  const aws = mints.filter((x) => !onGitHub(x));
   if (!Array.isArray(m.mints)) out.push("AWS credentials minted: could not be read");
-  else if (!m.mints.length) out.push("AWS credentials minted: none");
-  else out.push("AWS credentials minted: " + m.mints.map((x) => appsStr(x.connection) + " (" + appsNum(x.count) + (x.full_access === true ? ", full access" : "") + ")").join(", "));
+  else if (!aws.length) out.push("AWS credentials minted: none");
+  else out.push("AWS credentials minted: " + aws.map((x) => appsStr(x.connection) + " (" + appsNum(x.count) + (x.full_access === true ? ", full access" : "") + ")").join(", "));
+  if (mints.some(onGitHub)) {
+    const owners = new Map();
+    for (const x of mints) if (onGitHub(x) && x.outcome === "minted") owners.set(appsStr(x.owner), (owners.get(appsStr(x.owner)) || 0) + appsNum(x.count));
+    out.push("GitHub tokens minted: " + (owners.size ? Array.from(owners, ([owner, n]) => owner + " (" + n + ")").join(", ") : "none"));
+  }
   out.push("Paid API: " + appsMoney(m.charged_usd) + " charged");
   out.push("Agent: " + appsMoney(m.agent_cost_usd) + (appsNum(m.agent_budget_usd) > 0 ? " of its " + appsMoney(m.agent_budget_usd) + " budget" : ""));
   const loose = Array.isArray(m.not_narrowed) ? m.not_narrowed.filter((s) => typeof s === "string" && s !== "") : [];
@@ -743,13 +865,13 @@ function appsTrialAsk(card) {
 function appsAddHostLocked(profile, host) {
   if (!profile || typeof profile !== "object" || profile.editable !== false) return "";
   if (profile.source === "config") return appsStr(profile.name) + " is set in config.json: add " + appsStr(host) + " to its egress_allow there, or Duplicate it to change it.";
-  return "Built-in template \u2014 read only. Duplicate it to make one you own.";
+  return APPS_BUILTIN_TEXT;
 }
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     appsAddHostLocked, appsCardModel, appsBlockModel, appsRunWords, appsTrialLines, appsTrialFallback, appsTrialAsk, appsOffAsk, appsMoney, appsHostTime,
-    appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsOwnTroubles, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
+    appsGitHubWords, appsGitHubList, appsGitHubAlso, appsGitHubLocked, appsHostDay, appsSeeList, appsSignsLine, appsSigningLines, appsOwnTroubles, appsTermField, appsIsTerm, appsApprovalNotice, appsRenewNew, appsRenewAgain, appsRenewTerm, appsRenewView, appsRenewBody, appsApproveSentence, appsApproveBody, appsApproveSee,
     appsWaitNew, appsWaitView, appsWaitDone, appsWaitCancel, appsWaitMissed, appsWidenAsk,
     APPS_SSO_NOTE, APPS_VM_OFF_TEXT, APPS_MIGRATION_NOTE, APPS_READ_ONLY_TEXT,
   };

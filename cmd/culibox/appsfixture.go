@@ -19,6 +19,8 @@ package main
 //	CULIBOX_APPS_FIXTURE=two      a small world whose app reads two AWS connections
 //	CULIBOX_APPS_FIXTURE=unattended  a small world for running without a sign-in, with a made-up AWS account
 //	                              (appsfixture_unattended.go), and for a limit AWS no longer gives
+//	CULIBOX_APPS_FIXTURE=github   the shipped app that reads GitHub, in made-up projects that are saved in the
+//	                              data folder like any other (appsfixture_github.go)
 //
 // The fixture engages only in a data folder holding the apps-fixture-home file (fxHomeMarker), which the kit writes.
 //
@@ -63,6 +65,8 @@ func init() {
 	switch os.Getenv(appsFixtureEnv) {
 	case "1", "catalog", "hosts", "two", "unattended":
 		appsFixture = newAppsFixture(os.Getenv(appsFixtureEnv))
+	case "github":
+		appsFixture = newGitHubFixture()
 	}
 }
 
@@ -361,6 +365,26 @@ type fxProjects struct {
 func (f *fxProjects) SetDeleteGuard(g func(string) error) { f.real.SetDeleteGuard(g) }
 
 func (f *fxProjects) Unreadable() error { return f.real.Unreadable() }
+
+func (f *fxProjects) GitHubAppClientIDs() map[string]string { return f.real.GitHubAppClientIDs() }
+
+func (f *fxProjects) ReadOnly(name string) bool {
+	return f.byName[name] != nil || f.real.ReadOnly(name)
+}
+
+func (f *fxProjects) ChangeGitHub(name, rev string, change func(*config.GitHubBinding, []config.AgentConfig) (string, error)) (string, error) {
+	return f.real.ChangeGitHub(name, rev, change)
+}
+
+func (f *fxProjects) All() []config.AgentConfig {
+	out := slices.DeleteFunc(f.real.All(), func(p config.AgentConfig) bool { return f.byName[p.Name] != nil })
+	for name := range f.byName {
+		if p, _, ok := f.GetWithBindings(name); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 func (f *fxProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
 	p, ok := f.byName[name]

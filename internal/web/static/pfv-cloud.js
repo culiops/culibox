@@ -13,7 +13,7 @@
 //                   A row that is pending removal has removed: true; one that was only just added has fresh: true (its
 //                   Remove deletes it, there is nothing to undo). gh.pick is "app:<name>" or "token:<entry>"; perms are
 //                   ghPermLevels' (off / read / write per permission); legacy is the old-style AWS setting, taken away
-//                   or converted, never edited.
+//                   or converted, never edited. also: {perms} | null, what only apps may read on GitHub: taken away, never edited.
 //   reachable part  folders: [{path}], domains: [{host}], the same removed / fresh flags
 //   network part    egress_open: bool
 //
@@ -396,6 +396,7 @@ function pfcCloudValues(c) {
       was: String(o.owner || ""), owner: String(o.owner || ""), pick: o.token ? "token:" + o.token : o.app ? "app:" + o.app : "", repos: pfcNames(o.repos).join(", "),
     })),
     perms: ghPermLevels(gh),
+    also: gh && gh.app_permissions && typeof gh.app_permissions === "object" && Object.keys(gh.app_permissions).length ? { perms: gh.app_permissions } : null,
     legacy: d.aws && typeof d.aws === "object" ? {} : null,
   };
 }
@@ -405,7 +406,11 @@ function pfcBinding(v) {
   const owners = pfcLiveGh(v).map((g) => ({
     owner: g.owner, app: g.pick.startsWith("app:") ? g.pick.slice(4) : "", token: g.pick.startsWith("token:") ? g.pick.slice(6) : "", repos: g.repos,
   }));
-  return ghBindingFromForm({ owners, permissions: v.perms }) || null;
+  const gone = !!v.also && v.also.removed === true;
+  const out = ghBindingFromForm({ owners, permissions: v.perms, app_permissions: v.also && !gone ? v.also.perms : undefined }) || null;
+  // null: taken away. The merge puts back what a form does not name.
+  if (out && gone) out.app_permissions = null;
+  return out;
 }
 
 function pfcCloudMerge(rec) {
@@ -711,6 +716,13 @@ function pfcCloudRows(rec, c, list) {
   let permsAt = -1;
   v.gh.forEach((g, i) => { if (g.removed !== true && g.pick.startsWith("app:")) permsAt = i; });
   v.gh.forEach((g, i) => list.append(pfcGithubRow(rec, c, rows, i, live, permsAt)));
+  // It goes with the last owner, so it is a row only while there is one.
+  if (v.also && live.length) {
+    const gone = v.also.removed === true;
+    list.append(pfcRowNode(rec, { kind: "GitHub", name: appsGitHubAlso(v.also.perms), sub: "", scope: "", tag: "", missing: false }, {
+      removed: gone, key: "rm:gh:also", err: gone ? "" : pfvFerr(rec, "github.app_permissions"), toggle: () => pfcToggle(rec, [], v.also),
+    }));
+  }
   named("Token", "token", "tokens", v.tokens, stTokensToSend(pfcLive(v.tokens).map((e) => e.name)) || []);
 }
 
@@ -783,10 +795,10 @@ function pfcCloudAdd(rec, what) {
   return "";
 }
 
-// pfcCloudRemove: the read view's Remove link on a row whose name is not defined any more.
+// pfcCloudRemove: the read view's Remove link: on a row whose name is not defined any more, and on what apps may also read.
 function pfcCloudRemove(rec, row) {
   const list = row.kind === "AWS" ? rec.values.aws : row.kind === "Token" ? rec.values.tokens : null;
-  const e = list && list.find((x) => x.name === row.name);
+  const e = row.also === true ? rec.values.also : list && list.find((x) => x.name === row.name);
   if (!e || e.removed === true) return;
   e.removed = true;
   rec.ferrs = [];
@@ -956,6 +968,8 @@ function pfcAccessNote(rec, c) {
   const live = differs(["domains", "egress_open"]);
   if (next && live) return PFV_NEW_BOX_LIVE_DOMAINS;
   if (live) return PFV_NEW_BOX_LIVE_NET;
+  // What apps may also read is in no session's box.
+  if (!next && v.also && v.also.removed === true) return "";
   return true;
 }
 

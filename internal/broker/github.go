@@ -208,8 +208,9 @@ func (b *Broker) revokeAsync(sid string, toks []issued) {
 // per token. A token already past its expiry is skipped: GitHub has nothing
 // left to revoke, so there is no call and no row. Each call gets at most
 // ghTokenTimeout of ctx's remaining time, so one slow call cannot starve the
-// rest. It never holds b.mu, and the rows never carry a token.
-func (b *Broker) revokeTokens(ctx context.Context, sid string, toks []issued) {
+// rest. It never holds b.mu, and the rows never carry a token. failed are those
+// that may still work.
+func (b *Broker) revokeTokens(ctx context.Context, sid string, toks []issued) (failed []issued) {
 	for _, t := range toks {
 		if !t.expires.IsZero() && !t.expires.After(b.now()) {
 			continue
@@ -233,9 +234,11 @@ func (b *Broker) revokeTokens(ctx context.Context, sid string, toks []issued) {
 		if err != nil {
 			row.Outcome = OutcomeRevokeFailed
 			row.Error = sanitize(strings.ReplaceAll(err.Error(), t.value, "[token]"))
+			failed = append(failed, t)
 		}
 		b.record(row)
 	}
+	return failed
 }
 
 // ghBeginLocked registers a mint that is about to leave b.mu. b.mu must be held.

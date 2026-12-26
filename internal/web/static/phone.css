@@ -360,6 +360,7 @@
      buttons in a wrapping row (kit .banner-acts) at the tap height, amber lines in the Library's amber. */
   #pf-apps-block { margin-top: 14px; }
   #app-enable-modal .appen-term label { min-height: var(--tap); padding: 0; }
+  #app-enable-modal :is(.appgh, .appgh-row) .btn { min-height: var(--tap); }
   #pf-apps-block > .flab { display: block; margin-bottom: 6px; }
   #pf-apps-block .pfapp-app { display: grid; gap: 4px; min-width: 0; padding: 10px 0; }
   #pf-apps-block .pfapp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
@@ -382,9 +383,10 @@
   #unatt-modal .unatt-show summary { box-sizing: border-box; min-height: var(--tap); padding: 13px 0; }
   #unatt-modal .unatt-tick { align-items: center; min-height: var(--tap); }
   /* app.css's phone `.chip` (the terminal chip bar's: 44px tall, bordered) is not scoped to #term-chips, so it reaches the kit chip too; the
-     kit chip is restored here, scoped to each block (Library, then Apps: jstest/phone-handback-css.test.js keeps the two the same), as app.css does for #health .chip. */
+     kit chip is restored here, scoped to each block (Library, then Apps, then a run's findings: jstest/phone-handback-css.test.js keeps them the same), as app.css does for #health .chip. */
   #pf-lib-block .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }
   #pf-apps-block .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }
+  #app-runs-page .apprun-finding-head .chip { display: inline-flex; align-items: center; min-height: 0; height: 18px; padding: 0 6px; border: 0; border-radius: var(--r-chip); font-size: 11px; line-height: 18px; }
   /* Settings > Library (librarypage.js) is a desktop page: the phone has no Library tab (design 2026-12-10 section 5, the phone sees a project's
      Library block only). */
   #settings-tabs .t[data-tab="library"] { display: none; }
@@ -406,6 +408,7 @@
   #app-runs-page .apprun-node { max-width: none; min-height: var(--tap); }
   #app-runs-page .apprun-run { min-height: var(--tap); }
   #app-runs-page .apprun-finding-btns .btn { min-height: var(--tap); }
+  #app-runs-page .apprun-aside-sum { box-sizing: border-box; min-height: var(--tap); padding: 13px 0; }
   #app-runs-page :is(.apprun-notice, .apprun-approve) .btn { min-height: var(--tap); }
   #app-runs-page .apprun-approve > p:has(> .btn) { display: flex; align-items: center; gap: 8px; }
   #app-runs-page .apprun-approve > p > .btn { flex: none; margin-left: auto; }

@@ -227,7 +227,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js", "appsmodel.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   // The Came home page itself has its own tests (camehomepage.test.js); here a link to it records where it goes.
   box.openCameHome = (name, o) => { box.openedHome.push([name, (o && o.at) || ""]); return true; };
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -9373,4 +9373,64 @@ test("the Settings Merge row has no Review for a merge that happened or a refusa
     const ws = byCls(t.els["pfv-in"], "pfv-block").find((b) => b.dataset.block === "folder");
     assert.strictEqual(byCls(ws, "safety-home").length, 0);
   }
+});
+
+// --- what apps of the project may also read on GitHub (app_permissions) ---------------------------------------------------------------
+
+const ALSO = "Apps may also read: Dependabot alerts";
+const ALERTS_DOC = { github: Object.assign({}, CLOUD_DOC.github, { app_permissions: { vulnerability_alerts: "read" } }) };
+const alsoRow = (t) => rowFor(t, "access", "GitHub", ALSO);
+
+test("what apps may also read is a line of the GitHub part, and stays when another field of the block is saved", async () => {
+  const t = cloudPage({}, ALERTS_DOC);
+  await t.box.pfvShow("aws-ops");
+  assert.strictEqual(readLine(t, ALSO).textContent, ALSO + " Remove");
+  edit(t, "access");
+  assert.strictEqual(byText(alsoRow(t), "button", "Remove").length, 1);
+  assert.ok(unsavedNote(t).hidden, "opening a form is no change");
+  typeInto(field(t, "gh:0:repos"), "payments-api, runbooks");
+  await saveBlock(t, "access");
+  assert.deepStrictEqual(t.box.puts[0].github, { owners: [{ owner: "culiops", app: "acme-app", repos: ["payments-api", "runbooks"] }], egress_allow: ["extra.example.com"], app_permissions: { vulnerability_alerts: "read" } });
+  // A block that has nothing to do with it.
+  edit(t, "more");
+  pickModel(t, "claude-sonnet-5");
+  await saveBlock(t, "more");
+  assert.deepStrictEqual(t.box.puts[1].github.app_permissions, { vulnerability_alerts: "read" });
+});
+
+test("Remove takes it away with Save, from the page and from the form; Undo keeps it", async () => {
+  const t = cloudPage({}, ALERTS_DOC);
+  await t.box.pfvShow("aws-ops");
+  byText(readLine(t, ALSO), "button", "Remove")[0].click();
+  assert.ok(alsoRow(t).className.includes("pfv-removed"), "the block is open, and it is pending");
+  assert.strictEqual(unsavedNote(t).hidden, false);
+  assert.strictEqual(t.box.puts.length, 0);
+  byText(alsoRow(t), "button", "Undo")[0].click();
+  assert.ok(unsavedNote(t).hidden);
+  byText(alsoRow(t), "button", "Remove")[0].click();
+  await saveBlock(t, "access");
+  assert.deepStrictEqual(t.box.puts[0].github, CLOUD_DOC.github);
+  assert.strictEqual(readLine(t, ALSO), undefined);
+});
+
+test("with the last owner it goes too, and a project that was read only has no Remove", async () => {
+  const t = cloudPage({}, ALERTS_DOC);
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  byText(rowFor(t, "access", "GitHub", "culiops"), "button", "Remove")[0].click();
+  assert.strictEqual(alsoRow(t), undefined);
+  await saveBlock(t, "access");
+  assert.ok(!("github" in t.box.puts[0]));
+  const ro = cloudPage({ profiles: [PROFILES[0], cloudView({ editable: false, source: "config" }), PROFILES[2], PROFILES[3]] }, ALERTS_DOC);
+  await ro.box.pfvShow("aws-ops");
+  assert.strictEqual(readLine(ro, ALSO).textContent, ALSO);
+});
+
+test("what apps may also read, taken away by itself, asks for no new box", async () => {
+  const t = cloudPage({}, ALERTS_DOC);
+  await t.box.pfvShow("aws-ops");
+  edit(t, "access");
+  byText(alsoRow(t), "button", "Remove")[0].click();
+  const one = t.run("pfcAccessNote(pfvState.edits.access, pfvEditCtx())");
+  assert.strictEqual(one, "", "no session has it, so no box has to start again for it");
 });

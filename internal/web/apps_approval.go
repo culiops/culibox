@@ -32,13 +32,17 @@ type appTargetView struct {
 	Identity   string   `json:"identity"`
 	NarrowedBy string   `json:"narrowed_by"`
 	Actions    []string `json:"actions"`
+	// App and Repos are of a target on GitHub only: its GitHub App, and the
+	// repositories of the owner in Account, bare names in lower case.
+	App   string   `json:"app,omitempty"`
+	Repos []string `json:"repos,omitempty"`
 }
 
 func targetViews(ts []permission.Target) []appTargetView {
 	out := []appTargetView{}
 	for _, t := range ts {
 		out = append(out, appTargetView{Provider: t.Provider, Connection: t.Connection, Account: t.Account,
-			Identity: t.Identity, NarrowedBy: string(t.NarrowedBy), Actions: append([]string{}, t.Actions...)})
+			Identity: t.Identity, NarrowedBy: string(t.NarrowedBy), Actions: append([]string{}, t.Actions...), App: t.GitHubApp(), Repos: t.Repos})
 	}
 	return out
 }
@@ -77,7 +81,10 @@ type appApprovalPaid struct {
 
 // appApprovalView is the app's newest approval record: targets, hosts and paid
 // are what it allows. PowerDigest is of what the app may do now, which approve and
-// renew post back; "" when that cannot be read.
+// renew post back; "" when that cannot be read. LiveTargets are the targets of that
+// one: what approve and renew approve, where Targets are what was approved. Both are of
+// the confirmed version. A confirm approves what the newest version asks for, so it
+// shows the targets of the preview whose digest it posts.
 type appApprovalView struct {
 	ID            string            `json:"id"`
 	State         string            `json:"state"` // the record's; ended as soon as its end is past
@@ -88,6 +95,7 @@ type appApprovalView struct {
 	ApprovedWhere string            `json:"approved_where"`
 	PowerDigest   string            `json:"power_digest"`
 	Targets       []appTargetView   `json:"targets"`
+	LiveTargets   []appTargetView   `json:"live_targets"` // null without a PowerDigest
 	Hosts         []string          `json:"hosts"`
 	Paid          []appApprovalPaid `json:"paid"`
 }
@@ -110,7 +118,7 @@ func approvalView(in store.Instance, lv apps.Live) *appApprovalView {
 		v.State = string(permission.Ended)
 	}
 	if lv.PowerKnown {
-		v.PowerDigest = lv.Power.Digest()
+		v.PowerDigest, v.LiveTargets = lv.Power.Digest(), targetViews(lv.Power.Targets)
 	}
 	for _, p := range r.Power.PaidAPIs {
 		v.Paid = append(v.Paid, appApprovalPaid{Name: p.Name, USDPerRequest: p.USDPerRequest, PerRunRequests: p.PerRunRequests, PerMonthUSD: p.PerMonthUSD})

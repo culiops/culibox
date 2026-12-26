@@ -141,6 +141,12 @@ type GitHubAccess struct {
 	Ceiling map[string]string
 }
 
+// Lets says whether an app may read what the permission k is for. A level that is
+// neither of the two is none: a profiles file edited by hand is loaded as it is.
+func (a GitHubAccess) Lets(k string) bool {
+	return a.Ceiling[k] == "read" || a.Ceiling[k] == "write"
+}
+
 // Project is what the project allows, a plain value the adapter fills.
 type Project struct {
 	AWSConnections []AWSConn
@@ -211,6 +217,11 @@ type Unmet struct {
 	Fix         string   // Fix*, "" when nothing in the project would help
 	Text        string   // plain words for the card
 	Permissions []string // github_permission: the permission names, sorted
+}
+
+// OnGitHub says whether the need is about the project's GitHub connection.
+func (u Unmet) OnGitHub() bool {
+	return u.Kind == UnmetGitHub || u.Kind == UnmetGitHubToken || u.Kind == UnmetGitHubPermission
 }
 
 // Resolution is the result of Resolve.
@@ -468,7 +479,7 @@ func resolveGitHubSource(st SourceState, name string, want map[string]string, ac
 	var missing, words []string
 	for _, k := range asked {
 		st.Permissions = append(st.Permissions, k+":"+want[k])
-		if have := access.Ceiling[k]; have != "read" && have != "write" {
+		if !access.Lets(k) {
 			missing = append(missing, k)
 			words = append(words, config.GitHubPermissionWords(k))
 		}
@@ -787,15 +798,14 @@ func sourceUseGrows(old, next *manifest.Manifest) bool {
 	return false
 }
 
-// stepUses names the sources a step of m takes, reading `sources` as the runner
-// does: only a code step takes any, and "all" is each of them.
+// stepUses names the sources a step of m takes.
 func stepUses(m *manifest.Manifest, st manifest.Step) map[string]bool {
 	uses := map[string]bool{}
-	if m == nil || st.Kind != "code" {
+	if m == nil {
 		return uses
 	}
 	for name := range m.Sources {
-		if st.Sources == "all" || st.Sources == name {
+		if st.Uses(name) {
 			uses[name] = true
 		}
 	}

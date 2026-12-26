@@ -47,6 +47,23 @@ func TestGitHubTarget(t *testing.T) {
 	}
 }
 
+func TestGitHubAppOfATarget(t *testing.T) {
+	aws := awsPower().Targets[0]
+	aws.Identity = "github-app:main:Iv1.abc"
+	for name, tc := range map[string]struct {
+		target Target
+		want   string
+	}{
+		"a GitHub target":          {ghShop("shop-web"), "main"},
+		"an App that is not known": {GitHubTarget("acme", "", "", []string{"shop-web"}, ghReads), ""},
+		"an AWS target":            {aws, ""},
+	} {
+		if got := tc.target.GitHubApp(); got != tc.want {
+			t.Errorf("%s: App %q; want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestCoversRepos(t *testing.T) {
 	with := func(change func(*Target), repos ...string) Target {
 		g := ghShop(repos...)

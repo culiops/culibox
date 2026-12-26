@@ -277,7 +277,9 @@ function ghPermLevels(binding) {
 // A row that is only half filled is kept, so the server's validation names what
 // is missing. A permission set equal to the six reads is left out, so a default
 // binding keeps the same stored shape (and the same box key) however the boxes
-// were clicked.
+// were clicked. app_permissions, what only apps may read, are not in the form's
+// boxes: they go through as they are, and an empty set (the server refuses one)
+// is left out.
 function ghBindingFromForm(fields) {
   const rows = ((fields && fields.owners) || []).map((r) => {
     const owner = String(r.owner || "").trim();
@@ -297,6 +299,8 @@ function ghBindingFromForm(fields) {
   if (!isDefault) out.permissions = Object.fromEntries(on.map((k) => [k, level(k)]));
   // The editor has no field for the binding's extra egress hosts; carry them.
   if (fields && Array.isArray(fields.egress_allow) && fields.egress_allow.length) out.egress_allow = fields.egress_allow.slice();
+  const also = fields && fields.app_permissions;
+  if (also && typeof also === "object" && Object.keys(also).length) out.app_permissions = Object.assign({}, also);
   return out;
 }
 

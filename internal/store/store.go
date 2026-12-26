@@ -166,10 +166,7 @@ func (s *Store) Get(name string) (config.AgentConfig, bool) {
 func (s *Store) Save(p config.AgentConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.unreadable != nil {
-		return fmt.Errorf("%w: %v", ErrUnreadable, s.unreadable)
-	}
-	if err := s.checkDiskLocked(); err != nil {
+	if err := s.writableLocked(); err != nil {
 		return err
 	}
 	prev, had := s.m[p.Name]
@@ -207,6 +204,21 @@ func (s *Store) Delete(name string) error {
 		return err
 	}
 	return nil
+}
+
+// Writable is why Save and Delete would refuse to write now, nil when they would
+// not: for a caller that says what it is about to do before it does it.
+func (s *Store) Writable() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.writableLocked()
+}
+
+func (s *Store) writableLocked() error {
+	if s.unreadable != nil {
+		return fmt.Errorf("%w: %v", ErrUnreadable, s.unreadable)
+	}
+	return s.checkDiskLocked()
 }
 
 // checkDiskLocked compares the file as it is now with what this process last

@@ -612,3 +612,112 @@ test("the names are page globals, with no require", () => {
   for (const n of ["appsHostDay", "appsSeeList", "appsSignsLine", "appsSigningLines", "appsTermField", "appsApprovalNotice", "appsRenewNew", "appsRenewTerm", "appsRenewView", "appsRenewBody", "appsApproveSentence",
     "appsApproveBody", "appsWaitNew", "appsWaitView", "appsWaitDone", "appsWaitCancel"]) assert.strictEqual(vm.runInContext("typeof " + n, ctx), "function", n);
 });
+
+// ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------
+
+const ghTarget = (over) => Object.assign({
+  provider: "github", connection: "github:acme", account: "acme", identity: "github-app:main:Iv1.abc", narrowed_by: "per_task",
+  actions: ["contents:read", "metadata:read", "vulnerability_alerts:read"], app: "main",
+  repos: ["api", "docs-site", "infra", "old-tool", "shop-admin", "shop-api", "shop-cart", "shop-mail", "shop-pay", "shop-web"],
+}, over);
+const ghApproval = (over) => approval(Object.assign({ targets: [ghTarget()], hosts: ["api.github.com", "www.cisa.gov"], paid: [] }, over));
+const ghCard = (over) => card(Object.assign({ app: "watch", project: "shop", approval: ghApproval() }, over));
+
+widths("an app on GitHub: what it may read, in how many repositories of whom, and until when", (o) => {
+  const text = (targets, over) => line(model(ghCard({ approval: ghApproval(Object.assign({ targets }, over)) }), o), "approval").text;
+  assert.strictEqual(text([ghTarget()]), "May read 3 things in 10 repositories of acme, until 24 Mar 2027");
+  assert.strictEqual(text([ghTarget({ repos: ["shop-web"], actions: ["contents:read"] })], { term: "until_stopped", ends: "" }), "May read 1 thing in 1 repository of acme, until you stop it");
+  assert.strictEqual(text([ghTarget({ repos: ["shop-web", "shop-api"] }), ghTarget({ connection: "github:acme-labs", account: "acme-labs", repos: ["old-tool"] })]),
+    "May read 3 things in 2 repositories of acme and 1 of acme-labs, until 24 Mar 2027");
+  // Beside an AWS account the two are said one after the other, each with its own count.
+  assert.strictEqual(text([target(), ghTarget({ repos: ["shop-web"] })]), 'May read 5 things in account "sandbox" and 3 things in 1 repository of acme, until 24 Mar 2027');
+  assert.strictEqual(text([ghTarget({ narrowed_by: "not_narrowed" })]), "May read 3 things in 10 repositories of acme, but its runs are not limited to them, until 24 Mar 2027");
+});
+
+test("See: the reads on GitHub in plain words, the repositories by name, and the App it signs in as", () => {
+  const see = model(ghCard({ approval: ghApproval({ targets: [ghTarget({ repos: ["docs-site", "shop-web"] })] }) })).see;
+  assert.deepStrictEqual(see.groups[0], {
+    kind: "github", head: "acme on GitHub", signs: { text: 'Signs in to acme as the GitHub App "main"', full: "" }, items: ["Dependabot alerts", "Code", "Metadata"],
+    limited: true, note: "Limited to these reads in these repositories", repos: { head: "2 repositories", items: ["docs-site", "shop-web"] },
+  });
+  // An AWS group has none of it: what it draws is as it was.
+  assert.strictEqual("repos" in model(card()).see.groups[0], false);
+});
+
+test("GitHub's permissions are said in the server's words; a name nobody knows is said as it is", () => {
+  const go = fs.readFileSync(path.join(__dirname, "../../config/github.go"), "utf8");
+  const block = /githubPermissionWords = map\[string\]string\{([^}]*)\}/.exec(go)[1];
+  const pairs = [...block.matchAll(/"(\w+)":\s*"([^"]+)"/g)];
+  assert.ok(pairs.length > 6);
+  for (const [, key, words] of pairs) assert.strictEqual(M.appsGitHubWords(key), words, key);
+  assert.strictEqual(M.appsGitHubWords("code_scanning"), "code_scanning");
+  assert.strictEqual(M.appsGitHubWords("constructor"), "constructor");
+  assert.strictEqual(M.appsGitHubList(["contents", "metadata", "vulnerability_alerts"]), "Dependabot alerts, code and metadata");
+  assert.strictEqual(M.appsGitHubAlso({ vulnerability_alerts: "read" }), "Apps may also read: Dependabot alerts");
+  assert.strictEqual(M.appsGitHubAlso({}), "");
+  assert.strictEqual(M.appsGitHubAlso(null), "");
+});
+
+test("another GitHub App than the one that was approved: who it was, who it is now", () => {
+  const side = (identity) => ({ account: "acme", identity, narrowed_by: "per_task" });
+  const say = (was, now, approved) => M.appsSigningLines([{ connection: "github:acme", approved, was: side(was), now: side(now) }], false);
+  assert.deepStrictEqual(say("github-app:main:Iv1.abc", "github-app:ci:Iv1.def", true),
+    ['It signed in to acme as the GitHub App "main" when you approved it, and signs in as the GitHub App "ci" now.']);
+  // One name, another App behind it: the ids tell them apart.
+  assert.deepStrictEqual(say("github-app:main:Iv1.abc", "github-app:main:Iv1.def", false),
+    ['It signed in to acme as the GitHub App "main" (Iv1.abc) before, and signs in as the GitHub App "main" (Iv1.def) now.']);
+  assert.deepStrictEqual(say("github-app:main:Iv1.abc", "", true), ['It signed in to acme as the GitHub App "main" when you approved it, and signs in as someone CuliBox cannot read now.']);
+});
+
+test("a press that approves shows what it approves: the list of now, not of the approval that ends", () => {
+  const over = { renew: true, targets: [ghTarget({ repos: ["shop-web"] })], live_targets: [ghTarget({ repos: ["shop-web", "shop-api"] })] };
+  const renew = M.appsRenewNew(ghCard({ approval: ghApproval(over) }), { now: NOW });
+  assert.deepStrictEqual(renew.see.groups[0].repos.items, ["shop-web", "shop-api"]);
+  const trial = M.appsApproveSee(ghCard({ state: "waiting_approval", approved: false, approval: ghApproval(over) }));
+  assert.deepStrictEqual(trial.groups[0].repos.items, ["shop-web", "shop-api"]);
+  // The card itself says what is approved.
+  assert.deepStrictEqual(model(ghCard({ approval: ghApproval(over) })).see.groups[0].repos.items, ["shop-web"]);
+  // An older server sends none: the list it has. A list it could not read is never replaced by the old one.
+  assert.deepStrictEqual(M.appsApproveSee(due()).groups[0].items, ACTIONS);
+  assert.strictEqual(M.appsApproveSee(ghCard({ approval: ghApproval({ live_targets: null }) })), null);
+  assert.strictEqual(M.appsRenewNew(ghCard({ approval: ghApproval({ renew: true, live_targets: null }) }), { now: NOW }), null);
+});
+
+test("Stop: what a run on GitHub still has, and until when; the AWS words only where there is AWS", () => {
+  const ask = M.appsOffAsk(ghCard());
+  assert.strictEqual(ask.body, "It stops now: nothing starts after this, and a run in progress gets no new access to GitHub. Its data, runs and settings stay.");
+  assert.deepStrictEqual(ask.notes, ["Access a run already has on GitHub ends with its step, after an hour at most."]);
+  const both = M.appsOffAsk(ghCard({ approval: ghApproval({ targets: [target(), ghTarget()] }) }));
+  assert.strictEqual(both.body, "It stops now: nothing starts after this, and a run in progress gets no new access to AWS or GitHub. Its data, runs and settings stay.");
+  assert.deepStrictEqual(both.notes, ["Access a run already has on AWS ends within 15 minutes.", "Access a run already has on GitHub ends with its step, after an hour at most."]);
+});
+
+widths("what needs the person is said in place of the count of findings, and not in the quiet words", (o) => {
+  const l = (over) => model(ghCard(over), o).lines.filter((x) => x.kind === "needs" || x.kind === "findings").map((x) => [x.kind, x.text]);
+  assert.deepStrictEqual(l({ needs_you: 3, open_findings: 9, findings_run: "r" }), [["needs", "3 things need you"]]);
+  assert.deepStrictEqual(l({ needs_you: 1, open_findings: 1, findings_run: "r" }), [["needs", "1 thing needs you"]]);
+  assert.deepStrictEqual(l({ needs_you: 0, open_findings: 9, findings_run: "r" }), [["findings", "9 open findings"]]);
+  assert.deepStrictEqual(l({ needs_you: null, open_findings: 9, findings_run: "r" }), [["findings", "9 open findings"]], "a count that could not be read is never a zero");
+  assert.deepStrictEqual(l({ open_findings: null }), [["findings", "The last report could not be read"]]);
+});
+
+const PERMISSION = { kind: "github_permission", text: "this project does not let apps read Dependabot alerts yet", fix: "allow_github", source: "github", permissions: ["vulnerability_alerts"], rev: "rev-of-the-problem" };
+
+test("a permission of the project that is missing: the card offers to allow it, for what the problem names", () => {
+  const p = model(ghCard({ problems: [PERMISSION] })).problems[0];
+  assert.strictEqual(p.text, "This project does not let apps read Dependabot alerts yet");
+  assert.deepStrictEqual(p.fix, { id: "allow_github", label: "Allow for apps", body: { rev: "rev-of-the-problem" } });
+  // Nothing to post, or a store or a project that cannot be changed: no button.
+  assert.strictEqual(model(ghCard({ problems: [Object.assign({}, PERMISSION, { rev: "" })] })).problems[0].fix, null);
+  assert.strictEqual(model(ghCard({ problems: [PERMISSION] }), { readOnly: true }).problems[0].fix, null);
+  const locked = model(ghCard({ problems: [PERMISSION] }), { profile: { name: "shop", editable: false, source: "config" } }).problems[0];
+  assert.strictEqual(locked.fix, null);
+  assert.strictEqual(locked.note, "shop is set in config.json: add vulnerability_alerts to app_permissions of its github there, or Duplicate it to change it.");
+  assert.match(model(ghCard({ problems: [PERMISSION] }), { profile: { name: "shop", editable: false, source: "builtin" } }).problems[0].note, /^Built-in template/);
+});
+
+test("the problems of a GitHub connection are words: there is no press that could fix them", () => {
+  const text = "CuliBox cannot limit the personal access token of acme to this app: use a GitHub App connection";
+  const p = model(ghCard({ problems: [{ kind: "github_token", text, fix: "use_github_app", source: "github" }] })).problems[0];
+  assert.deepStrictEqual([p.text, p.fix], [text, null]);
+});

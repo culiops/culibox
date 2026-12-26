@@ -239,6 +239,10 @@ const PFE_MERGE = {
         // The editor has no field for the binding's extra hosts; they go back as loaded.
         const carried = doc.github && doc.github.egress_allow;
         if (binding.egress_allow === undefined && Array.isArray(carried) && carried.length) binding.egress_allow = carried.slice();
+        // What apps may also read goes back as loaded too, unless the form takes it away (null).
+        const also = doc.github && doc.github.app_permissions;
+        if (binding.app_permissions === undefined && also && typeof also === "object") binding.app_permissions = pfeClone(also);
+        if (binding.app_permissions === null) delete binding.app_permissions;
         out.github = binding;
       }
     }

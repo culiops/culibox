@@ -163,6 +163,8 @@ var (
 	ErrProfileGone = errors.New("this profile no longer exists (it was deleted after you opened it); nothing was saved")
 	// ErrProfileExists: a create named a profile that is already there.
 	ErrProfileExists = errors.New("a profile with this name already exists; nothing was saved")
+	// errProfileReadOnly: the profile is one of config.json or a built-in template.
+	errProfileReadOnly = errors.New("this project is read only: change it in config.json, or duplicate it and use the copy")
 )
 
 // errDeleteRevRequired: a delete named no revision (Remove).

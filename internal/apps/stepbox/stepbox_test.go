@@ -827,26 +827,29 @@ func TestStderrKeepsTheTail(t *testing.T) {
 	})
 }
 
-// The one input that is not a step id: the run's feedback snapshot, named
-// exactly _feedback. Every other name that is not a step id stays refused.
-func TestPrepareAllowsTheFeedbackInputOnly(t *testing.T) {
+// The two inputs that are not step ids: the run's feedback snapshot and the list
+// of repositories, by their exact names. Every other name that is not a step id
+// stays refused.
+func TestPrepareAllowsTheEnginesInputsOnly(t *testing.T) {
 	r, _ := newRunner(t, &fakeDocker{}, nil)
 	mk := func(name string) (*stepbox.Folder, error) {
 		return r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles(),
-			Inputs: map[string]fs.FS{name: fstest.MapFS{"feedback.json": {Data: []byte(`{"version":1,"answers":[]}`)}}}})
+			Inputs: map[string]fs.FS{name: fstest.MapFS{"doc.json": {Data: []byte(`{"version":1}`)}}}})
 	}
-	fo, err := mk(stepbox.FeedbackInput)
-	if err != nil {
-		t.Fatalf("the %s input: %v", stepbox.FeedbackInput, err)
+	for input, folder := range map[string]string{stepbox.FeedbackInput: "_feedback", stepbox.GitHubInput: "_github"} {
+		fo, err := mk(input)
+		if err != nil {
+			t.Fatalf("the %s input: %v", input, err)
+		}
+		b, err := os.ReadFile(filepath.Join(fo.Dir(), "in", folder, "doc.json"))
+		if err != nil || string(b) != `{"version":1}` {
+			t.Fatalf("staged %s/doc.json = %q, %v", folder, b, err)
+		}
+		if err := r.Remove(fo); err != nil {
+			t.Fatal(err)
+		}
 	}
-	b, err := os.ReadFile(filepath.Join(fo.Dir(), "in", "_feedback", "feedback.json"))
-	if err != nil || string(b) != `{"version":1,"answers":[]}` {
-		t.Fatalf("staged feedback.json = %q, %v", b, err)
-	}
-	if err := r.Remove(fo); err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{"_other", "_feedback2", "_Feedback", "_feedback/x", "../_feedback", "_"} {
+	for _, bad := range []string{"_other", "_feedback2", "_Feedback", "_feedback/x", "../_feedback", "_", "_GitHub", "_github2", "_github/x"} {
 		if fo, err := mk(bad); err == nil {
 			r.Remove(fo)
 			t.Errorf("input name %q was accepted", bad)

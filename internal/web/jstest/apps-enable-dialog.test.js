@@ -60,7 +60,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "appsenable.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, els, dlg, dom, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -696,7 +696,7 @@ test("index.html has the dialog (generic chrome, Esc ✕ and Cancel close it) an
   }
   assert.ok(!/box-=/.test(d), "the plain dialog chrome, not a box frame");
   const s = (f) => html.indexOf('<script src="/' + f + '"></script>');
-  assert.ok(s("pfv-apps.js") > 0 && s("appsenable.js") > s("pfv-apps.js") && s("pfv-appsenable.js") > s("appsenable.js"));
+  assert.ok(s("pfv-apps.js") > 0 && s("appsenable.js") > s("pfv-apps.js") && s("appsgithub.js") > s("appsenable.js") && s("pfv-appsenable.js") > s("appsgithub.js"));
 });
 
 test("the dialog's CSS fits a phone: no fixed width wider than the screen, and its body scrolls", () => {
@@ -718,6 +718,6 @@ test("no innerHTML, and the words say project, never profile", () => {
 
 test("pfv-appsenable.js defines its names as page globals in a context with no require and no module", () => {
   const ctx = vm.createContext({});
-  for (const f of ["appsmodel.js", "appsenable.js", "pfv-appsenable.js"]) new vm.Script(read(f)).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f)).runInContext(ctx);
   for (const n of ["pfappenOpen", "pfappenLibraryOffer"]) assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
 });

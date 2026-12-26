@@ -1,13 +1,14 @@
 package runner
 
-// This file gives a code step that uses AWS a credential broker principal of
-// its own (D4): before the box runs, a principal bound to the box's name
-// (step-<the box's hex>, the id of its egress principal too) that may mint
+// This file gives a code step that uses AWS or GitHub a credential broker
+// principal of its own (D4): before the box runs, a principal bound to the box's
+// name (step-<the box's hex>, the id of its egress principal too) that may mint
 // only for the connection(s) the step's sources resolved to, with the
-// allow-list policy of the actions those sources declare; the box gets the
-// broker's way to it (its socket on Linux, its token, the AWS tools' config);
-// after the box is gone the principal is ended, on every path. An agent step,
-// and a code step with no AWS source, never get one.
+// allow-list policy of the actions those sources declare, and for the owners on
+// GitHub that github.go reads from them; the box gets the broker's way to it (its
+// socket on Linux, its token, the AWS tools' config); after the box is gone the
+// principal is ended, on every path. An agent step, and a code step with no such
+// source, never get one.
 
 import (
 	"context"
@@ -51,19 +52,21 @@ type BrokerGrant struct {
 	Instance string // the app instance id: the audit actor app:<id>
 	Project  string // whose connections the AWS names are
 	AWS      []StepAWS
+	GitHub   []StepGitHub // the owners it may read
 	TTL      time.Duration
 	// Approval is what the run was claimed under (CodeStep.Approval).
 	Approval broker.StepApproval
 }
 
-// StepBroker is what a code step that uses AWS needs of the credential
+// StepBroker is what a code step that uses AWS or GitHub needs of the credential
 // broker. NewServiceBroker is the real one.
 type StepBroker interface {
 	// StepAccess registers the step's principal and returns the box's way to
 	// it. On error nothing is held.
 	StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error)
 	// EndStep ends the principal and releases what StepAccess took; once the
-	// box is gone.
+	// box is gone. Hold no lock: it waits for GitHub to revoke the step's tokens,
+	// about two seconds at most.
 	EndStep(id string)
 	// SignedOut names, sorted, the connections the broker flagged as waiting on a
 	// sign-in because a mint of this principal found the host's SSO login over.
@@ -71,16 +74,17 @@ type StepBroker interface {
 	SignedOut(id string) []string
 	// Refused is why the approval refused this principal a credential, or why one
 	// could not be limited as the approval says (*broker.NarrowingError) or made for
-	// the app's own role (*broker.AppRoleError), and it got none since; nil when
-	// neither happened. The box is told nothing of it. Read it when SignedOut is read.
+	// the app's own role (*broker.AppRoleError), or GitHub gave none
+	// (*broker.GitHubGrantError), and it got none since; nil when none of these
+	// happened. The box is told nothing of it. Read it when SignedOut is read.
 	Refused(id string) error
 	// NotLimited says whether this principal got a credential that was not limited
 	// to the step's actions. Read it when SignedOut is read.
 	NotLimited(id string) bool
 }
 
-// reasonNoBroker is the need_unmet reason of an AWS step refused because no
-// credential broker is running.
+// reasonNoBroker is the need_unmet reason of an AWS or GitHub step refused because
+// no credential broker is running.
 const reasonNoBroker = "the credential broker is not available"
 
 // serviceBroker is StepBroker over the running broker's hooks and the reader
@@ -100,8 +104,8 @@ type serviceBroker struct {
 
 // NewServiceBroker is the StepBroker of a running broker (its hooks) and the
 // reader of a project's named AWS connections (conns). nil when either is
-// missing: then every step that uses AWS is refused. mayScope is the setting
-// apps_scoped_sso.
+// missing: then every step that uses AWS or GitHub is refused. mayScope is the
+// setting apps_scoped_sso.
 func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSConnection, error), mayScope bool) StepBroker {
 	if h.B == nil || conns == nil {
 		return nil
@@ -111,11 +115,19 @@ func NewServiceBroker(h broker.Hooks, conns func(project string) ([]config.AWSCo
 
 // StepAccess resolves each connection by name in the project's config, read
 // now. A connection that is gone, or whose kind or account is not the one the
-// step's needs were resolved with, is refused (stepConns).
+// step's needs were resolved with, is refused (stepConns). An owner on GitHub is
+// not read again here: the project was read for this attempt (run.readNeeds), and the
+// approval and the App's client id are asked at every token.
 func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
-	all, err := s.conns(g.Project)
+	owners, err := brokerGitHub(g.GitHub)
 	if err != nil {
 		return stepbox.BrokerAccess{}, err
+	}
+	var all []config.AWSConnection
+	if len(g.AWS) > 0 {
+		if all, err = s.conns(g.Project); err != nil {
+			return stepbox.BrokerAccess{}, err
+		}
 	}
 	scs, err := stepConns(all, g.AWS, s.accountOf)
 	if err != nil {
@@ -134,7 +146,7 @@ func (s *serviceBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) 
 	for i := range scs {
 		scs[i].MayScope = s.mayScope && scs[i].Conn.SSODirect()
 	}
-	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, TTL: g.TTL, Approval: g.Approval})
+	ms, env, err := s.h.StepAccess(broker.StepGrant{ID: g.ID, Box: g.Box, Instance: g.Instance, Conns: scs, GitHub: owners, TTL: g.TTL, Approval: g.Approval})
 	if errors.Is(err, permission.ErrEnded) || errors.Is(err, permission.ErrNotApproved) {
 		return stepbox.BrokerAccess{}, approvalError(err, g.Approval.Ends) // it ended since the step was let start
 	}
@@ -166,8 +178,9 @@ func (e *SignedOutError) Error() string {
 }
 
 // ApprovalError: the approval of the app does not let a step start, or does not let
-// it have a credential. The run ends need_unmet with Reason, which is for the
-// person; there is no retry, since only the person can change the answer.
+// it have a credential, or GitHub gave it none. The run ends need_unmet with Reason,
+// which is for the person; there is no retry, since only the person can change the
+// answer.
 type ApprovalError struct {
 	Reason string
 	Err    error // why, for errors.Is and the log
@@ -178,7 +191,7 @@ func (e *ApprovalError) Error() string {
 	if e.Err != nil {
 		why = e.Err.Error()
 	}
-	return "runner: refused by the app's approval: " + why
+	return fmt.Sprintf("runner: the step was refused: %q", why) // quoted: it can hold what AWS or GitHub answered
 }
 
 func (e *ApprovalError) Unwrap() error { return e.Err }
@@ -289,14 +302,14 @@ const accountReadTimeout = 2 * time.Second
 // errNoBroker: the runner was given no broker.
 var errNoBroker = errors.New("runner: no credential broker")
 
-// openBroker gives a code step that uses AWS its broker principal, bound to
-// the box name the step will run under, with a TTL of the step's limit plus
-// grantGrace (the egress principal's). id is "" when the step uses no AWS
+// openBroker gives a code step that uses AWS or GitHub its broker principal, bound
+// to the box name the step will run under, with a TTL of the step's limit plus
+// grantGrace (the egress principal's). id is "" when the step uses neither
 // (nothing to end). ok is false when the step must not start: need_unmet
 // with no broker or when the approval ended, crash when the broker refuses the
 // grant for another reason.
 func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Duration) (ba *stepbox.BrokerAccess, id string, o Outcome, ok bool) {
-	if len(cs.AWS) == 0 {
+	if len(cs.AWS) == 0 && len(cs.GitHub) == 0 {
 		return nil, "", Outcome{}, true
 	}
 	if e.broker == nil {
@@ -308,7 +321,7 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 		aws[i] = StepAWS{Connection: a.Connection, Actions: slices.Clone(a.Actions), Narrowed: a.Narrowed, Ack: a.Ack, AccountID: a.AccountID}
 	}
 	access, err := e.broker.StepAccess(BrokerGrant{ID: id, Box: boxName, Instance: cs.Instance.ID,
-		Project: cs.Instance.Project, AWS: aws, TTL: stepTTL(limit), Approval: cs.Approval})
+		Project: cs.Instance.Project, AWS: aws, GitHub: cs.GitHub, TTL: stepTTL(limit), Approval: cs.Approval})
 	if err != nil {
 		var no *ApprovalError
 		if errors.As(err, &no) {
@@ -319,7 +332,11 @@ func (e *CodeExecutor) openBroker(cs CodeStep, boxName string, limit time.Durati
 			// The person's sign-in lapsed: an auth failure, never retried (E4).
 			return nil, "", Outcome{Class: ClassAuth, Reason: signedOutReason(out.Connection), Err: err}, false
 		}
-		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's AWS access could not be set up", Err: err}, false
+		what := "AWS"
+		if len(cs.AWS) == 0 {
+			what = "GitHub"
+		}
+		return nil, "", Outcome{Class: ClassCrash, Reason: "the step's " + what + " access could not be set up", Err: err}, false
 	}
 	return &access, id, Outcome{}, true
 }
@@ -333,24 +350,38 @@ func signedOutReason(conns ...string) string {
 	return fmt.Sprintf("the AWS sign-in of connection %s has expired: sign in again, then the next run will work", strings.Join(q, ", "))
 }
 
-// closeBroker ends a step's broker principal once its box is gone, and returns
-// the connections the broker found signed out while the step ran, why the approval
-// refused it a credential, if it did, and whether it got one that was not limited
-// (all read before the principal is forgotten).
-func (e *CodeExecutor) closeBroker(id string) (signedOut []string, refused error, notLimited bool) {
-	if id == "" {
-		return nil, nil, false
-	}
-	signedOut, refused, notLimited = e.broker.SignedOut(id), e.broker.Refused(id), e.broker.NotLimited(id)
-	e.broker.EndStep(id)
-	return signedOut, refused, notLimited
+// brokerEnd is what the broker says of a step's principal when it ends: the
+// connections it found signed out while the step ran, why the step was refused a
+// credential, if it was, and whether it got one that was not limited.
+type brokerEnd struct {
+	signedOut  []string
+	refused    error
+	notLimited bool
 }
 
-// refusedOutcome turns the failure of a step into need_unmet, in words, when the
-// approval refused it a credential while it ran: it ended, was stopped, or does
-// not allow that credential. As with signedOutOutcome, a step that succeeded
-// without it keeps its success, and the caller does not ask for one CuliBox
-// stopped.
+// runBox runs the box of a step and then ends its broker principal, before anything
+// else of the run goes on. The principal ends when Run panics too: the GitHub tokens
+// it was given work until it does.
+func (e *CodeExecutor) runBox(ctx context.Context, f *stepbox.Folder, s stepbox.Step, brokerID string) (res stepbox.Result, end brokerEnd, err error) {
+	if brokerID != "" {
+		defer func() { end = e.closeBroker(brokerID) }()
+	}
+	res, err = e.box.Run(ctx, f, s)
+	return res, end, err
+}
+
+// closeBroker ends principal id. What the broker says of it is read first: it is
+// forgotten then.
+func (e *CodeExecutor) closeBroker(id string) brokerEnd {
+	defer e.broker.EndStep(id)
+	return brokerEnd{signedOut: e.broker.SignedOut(id), refused: e.broker.Refused(id), notLimited: e.broker.NotLimited(id)}
+}
+
+// refusedOutcome turns the failure of a step into need_unmet, in words, when it was
+// refused a credential while it ran: by the approval, which ended, was stopped, or
+// does not allow that credential, or by GitHub. As with signedOutOutcome, a step
+// that succeeded without it keeps its success, and the caller does not ask for one
+// CuliBox stopped.
 func refusedOutcome(o Outcome, refused error, ends time.Time) Outcome {
 	if refused == nil || !gaveUp(o) {
 		return o
