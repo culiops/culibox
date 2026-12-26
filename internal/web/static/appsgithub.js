@@ -238,7 +238,7 @@ function appsGhGrown(r, g, approved) {
   };
 }
 
-// appsGhConfirm: what a confirm says of GitHub, null when there is nothing to say: {lead, items: the names behind See (none when the sentence has
+// appsGhConfirm: what a confirm says of GitHub, null when there is nothing to compare: {lead, items: the names behind See (none when the sentence has
 // them), open, more: what else is new, wait}. The names are worked out from the answer on screen, never kept from the card: "Add them", a refused
 // press and a card that was read earlier all give the press more to approve than the card names. Only before the first answer, when nothing can be
 // confirmed, they are the card's. "No new trial" only where the server says that the approval goes on.
@@ -249,7 +249,6 @@ function appsGhConfirm(st) {
   const asked = st.gh.repos.length > 0;
   if (r ? !g || (!asked && !st.gh.approved) : !asked) return null;
   const { repos, lines } = r ? appsGhGrown(r, g, st.gh.approved || []) : { repos: st.gh.repos, lines: [] };
-  if (!repos.length && !lines.length && !asked) return null;
   const named = repos.length <= APPS_GH_NAMED;
   const goesOn = !!r && r.keeps_approval === true && appsGhStr(r.power_digest) !== "";
   return {
@@ -337,7 +336,7 @@ async function appsGhCheck(st, again) {
   const g = appsGhOf(st.shown && st.shown.reply);
   if (!g || !appsGhOwners(g).length) return;
   const about = appsGhAbout(g);
-  if (st.gh.check.about === about && (st.gh.check.state === "asking" || !again)) return;
+  if (st.gh.check.about === about && !again) return;
   const check = { state: "asking", about, owners: [] };
   st.gh.check = check;
   pfappenPaint();

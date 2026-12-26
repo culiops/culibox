@@ -384,6 +384,10 @@ test("all well is said only when each owner on screen has all, and the project i
   const two = await turnOn(reply({ github: github({ owners: TWO }) }));
   assert.deepStrictEqual(texts(body(two), "appgh-check-ok"), []);
   assert.deepStrictEqual(said(two), ["acme-labs: GitHub could not be asked now."]);
+  const left = await turnOn(reply({ github: github({ elsewhere: ELSEWHERE.slice(0, 1) }) }));
+  await press(left, "Add them");
+  await answer(left, reply({ github: github({ owners: [] }) }));
+  none(left, "no owner is left");
   const empty = await turnOn(reply(), { check: { owners: [] } });
   assert.deepStrictEqual(said(empty), ["GitHub could not be asked now."]);
   assert.deepStrictEqual(texts(body(empty), "appgh-check-ok"), []);
@@ -453,6 +457,8 @@ test("with more than one owner a line that names none says whose it is, and owne
   const gone = "the GitHub App main, used for acme, is no longer set up in CuliBox: add it again";
   assert.deepStrictEqual(await lines(both, { owners: [not("acme", gone), { owner: "acme-labs", state: "ok" }] }), ["The GitHub App main, used for acme, is no longer set up in CuliBox: add it again."]);
   assert.deepStrictEqual(await lines(["acme", "acme-labs"], { owners: [{ owner: "acme", state: "ok" }, not("acme-labs", gone)] }), ["acme-labs: The GitHub App main, used for acme, is no longer set up in CuliBox: add it again."]);
+  const labs = "the GitHub App main is suspended for acme-labs: unsuspend it on GitHub";
+  assert.deepStrictEqual(await lines(both, { owners: [not("acme", labs), { owner: "acme-labs", state: "ok" }] }), ["acme: The GitHub App main is suspended for acme-labs: unsuspend it on GitHub."], "acme is not acme-labs");
   assert.deepStrictEqual(await lines(["github", "acme"], { owners: [not("github", ASKED), { owner: "acme", state: "ok" }] }), ["github: GitHub could not be asked now."], "a word of the sentence is no name");
   // One owner needs no name.
   assert.deepStrictEqual(await lines(["acme"], { owners: [not("acme", BUSY)] }), ["Too many GitHub calls just now."]);
