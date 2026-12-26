@@ -53,7 +53,8 @@ func reachStep(t *testing.T, m *manifest.Manifest, id string) *manifest.Step {
 }
 
 // A step holds a source's credential and hosts only when it names the source,
-// and acts on what it is fed: both can grow while the sources stay the same.
+// and acts on what its inputs give it: both can grow while the sources stay the
+// same.
 func TestGrowsStepReach(t *testing.T) {
 	type change = func(m *manifest.Manifest)
 	step := func(id string, f func(s *manifest.Step)) change {
@@ -81,6 +82,11 @@ func TestGrowsStepReach(t *testing.T) {
 			s := m.Sources["github"]
 			s.GitHub = &manifest.GitHubNeed{Permissions: p}
 			m.Sources["github"] = s
+		}
+	}
+	keepsState := func(m *manifest.Manifest) {
+		for i := range m.Steps {
+			m.Steps[i].State = "write"
 		}
 	}
 	listsOnly := func(m *manifest.Manifest) {
@@ -152,32 +158,22 @@ func TestGrowsStepReach(t *testing.T) {
 		{name: "an input dropped", next: inputs("collect"), want: false},
 		{name: "inputs in another order", old: inputs("collect", "feeds", "build"), next: inputs("collect", "build", "feeds"), want: false},
 		{name: "a new input to a step with no credential", next: inputs("report", "collect", "spend", "build"), want: false},
-		// A step between hands on what it reads.
-		{name: "a new input to a step that feeds a credential step", next: inputs("feeds", "build"), want: true},
-		{name: "a new input two steps before a credential step", old: both(inputs("spend", "build"), inputs("build")), next: inputs("build", "feeds"), want: true},
-		{name: "a new input behind the state", old: both(stateOf("spend", "read"), both(stateOf("build", "write"), inputs("build"))), next: inputs("build", "feeds"), want: true},
 		{name: "a new input of a step, taken from further back", old: inputs("spend", "build"), next: inputs("spend", "build", "feeds"), want: true},
-		{name: "an input taken from the step between", old: inputs("spend", "build"), next: both(inputs("spend", "feeds"), inputs("build")), want: true},
-		{name: "its own output comes back to it", old: both(stateOf("spend", "read"), both(stateOf("report", "write"), inputs("report", "collect"))), next: inputs("report", "collect", "spend"), want: false},
+		{name: "an input taken from the step between", old: inputs("spend", "build"), next: inputs("spend", "feeds"), want: true},
 
-		{name: "one more file from a step that feeds a credential step", next: files("feeds", "more.json"), want: true},
-		{name: "a file no longer handed on", old: files("feeds", "a.json", "b.json"), next: files("feeds", "b.json"), want: false},
-		{name: "output.json named", next: files("feeds", "output.json"), want: false},
-		{name: "a file from a step that feeds no credential step", next: files("build", "more.json"), want: false},
-
-		// The state is a file too.
-		{name: "a step with a credential starts to read the state", next: stateOf("spend", "read"), want: true},
-		{name: "a step with a credential starts to write the state", next: stateOf("collect", "write"), want: true},
-		{name: "a step starts to write the state a credential step reads", old: stateOf("spend", "read"), next: stateOf("build", "write"), want: true},
-		{name: "a renamed writer of that state", old: both(stateOf("spend", "read"), stateOf("build", "write")), next: rename("build", "make"), want: true},
-		{name: "it reads the state and now writes it", old: stateOf("spend", "read"), next: stateOf("spend", "write"), want: false},
-		{name: "it stops reading the state", old: stateOf("spend", "read"), next: stateOf("spend", "none"), want: false},
-		{name: "a writer of that state stops", old: both(stateOf("spend", "read"), stateOf("build", "write")), next: stateOf("build", "read"), want: false},
-		{name: "state no credential step reads", next: both(stateOf("build", "write"), stateOf("report", "read")), want: false},
-		// The app's own upgrade of its own state, fed by no step.
-		{name: "a first migration", old: stateOf("spend", "read"), next: func(m *manifest.Manifest) {
-			m.State.Migrate = []string{"python3", "migrate.py"}
+		// Inputs count one hop, and only `inputs`. Each step of an app that keeps
+		// state reaches every other through it, so more than that would ask again
+		// for almost any new version, with nothing new on screen to judge.
+		{name: "with state, a new step without a credential writes it", old: keepsState, next: func(m *manifest.Manifest) {
+			m.Steps = append(m.Steps, manifest.Step{ID: "more", Kind: "code", Sources: "none", State: "write"})
 		}, want: false},
+		{name: "with state, a new input behind a credential step's input", old: both(keepsState, inputs("spend", "build")), next: func(m *manifest.Manifest) {
+			m.Steps = append(m.Steps, manifest.Step{ID: "more", Kind: "code", Sources: "none", State: "none"})
+			reachStep(t, m, "build").Inputs = []string{"feeds", "more"}
+		}, want: false},
+		{name: "a new input to a step that feeds a credential step", next: inputs("feeds", "build"), want: false},
+		{name: "a credential step starts to take the state", next: stateOf("spend", "write"), want: false},
+		{name: "one more file from a step that feeds a credential step", next: files("feeds", "more.json"), want: false},
 
 		// Time. A code step with no limit may run as long as any step.
 		{name: "more minutes", next: minutes("collect", 11), want: true},

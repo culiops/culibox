@@ -650,8 +650,8 @@ func sortedUnique(in []string) []string {
 // action, a GitHub permission, a host (not already covered by a wildcard old
 // held), a source, a credential kind (AWS access, GitHub access or a paid API on
 // a source that had none, a first agent step), a source on a step that did not
-// use it (see sourceUseGrows), something new fed to a step that holds a
-// credential (see credInputsGrow), a schedule that fires more often (see
+// use it (see sourceUseGrows), a new input to a step that holds a credential
+// (see credInputsGrow), a schedule that fires more often (see
 // scheduleGrows), or more money or time: a higher paid-API price or cap
 // (per_month_usd, per_run_requests, usd_per_request, backfill_requests) or step
 // limit (usd, minutes).
@@ -802,20 +802,19 @@ func stepUses(m *manifest.Manifest, st manifest.Step) map[string]bool {
 	return uses
 }
 
-// credInputsGrow reports whether a step that holds AWS or GitHub access is fed
-// something it was not fed before (see fedBy): it acts on what it reads, and
-// that may come from a step that runs a stranger's code.
+// credInputsGrow reports whether a step that holds AWS or GitHub access has an
+// input it did not have before: it acts on what it reads.
+// One hop on purpose: through the state every step reaches every other, and a
+// person cannot judge a prompt that shows nothing new.
 func credInputsGrow(old, next *manifest.Manifest) bool {
 	oldSteps := stepsByID(old)
 	for _, st := range next.Steps {
 		if !holdsCredential(next, st) {
 			continue
 		}
-		had := fedBy(old, oldSteps[st.ID])
-		for from := range fedBy(next, st) {
-			if !had[from] {
-				return true
-			}
+		had := oldSteps[st.ID].Inputs
+		if slices.ContainsFunc(st.Inputs, func(in string) bool { return !slices.Contains(had, in) }) {
+			return true
 		}
 	}
 	return false
@@ -829,56 +828,6 @@ func holdsCredential(m *manifest.Manifest, st manifest.Step) bool {
 	}
 	return false
 }
-
-// fedBy names what reaches st: its own inputs, the state when it takes it, and
-// every step whose output can get to it, directly or through steps between,
-// since a step between hands on what it reads. A step is read by the steps that
-// name it as an input and, when it writes the state, by each step that takes the
-// state, in this run or a later one, so the order of steps does not matter. A
-// file handed on beside output.json is named too. state.migrate is no step here:
-// nothing feeds it, and counting it would stop an app at its first state
-// upgrade. A step id has no space, so the names cannot be taken for each other.
-func fedBy(m *manifest.Manifest, st manifest.Step) map[string]bool {
-	fed := map[string]bool{}
-	if takesState(st) {
-		fed["the state"] = true
-	}
-	for _, in := range st.Inputs {
-		fed["input "+in] = true
-	}
-	steps := stepsByID(m)
-	seen := map[string]bool{st.ID: true} // its own output is not new to it
-	todo := []manifest.Step{st}
-	reach := func(id string) {
-		if !seen[id] {
-			seen[id] = true
-			fed[id] = true
-			todo = append(todo, steps[id])
-		}
-	}
-	for len(todo) > 0 {
-		s := todo[0]
-		todo = todo[1:]
-		for _, in := range s.Inputs {
-			reach(in)
-			for _, f := range steps[in].Files {
-				if f != "output.json" {
-					fed[in+" file "+f] = true
-				}
-			}
-		}
-		if takesState(s) {
-			for _, w := range m.Steps {
-				if w.State == "write" {
-					reach(w.ID)
-				}
-			}
-		}
-	}
-	return fed
-}
-
-func takesState(st manifest.Step) bool { return st.State == "read" || st.State == "write" }
 
 // scheduleGrows reports whether next fires more often than old. Only the
 // minute and hour values may change without growth (a time-of-day change); a
