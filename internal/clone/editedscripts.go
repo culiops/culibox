@@ -20,9 +20,11 @@ import (
 // tree, through settleHeld below. Every doubt ends as a flag.
 //
 // A script here is any file a shell would run as one: with a "#!" line, or with
-// the exec bit and none (#423). Both are listed and counted as edited. Gaining or losing the "#!" line is always a flag: it
-// changes what runs the file. A base script that is empty or binary data after the
-// edit runs nothing and is neither flagged nor listed.
+// the exec bit and none (#423). Both are listed and counted as edited. Gaining or
+// losing the "#!" line is a flag: it changes what runs the file. A base script that
+// is empty, or looks like binary data, after the edit is neither flagged nor listed:
+// a shell refuses such a file, though execvp (make, env) can still hand it to
+// /bin/sh (handback.shellText; SECURITY.md, Known limits).
 
 // logEdited writes one counts-only line when a scan held back edited scripts, so how often the rule fires
 // can be measured (no paths: they are box-written). source is a fixed word, "return" or "merge", so the
