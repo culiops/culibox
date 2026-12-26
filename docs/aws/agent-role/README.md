@@ -92,7 +92,8 @@ decryption other than through S3. An object's annotations can still be listed (t
 investigation needs it: Kinesis Data Streams records, SQS messages, CloudWatch Logs events and the
 like. That includes copies: a DynamoDB table that delivers its item changes to a Kinesis Data
 Streams destination exposes those items through the stream
-([#306](https://github.com/culiops/culibox/issues/306)).
+([#306](https://github.com/culiops/culibox/issues/306)). So does S3 Metadata's annotation table: with
+it on, AWS keeps the text of every annotation in an S3 table, which a read-only session can read.
 
 ## SSO-direct mode (read-only permission sets)
 
@@ -192,6 +193,8 @@ What it does, in plain words:
    on the key paths only (see the example below).
 7. Reports, without blocking, which data reads (Secrets Manager values, SSM parameters,
    DynamoDB items, S3 objects, KMS decrypt) the permission set denies and which it still allows.
+   S3 objects count as denied only when the set denies `s3:GetObject`, `s3:GetObjectVersion`, the
+   annotation and replication reads (together `s3:GetObject*ation*`) and `s3:GetDataAccess`.
 
 The refusal lists **every** refusing pattern or action, not only the first, so one guardrail can
 be written from it.
