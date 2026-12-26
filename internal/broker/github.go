@@ -54,8 +54,9 @@ type ghCached struct {
 	scopeKey string // the binding hash
 }
 
-// issued is a token handed to a session. Every one stays listed until it is
-// revoked, including tokens a refresh superseded: a running git may hold them.
+// issued is a token handed to a session or an app step. Every one stays listed
+// until it is revoked, including tokens a refresh superseded: a running git may
+// hold them.
 type issued struct {
 	value        string
 	expires      time.Time // zero when unknown
@@ -226,6 +227,9 @@ func (b *Broker) revokeTokens(ctx context.Context, sid string, toks []issued) {
 		}
 		row := Row{Time: b.now(), SessionID: sid, Provider: ProviderGitHub, Subject: t.owner,
 			Installation: t.installation, Outcome: OutcomeRevoked}
+		if stepIDRe.MatchString(sid) { // the recorder's lookup does not know a step that ended
+			row.Tier = TierBox
+		}
 		if err != nil {
 			row.Outcome = OutcomeRevokeFailed
 			row.Error = sanitize(strings.ReplaceAll(err.Error(), t.value, "[token]"))
@@ -258,6 +262,29 @@ type ghTokenRequest struct {
 	Repo  string `json:"repo"`
 }
 
+// readGitHubRequest reads the body of /v1/github/token, which names an owner. On a
+// bad body it has already replied and ok is false.
+func readGitHubRequest(w http.ResponseWriter, r *http.Request) (req ghTokenRequest, ok bool) {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGitHubBody)).Decode(&req)
+	var tooBig *http.MaxBytesError
+	switch {
+	case errors.As(err, &tooBig):
+		replyErr(w, http.StatusRequestEntityTooLarge, "request too large")
+	case err != nil || req.Owner == "":
+		replyErr(w, http.StatusBadRequest, `expected {"owner":"...","repo":"..."}`)
+	default:
+		return req, true
+	}
+	return req, false
+}
+
+// boxClosing and boxUnaudited are what the box is told when no token is issued at a
+// shutdown, or without its audit row.
+const (
+	boxClosing   = "CuliBox is shutting down"
+	boxUnaudited = "CuliBox could not audit this credential, so it was not issued; retry shortly"
+)
+
 func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		replyErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -271,6 +298,9 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 		replyErr(w, http.StatusUnauthorized, "not a CuliBox session")
 		return
 	}
+	if b.serveStepGitHub(w, r, sid, nonce, now) { // an app step's own principal (stepgithub.go)
+		return
+	}
 	sv, found := b.lookup(sid)
 	if !found || !sv.Live {
 		b.Forget(sid)
@@ -281,19 +311,8 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req ghTokenRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGitHubBody))
-	if err := dec.Decode(&req); err != nil {
-		var tooBig *http.MaxBytesError
-		if errors.As(err, &tooBig) {
-			replyErr(w, http.StatusRequestEntityTooLarge, "request too large")
-			return
-		}
-		replyErr(w, http.StatusBadRequest, `expected {"owner":"...","repo":"..."}`)
-		return
-	}
-	if req.Owner == "" {
-		replyErr(w, http.StatusBadRequest, `expected {"owner":"...","repo":"..."}`)
+	req, ok := readGitHubRequest(w, r)
+	if !ok {
 		return
 	}
 
@@ -356,13 +375,13 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 	// marked dead by it.
 	if b.closing {
 		b.mu.Unlock()
-		replyErr(w, http.StatusServiceUnavailable, "CuliBox is shutting down")
+		replyErr(w, http.StatusServiceUnavailable, boxClosing)
 		return
 	}
 	if c, ok := b.ghCache[key]; ok && c.nonce == nonce && c.scopeKey == base.ScopeHash &&
 		c.expires.Sub(now) > ghRefreshMargin {
 		b.mu.Unlock()
-		writeGitHubToken(w, c.token, c.expires, gb.EffectivePermissions())
+		writeGitHubToken(w, c.token, c.expires, gb.EffectivePermissions(), nil)
 		return
 	}
 	if !b.allowLocked(sid, bucketMint, now) {
@@ -399,7 +418,7 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 	row.Outcome, row.Installation, row.Expires = OutcomeMinted, m.InstallationID, m.ExpiresAt
 	if err := b.rec.Record(row); err != nil {
 		log.Printf("broker: audit write failed (%v); GitHub token for %s withheld", err, sid) // the row holds identifiers only
-		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this credential, so it was not issued; retry shortly")
+		replyErr(w, http.StatusServiceUnavailable, boxUnaudited)
 		b.revokeAsync(sid, []issued{{value: m.Value, owner: entry.Owner, installation: m.InstallationID, expires: m.ExpiresAt}}) // withheld, so kill it
 		return
 	}
@@ -416,7 +435,7 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 		b.mu.Unlock()
 		b.revokeAsync(sid, []issued{{value: m.Value, owner: entry.Owner, installation: m.InstallationID, expires: m.ExpiresAt}})
 		if closing {
-			replyErr(w, http.StatusServiceUnavailable, "CuliBox is shutting down")
+			replyErr(w, http.StatusServiceUnavailable, boxClosing)
 			return
 		}
 		replyErr(w, http.StatusForbidden, deniedReply(cur, kindGitHub))
@@ -425,7 +444,7 @@ func (b *Broker) serveGitHubToken(w http.ResponseWriter, r *http.Request) {
 	b.ghIssued[sid] = append(b.ghIssued[sid], issued{value: m.Value, owner: entry.Owner, installation: m.InstallationID, expires: m.ExpiresAt})
 	b.ghCache[key] = ghCached{token: m.Value, expires: m.ExpiresAt, nonce: nonce, scopeKey: base.ScopeHash}
 	b.mu.Unlock()
-	writeGitHubToken(w, m.Value, m.ExpiresAt, gb.EffectivePermissions())
+	writeGitHubToken(w, m.Value, m.ExpiresAt, gb.EffectivePermissions(), nil)
 }
 
 // serveGitHubPAT answers for an owner bound to a PAT entry: the value is read
@@ -481,7 +500,7 @@ func (b *Broker) serveGitHubPAT(w http.ResponseWriter, base Row, sv SessionView,
 		replyErr(w, http.StatusServiceUnavailable, "CuliBox could not audit this token fetch, so it was not issued; retry shortly")
 		return
 	}
-	writeGitHubToken(w, string(value), time.Time{}, nil)
+	writeGitHubToken(w, string(value), time.Time{}, nil, nil)
 }
 
 // ghMintFailed maps a minter error to its outcome, audit row and reply.
@@ -544,8 +563,10 @@ func hasRepo(repos []string, name string) bool {
 
 // writeGitHubToken answers a token request. perms (an App binding's effective
 // permissions) lets the Host git helper say before the 403 that the binding
-// cannot push; a PAT reply passes nil and stays {"token"} only.
-func writeGitHubToken(w http.ResponseWriter, token string, expires time.Time, perms map[string]string) {
+// cannot push; a PAT reply passes nil and stays {"token"} only. missing is for an
+// app step alone, nil for a session: the repositories it was granted and the token
+// is not for.
+func writeGitHubToken(w http.ResponseWriter, token string, expires time.Time, perms map[string]string, missing []string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	out := map[string]any{"token": token}
@@ -554,6 +575,9 @@ func writeGitHubToken(w http.ResponseWriter, token string, expires time.Time, pe
 	}
 	if perms != nil {
 		out["permissions"] = perms
+	}
+	if missing != nil {
+		out["missing"] = missing
 	}
 	_ = json.NewEncoder(w).Encode(out)
 }

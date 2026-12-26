@@ -191,6 +191,7 @@ type Broker struct {
 	after      func(time.Duration, func()) stopper
 	claimCheck func(sessionID string) error
 	appr       ApprovalRecorder // nil when rec cannot store approvals: every grant is refused
+	credRec    credRecorder     // nil when rec cannot store credential events: no App's repositories are listed for a step
 	mcpRec     MCPRecorder      // nil when rec cannot store MCP exchange rows: the MCP route answers 404
 
 	// The MCP route (mcp.go). mcp is swapped whole by SetMCP, at any time, and
@@ -270,9 +271,9 @@ type Broker struct {
 // deniedKey scopes the audit throttle: sid is the MAC-verified session id, or
 // "" for denied_token (whose claimed id is never trusted). conn is set only for
 // a rate-limited row, or one an approval refused, of a bound connection (at most
-// maxBoundAWSConnections per session), so each connection's row keeps its own
-// entry; refusals of unbound names are never keyed by name, or a client cycling
-// made-up names would flood the audit log.
+// maxBoundAWSConnections per session) or an owner an app step was granted, so each
+// connection's row keeps its own entry; refusals of unbound names are never keyed
+// by name, or a client cycling made-up names would flood the audit log.
 type deniedKey struct {
 	outcome Outcome
 	sid     string
@@ -306,6 +307,7 @@ func New(secret []byte, lookup Lookup, m Minter, rec Recorder) *Broker {
 	b.baseCtx, b.baseCancel = context.WithCancel(context.Background())
 	b.started = b.now()
 	b.appr, _ = rec.(ApprovalRecorder)
+	b.credRec, _ = rec.(credRecorder)
 	b.mcpRec, _ = rec.(MCPRecorder)
 	b.rec = tierRecorder{Recorder: rec, lookup: lookup, step: b.stepTier} // after appr: the approval recorder is the caller's own
 	return b
@@ -783,12 +785,15 @@ const (
 	bucketAWSConn
 	// bucketStep counts every credential request of an app step, minted or not.
 	bucketStep
+	// bucketGitHubOwner counts the GitHub mints of an app step for one owner (the
+	// key's name, in lower case).
+	bucketGitHubOwner
 )
 
 type bucketKey struct {
 	sid  string
 	kind bucket
-	name string // the connection, for bucketAWSConn only
+	name string // the connection of bucketAWSConn, the owner of bucketGitHubOwner; else ""
 }
 
 // allowMintLocked takes one slot of the bucket an AWS mint counts in: the
@@ -837,6 +842,9 @@ func (b *Broker) recordDenied(r Row) {
 	key := deniedKey{outcome: r.Outcome, sid: r.SessionID}
 	if r.Outcome == OutcomeRateLimited || r.Outcome == OutcomeDeniedApproval {
 		key.conn = r.Entry // always a bound connection name, or "" for the legacy binding
+		if r.Request != "" && r.Provider == ProviderGitHub {
+			key.conn = "github:" + r.Subject // of an app step: an owner of its grant
+		}
 	}
 	var out []Row
 	b.mu.Lock()
