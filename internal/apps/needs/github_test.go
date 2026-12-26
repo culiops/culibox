@@ -97,7 +97,6 @@ func TestGitHubSourceResolves(t *testing.T) {
 func TestGitHubNeedsAnApp(t *testing.T) {
 	two := ghOld
 	two.Owner = "acme-labs"
-	noApp := func(u Unmet) bool { return u.Kind == UnmetGitHub && u.Fix == FixAddGitHub && u.Source == "github" }
 	for _, c := range []struct {
 		name   string
 		owners []GitHubOwner
@@ -131,10 +130,10 @@ func TestGitHubNeedsAnApp(t *testing.T) {
 		if u.Kind != c.kind || u.Fix != c.fix || u.Source != "github" || u.Text != c.text {
 			t.Fatalf("%s: unmet = %+v", c.name, u)
 		}
-		if c.kind == UnmetGitHub && !noApp(u) {
-			t.Fatalf("%s: unmet = %+v", c.name, u)
+		if !c.on && s.Owners != nil {
+			t.Fatalf("%s: owners = %v", c.name, ownerNames(s.Owners))
 		}
-		if got := ownerNames(s.Owners); c.on != slices.Equal(got, []string{"acme"}) {
+		if got := ownerNames(s.Owners); c.on && !slices.Equal(got, []string{"acme"}) {
 			t.Fatalf("%s: owners = %v", c.name, got)
 		}
 	}
