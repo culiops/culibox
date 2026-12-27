@@ -83,7 +83,7 @@ A broker refusal on Host gets the same pointer. A box never pushes through your 
 
 ## Apps that read GitHub
 
-An app can read GitHub through the project's GitHub App. Apps only read. The one app that does so now is the [security patch app](FEATURES.md#security-patch-app), which is not tested on real GitHub yet.
+An app can read GitHub through the project's GitHub App. Apps only read. The one app that does so now is the [security patch app](FEATURES.md#security-patch-app), `1patch`, which is not tested on real GitHub yet.
 
 **On GitHub.** Open the settings of your GitHub App. Under **Repository permissions**, set **Dependabot alerts: Read-only**. The app also needs **Contents: Read-only** and **Metadata: Read-only**, which step 1 above already gives. Then accept the new permission for each owner the App is installed on.
 

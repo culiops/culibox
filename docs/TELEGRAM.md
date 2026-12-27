@@ -68,7 +68,7 @@ CuliBox says what happened with each answer:
 
 ## What your apps can tell you
 
-Most apps that are on in a project can send three things: a run failed, its approval ended, its report is ready. The [security patch app](FEATURES.md#security-patch-app) speaks [only when needed](#an-app-that-speaks-only-when-needed). Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
+Most apps that are on in a project can send three things: a run failed, its approval ended, its report is ready. The [security patch app](FEATURES.md#security-patch-app), `1patch`, speaks [only when needed](#an-app-that-speaks-only-when-needed). Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
 
 - These messages come at once, also when you are at the desk. You asked for them.
 - At **Name only** you get the app's name and what happened. From **Read** on you also get what kind of failure it was and at which step, or how many findings of the report are open.
