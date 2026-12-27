@@ -38,8 +38,9 @@ def iso(seconds):
 def refusal(status, message):
     """The status of a repository GitHub did not answer with 200.
 
-    UNPROVEN: what GitHub says when alerts are turned off, or for an archived repository, was not checked against
-    GitHub. This is the one place that reads those words; what they do not match is UNREADABLE, never OK."""
+    "Dependabot alerts are disabled for this repository." is what GitHub says when they are turned off. The words for
+    an archived repository are not checked against GitHub. This is the one place that reads them; what does not match
+    is UNREADABLE, never OK."""
     if status >= 500:
         return FAILED
     said = message.lower()

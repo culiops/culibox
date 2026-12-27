@@ -529,7 +529,7 @@ func TestStepGitHubEndsWithTheStep(t *testing.T) {
 		s.gh.revokeErr = errors.New("bad gateway")
 		s.rec.onRow = func(r Row) {
 			if r.Outcome == OutcomeRevokeFailed {
-				time.Sleep(100 * time.Millisecond) // the store is slow, and the end waits for this row
+				time.Sleep(time.Second) // the store is slow, and the end waits for this row
 			}
 		}
 		s.says(permission.ErrNotApproved)
