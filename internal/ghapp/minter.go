@@ -22,6 +22,12 @@ type MintInput struct {
 	App, Owner  string
 	Repos       []string
 	Permissions map[string]string
+	// AppStep marks a token for one step of an app: it may hold a permission
+	// that is for apps only, and can only read.
+	AppStep bool
+	// ClientID is the App's client id the step was approved with. It is read
+	// only for an AppStep, which is refused when the App has another one now.
+	ClientID string
 }
 
 // Minted is a fresh token plus the installation it came from.
@@ -175,18 +181,26 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 	}
 	// Fail closed: an absent permissions object makes the API grant everything
 	// the installation has. The same rule as config validation applies: read,
-	// or write on contents, pull_requests and issues only.
+	// or write on contents, pull_requests and issues only; an app step reads.
 	if len(in.Permissions) == 0 {
 		return Minted{}, errors.New("mint needs an explicit permission set")
 	}
 	for _, k := range slices.Sorted(maps.Keys(in.Permissions)) {
-		if v := in.Permissions[k]; !config.GitHubPermissionAllowed(k, v) {
+		v := in.Permissions[k]
+		if in.AppStep {
+			if !config.GitHubAppPermissionAllowed(k, v) {
+				return Minted{}, fmt.Errorf("permission %q cannot be %q: an app step may only \"read\"", k, v)
+			}
+		} else if !config.GitHubPermissionAllowed(k, v) {
 			return Minted{}, fmt.Errorf("permission %q cannot be %q: only %s may be \"write\", every other permission is \"read\"", k, v, strings.Join(config.GitHubWritablePermissions(), ", "))
 		}
 	}
 	a, key, err := m.key(in.App)
 	if err != nil {
 		return Minted{}, err
+	}
+	if in.AppStep && (in.ClientID == "" || in.ClientID != a.ClientID) {
+		return Minted{}, fmt.Errorf("GitHub App %q is not the one that was approved: approve the app again", in.App)
 	}
 	jwt, err := SignJWT(key, a.ClientID, m.now())
 	if err != nil {
@@ -196,7 +210,15 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 	m.mu.Lock()
 	id, cached := m.insts[ik]
 	m.mu.Unlock()
-	if !cached {
+	switch {
+	case cached:
+	case in.AppStep:
+		// By owner, never through a repository: one that was deleted or renamed
+		// must read as a refused token, not as "not installed".
+		if id, _, err = m.installation(ctx, a, in.Owner, jwt); err != nil {
+			return Minted{}, err
+		}
+	default:
 		id, err = m.client.InstallationID(ctx, jwt, in.Owner, in.Repos[0])
 		if errors.Is(err, ErrNotInstalled) {
 			return Minted{}, &NotInstalledError{Owner: in.Owner, InstallURL: m.installURL(ctx, a, jwt)}
@@ -204,8 +226,11 @@ func (m *Minter) Mint(ctx context.Context, in MintInput) (Minted, error) {
 		if err != nil {
 			return Minted{}, err
 		}
+		// As in installURL: not for an App that SetApps redefined meanwhile.
 		m.mu.Lock()
-		m.insts[ik] = id
+		if m.apps[a.Name] == a {
+			m.insts[ik] = id
+		}
 		m.mu.Unlock()
 	}
 	tok, err := m.client.CreateToken(ctx, jwt, id, in.Repos, in.Permissions)

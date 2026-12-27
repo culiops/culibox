@@ -28,7 +28,15 @@ type Manifest struct {
 	State     StateSpec         `yaml:"state"`   // migrate argv (D12)
 	Sources   map[string]Source `yaml:"sources"` // optional groups
 	Steps     []Step            `yaml:"steps"`
+	// Notify is what the person is told: "" each report, NotifyNeedsYou only
+	// new findings marked needs_you. omitempty, here and on Source.GitHub: a
+	// confirmed manifest is stored as JSON, and an app without the field keeps
+	// the form it had.
+	Notify string `yaml:"notify" json:",omitempty"`
 }
+
+// NotifyNeedsYou is the one value notify may be set to.
+const NotifyNeedsYou = "needs_you"
 
 // Schedule is when the app runs by itself.
 type Schedule struct {
@@ -54,16 +62,27 @@ type StateSpec struct {
 
 // Source is a group of needs a step may ask for by name.
 type Source struct {
-	Label   string   `yaml:"label"`
-	AWS     *AWSNeed `yaml:"aws"`
-	Egress  []string `yaml:"egress"`
-	PaidAPI *PaidAPI `yaml:"paid_api"`
+	Label   string      `yaml:"label"`
+	AWS     *AWSNeed    `yaml:"aws"`
+	GitHub  *GitHubNeed `yaml:"github" json:",omitempty"`
+	Egress  []string    `yaml:"egress"`
+	PaidAPI *PaidAPI    `yaml:"paid_api"`
 }
 
 // AWSNeed lists the exact AWS actions a source uses.
 type AWSNeed struct {
 	Actions []string `yaml:"actions"`
 }
+
+// GitHubNeed lists the GitHub permissions a source uses, each at "read". The
+// repositories are not named here: they are the project's.
+type GitHubNeed struct {
+	Permissions map[string]string `yaml:"permissions"`
+}
+
+// GitHubHosts are the only hosts beside a GitHub token: a step that holds one
+// reaches nothing else, so the token cannot be sent anywhere.
+var GitHubHosts = []string{"api.github.com"}
 
 // PaidAPI declares a paid API and the caps on it.
 type PaidAPI struct {
@@ -90,6 +109,15 @@ type Step struct {
 	Model        string   `yaml:"model"`
 	Limits       Limits   `yaml:"limits"`
 	RetryAgent   *Retry   `yaml:"retry_agent"` // checker step (D9)
+}
+
+// Uses reports whether the step takes this source: its hosts and its credential.
+// Only a code step takes any.
+func (s Step) Uses(source string) bool {
+	if s.Kind != "code" || s.Sources == "" || s.Sources == "none" {
+		return false
+	}
+	return s.Sources == "all" || s.Sources == source
 }
 
 // Limits bound one step.

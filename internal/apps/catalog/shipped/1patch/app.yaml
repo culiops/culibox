@@ -1,0 +1,19 @@
+app: 1patch
+version: 1.0.0
+summary: Watches the security alerts of your repositories and puts the ones on the internet first. It reads; it changes nothing.
+workspace: none
+notify: needs_you
+schedule: { default: "17 */4 * * *", timezone: host, missed: catch_up_once }
+state: { migrate: [python3, -B, scripts/migrate.py] }
+sources:
+  github:
+    label: GitHub
+    github: { permissions: { vulnerability_alerts: read, contents: read, metadata: read } }
+    egress: [api.github.com]
+  exploited:
+    label: CISA list of exploited vulnerabilities
+    egress: [www.cisa.gov]
+steps:
+  - { id: collect, kind: code, command: [python3, -B, scripts/collect.py], sources: github, state: write, limits: { minutes: 20 } }
+  - { id: rank, kind: code, command: [python3, -B, scripts/rank.py], inputs: [collect], sources: exploited, state: write, limits: { minutes: 5 } }
+  - { id: report, kind: code, command: [python3, -B, scripts/report.py], inputs: [collect, rank], sources: none, state: write, files: [report.md, report.json] }

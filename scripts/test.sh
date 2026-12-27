@@ -109,11 +109,11 @@ stage_darwin_uidemo() {
 stage_jstest() {
   node --test "internal/web/jstest/*.test.js"
 }
-# The 1cost app's python tests (stdlib unittest; -B so no __pycache__ lands in the tree).
+# The shipped apps' python tests (stdlib unittest; -B so no __pycache__ lands in the tree).
 # The runner starts one process per test class, as many at a time as there are cores, and
-# fails unless every discovered test ran: 176 s one after another, 49 s this way (6 cores).
-stage_py1cost() {
-  python3 -B scripts/py1cost-tests.py
+# fails unless every discovered test ran: 1cost alone, 176 s one after another, 49 s this way (6 cores).
+stage_pyapps() {
+  python3 -B scripts/pyapps-tests.py
 }
 # The slowest of the foreground stages and the one that can skip itself.
 stage_lint() {
@@ -204,7 +204,7 @@ run_stage ci-scripts stage_ci_scripts
 run_stage gitleaks stage_gitleaks
 run_stage darwin-uidemo stage_darwin_uidemo
 run_stage jstest stage_jstest
-run_stage py1cost stage_py1cost
+run_stage pyapps stage_pyapps
 run_stage lint stage_lint
 
 stamp "go-test: waiting for it (the foreground stages are done)"

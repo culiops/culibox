@@ -13,8 +13,10 @@
 // server's: it knows neither, and the dialog is then as it was.
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
+// An app that reads GitHub has a part of its own there: appsgithub.js, with its state in `gh`.
 // pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
-// appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles are read bare.
+// appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles, and appsgithub.js's appsGhNew, appsGhBlocked, appsGhTrim and appsGhOwn are
+// read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -51,12 +53,14 @@ const appsEnStr = (v) => (typeof v === "string" ? v : "");
 const appsEnArr = (v) => (Array.isArray(v) ? v : []);
 const appsEnCap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : "");
 
-// appsEnNew: a dialog for o.mode ("enable" | "reconfirm") of o.app in o.project. o.lead: why a confirm-again is asked (the card's words).
+// appsEnNew: a dialog for o.mode ("enable" | "reconfirm") of o.app in o.project. o.lead: why a confirm-again is asked (the card's words); o.gh:
+// what the card says of GitHub (appsGhNew).
 function appsEnNew(o) {
   const x = o && typeof o === "object" ? o : {};
   return {
     mode: x.mode === "reconfirm" ? "reconfirm" : "enable", project: appsEnStr(x.project), app: appsEnStr(x.app), lead: appsEnStr(x.lead),
     picks: {}, pickOptions: {}, acked: {}, params: {}, term: "90d", seq: 0, inflight: false, shown: null, err: "", posting: false,
+    gh: appsGhNew(x.gh),
   };
 }
 
@@ -173,12 +177,14 @@ function appsEnOwn(st, r) {
 
 // appsEnReady: {ok, why}: may the confirm be pressed now. Never on a preview that is not the one for what is picked and ticked now.
 function appsEnReady(st) {
-  if (st.posting) return { ok: false, why: APPS_EN_POSTING };
+  if (st.posting || st.gh.busy) return { ok: false, why: APPS_EN_POSTING };
   if (!st.shown && !st.inflight && st.err) return { ok: false, why: APPS_EN_FAILED };
   if (!st.shown || st.inflight || !appsEnSame(st.shown.body, appsEnBody(st))) return { ok: false, why: APPS_EN_READING };
   const r = st.shown.reply;
   if (appsEnStr(r.needs_hash) === "") return { ok: false, why: APPS_EN_READING };
   if (appsEnArr(r.picks).length > 0) return { ok: false, why: APPS_EN_PICK_FIRST };
+  const blocked = appsGhBlocked(r);
+  if (blocked) return { ok: false, why: blocked };
   return { ok: true, why: "" };
 }
 
@@ -320,19 +326,21 @@ function appsEnView(st) {
   let text = appsEnStr(r.summary);
   for (const w of shown) text = text.replace(w, "");
   const segs = text.split(APPS_EN_SEP).map((s) => s.trim()).filter(Boolean);
-  v.summary = segs.map(appsEnCap);
+  v.summary = appsGhTrim(r, segs.map(appsEnCap));
   const targets = appsEnTargets(r);
   v.signs = targets.map((t) => appsSignsLine(t, targets.length > 1));
   v.changed = appsSigningLines(r.signing, targets.length > 1);
   const actions = appsEnArr(r.actions).filter((a) => typeof a === "string" && a !== "");
   if (actions.length) v.actions = "AWS actions: " + actions.join(", ");
+  const unmet = appsEnArr(r.unmet).filter((u) => u && appsEnStr(u.text) !== "");
   const labelOf = {};
   for (const s of appsEnArr(r.sources)) {
     if (!s || appsEnStr(s.name) === "") continue;
     labelOf[s.name] = appsEnStr(s.label) || s.name;
-    if (s.on !== true) v.off.push(labelOf[s.name] + ": off, this project has no AWS connection for it");
+    // One that is off for GitHub is among what is missing, in the server's words.
+    if (s.on !== true && !unmet.some((u) => u.source === s.name && String(u.kind).startsWith("github"))) v.off.push(labelOf[s.name] + ": off, this project has no AWS connection for it");
   }
-  v.unmet = appsEnArr(r.unmet).filter((u) => u && appsEnStr(u.text) !== "").map((u) => appsEnCap(u.text));
+  v.unmet = unmet.filter((u) => !appsGhOwn(r, u)).map((u) => appsEnCap(u.text));
   if (appsEnArr(r.sso_connections).length > 0) v.sso = APPS_SSO_NOTE;
   v.picks = Object.keys(st.pickOptions).sort().map((source) => ({
     source, label: "AWS connection for " + (labelOf[source] || source), options: st.pickOptions[source].slice(), value: appsEnStr(st.picks[source]),
@@ -377,10 +385,14 @@ function appsEnSeed(app, conn) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  // Under node these are appsmodel.js's (the page reads them bare).
+  // Under node these are appsmodel.js's and appsgithub.js's (the page reads them bare).
   if (typeof APPS_SSO_NOTE === "undefined") {
     const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles } = require("./appsmodel.js");
     Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles });
+  }
+  if (typeof appsGhNew === "undefined") {
+    const { appsGhNew, appsGhBlocked, appsGhTrim, appsGhOwn } = require("./appsgithub.js");
+    Object.assign(globalThis, { appsGhNew, appsGhBlocked, appsGhTrim, appsGhOwn });
   }
   module.exports = {
     appsEnNew, appsEnAsk, appsEnTake, appsEnFail, appsEnReady, appsEnConfirmBody, appsEnView, appsEnTick, appsEnPick, appsEnParam,

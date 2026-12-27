@@ -251,9 +251,9 @@ type Spec struct {
 	// App is the app's files, copied into app/ (mounted read-only at AppDir).
 	App fs.FS
 	// Inputs are earlier steps' outputs by step id, each copied into in/<id>
-	// (mounted read-only at InDir/<id>), and the run's feedback snapshot as
-	// FeedbackInput, the one name that is not a step id. Regular files and
-	// folders only.
+	// (mounted read-only at InDir/<id>), the run's feedback snapshot as
+	// FeedbackInput and the list of repositories as GitHubInput, the two names
+	// that are not step ids. Regular files and folders only.
 	Inputs map[string]fs.FS
 	// State makes state/ (mounted read-write at StateDir). The caller fills it
 	// with state.CopyIn(instanceDir, Folder.Base(), Folder.StateRel()).
@@ -295,9 +295,13 @@ var (
 )
 
 // FeedbackInput is the input name of the run's feedback snapshot
-// (in/_feedback/feedback.json). A step id starts with [a-z0-9], so it cannot
-// collide with one; Prepare allows exactly this name besides step ids.
-const FeedbackInput = "_feedback"
+// (in/_feedback/feedback.json), GitHubInput that of the list of repositories
+// (in/_github/repos.json). A step id starts with [a-z0-9], so neither can collide
+// with one; Prepare allows exactly these names besides step ids.
+const (
+	FeedbackInput = "_feedback"
+	GitHubInput   = "_github"
+)
 
 // Prepare makes the step folder <data>/boxstate/.appsteps/<run>/<step>/ with
 // app/, in/<dep>/..., out/, home/ and, as asked, state/ and conv/. Folders are
@@ -320,7 +324,7 @@ func (r *Runner) Prepare(s Spec) (*Folder, error) {
 	}
 	var inputs []string
 	for dep := range s.Inputs {
-		if !idRE.MatchString(dep) && dep != FeedbackInput {
+		if !idRE.MatchString(dep) && dep != FeedbackInput && dep != GitHubInput {
 			return nil, fmt.Errorf("stepbox: bad input step id %q", dep)
 		}
 		inputs = append(inputs, dep)

@@ -1,0 +1,41 @@
+[
+  {
+    "name": "one repository of one owner",
+    "github": {
+      "owners": [{ "owner": "acme", "app": "main", "repos": ["shop-web"] }],
+      "permissions": [{ "key": "vulnerability_alerts", "words": "Dependabot alerts" }, { "key": "contents", "words": "code" }, { "key": "metadata", "words": "metadata" }]
+    },
+    "reads": "Reads Dependabot alerts, code and metadata of 1 repository (acme)"
+  },
+  {
+    "name": "several repositories of one owner, one permission",
+    "github": {
+      "owners": [{ "owner": "acme", "app": "main", "repos": ["docs-site", "shop-api", "shop-web"] }],
+      "permissions": [{ "key": "metadata", "words": "metadata" }]
+    },
+    "reads": "Reads metadata of 3 repositories (acme)"
+  },
+  {
+    "name": "two owners, two permissions",
+    "github": {
+      "owners": [
+        { "owner": "acme", "app": "main", "repos": ["shop-api", "shop-web"] },
+        { "owner": "Acme-Labs", "app": "main", "repos": ["old-tool"] }
+      ],
+      "permissions": [{ "key": "contents", "words": "code" }, { "key": "metadata", "words": "metadata" }]
+    },
+    "reads": "Reads code and metadata of 3 repositories (acme and Acme-Labs)"
+  },
+  {
+    "name": "three owners with one repository each",
+    "github": {
+      "owners": [
+        { "owner": "acme", "app": "main", "repos": ["shop-web"] },
+        { "owner": "Acme-Labs", "app": "main", "repos": ["old-tool"] },
+        { "owner": "acme-old", "app": "main", "repos": ["docs-site"] }
+      ],
+      "permissions": [{ "key": "vulnerability_alerts", "words": "Dependabot alerts" }, { "key": "contents", "words": "code" }, { "key": "metadata", "words": "metadata" }]
+    },
+    "reads": "Reads Dependabot alerts, code and metadata of 3 repositories (acme, Acme-Labs and acme-old)"
+  }
+]

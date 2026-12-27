@@ -216,6 +216,7 @@ type fakeBroker struct {
 	live      map[string]BrokerGrant
 	grants    []BrokerGrant
 	accessErr error
+	onEnd     func() // runs inside EndStep
 }
 
 func newFakeBroker() *fakeBroker { return &fakeBroker{live: map[string]BrokerGrant{}} }
@@ -235,7 +236,7 @@ func (f *fakeBroker) StepAccess(g BrokerGrant) (stepbox.BrokerAccess, error) {
 	if f.accessErr != nil {
 		return stepbox.BrokerAccess{}, f.accessErr
 	}
-	g.AWS = slices.Clone(g.AWS)
+	g.AWS, g.GitHub = slices.Clone(g.AWS), slices.Clone(g.GitHub)
 	f.live[g.ID] = g
 	f.grants = append(f.grants, g)
 	return fakeAccess(g.ID), nil
@@ -246,6 +247,9 @@ func (f *fakeBroker) EndStep(id string) {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "end "+id)
 	delete(f.live, id)
+	if f.onEnd != nil {
+		f.onEnd()
+	}
 }
 
 // Refused: the fake's principals are never refused.

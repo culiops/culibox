@@ -39,7 +39,7 @@ function ghPatValueWarning(value) {
 
 const GH_APP_HELP = [
   "On github.com: Settings \u203a Developer settings \u203a GitHub Apps \u203a New GitHub App. Untick Webhook \u203a Active.",
-  "Repository permissions: Metadata: Read (required). Contents, Pull requests, Issues: Read, or Read and write if agents should push and open PRs. Actions, Checks, Commit statuses: Read for CI results. Leave Administration and Workflows unset.",
+  "Repository permissions: Metadata: Read (required). Contents, Pull requests, Issues: Read, or Read and write if agents should push and open PRs. Actions, Checks, Commit statuses: Read for CI results. Dependabot alerts: Read-only, only if an app should watch security alerts. Leave Administration and Workflows unset.",
   "Create it, then Install App on the account that owns the repos and choose Only select repositories.",
   "Generate a private key (.pem) and copy the Client ID into this form.",
   "Protect main with branch protection if agents must not push to it.",

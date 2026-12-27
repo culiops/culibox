@@ -27,6 +27,9 @@ type GitHubAppService interface {
 	// Repos lists the repositories app's installation on owner reaches. Its
 	// read-only metadata token is revoked before it returns.
 	Repos(ctx context.Context, app, owner string) (ghapp.RepoList, error)
+	// AppAccess is what app still lacks of want on owner. Its result means
+	// nothing beside an error. It mints no token.
+	AppAccess(ctx context.Context, app, owner string, want map[string]string) (ghapp.AppAccess, error)
 }
 
 // ghReposTimeout bounds one repositories listing: the installation lookup,

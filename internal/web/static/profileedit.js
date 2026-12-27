@@ -239,6 +239,10 @@ const PFE_MERGE = {
         // The editor has no field for the binding's extra hosts; they go back as loaded.
         const carried = doc.github && doc.github.egress_allow;
         if (binding.egress_allow === undefined && Array.isArray(carried) && carried.length) binding.egress_allow = carried.slice();
+        // What apps may also read goes back as loaded too, unless the form takes it away (null).
+        const also = doc.github && doc.github.app_permissions;
+        if (binding.app_permissions === undefined && also && typeof also === "object") binding.app_permissions = pfeClone(also);
+        if (binding.app_permissions === null) delete binding.app_permissions;
         out.github = binding;
       }
     }
@@ -459,9 +463,10 @@ const PFE_BOX_BLOCKS = ["cloud", "reachable", "network"];
 
 // pfvCopyList: the "This copy will also get" list from the sections (profileview.js pfvDetailView) of the profile as it will be created:
 // one item {id, label, lines, rows, note, count} per block that has something to say, in the read view's own words
-// (the rows of reachModel, the agent line, the network sentence). A cloud or folder block with no row is left out: nothing
-// is copied. Advanced is a count ("None set", "3 set") with its rows when there are any. A host copy lists its agent and
-// Advanced only: the sections describe the box ones on every profile, and a copy that runs on this machine gets none of them.
+// (the rows of reachModel, the agent line, the network sentence); what only apps may read on GitHub follows its owners. A cloud
+// or folder block with no row is left out: nothing is copied. Advanced is a count ("None set", "3 set") with its rows when there
+// are any. A host copy lists its agent and Advanced only: the sections describe the box ones on every profile, and a copy that
+// runs on this machine gets none of them.
 function pfvCopyList(model) {
   const blocks = model && Array.isArray(model.blocks) ? model.blocks : [];
   const out = [];
@@ -469,7 +474,8 @@ function pfvCopyList(model) {
     const b = blocks.find((x) => x && x.id === id);
     if (!b || (PFE_BOX_BLOCKS.includes(id) && model.header && model.header.tier === "host")) continue;
     const lines = Array.isArray(b.lines) ? b.lines.filter((l) => l !== "") : [];
-    const rows = Array.isArray(b.rows) ? b.rows : [];
+    const rows = Array.isArray(b.rows) ? b.rows.slice() : [];
+    if (b.also) rows.splice(rows.map((r) => r.kind).lastIndexOf("GitHub") + 1, 0, { kind: "GitHub", kindId: "github", name: b.also, sub: "", scope: "", tag: "", missing: false });
     if ((id === "cloud" || id === "reachable") && rows.length === 0) continue;
     if (id === "network" && lines.length === 0) continue;
     if (id === "advanced") {

@@ -7,13 +7,15 @@ import (
 	"strings"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/config"
 )
 
 // summarize builds the one plain-words summary a person confirms (spec §5.2).
 // The segments are fixed and joined by " · ": what it reads, the hosts it
 // reaches, what it changes, when it runs and under which account, what it
 // costs, and how many agent runs it makes. Everything here is also in
-// NeedsHash (the agent account by its stored name).
+// NeedsHash (the agent account by its stored name), except the number of
+// repositories of a GitHub source (see hashGitHub).
 func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	var reads, writes []string
 	for _, st := range r.Sources {
@@ -39,11 +41,19 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		}
 	}
 
+	github, notCovered := githubReads(r.Sources)
+	if github != "" {
+		reads = append(reads, github)
+	}
+
 	parts := make([]string, 0, 8)
 	if len(reads) == 0 {
 		parts = append(parts, "Reads no cloud account")
 	} else {
 		parts = append(parts, "Reads "+joinWords(reads))
+	}
+	if notCovered != "" {
+		parts = append(parts, notCovered)
 	}
 
 	reach := make([]string, 0, len(r.Hosts)+1)
@@ -128,6 +138,46 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	return strings.Join(parts, " · ")
 }
 
+// githubReads words what the GitHub sources read, and which owners they leave
+// out. Every such source that is on has the same owners, the project's, so they
+// are counted once. Both are "" without a GitHub source that is on.
+func githubReads(sources []SourceState) (reads, notCovered string) {
+	words := map[string]bool{}
+	var project SourceState
+	for _, st := range sources {
+		if !st.GitHub {
+			continue
+		}
+		project = st
+		for _, p := range st.Permissions {
+			name, _, _ := strings.Cut(p, ":")
+			words[config.GitHubPermissionWords(name)] = true
+		}
+	}
+	if !project.GitHub {
+		return "", ""
+	}
+	n := 0
+	owners := make([]string, 0, len(project.Owners))
+	for _, o := range project.Owners {
+		n += len(o.Repos)
+		owners = append(owners, o.Owner)
+	}
+	repos := "repositories"
+	if n == 1 {
+		repos = "repository"
+	}
+	reads = fmt.Sprintf("%s of %d %s (%s)", joinWords(sortedKeys(words)), n, repos, joinWords(owners))
+	switch len(project.Skipped) {
+	case 0:
+	case 1:
+		notCovered = "does not cover " + project.Skipped[0] + ": it uses a personal access token"
+	default:
+		notCovered = "does not cover " + joinWords(project.Skipped) + ": they use personal access tokens"
+	}
+	return reads, notCovered
+}
+
 // FullAccessWarning is the warning of an sso_direct connection known to be
 // wider than read-only (founder's words, D4 fix round 1). The summary holds
 // it, and the web preview sends it on its own, so the dialog shows these
@@ -147,24 +197,42 @@ const perRun = "each time it runs"
 var weekdays = [...]string{"Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"}
 
 // describeSchedule words a 5-field cron. One weekday at one time is "runs
-// Mondays 07:00 (host time)"; anything else is the cron itself. per is how
-// the agent-run count is put ("a week" or "each time it runs").
+// Mondays 07:00 (host time)", every N hours is "runs every 4 hours (host time)";
+// anything else is the cron itself. per is how the agent-run count is put ("a
+// week" or "each time it runs").
 func describeSchedule(cron string) (text, per string) {
 	if strings.TrimSpace(cron) == "" {
 		return "runs only when you start it", perRun
 	}
 	generic := "runs on schedule " + cron + " (host time)"
 	f := strings.Fields(cron)
-	if len(f) != 5 || f[2] != "*" || f[3] != "*" {
+	if len(f) != 5 || f[2] != "*" || f[3] != "*" || strings.Join(f, " ") != cron {
 		return generic, perRun
 	}
 	minute, ok1 := digits(f[0], 59)
+	if n, ok := everyHours(f[1]); ok && ok1 && f[4] == "*" {
+		if n == 1 {
+			return "runs every hour (host time)", perRun
+		}
+		return fmt.Sprintf("runs every %d hours (host time)", n), perRun
+	}
 	hour, ok2 := digits(f[1], 23)
 	dow, ok3 := digits(f[4], 7)
-	if !ok1 || !ok2 || !ok3 || strings.Join(f, " ") != cron {
+	if !ok1 || !ok2 || !ok3 {
 		return generic, perRun
 	}
 	return fmt.Sprintf("runs %s %02d:%02d (host time)", weekdays[dow%7], hour, minute), "a week"
+}
+
+// everyHours reads an hour field "*/N" whose runs are N hours apart all day,
+// which holds only when N divides 24.
+func everyHours(field string) (int, bool) {
+	step, ok := strings.CutPrefix(field, "*/")
+	if !ok {
+		return 0, false
+	}
+	n, ok := digits(step, 12)
+	return n, ok && n > 0 && 24%n == 0
 }
 
 // digits parses a field that is plain digits (no sign, list, range or step)

@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -25,6 +26,63 @@ func TestSaveChecksGitHubApps(t *testing.T) {
 	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "x", PrivateKey: config.KeyRef{Type: "file", Path: "/k"}}})
 	if err := pm.Save(p); err != nil {
 		t.Fatalf("a defined App should save: %v", err)
+	}
+}
+
+// ChangeGitHub writes the binding and nothing else, only on the revision that was
+// shown, and not at all when there is nothing to do or a profile is read only.
+func TestChangeGitHub(t *testing.T) {
+	fs := newFakeStore()
+	binding := &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", App: "main", Repos: []string{"shop-web"}}}}
+	pm := NewProfileManager([]config.AgentConfig{{Name: "seed", Bin: "claude", Runtime: config.RuntimeBox, GitHub: binding}},
+		nil, "", nil, fs, func([]config.AgentConfig) {})
+	pm.SetGitHubApps([]config.GitHubApp{{Name: "main", ClientID: "Iv1.abc"}})
+	if err := pm.Save(config.AgentConfig{Name: "p", Bin: "claude", Runtime: config.RuntimeBox, EgressAllow: []string{"www.example.com"}, GitHub: binding}); err != nil {
+		t.Fatal(err)
+	}
+	add := func(detail string, err error) func(*config.GitHubBinding, []config.AgentConfig) (string, error) {
+		return func(b *config.GitHubBinding, _ []config.AgentConfig) (string, error) {
+			b.Owners[0].Repos = append(b.Owners[0].Repos, "docs-site")
+			return detail, err
+		}
+	}
+	repos := func(name string) []string {
+		p, _ := pm.Get(name)
+		return p.GitHub.Owners[0].Repos
+	}
+	before, _ := pm.Get("p")
+	rev := profileRev(before)
+	refused := errors.New("no")
+	for _, c := range []struct {
+		name, project, rev string
+		change             func(*config.GitHubBinding, []config.AgentConfig) (string, error)
+		want               error
+	}{
+		{"nothing to do", "p", rev, add("", nil), nil},
+		{"refused", "p", rev, add("x", refused), refused},
+		{"no revision", "p", "", add("x", nil), ErrProfileChanged},
+		{"another revision", "p", "0123", add("x", nil), ErrProfileChanged},
+		{"no such profile", "gone", rev, add("x", nil), ErrProfileGone},
+		{"of config.json", "seed", profileRev(config.AgentConfig{}), add("x", nil), errProfileReadOnly},
+	} {
+		if got, err := pm.ChangeGitHub(c.project, c.rev, c.change); !errors.Is(err, c.want) || got != c.rev {
+			t.Errorf("%s: %q, %v", c.name, got, err)
+		}
+	}
+	if got := repos("p"); len(got) != 1 || len(repos("seed")) != 1 {
+		t.Fatalf("it was changed: %v", got)
+	}
+	after, err := pm.ChangeGitHub("p", rev, add("one repository", nil))
+	p, _ := pm.Get("p")
+	if err != nil || after == rev || after != profileRev(p) || !slices.Equal(repos("p"), []string{"shop-web", "docs-site"}) {
+		t.Fatalf("%q, %v, %v", after, err, repos("p"))
+	}
+	p.GitHub = before.GitHub
+	if profileRev(p) != rev {
+		t.Fatal("more than the binding changed")
+	}
+	if pm.ReadOnly("p") || !pm.ReadOnly("seed") {
+		t.Fatal("only the one of config.json is read only")
 	}
 }
 

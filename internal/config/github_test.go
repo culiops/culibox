@@ -3,6 +3,8 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -582,5 +584,84 @@ func TestEgressWarning(t *testing.T) {
 	a.Tokens = []string{"t"}
 	if a.EgressWarning() != "" {
 		t.Fatal("bound: no warning")
+	}
+}
+
+func TestAppPermissionsStayOutOfTheHash(t *testing.T) {
+	without := *goodGitHub()
+	with := *goodGitHub()
+	with.AppPermissions = map[string]string{"vulnerability_alerts": "read", "contents": "read"}
+	if with.Hash() != without.Hash() {
+		t.Fatalf("the hash of a binding changed with app_permissions: %s, without %s", with.Hash(), without.Hash())
+	}
+	a, b := Bindings{GitHub: &with}, Bindings{GitHub: &without}
+	if a.Hash() != b.Hash() {
+		t.Fatalf("the scope hash changed with app_permissions: %s, without %s", a.Hash(), b.Hash())
+	}
+}
+
+func TestAppPermissionsAreNotASessionPermission(t *testing.T) {
+	b := *goodGitHub()
+	b.AppPermissions = map[string]string{"vulnerability_alerts": "read"}
+	if err := b.Validate(); err != nil {
+		t.Fatalf("a read for apps must be valid: %v", err)
+	}
+	if v, ok := b.EffectivePermissions()["vulnerability_alerts"]; ok {
+		t.Fatalf("a session got vulnerability_alerts %q", v)
+	}
+	b.Permissions = map[string]string{"vulnerability_alerts": "read"}
+	if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "github.permissions") {
+		t.Fatalf("vulnerability_alerts in permissions: %v, want a refusal", err)
+	}
+	for name, perms := range map[string]map[string]string{
+		"write":                    {"vulnerability_alerts": "write"},
+		"write where sessions may": {"contents": "write"},
+		"unknown key":              {"administration": "read"},
+		"empty but not nil":        {},
+	} {
+		b := *goodGitHub()
+		b.AppPermissions = perms
+		if err := b.Validate(); err == nil || !strings.Contains(err.Error(), "github.app_permissions") {
+			t.Errorf("%s: %v, want a refusal naming github.app_permissions", name, err)
+		}
+	}
+}
+
+func TestGitHubAppPermissionKeysAndCeiling(t *testing.T) {
+	if got, want := GitHubAppPermissionKeys(), append(GitHubPermissionKeys(), "vulnerability_alerts"); !slices.Equal(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+	for _, k := range GitHubAppPermissionKeys() {
+		if !GitHubAppPermissionAllowed(k, "read") {
+			t.Errorf("%s: an app may not read it", k)
+		}
+		if GitHubAppPermissionAllowed(k, "write") {
+			t.Errorf("%s: an app may write it", k)
+		}
+		if w := GitHubPermissionWords(k); w == "" || strings.Contains(w, "_") {
+			t.Errorf("%s: words = %q", k, w)
+		}
+	}
+	if GitHubAppPermissionAllowed("administration", "read") {
+		t.Error("an unknown key is allowed")
+	}
+	for k, want := range map[string]string{"vulnerability_alerts": "Dependabot alerts", "contents": "code", "pull_requests": "pull requests"} {
+		if got := GitHubPermissionWords(k); got != want {
+			t.Errorf("words for %s = %q, want %q", k, got, want)
+		}
+	}
+
+	b := GitHubBinding{
+		Permissions:    map[string]string{"contents": "write", "issues": "read"},
+		AppPermissions: map[string]string{"contents": "read", "vulnerability_alerts": "read"},
+	}
+	want := map[string]string{"contents": "write", "issues": "read", "vulnerability_alerts": "read"}
+	got := b.AppCeiling()
+	if !maps.Equal(got, want) {
+		t.Fatalf("ceiling = %v, want %v", got, want)
+	}
+	got["issues"] = "changed"
+	if b.Permissions["issues"] != "read" {
+		t.Fatal("the ceiling shares the binding's map")
 	}
 }

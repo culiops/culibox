@@ -1,13 +1,14 @@
 package broker
 
-// App step principals (apps D15, D4). An app's code step that uses AWS runs in
-// a throwaway step box with a broker principal of its own: id step-<16 hex>
-// (the same id as its egress principal), honoured only from its box
-// (ab-step-<same hex>), only on /v1/credentials, only for the connection(s)
-// its sources resolved to, and only with the allow-list session policy of the
-// actions those sources declare (awsscope.AllowListPolicy, D3). An sso_direct
-// connection cannot carry a session policy: it mints the permission set's own
-// credentials through the same read-only gate a session gets, and the step
+// App step principals (apps D15, D4). An app's code step that uses AWS or GitHub
+// runs in a throwaway step box with a broker principal of its own: id
+// step-<16 hex> (the same id as its egress principal), honoured only from its
+// box (ab-step-<same hex>), only on /v1/credentials and, for GitHub,
+// /v1/github/token (stepgithub.go). On AWS it is honoured only for the
+// connection(s) its sources resolved to, and only with the allow-list session
+// policy of the actions those sources declare (awsscope.AllowListPolicy, D3). An
+// sso_direct connection cannot carry a session policy: it mints the permission
+// set's own credentials through the same read-only gate a session gets, and the step
 // row says it was not narrowed. Every credential is checked against the step's
 // permission request (Approvals) before the cache is read, and a new one twice
 // more: when it was made, and when its audit row was written. An agent step never has a principal, so no
@@ -52,6 +53,8 @@ type StepGrant struct {
 	// Conns are the connections the step's sources resolved to in its project,
 	// each with the actions those sources declare. Nothing else can be minted.
 	Conns []StepConn
+	// GitHub are the owners whose repositories the step may read, each once.
+	GitHub []StepGitHub
 	// TTL is the backstop: a principal never removed stops minting after it.
 	TTL time.Duration
 	// Approval is the permission request the step runs under.
@@ -139,8 +142,8 @@ type StepConn struct {
 	MayScope bool
 }
 
-// stepPrincipal is one registered step. Only what stepRegistry.mu guards changes
-// after AddStep.
+// stepPrincipal is one registered step. Only what stepRegistry.mu guards, and what
+// is said to be under Broker.mu, changes after AddStep.
 type stepPrincipal struct {
 	id, box, nonce, actor string
 	conns                 []config.AWSConnection    // as granted; a step never elevates (serveStep never reads Elevate)
@@ -148,6 +151,7 @@ type stepPrincipal struct {
 	policy                map[string]string         // per connection, its allow-list policy; sso_direct: absent when it is too large
 	mayScope              map[string]bool           // the sso_direct connections AWS may be asked to narrow
 	acks                  map[string]*awsprobe.Ack  // per sso_direct connection, the instance's acceptance (none: absent)
+	github                map[string]StepGitHub     // per owner on GitHub, in lower case, what is granted
 	expires               time.Time
 	approval              StepApproval        // the request every credential is checked against
 	actions               map[string][]string // per connection, the declared actions
@@ -158,10 +162,15 @@ type stepPrincipal struct {
 	noted   int   // refusals noted so far; stepRegistry.mu guards it
 	unread  error // why the approval could not be read, when that was the last answer; the same lock
 	// unnarrowed is, per connection, why the last credential could not be the
-	// narrowed one its request asks for, or not that of the app's own role; the
-	// same lock.
+	// narrowed one its request asks for, or not that of the app's own role, or why
+	// GitHub gave none; the same lock.
 	unnarrowed map[string]error
-	notLimited bool // a credential left that is not limited to the step's actions; the same lock
+	notLimited bool                // a credential left that is not limited to the step's actions; the same lock
+	missing    map[string][]string // per owner on GitHub, the granted repositories its App does not reach; the same lock
+	// revoking closes when the revokes of its GitHub tokens that a no began are over;
+	// unrevoked are those of them that failed. Broker.mu guards both.
+	revoking  chan struct{}
+	unrevoked []issued
 }
 
 // refusal is a no of the approval, the n-th that was noted of its step.
@@ -214,10 +223,12 @@ func (b *Broker) allowed(sp *stepPrincipal, t permission.Target) error {
 }
 
 // noteNo keeps err, an answer of the approvals about connection: that the approval
-// refused, or that it could not be read.
+// refused, which also ends the GitHub tokens of sp, or that it could not be read.
+// Never call it with a lock held.
 func (b *Broker) noteNo(sp *stepPrincipal, connection string, err error) {
 	if approvalOutcome(err) == OutcomeDeniedApproval {
 		b.noteRefused(sp, connection, err)
+		b.revokeStep(sp) // not in noteRefused, which may run with b.mu held
 		return
 	}
 	b.steps.mu.Lock()
@@ -248,10 +259,11 @@ func (b *Broker) noteUnnarrowed(sp *stepPrincipal, connection string, err error)
 
 // StepRefused is why the approval refused the live step id a credential, as the
 // check of the approval said it, or permission.ErrEnded when its end came; else
-// why a credential that must be narrowed was not (*NarrowingError), or why
-// the app's own role gave none (*AppRoleError); nil when it was refused nothing
-// that it did not get since. An approval that could not be read is told only when that was the last
-// answer: the step got over any other. It is for the run, which says it to the
+// why a credential that must be narrowed was not (*NarrowingError), why
+// the app's own role gave none (*AppRoleError), or why GitHub gave none
+// (*GitHubGrantError); nil when it was refused nothing that it did not get since.
+// An approval that could not be read is told only when that was the last answer:
+// the step got over any other. It is for the run, which says it to the
 // person: the box is told nothing. Read it when the box is gone and before
 // RemoveStep, which forgets it.
 func (b *Broker) StepRefused(id string) error {
@@ -390,10 +402,11 @@ func StepActor(instanceID string) string { return "app:" + instanceID }
 
 // AddStep registers a step principal and returns its bearer token. It refuses
 // a grant that is not fully specified (an id of the step form, its own box,
-// an instance id, at least one valid connection, each at most once, with valid
-// exact actions, a TTL, the permission request it runs under), an approval that
-// has ended, an app's own role that is not in the connection's account, an
-// action the identity class rule refuses (awsscope.IdentityActionAllowed) or that is no harmless read
+// an instance id, at least one valid connection or owner on GitHub (stepGitHub),
+// each at most once, a connection with valid exact actions, a TTL, the
+// permission request it runs under), an approval that has ended, an app's own role
+// that is not in the connection's account, an action the identity class rule
+// refuses (awsscope.IdentityActionAllowed) or that is no harmless read
 // (awsprobe.AppRead), an assume_role connection whose allow-list policy cannot
 // be built (too large, a bad s3_read entry), and an id that is live. How an
 // sso_direct connection is narrowed is not settled here: the request says it at
@@ -411,8 +424,12 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 	if g.TTL <= 0 {
 		return "", errors.New("broker: a step principal needs a lifetime")
 	}
-	if len(g.Conns) == 0 {
-		return "", errors.New("broker: a step principal needs a connection")
+	if len(g.Conns) == 0 && len(g.GitHub) == 0 {
+		return "", errors.New("broker: a step principal needs a connection or an owner on GitHub")
+	}
+	owners, err := stepGitHub(g.GitHub)
+	if err != nil {
+		return "", fmt.Errorf("broker: step %s: %w", g.ID, err)
 	}
 	now := b.now()
 	ap := g.Approval
@@ -426,7 +443,8 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		return "", fmt.Errorf("broker: step %s: %w", g.ID, permission.ErrEnded)
 	}
 	sp := &stepPrincipal{id: g.ID, box: g.Box, nonce: NewNonce(), actor: StepActor(g.Instance), policy: map[string]string{}, roles: map[string]UnattendedRole{},
-		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL)}
+		mayScope: map[string]bool{}, approval: ap, actions: map[string][]string{}, refused: map[string]refusal{}, unnarrowed: map[string]error{}, expires: now.Add(g.TTL),
+		github: owners, missing: map[string][]string{}}
 	for _, sc := range g.Conns {
 		c := sc.Conn
 		if err := c.Validate(); err != nil {
@@ -482,25 +500,17 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 		sp.actions[c.Name] = slices.Clone(sc.Actions)
 		sp.conns = append(sp.conns, c)
 	}
-	var gone []string
+	// One whose approval ended stays, refused, for StepRefused.
+	b.endSteps(func(old *stepPrincipal) bool { return !now.Before(old.expires) })
 	b.steps.mu.Lock()
 	if b.steps.steps == nil {
 		b.steps.steps = map[string]*stepPrincipal{}
-	}
-	for id, old := range b.steps.steps {
-		if !now.Before(old.expires) { // one whose approval ended stays, refused, for StepRefused
-			delete(b.steps.steps, id)
-			gone = append(gone, id)
-		}
 	}
 	_, held := b.steps.steps[g.ID]
 	if !held {
 		b.steps.steps[g.ID] = sp
 	}
 	b.steps.mu.Unlock()
-	for _, id := range gone {
-		b.Forget(id)
-	}
 	if held {
 		return "", fmt.Errorf("broker: step principal %s is still registered", g.ID)
 	}
@@ -509,16 +519,12 @@ func (b *Broker) AddStep(g StepGrant) (string, error) {
 
 // RemoveStep ends step principal id: its token mints nothing from now on and
 // its cached credentials go. An id that is not registered is a no-op.
-// Credentials already handed out stay valid until they expire (STS cannot
-// revoke them); the step box that held them is gone by then.
+// AWS credentials already handed out stay valid until they expire (STS cannot
+// revoke them); the step box that held them is gone by then. The GitHub tokens it
+// was given are revoked before RemoveStep returns, or it waited for that as long as
+// one call may take (endSteps): never call it with a lock held.
 func (b *Broker) RemoveStep(id string) {
-	b.steps.mu.Lock()
-	_, ok := b.steps.steps[id]
-	delete(b.steps.steps, id)
-	b.steps.mu.Unlock()
-	if ok {
-		b.Forget(id)
-	}
+	b.endSteps(func(sp *stepPrincipal) bool { return sp.id == id })
 }
 
 // stepOf is the registered principal of id, or nil.
@@ -526,6 +532,21 @@ func (b *Broker) stepOf(id string) *stepPrincipal {
 	b.steps.mu.Lock()
 	defer b.steps.mu.Unlock()
 	return b.steps.steps[id]
+}
+
+// stepRefusal judges whether r may speak for sp at now: it must be live, with this
+// grant's nonce, and in its own box. "" means it may. Both routes of a step ask it.
+func (b *Broker) stepRefusal(r *http.Request, sp *stepPrincipal, nonce string, now time.Time) (Outcome, string) {
+	switch {
+	case !sp.live(now):
+		b.stepOver(sp, now)
+		return OutcomeDeniedSession, whyNoStep
+	case subtle.ConstantTimeCompare([]byte(nonce), []byte(sp.nonce)) != 1:
+		return OutcomeDeniedSession, "nonce mismatch"
+	case !b.fromBox(r, sp.box):
+		return OutcomeDeniedBox, whyOtherBox
+	}
+	return "", ""
 }
 
 // serveStep answers /v1/credentials for a registered step principal; handled
@@ -549,18 +570,8 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 		b.recordDenied(row)
 		replyErr(w, http.StatusForbidden, stepDeniedReply)
 	}
-	switch {
-	case !sp.live(now):
-		if sp.ended(now) {
-			b.noteRefused(sp, "", permission.ErrEnded)
-		}
-		deny(OutcomeDeniedSession, whyNoStep)
-		return true
-	case subtle.ConstantTimeCompare([]byte(nonce), []byte(sp.nonce)) != 1:
-		deny(OutcomeDeniedSession, "nonce mismatch")
-		return true
-	case !b.fromBox(r, sp.box):
-		deny(OutcomeDeniedBox, whyOtherBox)
+	if o, why := b.stepRefusal(r, sp, nonce, now); o != "" {
+		deny(o, why)
 		return true
 	}
 	name, ok := readConnName(w, r)
@@ -746,10 +757,8 @@ func (b *Broker) serveStep(w http.ResponseWriter, r *http.Request, sid, nonce st
 	// the cache after it unregisters, so nothing cached here outlives it), and so
 	// does the end of its time.
 	if at := b.now(); b.stepOf(sid) != sp || !sp.live(at) {
-		if sp.ended(at) {
-			b.noteRefused(sp, "", permission.ErrEnded)
-		}
 		b.mu.Unlock()
+		b.stepOver(sp, at)
 		bad := row
 		bad.Outcome, bad.Expires, bad.Error = OutcomeSTSError, time.Time{}, whyStepGoneMint
 		b.record(bad)
@@ -803,12 +812,12 @@ func (b *Broker) stepTier(sid string) string {
 }
 
 // StepAccess registers step g's broker principal and prepares what its box
-// needs: the connections' aws-config and credential helper in their binding
-// dir (mounted read-only at BoxDir), the box's own socket on Linux (at
+// needs: with an AWS connection, the connections' aws-config and credential helper
+// in their binding dir (mounted read-only at BoxDir); the box's own socket on Linux (at
 // SockBoxDir; darwin identifies the box by its address on the egress network,
-// as for a session box), and the env that points the AWS tools at the broker
-// with the step's token. Every call that returns a nil error is paired with
-// one EndStep; on error nothing is held.
+// as for a session box), and the env that points at the broker, for the AWS tools
+// too when there is a connection, with the step's token. Every call that returns a
+// nil error is paired with one EndStep; on error nothing is held.
 func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err error) {
 	tok, err := h.B.AddStep(g)
 	if err != nil {
@@ -818,19 +827,21 @@ func (h Hooks) StepAccess(g StepGrant) (mounts []box.Mount, env []string, err er
 	for i, sc := range g.Conns {
 		conns[i] = sc.Conn
 	}
-	bs := config.Bindings{AWSConns: conns}
-	dir, err := ensureStepFiles(h.StateRoot, bs)
-	if err != nil {
-		h.B.RemoveStep(g.ID)
-		return nil, nil, err
+	bs := config.Bindings{AWSConns: conns} // never with GitHub: that brings the git helper of sessions
+	if len(conns) > 0 {
+		dir, err := ensureStepFiles(h.StateRoot, bs)
+		if err != nil {
+			h.B.RemoveStep(g.ID)
+			return nil, nil, err
+		}
+		mounts = []box.Mount{{Host: dir, Box: BoxDir}}
 	}
 	sock, err := h.AcquireBox(g.Box)
 	if err != nil {
 		h.B.RemoveStep(g.ID)
 		return nil, nil, err
 	}
-	mounts = append([]box.Mount{{Host: dir, Box: BoxDir}}, sock...)
-	return mounts, append(BoxEnv(bs, h.EP.BoxURL), TokenEnv+"="+tok), nil
+	return append(mounts, sock...), append(BoxEnv(bs, h.EP.BoxURL), TokenEnv+"="+tok), nil
 }
 
 // StepRefused is why the approval refused step id a credential (Broker.StepRefused).
@@ -848,7 +859,8 @@ func (h Hooks) AppRole(id, requestID, connection string) (*UnattendedRole, error
 func (h Hooks) StepNotLimited(id string) bool { return h.B.StepNotLimited(id) }
 
 // EndStep removes step id's principal and releases its box's socket. Call it
-// once the box is gone.
+// once the box is gone, with no lock held: it waits for the revoke of the step's
+// GitHub tokens (Broker.RemoveStep).
 func (h Hooks) EndStep(id string) {
 	h.B.RemoveStep(id)
 	if hex, ok := strings.CutPrefix(id, "step-"); ok && stepIDRe.MatchString(id) {

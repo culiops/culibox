@@ -17,6 +17,7 @@ import (
 
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/awsscope"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/robfig/cron/v3"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -156,6 +157,13 @@ func (v *validator) header() {
 	if len(m.Steps) == 0 {
 		v.add("app.yaml", "steps", "an app needs at least one step")
 	}
+	if m.Notify != "" && m.Notify != NotifyNeedsYou {
+		v.add("app.yaml", "notify", "%q must be %s, or left out", m.Notify, NotifyNeedsYou)
+	}
+	// The runner fails a run of such an app that leaves no report.json.
+	if m.Notify == NotifyNeedsYou && !slices.ContainsFunc(m.Steps, func(s Step) bool { return slices.Contains(s.Files, "report.json") }) {
+		v.add("app.yaml", "notify", "%s needs a step that lists report.json in its files: that is where the app says what needs the person", NotifyNeedsYou)
+	}
 }
 
 func (v *validator) schedule() {
@@ -288,9 +296,16 @@ func (v *validator) sources() {
 				}
 			}
 		}
+		if src.GitHub != nil {
+			v.githubSource(where, src)
+		}
 		for i, h := range src.Egress {
+			field := fmt.Sprintf("egress[%d]", i)
 			if why := checkHost(h); why != "" {
-				v.add(where, fmt.Sprintf("egress[%d]", i), "%q %s", h, why)
+				v.add(where, field, "%q %s", h, why)
+			} else if src.GitHub != nil && !slices.Contains(GitHubHosts, h) {
+				// An exact match: a wildcard would admit hosts not on the list.
+				v.add(where, field, "%q cannot go with a GitHub token: a source with github reaches only %s, so put this host in another source", h, strings.Join(GitHubHosts, ", "))
 			}
 		}
 		if p := src.PaidAPI; p != nil {
@@ -314,6 +329,44 @@ func (v *validator) sources() {
 			}
 		}
 	}
+}
+
+// githubSource checks what a source with github asks for; its hosts are checked
+// with the other egress entries.
+func (v *validator) githubSource(where string, src Source) {
+	if src.AWS != nil {
+		v.add(where, "github", "cannot be in the same source as aws: split them into two sources")
+	}
+	perms := src.GitHub.Permissions
+	if len(perms) == 0 {
+		v.add(where, "github.permissions", "names no permission: add one, such as contents: read")
+	}
+	keys := make([]string, 0, len(perms))
+	for k := range perms {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		switch level := perms[k]; {
+		case !config.GitHubAppPermissionAllowed(k, "read"):
+			v.add(where, "github.permissions", "%q is not a permission an app may ask for: use one of %s", k, strings.Join(config.GitHubAppPermissionKeys(), ", "))
+		case !config.GitHubAppPermissionAllowed(k, level):
+			v.add(where, "github.permissions", `%q cannot be %q: this version only reads, so write "read"`, k, level)
+		}
+	}
+	if len(src.Egress) == 0 {
+		v.add(where, "egress", "is required with github: list %s", strings.Join(GitHubHosts, ", "))
+	}
+}
+
+// usesGitHub reports whether some source of the app asks for GitHub.
+func (v *validator) usesGitHub() bool {
+	for _, src := range v.m.Sources {
+		if src.GitHub != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func positive(x float64) bool { return x > 0 && !math.IsInf(x, 0) }
@@ -557,7 +610,12 @@ func (v *validator) codeSources(where string, s *Step) {
 	switch s.Sources {
 	case "":
 		v.add(where, "sources", "is required: all, none or a source name")
-	case "all", "none":
+	case "all":
+		// "all" would put the token and every other source's hosts in one box.
+		if len(v.m.Sources) > 1 && v.usesGitHub() {
+			v.add(where, "sources", `"all" cannot be used: a step that holds a GitHub token reaches GitHub only: name one source`)
+		}
+	case "none":
 	default:
 		if _, ok := v.m.Sources[s.Sources]; !ok {
 			v.add(where, "sources", "%q names no source of this app", s.Sources)

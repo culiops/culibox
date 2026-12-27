@@ -100,6 +100,7 @@ const NEW_GLOBALS = {
   // Apps phase 1 (F2): pfv-apps.js draws the card from these; F3/F4 read the words bare.
   "appsmodel.js": { appsCardModel: "function", appsBlockModel: "function", appsRunWords: "function", appsTrialLines: "function", appsTrialFallback: "function",
     appsTrialAsk: "function", appsMoney: "function", appsHostTime: "function", appsSignsLine: "function", appsSigningLines: "function",
+    appsGitHubWords: "function", appsGitHubList: "function", appsGitHubAlso: "function", appsGitHubLocked: "function",
     APPS_SSO_NOTE: "string", APPS_VM_OFF_TEXT: "string", APPS_MIGRATION_NOTE: "string" },
   // Running without a sign-in: credentials.js and pfv-apps.js call these bare.
   "unattmodel.js": { unattRow: "function", unattOffer: "function", unattDialog: "function", unattSetups: "function", unattOffAsk: "function", unattIsView: "function" },
@@ -110,6 +111,9 @@ const NEW_GLOBALS = {
   "appsenable.js": { appsEnNew: "function", appsEnAsk: "function", appsEnTake: "function", appsEnFail: "function", appsEnReady: "function",
     appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
     appsEnParamValues: "function", appsEnFit: "function", appsEnSeed: "function" },
+  // appsenable.js draws an app's GitHub part from these, pfv-appsenable.js draws and asks it, pfv-apps.js tells of added repositories.
+  "appsgithub.js": { appsGhNew: "function", appsGhView: "function", appsGhConfirm: "function", appsGhTrim: "function", appsGhOwn: "function", appsGhBlocked: "function", appsGhNodes: "function", appsGhConfirmNodes: "function",
+    appsGhCheck: "function", appsGhWaits: "function", APPS_GH_CHANGED: "string" },
   "pfv-appsenable.js": { pfappenOpen: "function", pfappenLibraryOffer: "function" },
   // F4: apprun.js reads the run model bare; pfv-apps.js's runDetail and runs hooks open apprunOpen.
   "apprunmodel.js": { appRunListPath: "function", appRunDetailPath: "function", appRunReportPath: "function", appRunOutputPath: "function", appRunPath: "function",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/culiops/culibox/internal/apps/catalog"
@@ -9,7 +10,7 @@ import (
 )
 
 // The catalog's apps reach the Library as read-only entries, and the real
-// catalog is what newLibrary wires (it holds 1cost).
+// catalog is what newLibrary wires (the shipped apps).
 func TestLibraryAppsFromCatalog(t *testing.T) {
 	c := catalog.New(os.DirFS("../../internal/apps/catalog/testdata"))
 	got := libraryApps(c)()
@@ -21,7 +22,10 @@ func TestLibraryAppsFromCatalog(t *testing.T) {
 	}
 }
 
-func TestNewLibraryListsTheShippedApp(t *testing.T) {
+// patchApp is the second shipped app.
+const patchApp = "1patch"
+
+func TestNewLibraryListsTheShippedApps(t *testing.T) {
 	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +36,8 @@ func TestNewLibraryListsTheShippedApp(t *testing.T) {
 			apps = append(apps, e.Name)
 		}
 	}
-	if len(apps) != 1 || apps[0] != "1cost" {
-		t.Fatalf("apps listed in the Library = %v, want the shipped 1cost alone", apps)
+	slices.Sort(apps)
+	if !slices.Equal(apps, []string{"1cost", patchApp}) {
+		t.Fatalf("apps listed in the Library = %v, want 1cost and %s", apps, patchApp)
 	}
 }

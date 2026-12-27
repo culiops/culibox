@@ -135,3 +135,24 @@ func TestParseRefusesEmptyAndMultiDocument(t *testing.T) {
 		t.Error("two documents accepted")
 	}
 }
+
+// Only a code step takes a source: the one it names, or each of them.
+func TestStepUses(t *testing.T) {
+	for _, c := range []struct {
+		kind, sources string
+		want          bool
+	}{
+		{"code", "code", true}, {"code", "all", true}, {"code", "lists", false}, {"code", "none", false}, {"code", "", false},
+		{"agent", "code", false}, {"agent", "all", false}, {"", "all", false},
+	} {
+		if got := (Step{Kind: c.kind, Sources: c.sources}).Uses("code"); got != c.want {
+			t.Errorf("a %q step with sources %q uses it: %v", c.kind, c.sources, got)
+		}
+	}
+	// No source has these names, and a step that says it takes none takes none.
+	for _, name := range []string{"none", ""} {
+		if (Step{Kind: "code", Sources: name}).Uses(name) {
+			t.Errorf("sources %q is a source", name)
+		}
+	}
+}

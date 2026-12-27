@@ -367,7 +367,7 @@ func validatorVocabulary() []string {
 		config.AWSModeSSODirect,
 		config.RefAWS, config.RefGitHubApp, config.RefToken,
 	}
-	words = append(words, config.GitHubPermissionKeys()...)
+	words = append(words, config.GitHubAppPermissionKeys()...)
 	words = append(words, config.GitHubWritablePermissions()...)
 	for _, v := range config.DefaultGitHubPermissions() {
 		words = append(words, v)

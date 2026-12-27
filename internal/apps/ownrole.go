@@ -106,10 +106,14 @@ func (a approvals) AppRole(requestID, connection string) (*broker.UnattendedRole
 	return role, Refused(err, time.Time{})
 }
 
-// signingWords say why it is not known how an app signs in.
+// signingWords say why it is not known how an app signs in, or what it may read on
+// GitHub.
 func signingWords(err error) string {
 	if words := ownRoleWords(err); words != "" {
 		return words
+	}
+	if errors.Is(err, errGitHubPower) {
+		return ReasonGitHubUnknown
 	}
 	return ReasonSigningUnknown
 }

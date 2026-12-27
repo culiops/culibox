@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -297,6 +298,33 @@ func (f *ghFake) total() int {
 	return len(f.reqs)
 }
 
+// The fake's server goroutines write its maps: a test reads and changes them
+// through these, under the lock. A request whose connection was cut can still be
+// writing when the client returns.
+func (f *ghFake) requests() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.reqs)
+}
+
+func (f *ghFake) bearer(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bearers[key]
+}
+
+func (f *ghFake) body(key string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.bodies[key]
+}
+
+func (f *ghFake) handle(key string, h http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.handlers[key] = h
+}
+
 func serve(status int, body string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
@@ -426,16 +454,16 @@ func TestMinterReposMintsMetadataTokenAndRevokes(t *testing.T) {
 		t.Fatalf("RepoList = %+v", got)
 	}
 	want := []string{"GET /app/installations", "POST /app/installations/9/access_tokens", "GET /installation/repositories", "DELETE /installation/token"}
-	if strings.Join(f.reqs, "|") != strings.Join(want, "|") {
-		t.Fatalf("requests = %v, want %v", f.reqs, want)
+	if reqs := f.requests(); strings.Join(reqs, "|") != strings.Join(want, "|") {
+		t.Fatalf("requests = %v, want %v", reqs, want)
 	}
-	if b := f.bodies["POST /app/installations/9/access_tokens"]; b != `{"permissions":{"metadata":"read"}}` {
+	if b := f.body("POST /app/installations/9/access_tokens"); b != `{"permissions":{"metadata":"read"}}` {
 		t.Fatalf("token body = %s", b)
 	}
-	if h := f.bearers["GET /installation/repositories"]; h != "Bearer ghs_list" {
+	if h := f.bearer("GET /installation/repositories"); h != "Bearer ghs_list" {
 		t.Fatalf("list auth = %q", h)
 	}
-	if h := f.bearers["DELETE /installation/token"]; h != "Bearer ghs_list" {
+	if h := f.bearer("DELETE /installation/token"); h != "Bearer ghs_list" {
 		t.Fatalf("revoke auth = %q", h)
 	}
 }
@@ -478,9 +506,7 @@ func TestMinterReposDropsStaleCachedInstallation(t *testing.T) {
 	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"a"}, Permissions: map[string]string{"contents": "read"}}); err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	f.handlers["POST /app/installations/9/access_tokens"] = serve(404, `{"message":"Not Found"}`)
-	f.mu.Unlock()
+	f.handle("POST /app/installations/9/access_tokens", serve(404, `{"message":"Not Found"}`))
 	if _, err := m.Repos(context.Background(), "app", "acme"); err == nil {
 		t.Fatal("want an error")
 	}
@@ -564,10 +590,10 @@ func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
 	f, c := newGHFake(t, map[string]http.HandlerFunc{
 		"GET /app/installations": serve(200, `[]`),
 	})
-	f.handlers["GET /app"] = func(w http.ResponseWriter, r *http.Request) {
+	f.handle("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		m.SetApps(app("cid2")) // redefined while this lookup is in flight
 		io.WriteString(w, `{"slug":"`+slug+`"}`)
-	}
+	})
 	m = NewMinter(app("cid"), c)
 	_, err := m.Installation(context.Background(), "app", "acme")
 	var ni *NotInstalledError
@@ -582,9 +608,118 @@ func TestInstallURLDoesNotCacheSlugOfRedefinedApp(t *testing.T) {
 	}
 	// The new App's own answer carries its own link.
 	slug = "new-app"
-	f.handlers["GET /app"] = serve(200, `{"slug":"new-app"}`)
+	f.handle("GET /app", serve(200, `{"slug":"new-app"}`))
 	_, err = m.Installation(context.Background(), "app", "acme")
 	if !errors.As(err, &ni) || ni.InstallURL != "https://github.com/apps/new-app/installations/new" {
 		t.Fatalf("err = %v (%+v)", err, ni)
+	}
+}
+
+func TestMintForASessionRefusesAnAppPermission(t *testing.T) {
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"GET /app/installations":                  serve(200, `[{"id":9,"account":{"login":"acme"}}]`),
+		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
+	})
+	m := oneAppMinter(t, c)
+	in := MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, ClientID: "cid",
+		Permissions: map[string]string{"vulnerability_alerts": "read", "metadata": "read"}}
+	if _, err := m.Mint(context.Background(), in); err == nil || !strings.Contains(err.Error(), "vulnerability_alerts") {
+		t.Fatalf("a session mint: %v, want a refusal", err)
+	}
+	if n := f.total(); n != 0 {
+		t.Fatalf("http calls = %d, want 0", n)
+	}
+
+	in.AppStep = true
+	if _, err := m.Mint(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"repositories":["shop-web"],"permissions":{"metadata":"read","vulnerability_alerts":"read"}}`
+	if got := f.body("POST /app/installations/9/access_tokens"); got != want {
+		t.Fatalf("CreateToken body = %s, want %s", got, want)
+	}
+
+	calls := f.total()
+	for _, perms := range []map[string]string{{"contents": "write"}, {"vulnerability_alerts": "write"}, {"administration": "read"}, nil} {
+		in.Permissions = perms
+		if _, err := m.Mint(context.Background(), in); err == nil {
+			t.Errorf("an app step minted %v", perms)
+		}
+	}
+	if n := f.total(); n != calls {
+		t.Fatalf("a refused app step made %d http calls", n-calls)
+	}
+}
+
+func TestMintForAStepChecksTheApp(t *testing.T) {
+	f, c := newGHFake(t, nil)
+	p := writeKey(t, t.TempDir(), "k.pem", 0o600, false, genKey(t))
+	app := config.GitHubApp{Name: "app", ClientID: "cid", PrivateKey: config.KeyRef{Type: "file", Path: p}}
+	m := NewMinter([]config.GitHubApp{app}, c)
+	in := MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, AppStep: true,
+		Permissions: map[string]string{"vulnerability_alerts": "read"}}
+	if _, err := m.Mint(context.Background(), in); err == nil {
+		t.Error("minted with no client id")
+	}
+	app.ClientID = "other"
+	m.SetApps([]config.GitHubApp{app})
+	in.ClientID = "cid"
+	if _, err := m.Mint(context.Background(), in); err == nil {
+		t.Error("minted for an App that was defined again with another client id")
+	}
+	if n := f.total(); n != 0 {
+		t.Fatalf("http calls = %d, want 0", n)
+	}
+}
+
+// A repository that is gone or renamed must read as a refused repository, not as
+// an App that is not installed: the step is found by its owner.
+func TestMintForAStepFindsTheOwner(t *testing.T) {
+	for _, status := range []int{404, 301} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f, c := newGHFake(t, map[string]http.HandlerFunc{
+				"GET /repos/acme/old-tool/installation":   serve(status, `{"message":"no"}`),
+				"GET /app/installations":                  serve(200, `[{"id":9,"account":{"login":"Acme"}}]`),
+				"GET /app":                                serve(200, `{"slug":"cb-dev"}`),
+				"POST /app/installations/9/access_tokens": serve(422, `{"message":"There is at least one repository that does not exist"}`),
+			})
+			m := oneAppMinter(t, c)
+			_, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"old-tool", "shop-web"},
+				AppStep: true, ClientID: "cid", Permissions: map[string]string{"vulnerability_alerts": "read"}})
+			var se *ScopeError
+			if !errors.As(err, &se) || errors.Is(err, ErrNotInstalled) {
+				t.Fatalf("err = %v, want the refusal of the token", err)
+			}
+			if n := f.count("GET /app/installations"); n != 1 {
+				t.Fatalf("looked for the owner's installation %d times", n)
+			}
+		})
+	}
+}
+
+// A SetApps that redefines the App while a session mint looks the installation
+// up must not leave the old App's id cached for the new one.
+func TestMintDoesNotCacheInstallationOfRedefinedApp(t *testing.T) {
+	var m *Minter
+	p := writeKey(t, t.TempDir(), "k.pem", 0o600, false, genKey(t))
+	app := func(cid string) []config.GitHubApp {
+		return []config.GitHubApp{{Name: "app", ClientID: cid, PrivateKey: config.KeyRef{Type: "file", Path: p}}}
+	}
+	f, c := newGHFake(t, map[string]http.HandlerFunc{
+		"POST /app/installations/9/access_tokens": serve(201, `{"token":"ghs_test","expires_at":"2026-10-19T12:00:00Z"}`),
+	})
+	f.handle("GET /repos/acme/shop-web/installation", func(w http.ResponseWriter, r *http.Request) {
+		m.SetApps(app("cid2")) // redefined while this lookup is in flight
+		io.WriteString(w, `{"id":9}`)
+	})
+	m = NewMinter(app("cid"), c)
+	if _, err := m.Mint(context.Background(), MintInput{App: "app", Owner: "acme", Repos: []string{"shop-web"}, Permissions: map[string]string{"contents": "read"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	n := len(m.insts)
+	m.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("the old App's installation id was cached for the redefined App (%d entries)", n)
 	}
 }

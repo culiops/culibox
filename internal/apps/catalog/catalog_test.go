@@ -8,23 +8,32 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/culiops/culibox/internal/apps/findings"
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/awsprobe"
 )
 
-func TestCatalogShips1cost(t *testing.T) {
+// patchApp is the second shipped app.
+const patchApp = "1patch"
+
+func TestCatalogShipsItsApps(t *testing.T) {
 	c := Default()
 	apps, err := c.List()
 	if err != nil {
 		t.Fatalf("List on the shipped catalog: %v", err)
 	}
-	if len(apps) != 1 || apps[0].Name != "1cost" {
-		t.Fatalf("the shipped catalog should list 1cost alone, got %d apps", len(apps))
+	var names []string
+	for _, a := range apps {
+		names = append(names, a.Name)
+	}
+	if !slices.Equal(names, []string{"1cost", patchApp}) {
+		t.Fatalf("the shipped catalog lists %v, want 1cost and %s", names, patchApp)
 	}
 	if e := c.Errors(); len(e) != 0 {
 		t.Fatalf("shipped apps did not load: %v", e)
@@ -39,6 +48,28 @@ func TestCatalogShips1cost(t *testing.T) {
 	// Its agent step's schema is in the agent's dialect: Validate reads it.
 	if err := manifest.Validate(a.Manifest, a.Files()); err != nil {
 		t.Fatalf("1cost does not validate: %v", err)
+	}
+	p, ok := c.Get(patchApp)
+	if !ok || p.Version != "1.0.0" {
+		t.Fatalf("Get(%s): found %v", patchApp, ok)
+	}
+}
+
+// The report.json the app's python tests write from hostile names (kept current
+// by test_testdata_is_current) passes the findings contract as it is.
+func TestShippedReportsParse(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", patchApp+"_tests", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	list, listed, err := findings.ParseListed(f)
+	if err != nil || !listed {
+		t.Fatalf("the stored report is refused (listed %v): %v", listed, err)
+	}
+	if len(findings.NeedsYou(list)) == 0 || findings.OpenCount(list) == len(list) {
+		t.Fatalf("want entries that need the person and entries set aside, got %d entries, %d open",
+			len(list), findings.OpenCount(list))
 	}
 }
 
@@ -179,7 +210,7 @@ func fixtureMap(t *testing.T) fstest.MapFS {
 }
 
 // fixtureCatalog is the catalog of testdata/fixture alone: testdata/ also holds
-// 1cost_tests (the python tests of the shipped 1cost app), which is not an app.
+// the *_tests folders (the python tests of the shipped apps), which are not apps.
 func fixtureCatalog(t *testing.T) *Catalog {
 	t.Helper()
 	root := fstest.MapFS{}

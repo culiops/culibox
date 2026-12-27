@@ -31,6 +31,29 @@ func TestLauncherGitHubForClones(t *testing.T) {
 	}
 }
 
+func TestLauncherTakesAppPermissionsAway(t *testing.T) {
+	g := &config.GitHubBinding{
+		Owners:         []config.GitHubOwner{{Owner: "acme", App: "main", Repos: []string{"shop-web"}}},
+		AppPermissions: map[string]string{"vulnerability_alerts": "read"},
+	}
+	l := New([]config.AgentConfig{{Name: "c", Bin: "claude", GitHub: g}}, fakeResolver{}, nil)
+	if got := l.GitHubFor("c"); got == nil || got.AppPermissions != nil {
+		t.Fatalf("a session's binding holds app permissions: %+v", got)
+	}
+	stored, ok := l.agent("c")
+	if !ok || stored.GitHub.AppPermissions["vulnerability_alerts"] != "read" {
+		t.Fatalf("the project lost its app permissions: %+v", stored.GitHub)
+	}
+	cp := stored.GitHub.Clone()
+	if cp.AppPermissions["vulnerability_alerts"] != "read" {
+		t.Fatalf("Clone dropped the app permissions: %+v", cp)
+	}
+	cp.AppPermissions["vulnerability_alerts"] = "mutated"
+	if g.AppPermissions["vulnerability_alerts"] != "read" {
+		t.Fatal("Clone shares the app permissions map")
+	}
+}
+
 func TestLauncherEgressForClones(t *testing.T) {
 	l := New([]config.AgentConfig{{Name: "c", Bin: "claude", EgressAllow: []string{"pkg.example"}, EgressOpen: true}, {Name: "plain", Bin: "claude"}}, fakeResolver{}, nil)
 	allow, open := l.EgressFor("c")

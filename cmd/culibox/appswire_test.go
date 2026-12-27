@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/web"
 )
 
 // fakeAppsProjects is the project store as the apps engine reads it: a fixed
@@ -36,7 +38,34 @@ type fakeAppsProjects struct {
 	mu       sync.Mutex
 	projects map[string]config.AgentConfig
 	conns    []config.AWSConnection
+	clients  map[string]string // GitHub App to client id
+	damaged  error             // the projects file cannot be read
 	guard    func(string) error
+}
+
+// All comes in no order: what is made of it must not depend on one.
+func (f *fakeAppsProjects) All() []config.AgentConfig {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Values(f.projects))
+}
+
+func (f *fakeAppsProjects) GitHubAppClientIDs() map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.clients)
+}
+
+func (f *fakeAppsProjects) ReadOnly(string) bool { return true }
+
+func (f *fakeAppsProjects) ChangeGitHub(string, string, func(*config.GitHubBinding, []config.AgentConfig) (string, error)) (string, error) {
+	return "", errors.New("these projects cannot be changed")
+}
+
+func (f *fakeAppsProjects) set(p config.AgentConfig) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.projects[p.Name] = p
 }
 
 func (f *fakeAppsProjects) GetWithBindings(name string) (config.AgentConfig, config.Bindings, bool) {
@@ -55,7 +84,7 @@ func (f *fakeAppsProjects) GetWithBindings(name string) (config.AgentConfig, con
 	return p, bs, true
 }
 
-func (f *fakeAppsProjects) Unreadable() error { return nil }
+func (f *fakeAppsProjects) Unreadable() error { return f.damaged }
 
 func (f *fakeAppsProjects) SetDeleteGuard(g func(string) error) {
 	f.mu.Lock()
@@ -1079,6 +1108,9 @@ func TestAppsWebFromTheEngine(t *testing.T) {
 	if w.Svc != eng.Svc || w.Sched != eng.Sched || w.Store != eng.Store || w.DataDir != d.dataDir ||
 		w.Audit == nil || w.Project == nil || w.VMOffByHand == nil || w.StepMints == nil || w.SSOConns == nil {
 		t.Fatalf("web engine %+v", w)
+	}
+	if w.Projects != web.AppsProjects(pj) || w.ReposElsewhere == nil {
+		t.Fatalf("the projects of the GitHub presses: %v", w.Projects)
 	}
 	if w.VMOffByHand(context.Background()) {
 		t.Fatal("VM off by hand without a box layer")

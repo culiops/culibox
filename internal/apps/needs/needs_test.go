@@ -2,6 +2,7 @@ package needs
 
 import (
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -669,7 +670,7 @@ func TestResolveUnreadAccountIsUnmet(t *testing.T) {
 		if choices == nil {
 			r = mustResolve(t, fixture(t), okProject(unread), nil)
 		}
-		if len(r.Unmet) != 1 || r.Unmet[0] != want {
+		if len(r.Unmet) != 1 || !reflect.DeepEqual(r.Unmet[0], want) {
 			t.Fatalf("%s: unmet %+v; want %+v", name, r.Unmet, want)
 		}
 	}

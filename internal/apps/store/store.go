@@ -89,6 +89,8 @@ type Store struct {
 	path     string
 	newerErr error // non-nil: the file is from a newer CuliBox; every write returns it
 	now      func() time.Time
+	// saidByConfirmed is confirmedKey -> confirmedApp (confirmedSays).
+	saidByConfirmed sync.Map
 }
 
 // Open opens (creating if needed) the apps database at path.
@@ -144,6 +146,10 @@ func Open(path string) (*Store, error) {
 		}
 		return nil, fmt.Errorf("apps schema (permission requests): %w", err)
 	}
+	if _, err := db.Exec(schemaTold); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps schema (told findings): %w", err)
+	}
 	if err := s.addColumns(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apps schema (added columns): %w", err)
@@ -151,6 +157,10 @@ func Open(path string) (*Store, error) {
 	if err := checkColumns(db, path); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if err := s.markAllOff(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps store (turned off apps): %w", err)
 	}
 	tighten(path)
 	return s, nil
@@ -184,9 +194,9 @@ func (s *Store) addColumns() error {
 	})
 }
 
-// wantColumns is every column of schemaV1, schemaFeedback and schemaRequests, by
-// table, read once from an in-memory database made from them: the schema text is
-// the one list.
+// wantColumns is every column of schemaV1, schemaFeedback, schemaRequests and
+// schemaTold, by table, read once from an in-memory database made from them: the
+// schema text is the one list.
 var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -194,7 +204,7 @@ var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1) // one in-memory database
-	if _, err := db.Exec(schemaV1 + schemaFeedback + schemaRequests); err != nil {
+	if _, err := db.Exec(schemaV1 + schemaFeedback + schemaRequests + schemaTold); err != nil {
 		return nil, err
 	}
 	return columnsOf(db)
@@ -569,6 +579,9 @@ func (s *Store) UpdateInstance(in Instance) error {
 		if err := needOne(res); err != nil || in.Enabled {
 			return err
 		}
+		if err := s.markOff(tx, in.ID); err != nil {
+			return err
+		}
 		return closeLive(tx, in.ID, permission.Stopped)
 	}))
 }
@@ -582,7 +595,7 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs, steps, feedback and permission records. Its ledger is the person's money limit, so it is not simply dropped:
+// DeleteInstance removes the instance with its runs, steps, feedback, told findings and permission records. Its ledger is the person's money limit, so it is not simply dropped:
 // the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
 // key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
 // deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
@@ -621,6 +634,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 		if _, err := tx.Exec(`DELETE FROM feedback WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`DELETE FROM told_findings WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM permission_requests WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
@@ -643,6 +659,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 			if _, err := tx.Exec(`DELETE FROM ledger WHERE instance_id = ?`, id); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.Exec(`DELETE FROM meta WHERE key = 'off:' || ?`, id); err != nil {
+			return err
 		}
 		res, err := tx.Exec(`DELETE FROM instances WHERE id = ?`, id)
 		if err != nil {
@@ -1370,6 +1389,9 @@ func (s *Store) SetEnabled(id string, enabled bool) error {
 		if err := needOne(res); err != nil || enabled {
 			return err
 		}
+		if err := s.markOff(tx, id); err != nil {
+			return err
+		}
 		return closeLive(tx, id, permission.Stopped)
 	})
 }
@@ -1450,9 +1472,9 @@ func (s *Store) ClearPaused(id, ifPaused string) (bool, error) {
 }
 
 // Confirmed is what a person confirmed: the app version, the needs they saw
-// (JSON the store does not interpret), the hash of that summary, and the
-// choices behind it. ClearPaused, when set, clears the pause in the same
-// statement if it is still that one.
+// (JSON of which the store reads only notify, for ListNews), the hash of that
+// summary, and the choices behind it. ClearPaused, when set, clears the pause in
+// the same statement if it is still that one.
 type Confirmed struct {
 	Version        string
 	ConfirmedNeeds string
@@ -1543,6 +1565,9 @@ func (s *Store) SetConfirmed(id string, c Confirmed) error {
 			return err
 		}
 		if c.Enabled != nil && !*c.Enabled {
+			if err := s.markOff(tx, id); err != nil {
+				return err
+			}
 			return closeLive(tx, id, permission.Stopped)
 		}
 		return nil

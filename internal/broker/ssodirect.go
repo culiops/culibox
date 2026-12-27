@@ -157,11 +157,9 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 	out := b.mintAndGate(fk.ck, agent, scope, bnd, ack, step, now)
 	b.mu.Lock()
 	var gone *Row
-	if step != nil && out.status == http.StatusOK && (b.stepOf(fk.ck.sid) != step.sp || !step.sp.live(b.now())) {
+	at := b.now()
+	if step != nil && out.status == http.StatusOK && (b.stepOf(fk.ck.sid) != step.sp || !step.sp.live(at)) {
 		// RemoveStep won (it unregisters, then forgets), or the step's time is over: nothing leaves.
-		if step.sp.ended(b.now()) {
-			b.noteRefused(step.sp, "", permission.ErrEnded)
-		}
 		if b.ssoFlights[fk] == f {
 			delete(b.ssoFlights, fk)
 		}
@@ -186,6 +184,7 @@ func (b *Broker) runSSOFlight(fk ssoFlightKey, f *ssoFlight, agent, scope string
 	f.res = out
 	b.mu.Unlock()
 	if gone != nil {
+		b.stepOver(step.sp, at)
 		b.record(*gone)
 	}
 	close(f.done)

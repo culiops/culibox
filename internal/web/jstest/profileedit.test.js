@@ -843,6 +843,17 @@ test("copy list names every binding in read-view words", () => {
   assert.deepStrictEqual(adv.rows.map((r) => r.kind), ["Arguments", "Environment", "Replies"]);
 });
 
+test("copy list: what only apps may read on GitHub follows the owners, and is not there without one", () => {
+  const cloud = (view, github) => (pfvCopyList(pfvDetailView(copyIn(view, Object.assign({}, aws, { github })))).find((i) => i.id === "cloud") || { rows: [], count: 0 });
+  const got = cloud(copyView, { app_permissions: { vulnerability_alerts: "read" } });
+  assert.deepStrictEqual(got.rows.map((r) => r.name), ["prod-read", "staging-read", "culiops", "Apps may also read: Dependabot alerts", "grafana-prod", "sentry-staging"]);
+  assert.strictEqual(got.count, 6);
+  assert.strictEqual(got.rows[3].kind, "GitHub");
+  for (const none of [undefined, null, {}, { app_permissions: {} }, { app_permissions: null }]) assert.strictEqual(cloud(copyView, none).rows.length, 5);
+  const noOwner = Object.assign({}, copyView, { github_owners: [], github_repos: [], github_permissions: {} });
+  assert.strictEqual(cloud(noOwner, { app_permissions: { vulnerability_alerts: "read" } }).rows.length, 4);
+});
+
 test("copy list leaves out a block that has nothing to copy, and a host copy gets only its agent and Advanced", () => {
   const bareIn = copyIn({ name: "x", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true }, { name: "x", bin: "claude", runtime: "box" });
   // With bundling on, the CLAUDE.md imports are a row of Also reachable (the read view's, so the copy lists it too).

@@ -1,12 +1,12 @@
 // Package needs resolves what an app asks for against what a project allows.
 //
 // The project is the ceiling (spec §5.2): the app's declared needs are
-// intersected with the project's AWS connections, agent account and egress
-// allowlist, and the result is one Resolution holding what is on, what the
-// person still has to pick, what is unmet, the plain summary the person
-// confirms, and NeedsHash, the binding between that confirm and what was shown.
-// A wider project never widens an app: nothing here adds a need the manifest
-// does not declare.
+// intersected with the project's AWS connections, GitHub connection, agent
+// account and egress allowlist, and the result is one Resolution holding what is
+// on, what the person still has to pick, what is unmet, the plain summary the
+// person confirms, and NeedsHash, the binding between that confirm and what was
+// shown. A wider project never widens an app: nothing here adds a need the
+// manifest does not declare.
 //
 // The package holds no project state of its own. A caller (cmd/culibox wiring,
 // one adapter used by both the web layer and the runner) fills Project from
@@ -19,11 +19,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
@@ -43,12 +45,21 @@ const (
 	// UnmetAccountUnread: the AWS account of an sso_direct connection a source
 	// uses could not be read from the host's AWS config (AWSConn.AccountUnknown).
 	UnmetAccountUnread = "account_unread"
+	// UnmetGitHub: no GitHub App connection serves the source, or the App of
+	// one owner is gone. UnmetGitHubToken: the project has only personal access
+	// tokens. UnmetGitHubPermission: a permission the app may not be given.
+	UnmetGitHub           = "github"
+	UnmetGitHubToken      = "github_token"
+	UnmetGitHubPermission = "github_permission"
 
 	FixAddHost          = "add_host"          // add Host to this project's allowed hosts
 	FixOpenAccounts     = "open_accounts"     // open Accounts to give this project's account a token
 	FixChooseConnection = "choose_connection" // the confirmed connection is gone, others exist
 	FixAddConnection    = "add_connection"    // the project has no AWS connection left
 	FixCheckAWSConfig   = "check_aws_config"  // the host's AWS config does not give the connection's account
+	FixAddGitHub        = "add_github"        // add a GitHub App connection to this project
+	FixUseGitHubApp     = "use_github_app"    // use a GitHub App connection in place of the token
+	FixAllowGitHub      = "allow_github"      // let apps of this project have the permissions
 )
 
 // AWSConn is one named AWS connection of the project, as config has it. The
@@ -113,6 +124,29 @@ func (e Egress) Covers(host string) bool {
 	return false
 }
 
+// GitHubOwner is one owner of the project's GitHub connection, with the
+// repositories the project names under it.
+type GitHubOwner struct {
+	Owner    string
+	App      string // the GitHub App connection, "" when Token
+	ClientID string // the App's client id; "" when Token or when the App is no longer defined
+	Token    bool   // a personal access token, which CuliBox cannot limit
+	Repos    []string
+}
+
+// GitHubAccess is the project's GitHub connection and the most an app may be
+// given under it (permission to level).
+type GitHubAccess struct {
+	Owners  []GitHubOwner
+	Ceiling map[string]string
+}
+
+// Lets says whether an app may read what the permission k is for. A level that is
+// neither of the two is none: a profiles file edited by hand is loaded as it is.
+func (a GitHubAccess) Lets(k string) bool {
+	return a.Ceiling[k] == "read" || a.Ceiling[k] == "write"
+}
+
 // Project is what the project allows, a plain value the adapter fills.
 type Project struct {
 	AWSConnections []AWSConn
@@ -127,6 +161,7 @@ type Project struct {
 	// its own secrets carry one). Resolve only consumes the bool.
 	AccountHasToken bool
 	EffectiveEgress Egress
+	GitHub          GitHubAccess
 }
 
 // SourceState is one manifest source after resolution.
@@ -134,8 +169,10 @@ type SourceState struct {
 	Name  string
 	Label string
 	// On: the source will be used. A source with an AWS need is on when the
-	// project has a connection that fits (or one was chosen), a source with
-	// none is always on. An off source is not an error (§5.2).
+	// project has a connection that fits (or one was chosen), one with a GitHub
+	// need when an owner is on a GitHub App, a source with neither is always on.
+	// An off source with an AWS need is not an error (§5.2); one with a GitHub
+	// need is unmet, or the app would report that it found nothing.
 	On bool
 	// AWS: the source carries an AWS need and is on with a connection filled
 	// in. Connection and AccountID are set only then.
@@ -157,6 +194,12 @@ type SourceState struct {
 	// FullAccessAck is the digest of the connection's current full-access
 	// acknowledgement, when AckRequired: the one a tick must name to count.
 	FullAccessAck string
+	// GitHub: the source carries a GitHub need and is on. Owners, Permissions
+	// and Skipped are set only then.
+	GitHub      bool
+	Owners      []GitHubOwner // the owners on a GitHub App, by name, each repository once
+	Permissions []string      // "contents:read", sorted
+	Skipped     []string      // the owners on a personal access token, by name: not covered
 }
 
 // Pick asks the person to choose one connection for a source.
@@ -167,12 +210,18 @@ type Pick struct {
 
 // Unmet is one thing the project does not provide.
 type Unmet struct {
-	Kind       string // UnmetEgress | UnmetAccount | UnmetConnection | UnmetAccountUnread
-	Source     string // the source that asks, "" for the agent step
-	Host       string // egress
-	Connection string // connection: the name that is gone
-	Fix        string // Fix*
-	Text       string // plain words for the card
+	Kind        string   // Unmet*
+	Source      string   // the source that asks, "" for the agent step
+	Host        string   // egress
+	Connection  string   // connection: the name that is gone
+	Fix         string   // Fix*, "" when nothing in the project would help
+	Text        string   // plain words for the card
+	Permissions []string // github_permission: the permission names, sorted
+}
+
+// OnGitHub says whether the need is about the project's GitHub connection.
+func (u Unmet) OnGitHub() bool {
+	return u.Kind == UnmetGitHub || u.Kind == UnmetGitHubToken || u.Kind == UnmetGitHubPermission
 }
 
 // Resolution is the result of Resolve.
@@ -252,12 +301,15 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 	for _, name := range names {
 		src := m.Sources[name]
 		st := SourceState{Name: name, Label: src.Label}
-		if only != nil && !only[name] {
+		switch {
+		case only != nil && !only[name]:
 			// Not confirmed: off, whatever the project could serve now.
-		} else if src.AWS == nil {
-			st.On = true
-		} else {
+		case src.GitHub != nil:
+			st = resolveGitHubSource(st, name, src.GitHub.Permissions, p.GitHub, r)
+		case src.AWS != nil:
 			st = resolveAWSSource(st, name, eligible, choices[name], acks, r)
+		default:
+			st.On = true
 		}
 		r.Sources = append(r.Sources, st)
 		if !st.On {
@@ -366,6 +418,90 @@ func resolveAWSSource(st SourceState, name string, eligible []AWSConn, choice st
 	return st
 }
 
+// resolveGitHubSource fills one source that asks for GitHub access. The
+// repositories are the project's, and only an owner on a GitHub App can be
+// limited to the declared permissions.
+func resolveGitHubSource(st SourceState, name string, want map[string]string, access GitHubAccess, r *Resolution) SourceState {
+	unmet := func(u Unmet) {
+		u.Source = name
+		r.Unmet = append(r.Unmet, u)
+	}
+	asked := slices.Sorted(maps.Keys(want))
+	// A stored manifest is not validated again. Apps only read, and a token
+	// asked for with no permission named would hold all the App has.
+	beyond := slices.DeleteFunc(slices.Clone(asked), func(k string) bool { return config.GitHubAppPermissionAllowed(k, want[k]) })
+	if len(asked) == 0 || len(beyond) > 0 {
+		unmet(Unmet{Kind: UnmetGitHubPermission, Permissions: beyond,
+			Text: "this app asks GitHub for more than an app may have: apps only read"})
+		return st
+	}
+
+	owners := slices.Clone(access.Owners)
+	slices.SortFunc(owners, func(a, b GitHubOwner) int {
+		return strings.Compare(strings.ToLower(a.Owner), strings.ToLower(b.Owner))
+	})
+	var apps []GitHubOwner
+	var tokens []string
+	gone := false
+	for _, o := range owners {
+		switch {
+		case o.Token:
+			tokens = append(tokens, o.Owner)
+		case o.App == "" || o.ClientID == "":
+			// Unmet even beside a good owner: its repositories would not be
+			// watched and nothing else would say so.
+			gone = true
+			unmet(Unmet{Kind: UnmetGitHub, Fix: FixAddGitHub,
+				Text: AppGoneWords(o.App, o.Owner)})
+		default:
+			o.Repos = uniqueRepos(o.Repos)
+			apps = append(apps, o)
+		}
+	}
+	if len(apps) == 0 {
+		switch {
+		case len(tokens) > 0:
+			what := "token"
+			if len(tokens) > 1 {
+				what = "tokens"
+			}
+			unmet(Unmet{Kind: UnmetGitHubToken, Fix: FixUseGitHubApp,
+				Text: "CuliBox cannot limit the personal access " + what + " of " + joinWords(tokens) + " to this app: use a GitHub App connection"})
+		case !gone:
+			unmet(Unmet{Kind: UnmetGitHub, Fix: FixAddGitHub,
+				Text: "this project has no GitHub connection: add a GitHub App connection"})
+		}
+		return st
+	}
+
+	// The source stays on with a permission missing, as with a host to allow:
+	// allowing it then asks for no new confirm.
+	var missing, words []string
+	for _, k := range asked {
+		st.Permissions = append(st.Permissions, k+":"+want[k])
+		if !access.Lets(k) {
+			missing = append(missing, k)
+			words = append(words, config.GitHubPermissionWords(k))
+		}
+	}
+	if len(missing) > 0 {
+		slices.Sort(words)
+		unmet(Unmet{Kind: UnmetGitHubPermission, Fix: FixAllowGitHub, Permissions: missing,
+			Text: "this project does not let apps read " + joinWords(words) + " yet"})
+	}
+	st.On, st.GitHub = true, true
+	st.Owners, st.Skipped = apps, tokens
+	return st
+}
+
+// uniqueRepos is a sorted copy with each repository once: GitHub does not tell
+// names apart by letter case.
+func uniqueRepos(repos []string) []string {
+	out := slices.Clone(repos)
+	slices.SortFunc(out, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return slices.CompactFunc(out, strings.EqualFold)
+}
+
 // eligibleConns keeps the connections of a kind a source can use, sorted by
 // name. A kind this engine does not know cannot serve a source.
 func eligibleConns(conns []AWSConn) []AWSConn {
@@ -386,6 +522,11 @@ func hasAgent(m *manifest.Manifest) bool {
 	return slices.ContainsFunc(m.Steps, func(s manifest.Step) bool { return s.Kind == "agent" })
 }
 
+// AppGoneWords says that the GitHub App a project reaches owner with is not set up.
+func AppGoneWords(app, owner string) string {
+	return "the GitHub App " + app + ", used for " + owner + ", is no longer set up in CuliBox: add it again"
+}
+
 func sortedKeys(set map[string]bool) []string {
 	out := make([]string, 0, len(set))
 	for k := range set {
@@ -395,9 +536,10 @@ func sortedKeys(set map[string]bool) []string {
 	return out
 }
 
-// hashDoc is the canonical encoding NeedsHash covers: exactly what the summary
-// shows, in a fixed order. A source that is off is its name and nothing else,
-// because the summary shows none of its needs.
+// hashDoc is the canonical encoding NeedsHash covers: what the summary shows, in
+// a fixed order, apart from how many repositories there are (see hashGitHub). A
+// source that is off is its name and nothing else, because the summary shows
+// none of its needs.
 type hashDoc struct {
 	V       string       `json:"v"`
 	Cron    string       `json:"cron"` // the schedule the summary words
@@ -419,6 +561,37 @@ type hashSource struct {
 	// Empty for every other source, so their hashes are as before.
 	FullAccess string `json:"full_access,omitempty"`
 	Acked      bool   `json:"acked,omitempty"`
+	// GitHub is nil, and so absent, for every source without GitHub, so their
+	// hashes are as before.
+	GitHub *hashGitHub `json:"github,omitempty"`
+}
+
+// hashGitHub is what the person confirms of a GitHub source: whose repositories,
+// through which App, what is read, and who is left out. The repositories are not
+// here: the hash is compared for equality, so one taken out would stop the app.
+// Their place is the approval's power (permission.Target.Repos), where only one
+// added counts.
+type hashGitHub struct {
+	Owners      []hashGitHubOwner `json:"owners"`
+	Permissions []string          `json:"permissions"`
+	Skipped     []string          `json:"skipped,omitempty"`
+}
+
+type hashGitHubOwner struct {
+	Owner    string `json:"owner"` // lower case, as GitHub compares logins
+	App      string `json:"app"`
+	ClientID string `json:"client_id"`
+}
+
+func githubHash(st SourceState) *hashGitHub {
+	h := &hashGitHub{Permissions: st.Permissions}
+	for _, o := range st.Owners {
+		h.Owners = append(h.Owners, hashGitHubOwner{Owner: strings.ToLower(o.Owner), App: o.App, ClientID: o.ClientID})
+	}
+	for _, o := range st.Skipped {
+		h.Skipped = append(h.Skipped, strings.ToLower(o))
+	}
+	return h
 }
 
 type hashPaid struct {
@@ -447,6 +620,9 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 				hs.Actions = sortedUnique(src.AWS.Actions)
 			}
 			hs.Hosts = sortedUnique(src.Egress)
+			if st.GitHub {
+				hs.GitHub = githubHash(st)
+			}
 			if st.AckRequired {
 				for _, c := range p.AWSConnections {
 					if c.Name == st.Connection {
@@ -487,13 +663,17 @@ func sortedUnique(in []string) []string {
 }
 
 // Grows reports whether next asks for more than old already had confirmed: an
-// action, a host (not already covered by a wildcard old held), a source, a
-// credential kind (AWS access or a paid API on a source that had none, a first
-// agent step), a schedule that fires more often (see scheduleGrows), or more
-// money or time: a higher paid-API price or cap (per_month_usd, per_run_requests,
-// usd_per_request, backfill_requests) or step limit (usd, minutes).
-// Fewer or equal needs, lower caps and limits, a model change and a change of the
-// time of day are not growth. A nil old is "nothing confirmed yet", a nil next asks for
+// action, a GitHub permission, a host (not already covered by a wildcard old
+// held), a source, a credential kind (AWS access, GitHub access or a paid API on
+// a source that had none, a first agent step), a source on a step that did not
+// use it (see sourceUseGrows), a new input to a step that holds a credential
+// (see credInputsGrow), a schedule that fires more often (see
+// scheduleGrows), or more money or time: a higher paid-API price or cap
+// (per_month_usd, per_run_requests, usd_per_request, backfill_requests) or step
+// limit (usd, minutes).
+// Fewer or equal needs, lower caps and limits, a model change, a change of
+// notify or of a label, the order of steps or inputs and a change of the time of
+// day are not growth. A nil old is "nothing confirmed yet", a nil next asks for
 // nothing.
 //
 // Grows and NeedsHash have different jobs. need_reconfirm on a CuliBox
@@ -524,6 +704,16 @@ func Grows(old, next *manifest.Manifest) bool {
 				}
 			}
 		}
+		if ns.GitHub != nil {
+			if os.GitHub == nil {
+				return true
+			}
+			for k, level := range ns.GitHub.Permissions {
+				if os.GitHub.Permissions[k] != level {
+					return true
+				}
+			}
+		}
 		oldEgress := Egress{Allow: os.Egress}
 		for _, h := range ns.Egress {
 			if !oldEgress.Covers(h) {
@@ -537,7 +727,7 @@ func Grows(old, next *manifest.Manifest) bool {
 			return true
 		}
 	}
-	if stepLimitsGrow(old, next) {
+	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) {
 		return true
 	}
 	if hasAgent(next) && !hasAgent(old) {
@@ -557,19 +747,97 @@ func paidGrows(old, next manifest.PaidAPI) bool {
 		next.USDPerRequest > old.USDPerRequest || next.BackfillRequests > old.BackfillRequests
 }
 
+// longestStepMinutes is how long a code step that names no limit may run
+// (stepbox.MaxStepTime; a test pins that).
+const longestStepMinutes = 60
+
 // stepLimitsGrow reports whether a step may now spend more money or run longer
 // than the confirmed manifest allowed. A step the old manifest did not have
-// counts from zero, so a new step with a limit is growth.
+// counts from zero, so a new step with a limit is growth. A code step that was
+// there before and names no limit, then or now, counts as the longest.
 func stepLimitsGrow(old, next *manifest.Manifest) bool {
-	oldLimits := map[string]manifest.Limits{}
-	if old != nil {
-		for _, st := range old.Steps {
-			oldLimits[st.ID] = st.Limits
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		os, known := oldSteps[st.ID]
+		was, now := os.Limits.Minutes, st.Limits.Minutes
+		if known {
+			was, now = stepMinutes(os), stepMinutes(st)
+		}
+		if st.Limits.USD > os.Limits.USD || now > was {
+			return true
 		}
 	}
+	return false
+}
+
+func stepMinutes(st manifest.Step) int {
+	if st.Kind == "code" && st.Limits.Minutes == 0 {
+		return longestStepMinutes
+	}
+	return st.Limits.Minutes
+}
+
+func stepsByID(m *manifest.Manifest) map[string]manifest.Step {
+	out := map[string]manifest.Step{}
+	if m != nil {
+		for _, st := range m.Steps {
+			out[st.ID] = st
+		}
+	}
+	return out
+}
+
+// sourceUseGrows reports whether a step uses a source it did not use before: a
+// source's credential and hosts reach only the steps that name it. A step is
+// known by its id, so a renamed one counts from nothing.
+func sourceUseGrows(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
 	for _, st := range next.Steps {
-		ol := oldLimits[st.ID]
-		if st.Limits.USD > ol.USD || st.Limits.Minutes > ol.Minutes {
+		had := stepUses(old, oldSteps[st.ID])
+		for name := range stepUses(next, st) {
+			if !had[name] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// stepUses names the sources a step of m takes.
+func stepUses(m *manifest.Manifest, st manifest.Step) map[string]bool {
+	uses := map[string]bool{}
+	if m == nil {
+		return uses
+	}
+	for name := range m.Sources {
+		if st.Uses(name) {
+			uses[name] = true
+		}
+	}
+	return uses
+}
+
+// credInputsGrow reports whether a step that holds AWS or GitHub access has an
+// input it did not have before: it acts on what it reads.
+// One hop on purpose: through the state every step reaches every other, and a
+// person cannot judge a prompt that shows nothing new.
+func credInputsGrow(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		if !holdsCredential(next, st) {
+			continue
+		}
+		had := oldSteps[st.ID].Inputs
+		if slices.ContainsFunc(st.Inputs, func(in string) bool { return !slices.Contains(had, in) }) {
+			return true
+		}
+	}
+	return false
+}
+
+func holdsCredential(m *manifest.Manifest, st manifest.Step) bool {
+	for name := range stepUses(m, st) {
+		if src := m.Sources[name]; src.AWS != nil || src.GitHub != nil {
 			return true
 		}
 	}

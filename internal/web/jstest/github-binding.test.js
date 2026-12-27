@@ -258,3 +258,92 @@ test("ghInstallURLOK accepts only the App install page's shape", () => {
   assert.strictEqual(ghInstallURLOK("https://github.com/apps/" + "a".repeat(100) + "/installations/new"), true);
   assert.strictEqual(ghInstallURLOK("https://github.com/apps/x/installations/new\n"), false);
 });
+
+// ---- what apps of the project may also read (app_permissions) --------------------------------------------------------------------------
+
+const { pfvMergeBlock } = require("../static/profileedit.js");
+const { editorPage } = require("./phoneeditor.js");
+const ALERTS = { vulnerability_alerts: "read" };
+const APP_ROWS = [{ owner: "acme", app: "main", repos: "api" }];
+
+test("ghBindingFromForm carries app_permissions, a copy, and only with an owner; an empty set is left out", () => {
+  const got = ghBindingFromForm({ owners: APP_ROWS, permissions: allDefaults(), app_permissions: ALERTS });
+  assert.deepStrictEqual(got, { owners: [{ owner: "acme", app: "main", repos: ["api"] }], app_permissions: { vulnerability_alerts: "read" } });
+  assert.notStrictEqual(got.app_permissions, ALERTS);
+  assert.ok(!("app_permissions" in ghBindingFromForm({ owners: APP_ROWS, permissions: allDefaults(), app_permissions: {} })), "the server refuses an empty set");
+  assert.ok(!("app_permissions" in ghBindingFromForm({ owners: APP_ROWS, permissions: allDefaults() })));
+  assert.strictEqual(ghBindingFromForm({ owners: [], permissions: allDefaults(), app_permissions: ALERTS }), undefined, "no owner, no binding");
+});
+
+test("the page's merge keeps app_permissions a form did not name, and drops them only when it says so", () => {
+  const stored = { name: "shop", github: { owners: [{ owner: "acme", app: "main", repos: ["api"] }], app_permissions: ALERTS } };
+  const owners = [{ owner: "acme", app: "main", repos: ["api", "web"] }];
+  const kept = pfvMergeBlock(stored, "cloud", { github: { owners } });
+  assert.deepStrictEqual(kept.github, { owners, app_permissions: ALERTS });
+  assert.notStrictEqual(kept.github.app_permissions, stored.github.app_permissions);
+  assert.deepStrictEqual(pfvMergeBlock(stored, "cloud", { github: { owners, app_permissions: null } }).github, { owners });
+  assert.ok(!("github" in pfvMergeBlock(stored, "cloud", { github: null })));
+  assert.deepStrictEqual(pfvMergeBlock(stored, "access", { cloud: { tokens: ["t"] } }).github, stored.github, "another part of the block");
+});
+
+// The phone's editor (app.js): the real form, filled and read.
+const STORED = { shop: { name: "shop", bin: "claude", runtime: "box", base: "inherit", editable: true, rev: "r1", github: { owners: [{ owner: "acme", app: "main", repos: ["api"] }], app_permissions: ALERTS } } };
+const phone = (over) => {
+  const p = editorPage(Object.assign({ stored: STORED, profiles: [{ name: "shop", editable: true }] }, over));
+  p.open("shop");
+  return p;
+};
+const puts = (p) => p.sent.filter(([m]) => m === "PUT").map(([, , b]) => b);
+
+test("phone editor: a project whose apps may read alerts, saved with another field changed, keeps them", async () => {
+  const p = phone();
+  assert.strictEqual(p.$("pf-gh-apps").hidden, false);
+  assert.strictEqual(p.$("pf-gh-apps-t").textContent, "Apps may also read: Dependabot alerts");
+  assert.strictEqual(p.run("pfFormIsDirty()"), false);
+  p.$("pf-context").value = "/srv/docs";
+  await p.run("saveProfile()");
+  assert.deepStrictEqual(puts(p)[0].context_paths, ["/srv/docs"]);
+  assert.deepStrictEqual(puts(p)[0].github, STORED.shop.github);
+});
+
+test("phone editor: Remove takes them away with the next Save, Undo keeps them", async () => {
+  const p = phone();
+  p.run("pfGhAppsToggle()");
+  assert.strictEqual(p.$("pf-gh-apps-rm").textContent, "Undo");
+  assert.strictEqual(p.run("pfFormIsDirty()"), true);
+  p.run("pfGhAppsToggle()");
+  assert.strictEqual(p.$("pf-gh-apps-rm").textContent, "Remove");
+  assert.strictEqual(p.run("pfFormIsDirty()"), false);
+  p.run("pfGhAppsToggle()");
+  // Another project opened, or this one again, starts with nothing taken away.
+  p.open("shop");
+  assert.strictEqual(p.$("pf-gh-apps-rm").textContent, "Remove");
+  assert.strictEqual(p.run("pfFormIsDirty()"), false);
+  p.run("pfGhAppsToggle()");
+  await p.run("saveProfile()");
+  assert.deepStrictEqual(puts(p)[0].github, { owners: STORED.shop.github.owners });
+});
+
+test("phone editor: with the last owner they go too; a project without them has no such line", async () => {
+  const p = phone();
+  p.$("pf-gh-owners").querySelectorAll(".pf-gh-rm")[0].dispatchEvent({ type: "click" });
+  assert.strictEqual(p.$("pf-gh-apps").hidden, true);
+  await p.run("saveProfile()");
+  assert.ok(!("github" in puts(p)[0]));
+  const bare = editorPage({ stored: { shop: { name: "shop", bin: "claude", rev: "r1", github: { owners: [{ owner: "acme", app: "main", repos: ["api"] }] } } }, profiles: [{ name: "shop", editable: true }] });
+  bare.open("shop");
+  assert.strictEqual(bare.$("pf-gh-apps").hidden, true);
+});
+
+test("phone editor: a repository added while an app reads them: the form says the app waits, by the name of the card", async () => {
+  const cards = [{ app: "watch", project: "shop", enabled: true, state: "approved", approval: { targets: [{ provider: "github", account: "acme" }] } }];
+  const p = phone();
+  p.box.pfappState = { name: "shop", list: { apps: cards } };
+  const asked = [];
+  p.box.pfappSaved = (name, was, now) => { asked.push(name); return p.run("appsGhWaits")(cards, was, now); };
+  p.$("pf-gh-owners").querySelector(".pf-gh-repos").value = "api\ndocs-site";
+  await p.run("saveProfile()");
+  assert.deepStrictEqual(asked, ["shop"]);
+  assert.strictEqual(p.$("pf-moved-note").textContent, "watch will wait for you to confirm the new repositories.");
+  assert.strictEqual(p.$("pf-moved-note").hidden, false);
+});

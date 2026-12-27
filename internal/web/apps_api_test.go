@@ -36,6 +36,12 @@ import (
 // appsFixture loads the fixture app of the catalog package's testdata.
 func appsFixture(t *testing.T) *catalog.Catalog {
 	t.Helper()
+	return appsFixtureWith(t, nil)
+}
+
+// appsFixtureWith is appsFixture with edit applied to its app.yaml text.
+func appsFixtureWith(t *testing.T, edit func(string) string) *catalog.Catalog {
+	t.Helper()
 	root := fstest.MapFS{}
 	src := os.DirFS("../apps/catalog/testdata/fixture")
 	err := fs.WalkDir(src, ".", func(p string, d fs.DirEntry, err error) error {
@@ -43,6 +49,9 @@ func appsFixture(t *testing.T) *catalog.Catalog {
 			return err
 		}
 		b, err := fs.ReadFile(src, p)
+		if edit != nil && p == "app.yaml" {
+			b = []byte(edit(string(b)))
+		}
 		root["fixture/"+p] = &fstest.MapFile{Data: b}
 		return err
 	})
@@ -88,6 +97,8 @@ type appsRig struct {
 	// ownRole, when set, answers for the role made for an app: then every app signs
 	// in with one.
 	ownRole func(permission.Target, string) (*broker.UnattendedRole, error)
+	// github, when set, is a project's GitHub connection.
+	github func(project string) needs.GitHubAccess
 }
 
 // signer is how the apps sign in: as the project's connection does, or ownRole.
@@ -109,6 +120,12 @@ func (f appsSigner) Target(project, connection, app string, actions []string, pr
 
 func newAppsRig(t *testing.T) *appsRig {
 	t.Helper()
+	return newAppsRigOf(t, appsFixture(t))
+}
+
+// newAppsRigOf is newAppsRig with the fixture app as cat has it.
+func newAppsRigOf(t *testing.T, cat *catalog.Catalog) *appsRig {
+	t.Helper()
 	data := t.TempDir()
 	st, err := store.Open(filepath.Join(data, "apps", "apps.db"))
 	if err != nil {
@@ -127,6 +144,9 @@ func newAppsRig(t *testing.T) *appsRig {
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
+		if g.github != nil {
+			p.GitHub = g.github(name)
+		}
 		// Who each connection signs in as, which the tests do not name.
 		p.AWSConnections = slices.Clone(p.AWSConnections)
 		for i := range p.AWSConnections {
@@ -140,7 +160,6 @@ func newAppsRig(t *testing.T) *appsRig {
 		}
 		return p, nil
 	}
-	cat := appsFixture(t)
 	svc := apps.New(apps.Config{Store: st, Catalog: cat, DataDir: data, Audit: g.rec, Project: project,
 		Signer: g.signer(project), AppRole: func(t permission.Target, app string) (*broker.UnattendedRole, error) {
 			if g.ownRole == nil {
@@ -323,7 +342,8 @@ func (g *appsRig) card(project string) appCard {
 func (g *appsRig) auditActions() []string { return g.rec.actions() }
 
 // appsPosts are every state-changing POST, with a body that would be valid.
-var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "renew", "accept-not-narrowed", "ceiling", "schedule", "delete"}
+var appsPosts = []string{"preview", "enable", "reconfirm", "disable", "run", "trial", "approve", "renew", "accept-not-narrowed", "ceiling", "schedule", "delete",
+	"allow-github", "add-repos", "github-check"}
 
 // Controller resolution 1 (R17): every POST is browserOnly. A bearer
 // request is refused before it reaches the engine, and the refusal is

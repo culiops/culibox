@@ -209,7 +209,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsenable.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsenable.js", "appsgithub.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -1462,4 +1462,111 @@ test("a change of how a connection signs in: the cards on screen are read again"
   t.run("pfappOwnChanged")();
   await tick();
   assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfapp-k-own"), ["Runs without you."]);
+});
+
+// ---- an app that reads GitHub ------------------------------------------------------------------------------------------------------------
+
+const GH_TARGET = { provider: "github", connection: "github:acme", account: "acme", identity: "github-app:main:Iv1.abc", narrowed_by: "per_task", actions: ["contents:read"], app: "main", repos: ["shop-web"] };
+const GH_DOC = () => doc({ github: { owners: [{ owner: "acme", app: "main", repos: ["shop-web"] }], app_permissions: { vulnerability_alerts: "read" } } });
+const GH_ROW = { github_owners: ["acme"], github_repos: [{ owner: "acme", repos: ["shop-web"] }], github_permissions: { contents: "read" } };
+const GH_MISSING = { kind: "github_permission", text: "this project does not let apps read Dependabot alerts yet", fix: "allow_github", source: "github", permissions: ["vulnerability_alerts"], rev: "rev-of-the-entry" };
+const allowed = (t) => t.box.posts.map((p) => [p.path, JSON.parse(p.opt.body)]);
+
+test("Allow for apps posts what the problem names; the cards and the project are read again, so the button goes by itself", async () => {
+  const t = await show({ appsList: list(card({ problems: [GH_MISSING] })) });
+  const line = byCls(cardOf(t, "cost-watch"), "pfapp-problem")[0];
+  assert.ok(line.textContent.startsWith("This project does not let apps read Dependabot alerts yet"));
+  t.box.appsList = list(card());
+  t.box.docs["infra-prod"] = Object.assign(GH_DOC(), { rev: "r7" });
+  btn(line, "Allow for apps").click();
+  await tick(8);
+  assert.deepStrictEqual(allowed(t), [["/api/projects/infra-prod/apps/cost-watch/allow-github", { rev: "rev-of-the-entry" }]]);
+  assert.strictEqual(btn(cardOf(t, "cost-watch"), "Allow for apps"), undefined);
+  assert.strictEqual(t.run("pfvState.doc.rev"), "r7", "the page holds the project as it is now, so its next Save is taken");
+});
+
+test("Allow for apps on a project that was changed meanwhile: the reason is on the card, and the cards are read again", async () => {
+  const t = await show({ appsList: list(card({ problems: [GH_MISSING] })), postFail: Object.assign(new Error("this project changed since you looked at it; nothing was saved, look at it again"), { status: 409, code: "project_changed" }) });
+  const before = t.box.gets.length;
+  t.box.appsList = list(card({ problems: [Object.assign({}, GH_MISSING, { rev: "newer" })] }));
+  btn(cardOf(t, "cost-watch"), "Allow for apps").click();
+  await tick(8);
+  assert.deepStrictEqual(texts(cardOf(t, "cost-watch"), "pfv-ferr"), ["This project was changed meanwhile, so nothing was saved. This is how it is now."]);
+  assert.ok(t.box.gets.length > before);
+  t.box.postFail = null;
+  btn(cardOf(t, "cost-watch"), "Allow for apps").click();
+  await tick(8);
+  assert.deepStrictEqual(allowed(t)[1][1], { rev: "newer" });
+});
+
+test("a project that cannot be changed has no Allow for apps: the card says where it can be", async () => {
+  for (const phone of [false, true]) {
+    const over = { appsList: list(card({ problems: [GH_MISSING] })), profiles: [row({ editable: false, source: "config" })] };
+    const t = phone ? page(over, { phone }) : await show(over);
+    if (phone) { await t.box.pfappReload("infra-prod"); await tick(); }
+    const c = phone ? byCls(t.els["pf-apps-list"], "pfapp-app")[0] : cardOf(t, "cost-watch");
+    assert.strictEqual(btn(c, "Allow for apps"), undefined);
+    assert.deepStrictEqual(texts(c, "pfapp-note"), ["infra-prod is set in config.json: add vulnerability_alerts to app_permissions of its github there, or Duplicate it to change it."]);
+  }
+});
+
+test("an open block of the page keeps what was typed when an app's press changes the project", async () => {
+  const t = await show({ appsList: list(card({ problems: [GH_MISSING] })) });
+  t.box.pfvOpenBlock("access");
+  await tick();
+  btn(cardOf(t, "cost-watch"), "Allow for apps").click();
+  await tick(8);
+  assert.strictEqual(t.run("pfvState.openBlock"), "access");
+  assert.strictEqual(t.run("pfvState.doc.rev"), "r1");
+});
+
+test("the phone's editor is filled again after the press, so its next Save is taken; one that holds changes is left as it is", async () => {
+  // The last: something is typed while the project is read.
+  for (const answers of [[false, false], [true], [false, true]]) {
+    const dirty = answers.includes(true);
+    const filled = [];
+    const t = page({ appsList: list(card({ problems: [GH_MISSING] })), selectedProfile: "infra-prod", docs: { "infra-prod": Object.assign(GH_DOC(), { rev: "r7" }) }, pfFormIsDirty: () => answers.shift(), fillForm: (d) => { filled.push(d.rev); } }, { phone: true });
+    await t.box.pfappReload("infra-prod");
+    t.box.appsList = list(card());
+    btn(t.els["pf-apps-list"], "Allow for apps").click();
+    await tick(8);
+    assert.deepStrictEqual(filled, dirty ? [] : ["r7"]);
+    assert.strictEqual(btn(t.els["pf-apps-list"], "Allow for apps"), undefined, "the cards are read again either way");
+  }
+});
+
+test("what needs the person stands out on the card; the count of findings is in the quiet words", async () => {
+  const t = await show({ appsList: list(card({ state: "approved", approved: true, needs_you: 3, open_findings: 9, findings_run: RUN.id }), card({ app: "calm", state: "approved", approved: true, needs_you: 0, open_findings: 9, findings_run: RUN.id })) });
+  const l = byCls(cardOf(t, "cost-watch"), "pfapp-k-needs")[0];
+  assert.strictEqual(l.textContent, "3 things need you");
+  assert.ok(hasCls("pfapp-warn")(l) && !hasCls("muted")(l));
+  assert.strictEqual(byCls(cardOf(t, "cost-watch"), "pfapp-k-findings").length, 0);
+  assert.ok(hasCls("muted")(byCls(cardOf(t, "calm"), "pfapp-k-findings")[0]));
+});
+
+test("See on a card of an app on GitHub lists the reads in words, then the repositories", async () => {
+  const c = card({ state: "approved", approved: true, approval: { id: "1", state: "approved", term: "until_stopped", ends: "", renew: false, targets: [GH_TARGET], live_targets: [GH_TARGET], hosts: [], paid: [], power_digest: "d" } });
+  const t = await show({ appsList: list(c) });
+  btn(cardOf(t, "cost-watch"), "See").click();
+  const g = byCls(cardOf(t, "cost-watch"), "appsee-group")[0];
+  assert.deepStrictEqual(texts(g, "appsee-head"), ["acme on GitHub", "1 repository"]);
+  const uls = g.all((n) => n.tag === "ul");
+  assert.deepStrictEqual(uls.map((u) => u.children.map((li) => li.textContent)), [["Code"], ["shop-web"]]);
+  assert.deepStrictEqual(uls.map((u) => hasCls("mono")(u)), [false, true]);
+  assert.deepStrictEqual(texts(g, "appsee-note"), ["Limited to these reads in these repositories"]);
+});
+
+test("a repository added in the project's own editor: the page says the app waits for a confirm, by its name on the card, and reads the cards again", async () => {
+  const approval = { id: "1", state: "approved", term: "until_stopped", ends: "", renew: false, targets: [GH_TARGET], live_targets: [GH_TARGET], hosts: [], paid: [], power_digest: "d" };
+  const t = await show({ ghApps: ["main"], docs: { "infra-prod": GH_DOC() }, profiles: [row(GH_ROW)], appsList: list(card({ app: "watch", state: "approved", approved: true, approval })) });
+  t.box.pfvOpenBlock("access");
+  await tick();
+  const before = t.box.gets.length;
+  t.run('pfvState.edits.access.values.gh[0].repos = "shop-web, docs-site"');
+  btn(block(t, "access"), "Save").click();
+  await tick(8);
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0].github.app_permissions, { vulnerability_alerts: "read" });
+  assert.ok(t.els["pfv-in"].textContent.includes("watch will wait for you to confirm the new repositories."));
+  assert.ok(t.box.gets.length > before);
 });

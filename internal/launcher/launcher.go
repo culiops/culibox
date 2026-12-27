@@ -684,12 +684,15 @@ func (l *AgentLauncher) AWSFor(agent string) *config.AWSBinding {
 
 // GitHubFor returns a deep copy of the profile's GitHub binding, or nil for a
 // profile without one (or an unknown profile), for the same reason as AWSFor.
+// The copy is what a session gets, so it holds no app permissions.
 func (l *AgentLauncher) GitHubFor(agent string) *config.GitHubBinding {
 	cfg, ok := l.agent(agent)
 	if !ok || cfg.GitHub == nil {
 		return nil
 	}
-	return cfg.GitHub.Clone()
+	g := cfg.GitHub.Clone()
+	g.AppPermissions = nil
+	return g
 }
 
 // EgressFor returns the profile's network policy: a copy of egress_allow (nil

@@ -817,7 +817,8 @@ func TestLaunchFactsCoverEveryField(t *testing.T) {
 	}
 	everyField(t, app, ofApp, nil)
 	everyField(t, app.PrivateKey, func(v config.KeyRef) reach.Set { x := app; x.PrivateKey = v; return ofApp(x) }, nil)
-	everyField(t, gh, func(b config.GitHubBinding) reach.Set { return bindings(config.Bindings{GitHub: &b}) }, nil)
+	everyField(t, gh, func(b config.GitHubBinding) reach.Set { return bindings(config.Bindings{GitHub: &b}) },
+		map[string]string{"AppPermissions": "for app steps only: a session never holds it (launcher.GitHubFor takes it away)"})
 	everyField(t, gh.Owners[0], func(o config.GitHubOwner) reach.Set {
 		return bindings(config.Bindings{GitHub: &config.GitHubBinding{Owners: []config.GitHubOwner{o}}})
 	}, nil)

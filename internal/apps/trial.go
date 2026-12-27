@@ -101,6 +101,13 @@ type Live struct {
 	// cannot be worked out. Its Digest is what a press on the card is bound to.
 	Power      permission.Power
 	PowerKnown bool
+	// Unmet: the project lacks something the app needs now. The gate does not
+	// look at it, since nothing that was approved changed; the runner refuses the
+	// step that uses it, so the run fails. false says nothing while Hash is "": what
+	// the project lacks was not worked out. The scheduler's Live is read without the
+	// check of the agent's account, so there it is true for every app with an agent
+	// step, whatever the account has.
+	Unmet bool
 	// Request is the app's newest record, nil for none or one that cannot be read.
 	Request *permission.Request
 	Now     time.Time
@@ -129,6 +136,7 @@ func LiveApproval(project func(string) (needs.Project, error), sg Signer, latest
 			return lv
 		}
 		lv.Hash, lv.Power, lv.PowerKnown = live.res.NeedsHash, live.power, live.perr == nil
+		lv.Unmet = len(live.res.Unmet) > 0
 		for _, u := range live.res.Unmet {
 			if u.Kind == needs.UnmetAccountUnread {
 				lv.Hold = u.Text
@@ -153,7 +161,7 @@ func (s *Service) Live(in store.Instance) Live {
 // what the app may do now, while the live hash is the confirmed one. The words
 // say what to do: a Hold its own, an approval that ended, was stopped or starts
 // in the future its own, a project or a way of signing that changed
-// (ReasonChangedSinceApproval, ReasonSigningChanged), and the trial's words for
+// (ReasonChangedSinceApproval, changedWords), and the trial's words for
 // everything else. A live hash that cannot be worked out leaves it open: the
 // runner refuses that run with its own words. It reads nothing, so it is safe
 // under the scheduler's lock.
@@ -183,10 +191,13 @@ func ApprovalDecision(in store.Instance, lv Live) (bool, string) {
 		return false, ReasonChangedSinceApproval
 	}
 	if !lv.PowerKnown {
+		if onlyOnGitHub(r.Power) {
+			return false, ReasonGitHubUnknown
+		}
 		return false, ReasonSigningUnknown
 	}
 	if ok, _ := covers(r, lv.Power); !ok {
-		return false, ReasonSigningChanged
+		return false, changedWords(r, lv.Power)
 	}
 	return true, ""
 }
@@ -226,12 +237,15 @@ func (s *Service) Approve(project, app, trialRun, shownHash, actor string) error
 //   - the instance is not waiting for a reconfirm (ErrApproveReconfirm);
 //   - its record is in trial (ErrNotInTrial), trialRun was claimed under that
 //     very record, and it is for the power the app has now (ErrTrialOutdated:
-//     the trial ran before a confirm, or as another role, for example);
+//     the trial ran before a confirm, or as another role, for example). A
+//     repository taken out since then is no reason: the record then loses it too,
+//     so what is approved is what was shown;
 //   - shown is the live needs hash and power now, and that hash is the
 //     confirmed one (ErrNeedsChanged).
 //
-// The app_approved audit row (run id and hash) is written first; if that
-// fails nothing is approved. browserOnly is the API's job (slice F).
+// The app_approved audit row (run id and hash) is written before the approval; if
+// that fails nothing is approved, and a record that lost repositories stays in
+// trial without them. browserOnly is the API's job (slice F).
 func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -244,6 +258,24 @@ func (s *Service) ApproveShown(project, app, trialRun string, shown Shown, actor
 	}
 	now := s.cfg.Now()
 	r := c.request
+	if r.Power.Digest() != c.power.Digest() { // repositories were taken out since (approveChecks)
+		if r, err = s.newTrial(c.in, r.NeedsHash, c.power, r.Term); err != nil {
+			return err
+		}
+		if err := s.grant(c.in, r, actor, "repositories were taken out since the trial · after request "+c.request.ID); err != nil {
+			return err
+		}
+		// Still in trial, for what was on screen. It goes first, since another trial may
+		// have started: then no row says that a record nobody stored was approved.
+		err := s.cfg.Store.ReplaceRequests([]store.Replacement{{InstanceID: c.in.ID, LatestID: c.request.ID, Old: permission.Void, Request: r,
+			TakeTrials: true, Idle: true}})
+		if errors.Is(err, store.ErrBusy) {
+			return ErrRunning
+		}
+		if err != nil {
+			return err
+		}
+	}
 	r.EndsAt = r.Term.End(now)
 	if err := s.recordRequest(ActionApproved, c.in, r, actor, "trial run "+c.run.ID+" · needs "+c.live); err != nil {
 		return fmt.Errorf("apps: the audit row could not be written, so nothing was approved: %w", err)
@@ -272,7 +304,7 @@ func (s *Service) Approvable(project, app, trialRun string) (string, error) {
 
 // approvable is a trial run that can be approved: live is the live needs hash,
 // which equals the confirmed one and the run's, and power the live power, which
-// is the record's.
+// is the record's, but for repositories that were taken out since.
 type approvable struct {
 	in      store.Instance
 	run     store.Run
@@ -340,8 +372,10 @@ func (s *Service) approveChecks(project, app, trialRun string) (approvable, erro
 	if live.perr != nil {
 		return none, fmt.Errorf("%w (%v)", ErrPowerUnknown, live.perr)
 	}
-	// The approval is for what the trial ran with, all of it and nothing more.
-	if latest.Power.Digest() != live.power.Digest() {
+	// The approval is for what the trial ran with, all of it and nothing more. Only
+	// fewer repositories need no other trial: the needs hash does not see them go, so
+	// nothing would ever ask for one.
+	if latest.Power.Digest() != live.power.Digest() && !fewerRepos(latest, live.power) {
 		return none, ErrTrialOutdated
 	}
 	return approvable{in: in, run: run, live: live.res.NeedsHash, power: live.power, request: *latest}, nil

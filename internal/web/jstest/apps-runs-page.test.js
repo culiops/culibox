@@ -1445,6 +1445,13 @@ test("findings: the run page draws a Findings section under the report, a row fo
   assert.ok(open.length >= 2);
 });
 
+test("findings: an empty list is no findings after a run that finished, and says nothing after one that failed", async () => {
+  let t = await openDetail({ findings: { findings: [] } });
+  assert.deepStrictEqual(sectionOf(t).all((n) => n.tag === "p").map((n) => n.textContent), ["This report has no findings."]);
+  t = await openDetail({ findings: { findings: [] }, detail: DETAIL({ run: RUN({ state: "failed", class: "crash", reason: "the findings of this run cannot be read" }) }) });
+  assert.deepStrictEqual(sectionOf(t).all((n) => n.tag === "p").map((n) => n.textContent), ["This run failed, so an empty list does not mean that there is nothing."]);
+});
+
 test("findings: set-aside findings sit in a closed details 'Set aside (N)' that stays as the person left it across a repaint", async () => {
   const t = await openDetail({ findings: FINDINGS() });
   const det = byCls(sectionOf(t), "apprun-aside")[0];
@@ -1551,4 +1558,29 @@ test("findings: a running run that ends is asked for its findings once it has en
   await tick();
   assert.ok(sectionOf(t), "drawn once the run has ended");
   assert.strictEqual(t.box.gets.filter(([p]) => p.endsWith("/findings")).length, 1);
+});
+
+// ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------
+
+test("findings: one that needs the person has a chip that says so, until it is answered", async () => {
+  const f = FINDINGS();
+  f.findings[0].needs_you = true;
+  f.findings[1].needs_you = true; // answered already
+  const t = await openDetail({ findings: f });
+  assert.deepStrictEqual(texts(rowOf(t, "Two instances are untagged"), "chip"), ["Needs you"]);
+  assert.deepStrictEqual(texts(rowOf(t, "A NAT gateway moved 3 GB"), "chip"), []);
+  assert.deepStrictEqual(texts(rowOf(t, "A tiny thing"), "chip"), []);
+});
+
+test("the run page has the GitHub tokens in a list of their own, and a run without one has no such list", async () => {
+  const d = DETAIL();
+  d.measured.mints = [{ provider: "github", connection: "", owner: "acme", repos: 3, outcome: "minted", full_access: false, count: 2 },
+    { provider: "github", connection: "", owner: "acme-labs", repos: 1, outcome: "not_installed", full_access: false, count: 1 }];
+  const t = await openDetail({ detail: d });
+  const heads = texts(t.body, "apprun-h3");
+  assert.ok(heads.includes("GitHub tokens minted"), heads.join());
+  assert.ok(t.body.textContent.includes("2 minted, 1 refused"));
+  assert.ok(t.body.textContent.includes("acme: 2 minted, for 3 repositories"));
+  assert.ok(t.body.textContent.includes("acme-labs: 1 refused, the GitHub App is not installed there"));
+  assert.ok(!texts((await openDetail({})).body, "apprun-h3").includes("GitHub tokens minted"));
 });
