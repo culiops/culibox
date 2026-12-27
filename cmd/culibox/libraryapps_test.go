@@ -22,7 +22,7 @@ func TestLibraryAppsFromCatalog(t *testing.T) {
 	}
 }
 
-// patchApp is the second shipped app; its name is not final.
+// patchApp is the second shipped app.
 const patchApp = "1patch"
 
 func TestNewLibraryListsTheShippedApps(t *testing.T) {

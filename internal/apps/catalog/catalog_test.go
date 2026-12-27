@@ -19,7 +19,7 @@ import (
 	"github.com/culiops/culibox/internal/awsprobe"
 )
 
-// patchApp is the second shipped app; its name is not final.
+// patchApp is the second shipped app.
 const patchApp = "1patch"
 
 func TestCatalogShipsItsApps(t *testing.T) {
