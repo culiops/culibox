@@ -57,6 +57,12 @@ func transport() *http.Transport {
 	t.Protocols = new(http.Protocols)
 	t.Protocols.SetHTTP1(true)
 	t.ForceAttemptHTTP2 = false
+	// The clone still offers HTTP/2 while it signs on (its TLS settings come with
+	// it), and the service then speaks it to a client that cannot read it.
+	if t.TLSClientConfig == nil {
+		t.TLSClientConfig = new(tls.Config)
+	}
+	t.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	t.IdleConnTimeout = 30 * time.Second
 	return t
 }

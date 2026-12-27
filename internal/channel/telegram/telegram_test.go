@@ -2,6 +2,8 @@ package telegram
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -710,6 +712,34 @@ func TestDrop(t *testing.T) {
 	r.events(2)
 	if got := r.in.texts(); !reflect.DeepEqual(got, []string{"first", "after"}) {
 		t.Fatalf("brought: %v", got)
+	}
+}
+
+// TestServerWithHTTP2 calls a server that speaks HTTP/2 to whoever offers it, as
+// the real service does. The made-up one of the other tests has no TLS, where
+// nobody offers anything.
+func TestServerWithHTTP2(t *testing.T) {
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"ok":true,"result":%q}`, r.Proto)
+	}))
+	s.EnableHTTP2 = true
+	s.StartTLS()
+	defer s.Close()
+
+	a := newAPI(Options{Base: s.URL}, token)
+	tr := a.client.Transport.(*http.Transport)
+	if tr.TLSClientConfig == nil {
+		tr.TLSClientConfig = new(tls.Config)
+	}
+	tr.TLSClientConfig.RootCAs = x509.NewCertPool()
+	tr.TLSClientConfig.RootCAs.AddCert(s.Certificate())
+
+	var proto string
+	if err := a.call(t.Context(), "getMe", 10*time.Second, struct{}{}, &proto); err != nil {
+		t.Fatal(err)
+	}
+	if proto != "HTTP/1.1" {
+		t.Errorf("spoke %s, want HTTP/1.1 (see transport)", proto)
 	}
 }
 
