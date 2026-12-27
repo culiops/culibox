@@ -87,7 +87,7 @@
       ]
     },
     {
-      "id": "fix-b197fd234d51c25e-1",
+      "id": "fix-4a0184d5eaea6510-1",
       "group": "fix",
       "title": "acme/shop-web (abcd [x](http://evil.example) <img src=x): 1 alert, 1 critical, attackers use one now. Update abcd [x](http://evil.example) <img src=x> `|`.",
       "collapsed": false,

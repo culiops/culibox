@@ -38,6 +38,11 @@ class CleanTests(unittest.TestCase):
         dirty = "a\x00\n\t\x1b\x7f\x85b\u200b\u202e\u2066\ufeffc\u2028d\u2029e\ud800f"
         self.assertEqual(sp_text.clean(dirty), "abcdef")
 
+    def test_what_no_table_knows_is_dropped_so_every_python_agrees(self):
+        # U+13439 is a format character since Unicode 15 (Python 3.12) and unknown before; U+FDD0 never is a character.
+        # A fix's id holds a folder's name: it must not change with the Python that reads it.
+        self.assertEqual(sp_text.clean("a\U00013439b\ufdd0c"), "abc")
+
     def test_other_text_stays(self):
         self.assertEqual(sp_text.clean("shop web é 漢 [x](y) <b>"), "shop web é 漢 [x](y) <b>")
 
