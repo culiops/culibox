@@ -359,8 +359,23 @@ class IdTests(RankCase):
     def test_one_alert_leaves_keeps_the_id(self):
         self.write("update alert set closed_at = ? where id = ?", NOW, self.first)
         self.assertEqual(self.ids(), self.before)
-        self.write("update alert set closed_at = null")
         self.assertEqual(self.ids(), self.before)
+
+    def test_an_alert_that_was_fixed_and_is_back_makes_a_new_id_once(self):
+        self.write("update alert set closed_at = ? where id = ?", NOW, self.first)
+        self.ids()
+        self.write("update alert set closed_at = null")
+        after = self.ids()[(WEB, "Web")]
+        self.assertEqual(after, self.before[(WEB, "Web")][:-1] + "2")
+        self.assertEqual(self.ids()[(WEB, "Web")], after)
+
+    def test_an_alert_that_is_back_is_not_one_the_person_skipped(self):
+        self.write("update alert set closed_at = ? where id = ?", NOW, self.first)
+        left = self.ids()[(WEB, "Web")]
+        self.answers.append((left, "skip"))
+        self.assertEqual(self.ids()[(WEB, "Web")], left)
+        self.write("update alert set closed_at = null")
+        self.assertNotEqual(self.ids()[(WEB, "Web")], left)
 
     def test_a_new_advisory_makes_a_new_id(self):
         self.put_alert(WEB, manifest="Web/package-lock.json")

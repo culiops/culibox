@@ -114,9 +114,10 @@ def _advisory(alert):
 
 
 def _number(conn, answers):
-    """Give each open fix its gen: one higher when an advisory it never had joins it, when one it had gets its first
-    patched version, when one of its CVEs is on CISA's list for the first time, or when it was gone and is back.
-    What it had is never forgotten, so a list that was short once brings no second message.
+    """Give each open fix its gen: one higher when an advisory joins it that was not open in it the last time, when
+    one that was gets its first patched version, when one of its CVEs is on CISA's list for the first time, or when
+    it was gone and is back. An alert closes only when its repository's list was read to the end (collect), so a
+    list that was cut or not read makes none of them new.
 
     A CVE that leaves the list while the fix is not set aside is kept as exploited_left: the person can then set
     the fix aside without seeing the mark, so the CVE's return raises the gen of a fix that is set aside."""
@@ -139,7 +140,7 @@ def _number(conn, answers):
         if answers.get(_fix_id(fix["key"], gen)) != "skip":
             left |= counted - listed
             counted &= listed
-        now_known = {"advisories": sorted(had | ids), "patched": sorted(had_patch | patched),
+        now_known = {"advisories": sorted(ids), "patched": sorted((had_patch | patched) & ids),
                      "exploited": sorted(counted | hot), "exploited_left": sorted(left - hot)}
         conn.execute("insert or replace into fix(key, gen, known) values (?, ?, ?)",
                      (fix["key"], gen, json.dumps(now_known, ensure_ascii=False)))
