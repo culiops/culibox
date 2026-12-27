@@ -150,7 +150,10 @@ def packages(alerts):
 
 def fix_title(fix):
     alerts = fix["alerts"]
-    where = plain(fix["repo"]["repo"], 80) + (" (%s)" % plain(fix["folder"], 40) if fix["folder"] else "")
+    folder = plain(fix["folder"], 41)
+    if len(folder) > 40:  # a name cut without a word reads as another folder
+        folder = folder[:39] + "\u2026"
+    where = plain(fix["repo"]["repo"], 80) + (" (%s)" % folder if fix["folder"] else "")
     fixable = [a for a in alerts if a["fixed"]]
     what = "update %s" % packages(fixable) if fixable else "no fix yet for %s" % packages(alerts)
     critical = sum(a["severity"] == "critical" for a in alerts)

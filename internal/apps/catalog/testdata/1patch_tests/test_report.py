@@ -508,6 +508,14 @@ class RoomTests(Case):
 
 
 class TitleTests(Case):
+    def test_a_folder_that_was_cut_says_so(self):
+        self.put_repo(WEB)
+        for folder in ("a" * 36 + "/app", "b" * 37 + "/app"):  # 40 characters fit, 41 do not
+            self.put_alert(WEB, manifest=folder + "/package-lock.json")
+        _, got = self.run_both()
+        titles = sorted(got[i]["title"].split(":")[0] for i in self.group("fix"))
+        self.assertEqual(titles, ["%s (%s/app)" % (WEB, "a" * 36), "%s (%s/a\u2026)" % (WEB, "b" * 37)])
+
     def test_the_warning_and_the_counts_are_never_cut(self):
         self.on_cisa("CVE-2026-0001")
         name = "acme/" + "r" * 100
