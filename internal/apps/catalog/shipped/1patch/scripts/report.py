@@ -11,12 +11,12 @@ import os
 import re
 import sys
 import time
+import unicodedata
 
 import rank
 import sp_db
 import sp_io
 import sp_rules
-import sp_text
 
 # The findings contract (CuliBox refuses the whole list for one entry that breaks it).
 MAX_FINDINGS = 500
@@ -31,6 +31,8 @@ STALE_SECONDS = 24 * 3600
 # And CISA's list, after this long without a read.
 CISA_STALE_SECONDS = 7 * 24 * 3600
 
+# Cn too: Python's tables are older than Go's, so a character Go calls a format character can be unknown here.
+_DROPPED = ("Cc", "Cf", "Zl", "Zp", "Cs", "Cn")
 _SPECIAL = re.compile(r"([\\`*_\[\]()#<>!|~{}&@])")
 # An address a renderer makes a link on its own, in the middle of a word too.
 _URL = re.compile(r"(?i)((?:https?|ftp)):(?=//)")
@@ -50,7 +52,7 @@ SIGNS = (("deploy_workflow", "a workflow that deploys"), ("wrangler", "a Cloudfl
 
 def plain(value, limit):
     """value as a title or a button may be: no character that hides, reorders or breaks text, at most limit long."""
-    return sp_text.clean(str(value), limit)
+    return "".join(c for c in str(value) if unicodedata.category(c) not in _DROPPED)[:limit]
 
 
 def md(value, limit=200):
