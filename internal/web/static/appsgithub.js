@@ -82,7 +82,7 @@ function appsGhOwn(r, u) {
 }
 
 // appsGhBlocked: why the server would refuse a turn on or a confirm for GitHub's part of what is missing, "" when it would not. A website is not
-// one of these: the app can be on without it.
+// one of these: the app can be on without it, and every run says that it is missing.
 function appsGhBlocked(r) {
   const missing = appsGhObjs(r && r.unmet);
   if (missing.some((u) => u.kind === "github" || u.kind === "github_token")) return APPS_GH_NEED_CONN;
@@ -187,7 +187,7 @@ function appsGhView(st, profile) {
   for (const u of appsGhObjs(r.unmet).filter((x) => appsGhOwn(r, x))) {
     const host = u.kind === "egress" ? appsGhStr(u.host) : "";
     v.needs.push({
-      text: appsGhSaid(appsGhStr(u.text)), note: host && !locked ? "Its sessions can then reach it too." : "",
+      text: appsGhSaid(appsGhStr(u.text)) + (host ? " Without it, every run fails." : ""), note: host && !locked ? "Its sessions can then reach it too." : "",
       locked: host ? appsAddHostLocked(profile, host) : appsGitHubLocked(profile, u.permissions),
       press: locked || (host === "" && u.kind === "egress") ? null
         : host ? { id: "host:" + host, label: "Allow it", out: "Allowing…" } : { id: "allow", label: "Allow for apps", out: "Allowing…" },

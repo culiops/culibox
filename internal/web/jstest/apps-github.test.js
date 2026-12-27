@@ -265,7 +265,7 @@ test("a press whose dialog is gone: a refusal goes to the card, and a change is 
 
 test("a website the project does not allow: what allowing it means, one save of the project, and the line is gone", async () => {
   const t = await turnOn(reply({ unmet: [HOST] }));
-  assert.deepStrictEqual(texts(body(t), "appgh-need-t"), ["This project does not allow www.cisa.gov."]);
+  assert.deepStrictEqual(texts(body(t), "appgh-need-t"), ["This project does not allow www.cisa.gov. Without it, every run fails."]);
   assert.deepStrictEqual(texts(body(t), "appgh-need-note"), ["Its sessions can then reach it too."]);
   assert.strictEqual(go(t).disabled, false, "a website is no reason against turning on");
   await press(t, "Allow it");

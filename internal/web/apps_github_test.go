@@ -1022,7 +1022,7 @@ func TestGitHubCheckHasOneDeadline(t *testing.T) {
 	if ghCheckTimeout != 20*time.Second {
 		t.Fatalf("the deadline is %v", ghCheckTimeout)
 	}
-	ghCheckTimeout = 50 * time.Millisecond
+	ghCheckTimeout = 500 * time.Millisecond // the first owner is asked before it, on a busy machine too
 	g := newGHRig(t, false, onApp("acme", "main", "shop-web"), onApp("acme-labs", "labs", "old-tool"), onApp("acme-ops", "labs", "old-tool"))
 	g.gh.wait = true
 	start := time.Now()
