@@ -158,6 +158,18 @@ test("pasteGate working, waiting, need, no bracketed paste, no term", () => {
   assert.deepStrictEqual(pasteGate(undefined, null), { ok: false, label: "Paste to session", why: "Not connected" });
 });
 
+test("pasteGate lets a session through that had no turn yet: the agent itself says it is at its prompt", () => {
+  // Enter at Claude's "Trust this folder?" counts as given a turn, so the session is {waiting, no need}: there is no conversation to
+  // read a need from. A question of the agent always has a need, and "pty" is only CuliBox's guess from silence.
+  const s = (o) => Object.assign({ name: "api", activity: "waiting", activity_source: "agent", agent_prompt: true }, o);
+  assert.deepStrictEqual(pasteGate(s(), term(true)), { ok: true, label: "Paste to api", why: "" });
+  assert.strictEqual(pasteGate(s(), term(false)).why, "This program does not accept pasted blocks");
+  assert.strictEqual(pasteGate(s({ activity_source: "pty" }), term(true)).why, "api is waiting on you; answer it first");
+  for (const need of ["ask", "sso", "store_locked", "login", "other"]) assert.strictEqual(pasteGate(s({ need }), term(true)).why, "api is waiting on you; answer it first");
+  assert.strictEqual(pasteGate(s({ activity: "working" }), term(true)).why, "api is working; notes wait here");
+  for (const activity of ["done", "crashed", "exited", undefined]) assert.strictEqual(pasteGate(s({ activity }), term(true)).why, "Not connected");
+});
+
 test("pasteGate lets a finished turn through (R13): waiting with need turn, and idle with need turn", () => {
   const s = (o) => Object.assign({ name: "api", activity: "waiting", need: "turn", agent_prompt: true }, o);
   assert.deepStrictEqual(pasteGate(s(), term(true)), { ok: true, label: "Paste to api", why: "" });

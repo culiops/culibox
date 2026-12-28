@@ -19,9 +19,10 @@ function rangeRef(rel, a, b) {
 // never presses Enter, but typing into a prompt that is waiting on a permission
 // choice or a sign-in would put the text where an answer is expected, so a session
 // that waits on the user for anything but a finished turn is refused.
-//   ok       idle or working, with no need; or need "turn".
+//   ok       idle or working, with no need; or need "turn"; or "waiting" with no need when the agent itself says it is at its
+//            prompt (activity_source "agent"): it had no turn yet, and a question of its own would have need "ask".
 //   refused  need "ask", "sso", "store_locked", "login" or any other non-empty need; activity
-//            "waiting" with no need; an exited session; no session.
+//            "waiting" with no need on CuliBox's guess from silence; an exited session; no session.
 // need "turn" passes on purpose (ruling R1): a Claude session that finished its turn
 // is {activity: "waiting", need: "turn"} (internal/session/peek.go), and that is the
 // open prompt the user wants a reference typed into.
@@ -31,6 +32,7 @@ function insertGate(session) {
   // "done" is the activity of a session that exited, and "crashed" of one that died.
   if (session.exited || session.activity === "done" || session.activity === "crashed") return { ok: false, why: name + " has exited" };
   if (session.need === "turn") return { ok: true, why: "" };
+  if (!session.need && session.activity === "waiting" && session.activity_source === "agent") return { ok: true, why: "" };
   if (session.need || session.activity === "waiting") return { ok: false, why: name + " is waiting on you; answer it first" };
   if (session.activity === "idle" || session.activity === "working") return { ok: true, why: "" };
   return { ok: false, why: name + " is not ready for input" }; // detached, or an activity this build does not know

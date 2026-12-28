@@ -212,6 +212,10 @@ type sessionMeta struct {
 	// GivenSessionID is the agent conversation the host itself started the session
 	// on (Session.givenID): the only one of a box that Launch speaks for.
 	GivenSessionID string `json:"given_session_id,omitempty"`
+	// TermModes are the modes the session's program had set in the terminal
+	// (recordTermModes). Records from before lack it: a page then learns them
+	// when the program says them next.
+	TermModes *termModes `json:"term_modes,omitempty"`
 	// NameGiven says a person typed Name. Records from before 0.78.0 lack it (nameWasGiven).
 	NameGiven bool `json:"name_given,omitempty"`
 	// Left marks a boxed session whose row is gone while its agent may still run
@@ -327,6 +331,35 @@ func (sc *sidecar) setSubmitted(id string) {
 	md.Submitted = boolPtr(true)
 	sc.m[id] = md
 	_ = sc.flushLocked()
+}
+
+// setTermModes records the terminal modes of the sessions in now, in one write and
+// only when one of them changed; it reports whether it wrote. An id with no record
+// is left out, so a session that is gone cannot come back.
+func (sc *sidecar) setTermModes(now map[string]termModes) bool {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	changed := false
+	for id, modes := range now {
+		md, ok := sc.m[id]
+		if !ok {
+			continue
+		}
+		var was termModes
+		if md.TermModes != nil {
+			was = *md.TermModes
+		}
+		if was == modes {
+			continue
+		}
+		md.TermModes = &modes
+		sc.m[id] = md
+		changed = true
+	}
+	if changed {
+		_ = sc.flushLocked()
+	}
+	return changed
 }
 
 // setEndedAt records when the agent exited. No-op if the id is absent, so a

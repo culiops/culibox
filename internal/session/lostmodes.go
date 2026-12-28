@@ -1,6 +1,9 @@
 package session
 
-import "bytes"
+import (
+	"bytes"
+	"maps"
+)
 
 // lostModes follows the bytes that leave the ring, for the modes a terminal that is
 // given the rest has to be told first: bracketed paste (DEC private mode 2004) and
@@ -126,4 +129,52 @@ func (m *lostModes) prelude() []byte {
 		out = append(out, m.seq[:m.n]...)
 	}
 	return out
+}
+
+// termModes is what lostModes knows once a stream was read, as a session's record
+// keeps it: CuliBox has no output from before its own restart, and a program that
+// says its modes once does not say them again.
+type termModes struct {
+	Paste     bool `json:"paste,omitempty"`
+	PasteSeen bool `json:"paste_seen,omitempty"`
+	Alt       bool `json:"alt,omitempty"`
+}
+
+// modes are the terminal's modes after all output so far.
+func (r *ring) modes() termModes {
+	m := r.lost
+	m.feed(r.buf)
+	return termModes{Paste: m.paste, PasteSeen: m.pasteSeen, Alt: m.alt}
+}
+
+// startsWith makes was the modes at the ring's start. nil, or a ring that let output
+// go already, changes nothing: what the program said since counts.
+func (r *ring) startsWith(was *termModes) {
+	if was == nil || r.start > 0 {
+		return
+	}
+	r.lost.paste, r.lost.pasteSeen, r.lost.alt = was.Paste, was.PasteSeen, was.Alt
+}
+
+// recordTermModes keeps every live session's terminal modes in its record. It is
+// called at every tick of PollConversations and at the end of the server, so only a
+// server that dies can leave a record a few seconds old.
+func (m *Manager) recordTermModes() {
+	m.mu.Lock()
+	sc := m.sidecar
+	sessions := make(map[string]*Session, len(m.sessions))
+	maps.Copy(sessions, m.sessions)
+	m.mu.Unlock()
+	if sc == nil {
+		return
+	}
+	now := make(map[string]termModes, len(sessions))
+	for id, s := range sessions {
+		s.mu.Lock()
+		if !s.exited {
+			now[id] = s.rb.modes()
+		}
+		s.mu.Unlock()
+	}
+	sc.setTermModes(now)
 }

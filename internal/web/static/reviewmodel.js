@@ -153,7 +153,9 @@ function notesPendingByPath(list) {
 // answering or reconnecting will not change it. Ruling R13:
 // need "turn" passes, as in insertGate (editorref.js): a Claude session that finished its turn is {activity: "waiting", need: "turn"}
 // (internal/session/peek.go), and that open prompt is where the review message belongs; need "ask", "sso", "store_locked", "login", any other
-// need, and a waiting session with no need are refused. A session that is neither idle, working nor waiting (done, crashed, exited)
+// need, and a waiting session with no need are refused. One that waits with no need passes when the agent itself says so
+// (activity_source "agent"): it had no turn yet, so there is no conversation to read a need from, and its own question would have
+// need "ask". A session that is neither idle, working nor waiting (done, crashed, exited)
 // has no terminal to paste into and reads "Not connected". Only a strict `true` from xterm passes, so a program that never asked
 // for bracketed paste gets no block typed at it. This is the agent-state half; the visibility half (insertDecision) is the bar's.
 //
@@ -173,7 +175,7 @@ function agentPromptGate(session, term) {
   if (session.agent_prompt !== true) return no("This session has no agent prompt");
   if (!term || !term.term) return no("Not connected");
   if (session.activity === "working") return no(name + " is working; wait until it finishes", true);
-  const turn = session.need === "turn";
+  const turn = session.need === "turn" || (!session.need && session.activity === "waiting" && session.activity_source === "agent");
   if (turn && session.activity !== "waiting" && session.activity !== "idle") return no("Not connected"); // a finished turn of a session that is over
   if (!turn && (session.activity === "waiting" || session.need)) return no(name + " is waiting on you; answer it first");
   if (!turn && session.activity !== "idle") return no("Not connected");

@@ -118,8 +118,8 @@ function svPromptGate(row, term) {
 // May a saved COMMAND be typed into this session now (D7)? {ok, why}. It must be a running shell that waits on nobody, connected, on
 // the normal screen (vim, less and an agent started by hand use the alternate one) and with bracketed paste on: bash and zsh turn it
 // on at their prompt and off while a program runs, so a y/n question refuses too. A shell this page never saw turn it on
-// (pasteSeen, terminal-tab.js) either cannot (dash, macOS's bash 3.2) or was at its prompt before CuliBox restarted, which kept
-// none of its output: its next prompt tells. One that has just printed reads "working" and passes; the terminal, not the activity,
+// (pasteSeen, terminal-tab.js) either cannot (dash, macOS's bash 3.2) or was started by a CuliBox that did not record it over a
+// restart: its next prompt tells. One that has just printed reads "working" and passes; the terminal, not the activity,
 // says whether it is at its prompt.
 // The sentences name the shell by row.name: pass a row whose name is the one on screen ("shell 1", shellLabel).
 function svShellGate(row, term) {
