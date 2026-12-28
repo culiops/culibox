@@ -1,12 +1,14 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +41,7 @@ func newEachRig(t *testing.T, ids ...string) *eachRig {
 	a := newAgentRig(t)
 	a.app.Manifest.Steps[0].Files = []string{"prompts.json"} // collect declares the list
 	r := &eachRig{agentRig: a, st: a.step("think")}
-	r.st.Each = "collect/prompts.json"
+	r.st.Each, r.st.Tools, r.st.State = "collect/prompts.json", "none", "none"
 	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
 		return answered(s, 0.10), nil
 	}
@@ -103,7 +105,7 @@ func (r *eachRig) results() []string {
 	var out []string
 	for _, res := range doc.Results {
 		switch {
-		case res.Error == "" && string(res.Output) == goodOutput:
+		case res.Error == "" && res.Output != nil:
 			out = append(out, res.ID+":ok")
 		case res.Error != "" && res.Output == nil:
 			out = append(out, res.ID+":"+res.Error)
@@ -184,7 +186,7 @@ func fixtureStream(t *testing.T, name string) stepbox.Result {
 
 func TestEachRunsEveryItemInItsOwnBox(t *testing.T) {
 	r := newEachRig(t, "a", "b", "c")
-	var listSeen []bool
+	var seen []string
 	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
 		// A box starts empty: nothing an earlier item wrote is there.
 		if _, err := os.Stat(filepath.Join(f.Dir(), "home", "mark")); !errors.Is(err, fs.ErrNotExist) {
@@ -193,8 +195,9 @@ func TestEachRunsEveryItemInItsOwnBox(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(f.Dir(), "home", "mark"), []byte(id), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, err := os.Stat(filepath.Join(f.Dir(), "in", "collect", "prompts.json"))
-		listSeen = append(listSeen, err == nil)
+		// No inputs at all: the list holds every other item.
+		seen = append(seen, walk(t, filepath.Join(f.Dir(), "in"))...)
+		seen = append(seen, walk(t, filepath.Join(f.Dir(), "state"))...)
 		if g, ok := r.eg.boundTo(s.Name); !ok || r.eg.liveCount() != 1 || !slices.Equal(g.Hosts, []string{"api.anthropic.com"}) {
 			t.Errorf("item %s: principal %+v (%v), %d live", id, g, ok, r.eg.liveCount())
 		}
@@ -232,8 +235,8 @@ func TestEachRunsEveryItemInItsOwnBox(t *testing.T) {
 	if r.eg.verifyCount() != 1 {
 		t.Errorf("containment checked %d times, want once for the step", r.eg.verifyCount())
 	}
-	if !slices.Equal(listSeen, []bool{true, true, true}) {
-		t.Errorf("the step's inputs: %v", listSeen)
+	if len(seen) != 0 {
+		t.Errorf("a box sees more than its item: %q", seen)
 	}
 	if res.Tunnels["api.anthropic.com"] != 3 {
 		t.Errorf("tunnels %v, want one a box", res.Tunnels)
@@ -241,8 +244,8 @@ func TestEachRunsEveryItemInItsOwnBox(t *testing.T) {
 	if p, ok := r.kept("think", "prompt.txt"); !ok || p != string(prompt) {
 		t.Errorf("kept prompt %q", p)
 	}
-	if _, ok := r.kept("think", "in-state.db"); !ok {
-		t.Error("the state the step read was not kept")
+	if _, ok := r.kept("think", "in-state.db"); ok {
+		t.Error("a state was kept for a step that reads none")
 	}
 	if left := walk(t, filepath.Join(r.inst, "runs", testRun, "think", "items")); len(left) != 0 {
 		t.Errorf("streams of good items were kept: %q", left)
@@ -350,15 +353,15 @@ func TestEachStopsWhenSignedOut(t *testing.T) {
 func TestEachStopsAtTheUsageLimit(t *testing.T) {
 	r := newEachRig(t, "a", "b", "c")
 	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
-		if id == "a" {
+		if id == "b" { // answers were paid for: it ends the step all the same
 			return fixtureStream(t, "quota.jsonl"), nil
 		}
 		return answered(s, 0.25), nil
 	}
 	res := r.go1()
 	r.failed(res, ClassQuota, "limit")
-	if !slices.Equal(r.asked, []string{"a"}) {
-		t.Fatalf("ran %q, want only a", r.asked)
+	if !slices.Equal(r.asked, []string{"a", "b"}) {
+		t.Fatalf("ran %q, want the list to end at b", r.asked)
 	}
 	r.ended()
 }
@@ -384,6 +387,239 @@ func TestEachStopsWithoutTheBoxLayer(t *testing.T) {
 		t.Fatalf("ran %q, %d checks", r.asked, r.eg.verifyCount())
 	}
 	r.spent(res, 0)
+}
+
+// errorText is what the step kept about an item that did not answer.
+func (r *eachRig) errorText(id string) string {
+	r.t.Helper()
+	text, ok := r.kept("think", "items/"+id+"/error.txt")
+	if !ok {
+		r.t.Fatalf("no error.txt for %s", id)
+	}
+	return text
+}
+
+// A box layer that goes away in the middle costs the item it hit, not the
+// answers already paid for.
+func TestEachKeepsTheAnswersWhenTheBoxLayerFailsOnce(t *testing.T) {
+	r := newEachRig(t, "a", "b", "c", "d")
+	r.eg.readyErrs = []error{nil, errors.New("docker is restarting")}
+	res := r.go1()
+	r.want(res, "a:ok", "b:need_unmet", "c:ok", "d:ok")
+	if !slices.Equal(r.asked, []string{"a", "c", "d"}) {
+		t.Fatalf("ran %q", r.asked)
+	}
+	r.spent(res, 0.30)
+	if text := r.errorText("b"); !strings.Contains(text, reasonNoBoxLayer) || !strings.Contains(text, "docker is restarting") {
+		t.Errorf("error.txt of b: %q", text)
+	}
+	r.ended()
+}
+
+// Once more than a third has failed the step fails whatever the rest says, so
+// the rest is not paid for.
+func TestEachStopsOnceAThirdHasFailed(t *testing.T) {
+	r := newEachRig(t, "a", "b", "c", "d", "e", "f")
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if id == "a" || id == "b" || id == "d" {
+			return crashed(), nil
+		}
+		return answered(s, 0.10), nil
+	}
+	res := r.go1()
+	r.failed(res, ClassCrash, "3 of 6 items failed, the first was a (crash)")
+	// Two of six is not over a third: the third failure, d, ends it.
+	if !slices.Equal(r.asked, []string{"a", "b", "c", "d"}) {
+		t.Fatalf("ran %q, want the list to end at d", r.asked)
+	}
+	r.ended()
+}
+
+// The third is of the items that did not end in budget or timeout.
+func TestEachThirdIsOfTheItemsThatRan(t *testing.T) {
+	ids := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
+	wrongShape := func(s stepbox.Step) stepbox.Result {
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), `{"findings":1}`, 0.10))}
+	}
+	run := func(t *testing.T, usd float64) (*eachRig, AgentStepResult) {
+		r := newEachRig(t, ids...)
+		r.st.Limits.USD = usd
+		r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			if id == "b" || id == "d" {
+				return wrongShape(s), nil
+			}
+			return answered(s, 0.10), nil
+		}
+		return r, r.go1()
+	}
+	t.Run("two of six is not over", func(t *testing.T) {
+		r, res := run(t, 0.60)
+		r.want(res, "a:ok", "b:schema_invalid", "c:ok", "d:schema_invalid", "e:ok", "f:ok", "g:budget", "h:budget", "i:budget", "j:budget")
+	})
+	t.Run("two of five is over", func(t *testing.T) {
+		r, res := run(t, 0.50)
+		r.failed(res, ClassCrash, "2 of 5 items failed, the first was b (schema_invalid)")
+	})
+	t.Run("four crashes and eight out of money", func(t *testing.T) {
+		r := newEachRig(t, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l")
+		r.st.Limits.USD = 0.21
+		r.play = func(string, *stepbox.Folder, stepbox.Step) (stepbox.Result, error) { return crashed(), nil }
+		res := r.go1()
+		r.failed(res, ClassCrash, "4 of 4 items failed, the first was a (crash)")
+		if len(r.asked) != 4 {
+			t.Fatalf("ran %q", r.asked)
+		}
+	})
+}
+
+// A list in which nothing was answered is no result, whatever the reason.
+func TestEachFailsWithNoAnswerAtAll(t *testing.T) {
+	outOfMoney := func(t *testing.T) stepbox.Result { return fixtureStream(t, "budget_hit.jsonl") }
+	outOfTime := stepbox.Result{ExitCode: -1, Fail: stepbox.FailTimeout, Reason: "the step ran past its time limit"}
+	t.Run("no money for the first", func(t *testing.T) {
+		r := newEachRig(t, "a", "b")
+		r.st.Limits.USD = 0.01
+		r.failed(r.go1(), ClassBudgetHit, "no item was answered: the money ran out")
+		if len(r.asked) != 0 {
+			t.Fatalf("ran %q", r.asked)
+		}
+	})
+	for name, c := range map[string]struct {
+		firstIsTime bool
+		want        Class
+		words       string
+	}{"the money first": {false, ClassBudgetHit, "the money ran out"}, "the time first": {true, ClassTimeout, "the time ran out"}} {
+		t.Run(name, func(t *testing.T) {
+			r := newEachRig(t, "a", "b")
+			r.st.Limits.USD = 5
+			r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+				if (id == "a") == c.firstIsTime {
+					return outOfTime, nil
+				}
+				return outOfMoney(t), nil
+			}
+			r.failed(r.go1(), c.want, "no item was answered: "+c.words)
+		})
+	}
+}
+
+// The step's reason and every log line name an item by id and class only: a
+// schema error quotes the answer and a stderr tail can quote anything. The
+// detail is in the item's error.txt.
+func TestEachReasonAndLogHoldNoText(t *testing.T) {
+	r := newEachRig(t, "a", "b", "c")
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		switch id {
+		case "b":
+			out := `{"headline":"h","notes":[],"WORDS-of-the-answer":1}`
+			return stepbox.Result{Stdout: []byte(stream(sessionOf(s), out, 0.10))}, nil
+		case "c":
+			res := crashed()
+			res.Stderr = "WORDS-on-stderr"
+			return res, nil
+		}
+		return answered(s, 0.10), nil
+	}
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	res := r.go1()
+	r.failed(res, ClassCrash)
+	if want := "2 of 3 items failed, the first was b (schema_invalid)"; res.Outcome.Reason != want {
+		t.Errorf("reason %q, want %q", res.Outcome.Reason, want)
+	}
+	for _, words := range []string{"WORDS-", "ask b"} {
+		if strings.Contains(logs.String(), words) {
+			t.Errorf("the log holds %q: %s", words, logs.String())
+		}
+	}
+	for _, line := range []string{"item b: schema_invalid", "item c: crash"} {
+		if !strings.Contains(logs.String(), line) {
+			t.Errorf("the log does not say %q: %s", line, logs.String())
+		}
+	}
+	if text := r.errorText("b"); !strings.Contains(text, "schema_invalid") || !strings.Contains(text, "WORDS-of-the-answer") {
+		t.Errorf("error.txt of b: %q", text)
+	}
+	if text := r.errorText("c"); !strings.Contains(text, "WORDS-on-stderr") {
+		t.Errorf("error.txt of c: %q", text)
+	}
+}
+
+// The parser's complaint quotes the list, so it goes nowhere.
+func TestEachBadListErrorHoldsNoText(t *testing.T) {
+	r := newEachRig(t)
+	r.list(`{"items":[{"id":"a","text":9e999}]}`)
+	res := r.go1()
+	r.failed(res, ClassCrash, "the step's list")
+	if res.Outcome.Err != nil {
+		t.Fatalf("an error that goes to the log: %v", res.Outcome.Err)
+	}
+}
+
+// The streams of the items in error share one bound.
+func TestEachBoundsTheKeptStreams(t *testing.T) {
+	old := savedStreamCap
+	savedStreamCap = 300
+	t.Cleanup(func() { savedStreamCap = old })
+	r := newEachRig(t, "a", "b", "c", "d", "e", "f", "g", "h", "i")
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if id == "b" || id == "d" || id == "f" {
+			return stepbox.Result{ExitCode: 1, Stdout: []byte(strings.Repeat("x", 200))}, nil
+		}
+		return answered(s, 0.10), nil
+	}
+	r.want(r.go1(), "a:ok", "b:crash", "c:ok", "d:crash", "e:ok", "f:crash", "g:ok", "h:ok", "i:ok")
+	for id, want := range map[string]string{
+		"b": strings.Repeat("x", 200),
+		"d": strings.Repeat("x", 100) + streamCutMarker,
+		"f": streamCutMarker,
+	} {
+		if got, _ := r.kept("think", "items/"+id+"/stream.jsonl"); got != want {
+			t.Errorf("stream of %s: %d bytes %q, want %d", id, len(got), got, len(want))
+		}
+	}
+}
+
+// The approval can take long to answer: the box gets what is left after it,
+// and none when nothing is.
+func TestEachTimeIsReadAfterTheApproval(t *testing.T) {
+	r := newEachRig(t, "a", "b", "c")
+	now := r.clock()
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		*now = now.Add(5 * time.Minute)
+		return answered(s, 0.10), nil
+	}
+	as := r.step1() // the step's limit is 15 minutes
+	as.MayGoOn = func() (Outcome, bool) {
+		*now = now.Add(4 * time.Minute)
+		return Outcome{}, true
+	}
+	res := r.runAgent(as)
+	r.want(res, "a:ok", "b:ok", "c:timeout")
+	var limits []time.Duration
+	for _, s := range r.boxes {
+		limits = append(limits, s.Timeout)
+	}
+	if want := []time.Duration{15 * time.Minute, 6 * time.Minute}; !slices.Equal(limits, want) {
+		t.Fatalf("time limits %v, want %v", limits, want)
+	}
+}
+
+// A stored manifest is not validated again: a step with each that could read
+// files is refused before anything starts.
+func TestEachRefusesToolsOrState(t *testing.T) {
+	for name, edit := range map[string]func(st *manifest.Step){
+		"all tools": func(st *manifest.Step) { st.Tools = "" },
+		"read":      func(st *manifest.Step) { st.Tools = "read" },
+		"state":     func(st *manifest.Step) { st.State = "read" },
+	} {
+		r := newEachRig(t, "a")
+		edit(&r.st)
+		if _, err := r.agent.Run(context.Background(), r.step1()); err == nil || len(r.asked) != 0 {
+			t.Errorf("%s: err %v, ran %q", name, err, r.asked)
+		}
+	}
 }
 
 func TestEachGoesOnAfterOneCrash(t *testing.T) {
@@ -423,14 +659,14 @@ func TestEachItemErrorClasses(t *testing.T) {
 	if !slices.Equal(r.asked, []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}) {
 		t.Fatalf("ran %q: a wrong shape is not retried", r.asked)
 	}
-	// stream.jsonl of the items in error, and of no other.
-	want := []string{"b/", "b/stream.jsonl", "d/", "d/stream.jsonl", "f/", "f/stream.jsonl"}
+	// A stream and an error text of the items in error, and of no other.
+	want := []string{"b/", "b/error.txt", "b/stream.jsonl", "d/", "d/error.txt", "d/stream.jsonl", "f/", "f/error.txt", "f/stream.jsonl"}
 	got := walk(t, filepath.Join(r.inst, "runs", testRun, "think", "items"))
 	for i := range got {
 		got[i] = filepath.ToSlash(got[i])
 	}
 	if len(got) != len(want) {
-		t.Fatalf("kept %q, want the streams of b, d and f", got)
+		t.Fatalf("kept %q, want the streams and errors of b, d and f", got)
 	}
 	for _, id := range []string{"b", "d", "f"} {
 		if _, ok := r.kept("think", "items/"+id+"/stream.jsonl"); !ok {
@@ -448,11 +684,11 @@ func TestEachFailsOverAThird(t *testing.T) {
 		return answered(s, 0.10), nil
 	}
 	res := r.go1()
-	r.failed(res, ClassCrash, "2 of 5", "b", noResultReason)
-	if len(r.asked) != 5 {
-		t.Fatalf("ran %q, want every item", r.asked)
+	r.failed(res, ClassCrash, "2 of 5 items failed, the first was b (crash)")
+	if len(r.asked) != 4 {
+		t.Fatalf("ran %q, want the list to end at d", r.asked)
 	}
-	r.spent(res, 0.10*3+0.10+0.10) // each crash counts as the average
+	r.spent(res, 0.10*2+0.10+0.10) // each crash counts as the average
 	for _, id := range []string{"b", "d"} {
 		if _, ok := r.kept("think", "items/"+id+"/stream.jsonl"); !ok {
 			t.Errorf("no stream of %s", id)
@@ -469,7 +705,7 @@ func TestEachWrongShapeIsNotRetried(t *testing.T) {
 		return fixtureStream(t, "schema_mismatch.jsonl"), nil
 	}
 	res := r.go1()
-	r.failed(res, ClassCrash, "2 of 2", "schema")
+	r.failed(res, ClassCrash, "1 of 2 items failed", "(schema_invalid)")
 	if isShape(res.Outcome.Class) {
 		t.Fatalf("class %s would be retried", res.Outcome.Class)
 	}
@@ -478,12 +714,15 @@ func TestEachWrongShapeIsNotRetried(t *testing.T) {
 // A conversation stopped at its own cap is a budget error too, and neither
 // counts towards the third.
 func TestEachConversationsOverTheirCapAreNotCounted(t *testing.T) {
-	r := newEachRig(t, "a", "b")
+	r := newEachRig(t, "a", "b", "c")
 	r.st.Limits.USD = 5
-	r.play = func(string, *stepbox.Folder, stepbox.Step) (stepbox.Result, error) {
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if id == "c" {
+			return answered(s, 0.10), nil
+		}
 		return fixtureStream(t, "budget_hit.jsonl"), nil
 	}
-	r.want(r.go1(), "a:budget", "b:budget")
+	r.want(r.go1(), "a:budget", "b:budget", "c:ok")
 }
 
 func TestEachBudgetErrorsKeepTheAnswers(t *testing.T) {
@@ -525,18 +764,22 @@ func TestEachTimesOut(t *testing.T) {
 // A box stopped at the time that was left is that item's timeout, and a
 // timeout does not count towards the third.
 func TestEachBoxOverItsTimeIsATimeout(t *testing.T) {
-	r := newEachRig(t, "a", "b")
+	r := newEachRig(t, "a", "b", "c")
 	now := r.clock()
 	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if id == "a" {
+			*now = now.Add(5 * time.Minute)
+			return answered(s, 0.10), nil
+		}
 		*now = now.Add(s.Timeout)
 		return stepbox.Result{ExitCode: -1, Fail: stepbox.FailTimeout, Reason: "the step ran past its time limit"}, nil
 	}
 	res := r.go1()
-	r.want(res, "a:timeout", "b:timeout")
-	if len(r.asked) != 1 {
-		t.Fatalf("ran %q, want only a: the time is gone", r.asked)
+	r.want(res, "a:ok", "b:timeout", "c:timeout")
+	if len(r.asked) != 2 {
+		t.Fatalf("ran %q, want a and b: the time is gone", r.asked)
 	}
-	if _, ok := r.kept("think", "items/a/stream.jsonl"); !ok {
+	if _, ok := r.kept("think", "items/b/stream.jsonl"); !ok {
 		t.Error("no stream of the item that ran out of time")
 	}
 }
@@ -774,7 +1017,7 @@ func TestEachKeepsNoToken(t *testing.T) {
 	}
 }
 
-func TestEachTokenInTheReasonIsRedacted(t *testing.T) {
+func TestEachTokenInTheErrorTextIsRedacted(t *testing.T) {
 	const token = "sk-test-token"
 	r := newEachRig(t, "a")
 	r.play = func(string, *stepbox.Folder, stepbox.Step) (stepbox.Result, error) {
@@ -783,9 +1026,10 @@ func TestEachTokenInTheReasonIsRedacted(t *testing.T) {
 		return res, nil
 	}
 	res := r.go1()
-	r.failed(res, ClassCrash, "bad login", redactedToken)
-	if strings.Contains(res.Outcome.Reason, token) {
-		t.Fatalf("reason %q", res.Outcome.Reason)
+	r.failed(res, ClassCrash)
+	text := r.errorText("a")
+	if !strings.Contains(text, "bad login "+redactedToken) || strings.Contains(text+res.Outcome.Reason, token) {
+		t.Fatalf("error.txt %q, reason %q", text, res.Outcome.Reason)
 	}
 }
 
@@ -808,22 +1052,52 @@ func (r *eachRig) anySchema() {
 	r.app = app
 }
 
-// output.json has the same bound as a plain step's: over it there is no part
-// of a list, and no more is paid for.
-func TestEachOutputTooLarge(t *testing.T) {
-	r := newEachRig(t, "a", "b", "c", "d")
-	r.anySchema()
-	big := `{"headline":"` + strings.Repeat("h", 400<<10) + `","notes":[]}`
-	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
-		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), big, 0.10))}, nil
+// output.json has the same bound as a plain step's. An answer that does not
+// fit, with room kept for the lines of the rest, is that item's error.
+func TestEachAnswerThatDoesNotFit(t *testing.T) {
+	answer := func(n int) string { return `{"h":"` + strings.Repeat("h", n) + `"}` }
+	const big = 600 << 10
+	line := func(id string, n int) int { return len(`{"id":"` + id + `","output":` + answer(n) + `}`) }
+	// What is left for d's line when e's may still need its longest error line.
+	room := MaxOutputJSON - len(`{"results":[]}`) - (line("a", 0) + 1) - (line("b", 0) + 1) - (line("c", big) + 1) -
+		(len(`{"id":"e","error":"schema_invalid"}`) + 1)
+	fits := room - line("d", 0)
+	run := func(t *testing.T, n int) (*eachRig, AgentStepResult) {
+		r := newEachRig(t, "a", "b", "c", "d", "e")
+		r.anySchema()
+		r.st.Limits.USD = 1
+		r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+			out, cost := answer(0), 0.01
+			switch id {
+			case "c":
+				out = answer(big)
+			case "d": // the last of the money: e is out of it
+				out, cost = answer(n), 0.97
+			}
+			return stepbox.Result{Stdout: []byte(stream(sessionOf(s), out, cost))}, nil
+		}
+		return r, r.go1()
 	}
-	res := r.go1()
-	r.failed(res, ClassCrash, "over 1 MiB")
-	if !slices.Equal(r.asked, []string{"a", "b", "c"}) {
-		t.Fatalf("ran %q, want to stop at the answer that does not fit", r.asked)
+	for name, c := range map[string]struct {
+		n    int
+		want string
+	}{"it just fits": {fits, "d:ok"}, "one byte over": {fits + 1, "d:crash"}} {
+		t.Run(name, func(t *testing.T) {
+			r, res := run(t, c.n)
+			r.want(res, "a:ok", "b:ok", "c:ok", c.want, "e:budget")
+			if b, _ := r.kept("think", "output.json"); len(b) > MaxOutputJSON {
+				t.Fatalf("output.json is %d bytes", len(b))
+			}
+			if c.want == "d:crash" {
+				if text := r.errorText("d"); !strings.Contains(text, "does not fit") {
+					t.Errorf("error.txt of d: %q", text)
+				}
+				if _, ok := r.kept("think", "items/d/stream.jsonl"); !ok {
+					t.Error("no stream of d")
+				}
+			}
+		})
 	}
-	r.spent(res, 0.30)
-	r.ended()
 }
 
 // The whole run: the list comes from a code step, the step's cost and tunnels
@@ -836,7 +1110,7 @@ func TestEachInARun(t *testing.T) {
 			case "collect":
 				st.Files = []string{"prompts.json"}
 			case "think":
-				st.Each = "collect/prompts.json"
+				st.Each, st.Tools, st.State = "collect/prompts.json", "none", "none"
 			case "check":
 				st.RetryAgent = nil
 			}

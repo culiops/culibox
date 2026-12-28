@@ -3,9 +3,11 @@ package runner
 // This file runs an agent step with each: the items of a list an earlier step
 // kept, one throwaway box and conversation each, one after another, under the
 // step's one money and time limit. The box, network and stream part is the one
-// a plain agent step uses (agentstep.go). It keeps one output.json with an
-// answer or an error for every item, no conversation, and the stream of the
-// items in error only.
+// a plain agent step uses (agentstep.go). A box gets the prompt and its item:
+// no tool, no input, no state. The step keeps one output.json with an answer or
+// an error for every item, no conversation, and for the items that did not
+// answer their stream and error text. Its reason and its log lines name such an
+// item by id and class only: the rest can quote a prompt or an answer.
 
 import (
 	"bytes"
@@ -45,15 +47,19 @@ const (
 )
 
 // itemBudget is an item's error when the money ran out, whether before it or in
-// it. The other errors are the engine's classes.
+// it (ClassBudgetHit). The other errors are the engine's classes.
 const itemBudget = "budget"
 
 // reasonStopped is what a box stopped by CuliBox says (stepbox), for a stop
 // that lands between two boxes.
 const reasonStopped = "CuliBox stopped the step"
 
-// keptItemsDir holds the streams of the items in error, as <id>/stream.jsonl.
-const keptItemsDir = "items"
+// keptItemsDir holds what the items that did not answer left, as
+// <id>/stream.jsonl and <id>/error.txt.
+const (
+	keptItemsDir  = "items"
+	keptErrorName = "error.txt"
+)
 
 var itemIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 
@@ -80,7 +86,9 @@ type eachRun struct {
 	// spent is what the conversations cost, over ran of them.
 	spent float64
 	ran   int
-	res   *AgentStepResult
+	// streamLeft is what the kept streams of the step may still take.
+	streamLeft int
+	res        *AgentStepResult
 }
 
 // runEach is attempt for a step with each. It is never retried (the manifest
@@ -107,21 +115,13 @@ func (a *AgentExecutor) runEach(ctx context.Context, as AgentStep, instDir strin
 	if !ok {
 		return end(refused)
 	}
-	// What a replay needs, once: the prompt (the items are in the list) and the
-	// state every box gets a copy of, which does not change while the step runs.
+	// What a replay needs beside the list: the prompt.
 	rel := filepath.Join("runs", as.RunID, as.Step.ID)
-	if as.Step.State == "read" {
-		unlock := a.e.locks.lock(as.Instance.ID)
-		err := keepHostState(instDir, rel)
-		unlock()
-		if err != nil {
-			return fail("the step's copy of the state could not be made", err)
-		}
-	}
 	if err := keepBytes(instDir, rel, keptPromptName, []byte(p.prompt)); err != nil {
 		return fail("the step's prompt could not be kept", err)
 	}
-	x := &eachRun{a: a, as: as, instDir: instDir, p: p, cc: as.Containment, cache: as.Schema, res: &result}
+	x := &eachRun{a: a, as: as, instDir: instDir, p: p, cc: as.Containment, cache: as.Schema,
+		streamLeft: savedStreamCap, res: &result}
 	if x.cc == nil {
 		x.cc = &ContainmentCheck{}
 	}
@@ -130,78 +130,131 @@ func (a *AgentExecutor) runEach(ctx context.Context, as AgentStep, instDir strin
 	}
 
 	deadline := a.e.now().Add(time.Duration(as.Step.Limits.Minutes) * time.Minute)
-	var results [][]byte
-	size := len(`{"results":[]}`)
-	failed, firstFailed := 0, ""
+	// output.json has a bound, so every item still to come keeps room for the
+	// longest line with an error: an answer only takes what that leaves.
+	errorRoom := func(id string) int { return len(`{"id":"","error":""},`) + len(id) + len(ClassSchemaInvalid) }
+	rest := 0
+	for _, it := range items {
+		rest += errorRoom(it.ID)
+	}
+	used := len(`{"results":[]}`) - 1 // each line counts a comma, and the last has none
+	var lines [][]byte
+	answered, failed, firstFailed := 0, 0, ""
+	var skipped Class // the first of budget_hit and timeout that came
+	failure := func(of int) AgentStepResult {
+		return fail(fmt.Sprintf("%d of %d items failed, the first was %s", failed, of, firstFailed), nil)
+	}
 	for i, it := range items {
 		if ctx.Err() != nil {
 			return stopped()
 		}
-		line := eachResult{ID: it.ID}
+		rest -= errorRoom(it.ID)
 		usd := math.Round((as.Step.Limits.USD-x.spent)*1e6) / 1e6
+		if i > 0 && as.MayGoOn != nil && usd >= minItemUSD && deadline.Sub(a.e.now()) >= minItemTime {
+			if o, ok := as.MayGoOn(); !ok {
+				return end(o)
+			}
+		}
+		var line []byte
+		var o Outcome
+		// Read after the approval, which can take long to answer.
 		switch left := deadline.Sub(a.e.now()); {
 		case usd < minItemUSD:
-			line.Error = itemBudget
+			o.Class = ClassBudgetHit
 		case left < minItemTime:
-			line.Error = string(ClassTimeout)
+			o.Class = ClassTimeout
 		default:
-			if i > 0 && as.MayGoOn != nil {
-				if o, ok := as.MayGoOn(); !ok {
-					return end(o)
-				}
+			line, o = x.ask(ctx, it, usd, left, MaxOutputJSON-used-rest-1)
+			if o.OK() {
+				break
 			}
-			answer, o := x.ask(ctx, it, usd, left)
 			switch {
-			case o.OK():
-				line.Output = answer
-			// What stops one conversation this way stops every other too.
 			case ctx.Err() != nil:
 				return stopped()
-			case o.Class == ClassAuth || o.Class == ClassQuota || o.Class == ClassNeedUnmet:
+			// What stops one conversation this way stops every other too.
+			case o.Class == ClassAuth || o.Class == ClassQuota:
 				return end(o)
-			case o.Class == ClassBudgetHit:
-				line.Error = itemBudget
-			default:
-				line.Error = string(o.Class)
-				if o.Err != nil {
-					log.Printf("apps: %s/%s item %s: %s: %v", as.RunID, as.Step.ID, it.ID, o.Class, redactedErr{err: o.Err, token: token})
-				}
-				if o.Class != ClassTimeout {
-					failed++
-					if firstFailed == "" {
-						firstFailed = it.ID + ": " + o.Reason
-					}
-				}
+			// The box layer can also fail for a moment: once answers were paid
+			// for, it costs the item it hit, not them.
+			case o.Class == ClassNeedUnmet && x.ran == 0:
+				return end(o)
+			}
+			log.Printf("apps: %s/%s item %s: %s", as.RunID, as.Step.ID, it.ID, itemError(o.Class))
+		}
+		switch {
+		case o.OK():
+			answered++
+		case o.Class == ClassBudgetHit || o.Class == ClassTimeout:
+			if skipped == "" {
+				skipped = o.Class
+			}
+		default:
+			failed++
+			if firstFailed == "" {
+				firstFailed = it.ID + " (" + itemError(o.Class) + ")"
+			}
+			// Certain to fail from here: what comes would be paid for and thrown away.
+			if 3*failed > len(items) {
+				return failure(len(items))
 			}
 		}
-		// As the agent said it: no HTML escaping, which would grow the file.
-		var b bytes.Buffer
-		enc := json.NewEncoder(&b)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(line); err != nil {
-			return fail("an answer could not be written", err)
+		if !o.OK() {
+			var err error
+			if line, err = encodeLine(eachResult{ID: it.ID, Error: itemError(o.Class)}); err != nil {
+				return fail("an item's error could not be written", err)
+			}
 		}
-		results = append(results, bytes.TrimSpace(b.Bytes()))
-		if size += len(results[i]) + min(i, 1); size > MaxOutputJSON { // min: the comma
-			// Said at once: every further answer would be paid for and thrown away.
-			return fail("the answers together are over 1 MiB, so none are kept", nil)
-		}
+		lines = append(lines, line)
+		used += len(line) + 1
 	}
-	if 3*failed > len(items) {
-		return fail(fmt.Sprintf("%d of %d items failed; the first, %s", failed, len(items), firstFailed), nil)
+	switch {
+	case 3*failed > answered+failed:
+		return failure(answered + failed)
+	case answered == 0 && skipped == ClassBudgetHit:
+		return end(Outcome{Class: skipped, Reason: "no item was answered: the money ran out"})
+	case answered == 0:
+		return end(Outcome{Class: skipped, Reason: "no item was answered: the time ran out"})
 	}
-	out := slices.Concat([]byte(`{"results":[`), bytes.Join(results, []byte(",")), []byte("]}"))
+	out := slices.Concat([]byte(`{"results":[`), bytes.Join(lines, []byte(",")), []byte("]}"))
 	if err := keepBytes(instDir, rel, "output.json", out); err != nil {
 		return fail("an output file could not be saved", err)
 	}
 	return end(Outcome{Class: ClassOK})
 }
 
+// itemError is a class as output.json, the reason and the log word it.
+func itemError(c Class) string {
+	if c == ClassBudgetHit {
+		return itemBudget
+	}
+	return string(c)
+}
+
+// encodeLine is one result as output.json holds it: the answer as the agent
+// said it, with no HTML escaping, which would grow the file.
+func encodeLine(r eachResult) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(r); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSpace(b.Bytes()), nil
+}
+
 // ask runs the conversation of one item: a fresh folder, box and principal,
-// all gone when it returns. It adds what it cost to x, and keeps its stream when
-// it did not answer.
-func (x *eachRun) ask(ctx context.Context, it eachItem, usd float64, left time.Duration) (answer json.RawMessage, o Outcome) {
+// all gone when it returns. It adds what it cost to x. An answer comes back as
+// its line of output.json, of at most fit bytes; an item without one leaves its
+// stream and error text in the run folder.
+func (x *eachRun) ask(ctx context.Context, it eachItem, usd float64, left time.Duration, fit int) (line []byte, o Outcome) {
 	a, as, token := x.a, x.as, x.p.token
+	var c conversation
+	ran := false
+	defer func() {
+		if !o.OK() {
+			x.keepFailed(it.ID, c.res.Stdout, ran, o)
+		}
+	}()
 	folder, remove, refused, ok := a.prepare(as, x.instDir, x.p, nil)
 	if !ok {
 		return nil, refused
@@ -209,7 +262,7 @@ func (x *eachRun) ask(ctx context.Context, it eachItem, usd float64, left time.D
 	defer remove()
 	// The text can quote what an agent saw, as a checker's message can.
 	prompt := x.p.prompt + "\n\n" + string(redact([]byte(it.Text), token))
-	c, refused, ok := a.converse(ctx, as, folder, x.p, x.cc, newSessionID(), prompt, usd, left)
+	c, refused, ok = a.converse(ctx, as, folder, x.p, x.cc, newSessionID(), prompt, usd, left)
 	for h, n := range c.tunnels {
 		if x.res.Tunnels == nil {
 			x.res.Tunnels = map[string]int{}
@@ -219,6 +272,7 @@ func (x *eachRun) ask(ctx context.Context, it eachItem, usd float64, left time.D
 	if !ok {
 		return nil, refused // no box, so no cost
 	}
+	ran = true
 	if !c.res.NeverStarted {
 		cost := c.said.CostUSD
 		if !c.said.CostKnown {
@@ -234,15 +288,39 @@ func (x *eachRun) ask(ctx context.Context, it eachItem, usd float64, left time.D
 		x.res.Model = c.model(token)
 	}
 	// No declared files (the manifest refuses them with each), so no out/.
-	o = c.judge(x.cache, x.p.rawSchema, nil, nil, token)
-	if o.OK() {
-		return c.said.StructuredOutput, o
+	if o = c.judge(x.cache, x.p.rawSchema, nil, nil, token); !o.OK() {
+		return nil, o
 	}
-	rel := filepath.Join("runs", as.RunID, as.Step.ID, keptItemsDir, it.ID)
-	if err := keepStream(x.instDir, rel, redact(c.res.Stdout, token)); err != nil {
-		log.Printf("apps: keeping the stream of %s/%s item %s: %v", as.RunID, as.Step.ID, it.ID, err)
+	line, err := encodeLine(eachResult{ID: it.ID, Output: c.said.StructuredOutput})
+	if err != nil {
+		return nil, Outcome{Class: ClassCrash, Reason: "the answer could not be written", Err: err}
 	}
-	return nil, o
+	if len(line) > fit {
+		return nil, Outcome{Class: ClassCrash, Reason: "the answer does not fit in output.json"}
+	}
+	return line, o
+}
+
+// keepFailed keeps, for an item that did not answer, why (error.txt) and, when
+// its box ran, what the agent printed (stream.jsonl, out of the step's one bound
+// for them all). The token is taken out of both. Keeping them is best effort:
+// the item has failed already.
+func (x *eachRun) keepFailed(id string, stdout []byte, ran bool, o Outcome) {
+	token := x.p.token
+	rel := filepath.Join("runs", x.as.RunID, x.as.Step.ID, keptItemsDir, id)
+	text := string(o.Class) + ": " + o.Reason
+	if o.Err != nil {
+		text += "\ncause: " + o.Err.Error()
+	}
+	err := keepBytes(x.instDir, rel, keptErrorName, []byte(clipMessage(string(redact([]byte(text), token)))))
+	if ran {
+		stream := redact(stdout, token)
+		err = errors.Join(err, keepStream(x.instDir, rel, stream, x.streamLeft))
+		x.streamLeft -= min(len(stream), x.streamLeft)
+	}
+	if err != nil {
+		log.Printf("apps: keeping what %s/%s item %s left: %v", x.as.RunID, x.as.Step.ID, id, err)
+	}
 }
 
 // readList reads the list the step answers, "<input step>/<declared file>",
@@ -287,7 +365,8 @@ func readList(instDir string, as AgentStep) (items []eachItem, o Outcome, ok boo
 		Items []eachItem `json:"items"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
-		return bad(err, `is not a list like {"items":[{"id":"…","text":"…"}]}`)
+		// The decoder's words quote the list, so they do not go on to the log.
+		return bad(nil, `is not a list like {"items":[{"id":"…","text":"…"}]}`)
 	}
 	if n := len(doc.Items); n < 1 || n > manifest.MaxListItems {
 		return bad(nil, "holds %d items; it must hold 1 to %d", n, manifest.MaxListItems)

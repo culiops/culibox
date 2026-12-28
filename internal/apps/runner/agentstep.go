@@ -83,8 +83,9 @@ const (
 )
 
 // savedStreamCap is how much of the agent's stdout stream.jsonl keeps (the
-// step box's own kept copy is cut there too); a variable only so a test can
-// lower it. The parser reads the live pipe to its end, never this copy.
+// step box's own kept copy is cut there too), and with each how much all the
+// kept streams of a step take together; a variable only so a test can lower it.
+// The parser reads the live pipe to its end, never this copy.
 var savedStreamCap = stepbox.MaxStdout
 
 // Caps on the copy of the agent's conversation folder (conv/) into the run
@@ -183,6 +184,10 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 			return AgentStepResult{}, fmt.Errorf("runner: agent step %q declares %q, a name the engine keeps itself", as.Step.ID, f)
 		}
 	}
+	// An item's box sees its item and nothing else.
+	if as.Step.Each != "" && (as.Step.Tools != manifest.ToolsNone || as.Step.State != "none") {
+		return AgentStepResult{}, fmt.Errorf("runner: agent step %q has each, so it needs tools none and state none", as.Step.ID)
+	}
 	instDir, err := apps.InstanceDir(e.dataDir, as.Instance.ID)
 	if err != nil {
 		return AgentStepResult{}, err
@@ -254,7 +259,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	// The token can come back in what the agent printed or wrote (m1): the kept
 	// copies have the literal value taken out. Only the literal value: an
 	// encoded copy gets past it (docs/SECURITY.md, Known limits).
-	streamErr := keepStream(instDir, rel, redact(c.res.Stdout, token))
+	streamErr := keepStream(instDir, rel, redact(c.res.Stdout, token), savedStreamCap)
 	convErr := keepConv(folder, instDir, rel, token)
 
 	var out OutFiles
@@ -324,7 +329,7 @@ type agentParts struct {
 
 // load readies what a step needs before its first box: the earlier attempt's
 // files aside, the account's token, the prompt, the schema, the config and the
-// inputs. ok false: o says why. token is set as soon as it is known, also then.
+// inputs (none with each). ok false: o says why. token is set as soon as it is known, also then.
 func (a *AgentExecutor) load(as AgentStep, instDir string) (p agentParts, o Outcome, ok bool) {
 	fail := func(c Class, reason string, err error) (agentParts, Outcome, bool) {
 		return p, Outcome{Class: c, Reason: reason, Err: err}, false
@@ -363,9 +368,11 @@ func (a *AgentExecutor) load(as AgentStep, instDir string) (p agentParts, o Outc
 	if err != nil {
 		return fail(ClassCrash, "the agent's settings could not be made", err)
 	}
-	p.inputs, err = a.e.inputs(instDir, as.RunID, as.App.Manifest, as.Step.Inputs)
-	if err != nil {
-		return fail(ClassCrash, "an earlier step's outputs could not be read", err)
+	if as.Step.Each == "" { // with each, a box gets its item and no inputs
+		p.inputs, err = a.e.inputs(instDir, as.RunID, as.App.Manifest, as.Step.Inputs)
+		if err != nil {
+			return fail(ClassCrash, "an earlier step's outputs could not be read", err)
+		}
 	}
 	return p, Outcome{}, true
 }
@@ -634,11 +641,11 @@ func keepBytes(instDir, rel, name string, b []byte) error {
 	return copyKept(root, filepath.Join(rel, name), bytes.NewReader(b), int64(len(b)))
 }
 
-// keepStream keeps the agent's stdout as stream.jsonl, cut at savedStreamCap.
-func keepStream(instDir, rel string, stdout []byte) error {
-	if len(stdout) > savedStreamCap {
-		cut := make([]byte, 0, savedStreamCap+len(streamCutMarker))
-		stdout = append(append(cut, stdout[:savedStreamCap]...), streamCutMarker...)
+// keepStream keeps the agent's stdout as stream.jsonl, cut at max bytes.
+func keepStream(instDir, rel string, stdout []byte, max int) error {
+	if len(stdout) > max {
+		cut := make([]byte, 0, max+len(streamCutMarker))
+		stdout = append(append(cut, stdout[:max]...), streamCutMarker...)
 	}
 	return keepBytes(instDir, rel, keptStreamName, stdout)
 }

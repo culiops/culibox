@@ -970,7 +970,8 @@ func eachFixture(t *testing.T) (*Manifest, fstest.MapFS) {
 	t.Helper()
 	m, files := loadFixture(t)
 	step(t, m, "collect").Files = []string{"prompts.json", "sub/list.json"}
-	step(t, m, "think").Each = "collect/prompts.json"
+	think := step(t, m, "think")
+	think.Each, think.Tools, think.State = "collect/prompts.json", "none", "none"
 	step(t, m, "check").RetryAgent = nil
 	return m, files
 }
@@ -1000,6 +1001,13 @@ func TestEachField(t *testing.T) {
 			[]string{`step "think"`, "each", `"ghost" is not in this step's inputs`}},
 		{"missing file", func(m *Manifest) { step(t, m, "think").Each = "collect/other.json" },
 			[]string{`step "think"`, "each", `"other.json" is not in the files of step "collect"`}},
+		// An item's box sees its own item and nothing else.
+		{"all tools", func(m *Manifest) { step(t, m, "think").Tools = "" },
+			[]string{`step "think"`, "tools", "must be none with each"}},
+		{"reading tools", func(m *Manifest) { step(t, m, "think").Tools = "read" },
+			[]string{`step "think"`, "tools", "must be none with each"}},
+		{"the state", func(m *Manifest) { step(t, m, "think").State = "read" },
+			[]string{`step "think"`, "state", "must be none with each"}},
 		{"with files", func(m *Manifest) { step(t, m, "think").Files = []string{"notes.md"} },
 			[]string{`step "think"`, "files", "each"}},
 		{"target of retry_agent", func(m *Manifest) { step(t, m, "check").RetryAgent = &Retry{Step: "think", Max: 1} },

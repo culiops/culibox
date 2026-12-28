@@ -678,8 +678,16 @@ func (v *validator) agentStep(where string, s *Step) {
 
 // each checks the list an agent step answers item by item: a declared file of
 // one of its inputs. Such a step writes no file of its own: its output.json is
-// the engine's, and no one conversation could write the others.
+// the engine's, and no one conversation could write the others. Nor does it read
+// any: the inputs hold the whole list and the state what other steps wrote, and
+// an item's box is to see that item only.
 func (v *validator) each(where string, s *Step) {
+	if s.Tools != ToolsNone {
+		v.add(where, "tools", "must be none with each: an item's box sees only its item")
+	}
+	if s.State != "none" {
+		v.add(where, "state", "must be none with each: an item's box sees only its item")
+	}
 	if len(s.Files) > 0 {
 		v.add(where, "files", "cannot go with each: the step's one output is the list of answers")
 	}

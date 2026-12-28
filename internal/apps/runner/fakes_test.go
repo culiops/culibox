@@ -71,8 +71,9 @@ type fakeEgress struct {
 
 	readyErr, addErr, envErr, removeErr, countsErr error
 	verifyErr                                      error
-	verifies                                       int    // Verify calls
-	onEnv                                          func() // runs inside StepEnv (a test ends the caller's context there)
+	readyErrs                                      []error // the next answers of Ready, before readyErr
+	verifies                                       int     // Verify calls
+	onEnv                                          func()  // runs inside StepEnv (a test ends the caller's context there)
 }
 
 func newFakeEgress() *fakeEgress {
@@ -87,6 +88,11 @@ func (f *fakeEgress) Ready(ctx context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("ready")
+	if len(f.readyErrs) > 0 {
+		err := f.readyErrs[0]
+		f.readyErrs = f.readyErrs[1:]
+		return err
+	}
 	return f.readyErr
 }
 

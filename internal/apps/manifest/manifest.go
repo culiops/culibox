@@ -120,8 +120,13 @@ type Step struct {
 	Model        string   `yaml:"model"`
 	Tools        string   `yaml:"tools" json:",omitempty"` // agent only
 	// Each, agent only, is "<input step>/<declared file>": a list the step
-	// answers item by item, each in its own box and conversation, under the one
-	// limit. output_schema then describes one answer.
+	// answers item by item (at most MaxListItems), each in its own box and
+	// conversation, under the step's one money and time limit. Such a step has
+	// tools none and state none, and its boxes get no inputs: a box sees the
+	// prompt and its own item only. output_schema describes one answer;
+	// output.json holds an answer or an error for each item. The step fails when
+	// more than a third of the items that did not end in budget or timeout
+	// failed, or when no item was answered.
 	Each       string `yaml:"each" json:",omitempty"`
 	Limits     Limits `yaml:"limits"`
 	RetryAgent *Retry `yaml:"retry_agent"` // checker step (D9)
