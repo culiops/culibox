@@ -35,6 +35,11 @@ type Manifest struct {
 	Notify string `yaml:"notify" json:",omitempty"`
 }
 
+// MaxListItems is the most items the list of a step with each may hold, so the
+// most conversations it makes: the runner refuses more, and the summary a
+// person confirms says it.
+const MaxListItems = 60
+
 // NotifyNeedsYou is the one value notify may be set to.
 const NotifyNeedsYou = "needs_you"
 
@@ -114,8 +119,12 @@ type Step struct {
 	OutputSchema string   `yaml:"output_schema"` // required for agent steps
 	Model        string   `yaml:"model"`
 	Tools        string   `yaml:"tools" json:",omitempty"` // agent only
-	Limits       Limits   `yaml:"limits"`
-	RetryAgent   *Retry   `yaml:"retry_agent"` // checker step (D9)
+	// Each, agent only, is "<input step>/<declared file>": a list the step
+	// answers item by item, each in its own box and conversation, under the one
+	// limit. output_schema then describes one answer.
+	Each       string `yaml:"each" json:",omitempty"`
+	Limits     Limits `yaml:"limits"`
+	RetryAgent *Retry `yaml:"retry_agent"` // checker step (D9)
 }
 
 // Uses reports whether the step takes this source: its hosts and its credential.

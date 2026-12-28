@@ -962,3 +962,95 @@ func TestAgentStepTools(t *testing.T) {
 		t.Errorf("a step with no tools is stored as %s, %v", b, err)
 	}
 }
+
+// eachFixture is the fixture with its agent step answering a list the collect
+// step wrote. The checker may not send such a step back, so it loses its
+// retry_agent.
+func eachFixture(t *testing.T) (*Manifest, fstest.MapFS) {
+	t.Helper()
+	m, files := loadFixture(t)
+	step(t, m, "collect").Files = []string{"prompts.json", "sub/list.json"}
+	step(t, m, "think").Each = "collect/prompts.json"
+	step(t, m, "check").RetryAgent = nil
+	return m, files
+}
+
+func TestEachField(t *testing.T) {
+	for _, each := range []string{"collect/prompts.json", "collect/sub/list.json"} {
+		m, files := eachFixture(t)
+		step(t, m, "think").Each = each
+		if err := Validate(m, files); err != nil {
+			t.Errorf("each %q: %v", each, err)
+		}
+	}
+	cases := []struct {
+		name string
+		edit func(m *Manifest)
+		want []string
+	}{
+		{"on a code step", func(m *Manifest) { step(t, m, "report").Each = "collect/prompts.json" },
+			[]string{`step "report"`, "each", "is for agent steps only"}},
+		{"no file", func(m *Manifest) { step(t, m, "think").Each = "collect" },
+			[]string{`step "think"`, "each", "<input step>/<declared file>"}},
+		{"no step", func(m *Manifest) { step(t, m, "think").Each = "/prompts.json" },
+			[]string{`step "think"`, "each", "<input step>/<declared file>"}},
+		{"not an input", func(m *Manifest) { step(t, m, "think").Inputs = nil },
+			[]string{`step "think"`, "each", `"collect" is not in this step's inputs`}},
+		{"no such step", func(m *Manifest) { step(t, m, "think").Each = "ghost/prompts.json" },
+			[]string{`step "think"`, "each", `"ghost" is not in this step's inputs`}},
+		{"missing file", func(m *Manifest) { step(t, m, "think").Each = "collect/other.json" },
+			[]string{`step "think"`, "each", `"other.json" is not in the files of step "collect"`}},
+		{"with files", func(m *Manifest) { step(t, m, "think").Files = []string{"notes.md"} },
+			[]string{`step "think"`, "files", "each"}},
+		{"target of retry_agent", func(m *Manifest) { step(t, m, "check").RetryAgent = &Retry{Step: "think", Max: 1} },
+			[]string{`step "check"`, "retry_agent.step", "each"}},
+	}
+	for _, c := range cases {
+		m, files := eachFixture(t)
+		c.edit(m)
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("%s: accepted", c.name)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: %q does not say %q", c.name, err, w)
+			}
+		}
+	}
+
+	m, err := Parse([]byte("app: a\nsteps:\n  - {id: try, kind: agent, each: cast/prompts.json}\n"))
+	if err != nil || m.Steps[0].Each != "cast/prompts.json" {
+		t.Fatalf("each in app.yaml: %+v, %v", m, err)
+	}
+	// A step without the field keeps the form it had when a confirmed manifest
+	// is stored as JSON.
+	b, err := json.Marshal(Step{ID: "think", Kind: "agent"})
+	if err != nil || strings.Contains(string(b), "Each") {
+		t.Errorf("a step with no each is stored as %s, %v", b, err)
+	}
+}
+
+// A declared file is written by the agent's conversation: one with only the
+// reading tools, or none, cannot write it.
+func TestAgentFilesNeedAllTools(t *testing.T) {
+	m, files := loadFixture(t)
+	step(t, m, "think").Files = []string{"notes.md"}
+	if err := Validate(m, files); err != nil {
+		t.Fatalf("all tools and files: %v", err)
+	}
+	for _, tools := range []string{"read", "none"} {
+		step(t, m, "think").Tools = tools
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("tools %q with files: accepted", tools)
+			continue
+		}
+		for _, w := range []string{`step "think"`, "files", "cannot write"} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("tools %q: %q does not say %q", tools, err, w)
+			}
+		}
+	}
+}

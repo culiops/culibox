@@ -516,6 +516,8 @@ func (v *validator) steps() {
 				v.add(where, "retry_agent.step", "%q %s", r.Step, why)
 			} else if kind[r.Step] != "agent" {
 				v.add(where, "retry_agent.step", "%q must be an agent step", r.Step)
+			} else if v.m.Steps[idx[r.Step]].Each != "" {
+				v.add(where, "retry_agent.step", "%q has each: a list of answers cannot be sent back", r.Step)
 			}
 		}
 	}
@@ -601,6 +603,9 @@ func (v *validator) codeStep(where string, s *Step) {
 	if s.Tools != "" {
 		v.add(where, "tools", "is for agent steps only")
 	}
+	if s.Each != "" {
+		v.add(where, "each", "is for agent steps only")
+	}
 	if s.Limits.USD != 0 {
 		v.add(where, "limits.usd", "%v: only an agent step has a money limit", s.Limits.USD)
 	}
@@ -649,9 +654,16 @@ func (v *validator) agentStep(where string, s *Step) {
 		v.add(where, "output_schema", "%q %s", s.OutputSchema, why)
 	}
 	switch s.Tools {
-	case "", ToolsRead, ToolsNone:
+	case "":
+	case ToolsRead, ToolsNone:
+		if len(s.Files) > 0 {
+			v.add(where, "files", "an agent with tools %s cannot write a file: leave tools out, or drop files", s.Tools)
+		}
 	default:
 		v.add(where, "tools", "%q must be read or none, or left out", s.Tools)
+	}
+	if s.Each != "" {
+		v.each(where, s)
 	}
 	if s.Model != "" && !modelRE.MatchString(s.Model) {
 		v.add(where, "model", "%q must be 1-64 lowercase letters, digits, . - [ ], starting with a letter or digit", s.Model)
@@ -661,6 +673,30 @@ func (v *validator) agentStep(where string, s *Step) {
 	}
 	if m := s.Limits.Minutes; m < 1 || m > 60 {
 		v.add(where, "limits.minutes", "%d must be between 1 and 60", m)
+	}
+}
+
+// each checks the list an agent step answers item by item: a declared file of
+// one of its inputs. Such a step writes no file of its own: its output.json is
+// the engine's, and no one conversation could write the others.
+func (v *validator) each(where string, s *Step) {
+	if len(s.Files) > 0 {
+		v.add(where, "files", "cannot go with each: the step's one output is the list of answers")
+	}
+	from, file, ok := strings.Cut(s.Each, "/")
+	if !ok || from == "" || file == "" {
+		v.add(where, "each", "%q must be <input step>/<declared file>, like cast/prompts.json", s.Each)
+		return
+	}
+	// That the input is an earlier step is checked with the inputs.
+	if !slices.Contains(s.Inputs, from) {
+		v.add(where, "each", "%q is not in this step's inputs", from)
+		return
+	}
+	for _, in := range v.m.Steps {
+		if in.ID == from && !slices.Contains(in.Files, file) {
+			v.add(where, "each", "%q is not in the files of step %q", file, from)
+		}
 	}
 }
 

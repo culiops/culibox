@@ -260,8 +260,9 @@ func (res *AgentResult) take(body []byte) (isResult, ok bool) {
 	res.Completed = cr.Subtype == claudeSubtypeSuccess
 	res.PermissionDenials = len(cr.PermissionDenials)
 	res.StructuredOutput = cr.StructuredOutput
-	if f, ok := cr.TotalCostUSD.(float64); ok {
-		res.CostUSD = f
+	// A negative cost is nothing a run can report: the line can be forged.
+	if f, ok := cr.TotalCostUSD.(float64); ok && f >= 0 {
+		res.CostUSD, res.CostKnown = f, true
 	}
 	if f, ok := cr.NumTurns.(float64); ok {
 		res.NumTurns = int(f)

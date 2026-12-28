@@ -549,14 +549,9 @@ func (x *run) endCode(st manifest.Step, o Outcome) {
 // claimed under still lets it start (Config.BeforeStep). When not, the attempt is
 // recorded as refused and o says why; nothing was started for it.
 func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
-	no := x.askApproval()
-	switch {
-	case no == nil:
-		return Outcome{}, true, nil
-	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
-		o = Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}
-	default:
-		o = approvalError(no, x.approval.Ends).outcome()
+	o, ok = x.mayGoOn()
+	if ok {
+		return o, true, nil
 	}
 	if st.Kind == "agent" && x.attempts[st.ID] > 0 {
 		// The answer before this attempt was refused, and none takes its place.
@@ -564,6 +559,19 @@ func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
 	}
 	log.Printf("apps: run %s: step %s was not started: %v", x.row.ID, st.ID, o.Err)
 	return o, false, x.record(st, store.StateFailed, o.Class, o.Reason)
+}
+
+// mayGoOn asks the same of a step that is already running (each): nothing is
+// recorded here, the step's own row ends with the answer.
+func (x *run) mayGoOn() (o Outcome, ok bool) {
+	no := x.askApproval()
+	switch {
+	case no == nil:
+		return Outcome{}, true
+	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
+		return Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}, false
+	}
+	return approvalError(no, x.approval.Ends).outcome(), false
 }
 
 // askApproval is the question of mayStart. No answer is a refusal: BeforeStep
@@ -725,7 +733,7 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 	}
 	res, err := x.r.agent.Run(x.ctx, AgentStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
-		Schema: x.schemas[st.ID], Containment: x.containment,
+		Schema: x.schemas[st.ID], Containment: x.containment, MayGoOn: x.mayGoOn,
 	})
 	x.cost += res.CostUSD
 	x.lastRow[st.ID] = res.row

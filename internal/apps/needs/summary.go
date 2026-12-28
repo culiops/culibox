@@ -111,19 +111,17 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		parts = append(parts, firsts...)
 	}
 
-	n := 0
-	for _, s := range m.Steps {
-		if s.Kind == "agent" {
-			n++
-		}
-	}
-	switch n {
-	case 0:
+	steps, lists := agentSteps(m)
+	switch n := steps - lists; {
+	case steps == 0:
 		parts = append(parts, "no agent run")
-	case 1:
+	case n == 1:
 		parts = append(parts, "one agent run "+per)
-	default:
+	case n > 1:
 		parts = append(parts, fmt.Sprintf("%d agent runs %s", n, per))
+	}
+	if lists > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d short agent answers %s", lists*manifest.MaxListItems, per))
 	}
 
 	// One warning per connection known to be wider than read-only, accepted
@@ -136,6 +134,20 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// agentSteps counts the agent steps, and among them those with each.
+func agentSteps(m *manifest.Manifest) (steps, lists int) {
+	for _, s := range m.Steps {
+		if s.Kind != "agent" {
+			continue
+		}
+		steps++
+		if s.Each != "" {
+			lists++
+		}
+	}
+	return steps, lists
 }
 
 // githubReads words what the GitHub sources read, and which owners they leave

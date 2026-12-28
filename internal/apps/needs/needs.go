@@ -607,6 +607,9 @@ type hashAgent struct {
 	Hosts   []string `json:"hosts"`
 	Account string   `json:"account"`
 	Steps   int      `json:"steps"`
+	// Lists is how many of them have each, which the summary words apart.
+	// Absent without one, so the other hashes are as before.
+	Lists int `json:"lists,omitempty"`
 }
 
 func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
@@ -638,13 +641,8 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 		doc.Sources = append(doc.Sources, hs)
 	}
 	if r.Agent {
-		n := 0
-		for _, s := range m.Steps {
-			if s.Kind == "agent" {
-				n++
-			}
-		}
-		doc.Agent = &hashAgent{Hosts: sortedUnique(AgentHosts), Account: p.Account, Steps: n}
+		steps, lists := agentSteps(m)
+		doc.Agent = &hashAgent{Hosts: sortedUnique(AgentHosts), Account: p.Account, Steps: steps, Lists: lists}
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {

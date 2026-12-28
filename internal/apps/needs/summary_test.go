@@ -282,3 +282,36 @@ func TestSummaryOnDefaultKeepsTheHash(t *testing.T) {
 		t.Fatal("the needs hash changed")
 	}
 }
+
+// A step with each is up to 60 conversations, not one: the summary says so, and
+// the hash binds it with the rest of what was shown.
+func TestSummaryCountsAListStep(t *testing.T) {
+	m := fixture(t)
+	before := mustResolve(t, m, okProject(connA), nil)
+	list := func(id string) {
+		for i := range m.Steps {
+			if m.Steps[i].ID == id {
+				m.Steps[i].Each = "collect/prompts.json"
+			}
+		}
+	}
+	list("think")
+	r := mustResolve(t, m, okProject(connA), nil)
+	if !strings.HasSuffix(r.Summary, " · up to 60 short agent answers a week") || strings.Contains(r.Summary, "agent run") {
+		t.Errorf("summary = %s", r.Summary)
+	}
+	if r.NeedsHash == before.NeedsHash {
+		t.Error("the hash does not bind what the summary now says")
+	}
+
+	// Beside plain agent steps, and more than one list.
+	one := m.Steps[1]
+	one.ID, one.Each = "plain", ""
+	two := m.Steps[1]
+	two.ID = "judge"
+	m.Steps = append(m.Steps, one, two)
+	r = mustResolve(t, m, okProject(connA), nil)
+	if !strings.HasSuffix(r.Summary, " · one agent run a week · up to 120 short agent answers a week") {
+		t.Errorf("summary = %s", r.Summary)
+	}
+}

@@ -134,13 +134,18 @@ type AgentStep struct {
 	// Containment is the run's one containment check (I1); nil checks for
 	// this step alone.
 	Containment *ContainmentCheck
+	// MayGoOn, when set, is asked by a step with each before every further
+	// item: such a step runs for long, and the approval it started under can end
+	// meanwhile. ok false ends the step with that outcome.
+	MayGoOn func() (o Outcome, ok bool)
 }
 
 // AgentStepResult is how one agent step ended.
 type AgentStepResult struct {
 	Outcome Outcome
 	// SessionID is the session id the engine gave the agent (also on the step
-	// row as agent_session_id).
+	// row as agent_session_id). A step with each has none: it is many
+	// conversations, and none of them can be opened.
 	SessionID string
 	CostUSD   float64
 	// Model is the model the agent's stream says it ran with ("" if none).
@@ -186,12 +191,20 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 		as.Attempt = 1
 	}
 	sid := newSessionID()
+	if as.Step.Each != "" {
+		sid = ""
+	}
 	row := store.Step{RunID: as.RunID, Step: as.Step.ID, Attempt: as.Attempt, State: store.StateRunning,
 		AgentSessionID: sid, StartedAt: e.now()}
 	if err := e.store.InsertStep(row); err != nil {
 		return AgentStepResult{}, err
 	}
-	res := a.attempt(ctx, as, instDir, sid)
+	var res AgentStepResult
+	if as.Step.Each != "" {
+		res = a.runEach(ctx, as, instDir)
+	} else {
+		res = a.attempt(ctx, as, instDir, sid)
+	}
 	row.State, row.Class, row.Reason = store.StateFailed, string(res.Outcome.Class), res.Outcome.Reason
 	if res.Outcome.OK() {
 		row.State = store.StateSucceeded
@@ -204,167 +217,59 @@ func (a *AgentExecutor) Run(ctx context.Context, as AgentStep) (AgentStepResult,
 func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid string) (result AgentStepResult) {
 	e := a.e
 	result = AgentStepResult{SessionID: sid}
-	fail := func(c Class, reason string, err error) AgentStepResult {
-		result.Outcome = Outcome{Class: c, Reason: reason, Err: err}
-		return result
-	}
 	// The reason can quote the agent's output (a schema mismatch names its
 	// keys): the token is taken out before the reason reaches the step row, the
 	// run row, the UI or the log.
 	var token string
 	defer func() { result.Outcome = redactOutcome(result.Outcome, token) }()
-	// The earlier attempt's files go aside before anything can fail, so the
-	// top of the step's run folder only ever holds this attempt's.
-	if err := setAside(instDir, as); err != nil {
-		return fail(ClassCrash, "the step's earlier outputs could not be put aside", err)
-	}
-
-	authEnv, err := a.auth.HeadlessAuth(as.Instance.Project)
-	if err != nil {
-		class, reason := authFailure(err)
-		return fail(class, reason, err)
-	}
-	token = tokenOf(authEnv)
-
-	prompt, err := readAppFile(as.App.Files(), as.Step.Prompt, maxPromptBytes)
-	if err != nil {
-		return fail(ClassCrash, "the step's prompt could not be read", err)
-	}
-	rawSchema, err := readAppFile(as.App.Files(), as.Step.OutputSchema, manifest.MaxSchemaBytes)
-	if err != nil {
-		return fail(ClassCrash, "the step's output schema could not be read", err)
-	}
-	var schema bytes.Buffer
-	if err := json.Compact(&schema, rawSchema); err != nil {
-		return fail(ClassCrash, "the step's output schema is not valid JSON", err)
-	}
-	if schema.Len() > maxSchemaArg {
-		return fail(ClassCrash, "the step's output schema is too large to hand to the agent", nil)
-	}
-	text := string(prompt)
-	// The checker's message is app text that may quote what the agent saw.
-	if msg := clipMessage(string(redact([]byte(as.RetryMessage), token))); msg != "" {
-		text += "\n\n" + msg
-	}
-	cfg, err := headlessConfig(as.Step.Model, as.Step.Tools)
-	if err != nil {
-		return fail(ClassCrash, "the agent's settings could not be made", err)
-	}
-
-	inputs, err := e.inputs(instDir, as.RunID, as.App.Manifest, as.Step.Inputs)
-	if err != nil {
-		return fail(ClassCrash, "an earlier step's outputs could not be read", err)
-	}
-	usesState := as.Step.State == "read"
-	folder, err := e.box.Prepare(stepbox.Spec{
-		RunID: as.RunID, StepID: as.Step.ID, AppInstance: as.Instance.ID,
-		App: as.App.Files(), Inputs: inputs, State: usesState, Agent: true,
-	})
-	if err != nil {
-		return fail(ClassCrash, "the step's folder could not be made", err)
-	}
-	defer func() {
-		if err := e.box.Remove(folder); err != nil {
-			log.Printf("apps: removing the step folder of %s/%s: %v", as.RunID, as.Step.ID, err)
-		}
-	}()
-	rel := filepath.Join("runs", as.RunID, as.Step.ID)
-	if usesState {
-		// Under one lock: the box's copy and the kept replay copy are the same
-		// host state. The kept one is taken from the host, never from the box's
-		// copy, which the agent can write (R10).
-		unlock := e.locks.lock(as.Instance.ID)
-		err := state.CopyIn(instDir, folder.Base(), folder.StateRel())
-		if err == nil {
-			err = keepHostState(instDir, rel)
-		}
-		unlock()
-		if err != nil {
-			return fail(ClassCrash, "the step's copy of the state could not be made", err)
-		}
-	}
-	if err := keepBytes(instDir, rel, keptPromptName, []byte(text)); err != nil {
-		return fail(ClassCrash, "the step's prompt could not be kept", err)
-	}
-	cfgNames := make([]string, 0, len(cfg))
-	for n := range cfg {
-		cfgNames = append(cfgNames, n)
-	}
-	sort.Strings(cfgNames)
-	for _, n := range cfgNames {
-		if err := folder.WriteAgentFile(n, cfg[n]); err != nil {
-			return fail(ClassCrash, "the agent's settings could not be written", err)
-		}
-	}
-
-	// 0 or more than the ceiling is the step box's MaxStepTime.
-	timeout := time.Duration(as.Step.Limits.Minutes) * time.Minute
-	// Its own principal, whose allowlist is only the agent API hosts (D15,
-	// host row H1), bound to the box's name before the box runs (D2).
-	sn, refused, ok := e.openNet(ctx, slices.Clone(needs.AgentHosts), timeout, as.Containment)
+	p, refused, ok := a.load(as, instDir)
+	token = p.token
 	if !ok {
 		result.Outcome = refused
 		return result
 	}
-	var parsed AgentResult
-	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
-		Network: sn.network,
-		Name:    sn.name,
-		Argv:    headlessArgv(sid, schema.Bytes(), as.Step.Limits.USD, as.Step.Model, as.Step.Tools),
-		Env:     headlessEnv(authEnv),
-		Egress:  sn.env,
-		Stdin:   strings.NewReader(text),
-		Live:    func(r io.Reader) { parsed = parseHeadlessStream(r) },
-		Timeout: timeout,
-	})
-	// The box is gone once Run returns (docker run --rm, or removed by name).
-	result.Tunnels = e.closeNet(ctx, sn)
-	if runErr != nil {
-		if errors.Is(runErr, stepbox.ErrNoNetwork) {
-			return fail(ClassNeedUnmet, reasonNoBoxLayer, runErr)
-		}
-		if errors.Is(runErr, stepbox.ErrBusy) {
-			return fail(ClassCrash, stepbox.ErrBusy.Error(), runErr)
-		}
-		return fail(ClassCrash, "the step could not be started", runErr)
+	text := p.prompt
+	// The checker's message is app text that may quote what the agent saw.
+	if msg := clipMessage(string(redact([]byte(as.RetryMessage), token))); msg != "" {
+		text += "\n\n" + msg
 	}
-	result.CostUSD, result.Model = parsed.CostUSD, parsed.Model
-	if token != "" && strings.Contains(result.Model, token) {
-		result.Model = "" // a forged init line: the row records no model, never the token
+
+	folder, remove, refused, ok := a.prepare(as, instDir, p, []byte(text))
+	if !ok {
+		result.Outcome = refused
+		return result
 	}
+	defer remove()
+	rel := filepath.Join("runs", as.RunID, as.Step.ID)
+
+	// 0 or more than the ceiling is the step box's MaxStepTime.
+	timeout := time.Duration(as.Step.Limits.Minutes) * time.Minute
+	c, refused, ok := a.converse(ctx, as, folder, p, as.Containment, sid, text, as.Step.Limits.USD, timeout)
+	result.Tunnels = c.tunnels
+	if !ok {
+		result.Outcome = refused
+		return result
+	}
+	result.CostUSD, result.Model = c.said.CostUSD, c.model(token)
 	// The token can come back in what the agent printed or wrote (m1): the kept
 	// copies have the literal value taken out. Only the literal value: an
 	// encoded copy gets past it (docs/SECURITY.md, Known limits).
-	streamErr := keepStream(instDir, rel, redact(res.Stdout, token))
+	streamErr := keepStream(instDir, rel, redact(c.res.Stdout, token))
 	convErr := keepConv(folder, instDir, rel, token)
 
 	var out OutFiles
-	var real *stepOut
-	if real, err = openStepOut(folder.Base(), filepath.Dir(folder.StateRel())); err != nil {
+	real, err := openStepOut(folder.Base(), filepath.Dir(folder.StateRel()))
+	if err != nil {
 		out = unreadableOut{err}
 	} else {
 		defer real.Close()
 		out = real
 	}
-	parsed.ExitCode, parsed.TimedOut = res.ExitCode, res.Fail == stepbox.FailTimeout
-	if res.Fail == stepbox.FailCrash {
-		result.Outcome = Outcome{Class: ClassCrash, Reason: res.Reason, Err: res.Err}
-	} else {
-		cache := as.Schema
-		if cache == nil {
-			cache = &SchemaCache{}
-		}
-		result.Outcome = classifyAgent(parsed, cache, rawSchema, as.Step.Files, out)
-		// An agent that ended with no result line says why on stderr (the CLI
-		// refusing a schema exits 1 with empty stdout): the end of it, with the
-		// token out, goes into that one reason. No other reason gets it.
-		if result.Outcome.Class == ClassCrash && result.Outcome.Reason == noResultReason {
-			result.Outcome.Reason = withStderrTail(noResultReason, res, token, sn.env)
-		}
+	cache := as.Schema
+	if cache == nil {
+		cache = &SchemaCache{}
 	}
-	if result.Outcome.OK() && token != "" && bytes.Contains(parsed.StructuredOutput, []byte(token)) {
-		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's output holds the account token, so it is not kept"}
-	}
+	result.Outcome = c.judge(cache, p.rawSchema, as.Step.Files, out, token)
 	if streamErr != nil && result.Outcome.OK() {
 		result.Outcome = Outcome{Class: ClassCrash, Reason: "the agent's stream could not be kept", Err: streamErr}
 	}
@@ -390,7 +295,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		err = errors.New("the step's out folder could not be opened")
 	} else if err = e.keep(real, instDir, as.RunID, as.Step.ID, as.Step.Files); err == nil {
 		if leak, err = keptHoldsToken(instDir, rel, as.Step.Files, token); err == nil && !leak {
-			err = keepStructured(instDir, rel, parsed.StructuredOutput)
+			err = keepStructured(instDir, rel, c.said.StructuredOutput)
 		}
 	}
 	if leak || err != nil {
@@ -403,6 +308,202 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 		}
 	}
 	return result
+}
+
+// agentParts is what every conversation of a step is started with.
+type agentParts struct {
+	authEnv []string
+	token   string
+	prompt  string // the step's prompt file
+	// schema is the output schema as argv hands it to the agent, rawSchema as
+	// the answer is checked against it.
+	schema, rawSchema []byte
+	cfg               map[string][]byte // the pinned config files, by name
+	inputs            map[string]fs.FS
+}
+
+// load readies what a step needs before its first box: the earlier attempt's
+// files aside, the account's token, the prompt, the schema, the config and the
+// inputs. ok false: o says why. token is set as soon as it is known, also then.
+func (a *AgentExecutor) load(as AgentStep, instDir string) (p agentParts, o Outcome, ok bool) {
+	fail := func(c Class, reason string, err error) (agentParts, Outcome, bool) {
+		return p, Outcome{Class: c, Reason: reason, Err: err}, false
+	}
+	// The earlier attempt's files go aside before anything can fail, so the
+	// top of the step's run folder only ever holds this attempt's.
+	if err := setAside(instDir, as); err != nil {
+		return fail(ClassCrash, "the step's earlier outputs could not be put aside", err)
+	}
+
+	authEnv, err := a.auth.HeadlessAuth(as.Instance.Project)
+	if err != nil {
+		class, reason := authFailure(err)
+		return fail(class, reason, err)
+	}
+	p.authEnv, p.token = authEnv, tokenOf(authEnv)
+
+	prompt, err := readAppFile(as.App.Files(), as.Step.Prompt, maxPromptBytes)
+	if err != nil {
+		return fail(ClassCrash, "the step's prompt could not be read", err)
+	}
+	p.prompt = string(prompt)
+	p.rawSchema, err = readAppFile(as.App.Files(), as.Step.OutputSchema, manifest.MaxSchemaBytes)
+	if err != nil {
+		return fail(ClassCrash, "the step's output schema could not be read", err)
+	}
+	var schema bytes.Buffer
+	if err := json.Compact(&schema, p.rawSchema); err != nil {
+		return fail(ClassCrash, "the step's output schema is not valid JSON", err)
+	}
+	if schema.Len() > maxSchemaArg {
+		return fail(ClassCrash, "the step's output schema is too large to hand to the agent", nil)
+	}
+	p.schema = schema.Bytes()
+	p.cfg, err = headlessConfig(as.Step.Model, as.Step.Tools)
+	if err != nil {
+		return fail(ClassCrash, "the agent's settings could not be made", err)
+	}
+	p.inputs, err = a.e.inputs(instDir, as.RunID, as.App.Manifest, as.Step.Inputs)
+	if err != nil {
+		return fail(ClassCrash, "an earlier step's outputs could not be read", err)
+	}
+	return p, Outcome{}, true
+}
+
+// prepare makes one box's step folder: the app, the inputs, a copy of the
+// state when the step reads it, and the pinned config. keepPrompt, when not
+// nil, is kept for a replay, with the host's state the copy came from. remove
+// takes the folder away again; on ok false nothing is left.
+func (a *AgentExecutor) prepare(as AgentStep, instDir string, p agentParts, keepPrompt []byte) (folder *stepbox.Folder, remove func(), o Outcome, ok bool) {
+	e := a.e
+	usesState := as.Step.State == "read"
+	folder, err := e.box.Prepare(stepbox.Spec{
+		RunID: as.RunID, StepID: as.Step.ID, AppInstance: as.Instance.ID,
+		App: as.App.Files(), Inputs: p.inputs, State: usesState, Agent: true,
+	})
+	if err != nil {
+		return nil, nil, Outcome{Class: ClassCrash, Reason: "the step's folder could not be made", Err: err}, false
+	}
+	remove = func() {
+		if err := e.box.Remove(folder); err != nil {
+			log.Printf("apps: removing the step folder of %s/%s: %v", as.RunID, as.Step.ID, err)
+		}
+	}
+	fail := func(reason string, err error) (*stepbox.Folder, func(), Outcome, bool) {
+		remove()
+		return nil, nil, Outcome{Class: ClassCrash, Reason: reason, Err: err}, false
+	}
+	rel := filepath.Join("runs", as.RunID, as.Step.ID)
+	if usesState {
+		// Under one lock: the box's copy and the kept replay copy are the same
+		// host state. The kept one is taken from the host, never from the box's
+		// copy, which the agent can write (R10).
+		unlock := e.locks.lock(as.Instance.ID)
+		err := state.CopyIn(instDir, folder.Base(), folder.StateRel())
+		if err == nil && keepPrompt != nil {
+			err = keepHostState(instDir, rel)
+		}
+		unlock()
+		if err != nil {
+			return fail("the step's copy of the state could not be made", err)
+		}
+	}
+	if keepPrompt != nil {
+		if err := keepBytes(instDir, rel, keptPromptName, keepPrompt); err != nil {
+			return fail("the step's prompt could not be kept", err)
+		}
+	}
+	cfgNames := make([]string, 0, len(p.cfg))
+	for n := range p.cfg {
+		cfgNames = append(cfgNames, n)
+	}
+	sort.Strings(cfgNames)
+	for _, n := range cfgNames {
+		if err := folder.WriteAgentFile(n, p.cfg[n]); err != nil {
+			return fail("the agent's settings could not be written", err)
+		}
+	}
+	return folder, remove, Outcome{}, true
+}
+
+// conversation is what one box of an agent step gave back.
+type conversation struct {
+	res     stepbox.Result
+	said    AgentResult
+	env     []string       // the proxy env of the box's principal
+	tunnels map[string]int // that principal's, also when the box did not run
+}
+
+// converse runs one conversation in a prepared folder: the box's own network
+// (openNet), the box with the prompt on stdin, the stream read as it comes,
+// and the principal gone again (closeNet). ok false: the box did not run, and
+// o says why.
+func (a *AgentExecutor) converse(ctx context.Context, as AgentStep, folder *stepbox.Folder, p agentParts, cc *ContainmentCheck,
+	sid, prompt string, usd float64, limit time.Duration) (c conversation, o Outcome, ok bool) {
+	e := a.e
+	// Its own principal, whose allowlist is only the agent API hosts (D15,
+	// host row H1), bound to the box's name before the box runs (D2).
+	sn, refused, ok := e.openNet(ctx, slices.Clone(needs.AgentHosts), limit, cc)
+	if !ok {
+		return c, refused, false
+	}
+	c.env = sn.env
+	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
+		Network: sn.network,
+		Name:    sn.name,
+		Argv:    headlessArgv(sid, p.schema, usd, as.Step.Model, as.Step.Tools),
+		Env:     headlessEnv(p.authEnv),
+		Egress:  sn.env,
+		Stdin:   strings.NewReader(prompt),
+		Live:    func(r io.Reader) { c.said = parseHeadlessStream(r) },
+		Timeout: limit,
+	})
+	// The box is gone once Run returns (docker run --rm, or removed by name).
+	c.res, c.tunnels = res, e.closeNet(ctx, sn)
+	fail := func(class Class, reason string) (conversation, Outcome, bool) {
+		return c, Outcome{Class: class, Reason: reason, Err: runErr}, false
+	}
+	switch {
+	case runErr == nil:
+		return c, Outcome{}, true
+	case errors.Is(runErr, stepbox.ErrNoNetwork):
+		return fail(ClassNeedUnmet, reasonNoBoxLayer)
+	case errors.Is(runErr, stepbox.ErrBusy):
+		return fail(ClassCrash, stepbox.ErrBusy.Error())
+	}
+	return fail(ClassCrash, "the step could not be started")
+}
+
+// model is the model the stream named, "" when a forged init line put the
+// token there: a row records no model then, never the token.
+func (c conversation) model(token string) string {
+	if token != "" && strings.Contains(c.said.Model, token) {
+		return ""
+	}
+	return c.said.Model
+}
+
+// judge is the verdict on a conversation whose box ran: the success rule, and
+// no answer that holds the account token.
+func (c conversation) judge(cache *SchemaCache, rawSchema []byte, files []string, out OutFiles, token string) Outcome {
+	said := c.said
+	said.ExitCode, said.TimedOut = c.res.ExitCode, c.res.Fail == stepbox.FailTimeout
+	var o Outcome
+	if c.res.Fail == stepbox.FailCrash {
+		o = Outcome{Class: ClassCrash, Reason: c.res.Reason, Err: c.res.Err}
+	} else {
+		o = classifyAgent(said, cache, rawSchema, files, out)
+		// An agent that ended with no result line says why on stderr (the CLI
+		// refusing a schema exits 1 with empty stdout): the end of it, with the
+		// token out, goes into that one reason. No other reason gets it.
+		if o.Class == ClassCrash && o.Reason == noResultReason {
+			o.Reason = withStderrTail(noResultReason, c.res, token, c.env)
+		}
+	}
+	if o.OK() && token != "" && bytes.Contains(said.StructuredOutput, []byte(token)) {
+		o = Outcome{Class: ClassCrash, Reason: "the agent's output holds the account token, so it is not kept"}
+	}
+	return o
 }
 
 // agentKeptNames is every file an agent step keeps on top of its run folder.
