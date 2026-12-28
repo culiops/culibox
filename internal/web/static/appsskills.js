@@ -13,6 +13,7 @@ const APPS_SKILLS_WAIT = "more than there are days, so some wait longer";
 // A filter field is drawn for more rows than this.
 const APPS_SKILLS_FILTER_OVER = 12;
 // A box has a hand in how long a place and a not-read line are: this many characters of each are drawn, the whole is in its title.
+// The middle is what is left out, as a phone has no title to hover: a place's last folders say which skill it is, a line's end says why.
 const APPS_SKILLS_PLACE_MAX = 60;
 const APPS_SKILLS_LINE_MAX = 200;
 
@@ -23,10 +24,11 @@ const APPS_SKILLS_WHOSE = {
 
 const appsSkillsText = (v) => (typeof v === "string" ? v : "");
 
-// appsSkillsCut: s as it is drawn: at most max characters (never half of one), then "…".
+// appsSkillsCut: s as it is drawn: at most max characters of it (never half of one), with "…" for the middle that is left out.
 function appsSkillsCut(s, max) {
   const chars = Array.from(s);
-  return chars.length > max ? chars.slice(0, max).join("") + "…" : s;
+  const half = Math.floor(max / 2);
+  return chars.length > max ? chars.slice(0, half).join("") + "…" + chars.slice(-half).join("") : s;
 }
 
 // appsSkillsPicked: the names a setting's value holds.

@@ -355,3 +355,40 @@ func TestAppsBodyHoldsTheMostSkills(t *testing.T) {
 		t.Errorf("preview over 16 KiB: %d", w.Code)
 	}
 }
+
+// An empty pick of an optional list is a choice: it drops the picks stored
+// before, while a press that says nothing of the list keeps them.
+func TestAppsSkillsNothingPickedDropsTheStoredPicks(t *testing.T) {
+	g := newAppsRigOf(t, appsFixtureWith(t, func(y string) string {
+		return strings.Replace(y, "params:\n", "params:\n  watched:\n    type: skills\n    label: Skills to watch\n    optional: true\n", 1)
+	}))
+	stored := func(params string) string {
+		t.Helper()
+		v := g.preview("proj")
+		body := `{"power_digest":"` + v.PowerDigest + `","needs_hash":"` + v.NeedsHash + `"` + params + `}`
+		if w := g.call("POST", "/api/projects/proj/apps/fixture/enable", body); w.Code != 200 {
+			t.Fatalf("enable: %d %s", w.Code, w.Body)
+		}
+		in, err := g.st.FindInstance("proj", "fixture")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w := g.call("POST", "/api/projects/proj/apps/fixture/disable", `{}`); w.Code != 200 {
+			t.Fatalf("turn off: %d %s", w.Code, w.Body)
+		}
+		return in.Params
+	}
+	for i, c := range []struct {
+		params string
+		kept   bool
+	}{
+		{`,"params":{"watched":["ship-it"]}`, true},
+		{``, true},
+		{`,"params":{"watched":[]}`, false},
+		{``, false},
+	} {
+		if got := stored(c.params); strings.Contains(got, "ship-it") != c.kept || strings.Contains(got, "watched") != c.kept {
+			t.Errorf("press %d: stored %s", i, got)
+		}
+	}
+}

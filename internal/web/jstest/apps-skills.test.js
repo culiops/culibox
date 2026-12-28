@@ -327,16 +327,25 @@ test("an optional setting left empty: the confirm is on, no line asks for a pick
   assert.deepStrictEqual(t.box.posts[0].body.params, { watched: [] });
 });
 
-test("a long not-read line and a long place are cut on the screen, whole in the title", async () => {
+test("a long not-read line and a long place are cut in the middle, whole in the title", async () => {
   const t = page();
   await turnOn(t);
-  const line = "x".repeat(199) + "\u{1f600}" + "y".repeat(50);
-  const place = "p".repeat(200);
-  await answer(t, 0, { skills: [skill("far", 1, "linked", place), skill("near", 1, "linked", "p".repeat(60))], not_read: [line, "z".repeat(200)] });
+  const [head, tail] = ["a".repeat(99) + "\u{1f600}", "\u{1f600}" + "z".repeat(99)];
+  const line = head + "m".repeat(50) + tail;
+  const cause = "its SKILL.md is left out: it holds a credential or a character that cannot be seen";
+  const named = "Skill " + "n".repeat(128) + ": " + cause;
+  const place = "~/" + "p".repeat(200) + "/kit/far";
+  await answer(t, 0, { skills: [skill("far", 1, "linked", place), skill("near", 1, "linked", "p".repeat(60))], not_read: [line, "z".repeat(200), named] });
   const nodes = (cls) => body(t).all("." + cls, []);
-  assert.deepStrictEqual(texts(t, "appsk-unread"), ["x".repeat(199) + "\u{1f600}\u2026", "z".repeat(200)], "cut by characters, never inside one");
-  assert.deepStrictEqual(nodes("appsk-unread").map((n) => n.title || ""), [line, ""]);
-  assert.deepStrictEqual(texts(t, "appsk-whose"), ["linked from " + "p".repeat(60) + "\u2026", "linked from " + "p".repeat(60)]);
+  const [cut, whole, last] = texts(t, "appsk-unread");
+  assert.strictEqual(cut, head + "\u2026" + tail, "cut by characters, never inside one");
+  assert.strictEqual(whole, "z".repeat(200));
+  // A phone has no title to hover: the cause, at the line's end, stays on the screen.
+  assert.ok(last.startsWith("Skill nnn") && last.endsWith(cause), last);
+  assert.deepStrictEqual(nodes("appsk-unread").map((n) => n.title || ""), [line, "", named]);
+  // The same for a place: its last folders say which skill it is.
+  assert.deepStrictEqual(texts(t, "appsk-whose"),
+    ["linked from ~/" + "p".repeat(28) + "\u2026" + "p".repeat(22) + "/kit/far", "linked from " + "p".repeat(60)]);
   assert.deepStrictEqual(nodes("appsk-whose").map((n) => n.title || ""), ["linked from " + place, ""]);
 });
 
