@@ -312,8 +312,16 @@ func TestLibraryPreviewFuncStoreTools(t *testing.T) {
 	// What the store said about the tool of an MCP server reaches its composition.
 	h := &fakeLibHooks{}
 	w := newToolWire(t, mgr, "mine")
-	if _, err := w.svc.AddToolMCP("mine", library.ToolMCPPick{Name: "srv", Command: "mine"}, "web"); err != nil {
-		t.Fatal(err)
+	for tries := 0; ; tries++ { // the first clean-up of the store may be at this tool
+		_, err := w.svc.AddToolMCP("mine", library.ToolMCPPick{Name: "srv", Command: "mine"}, "web")
+		if err == nil {
+			break
+		}
+		var busy *library.Refusal
+		if !errors.As(err, &busy) || busy.Code != "busy" || tries == 500 {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	p = config.AgentConfig{Name: "p", Bin: "claude", Library: []config.LibraryPick{{Kind: config.LibraryKindMCP, Name: "srv"}}}
 	if _, err := libraryPreviewFunc(func(config.AgentConfig) config.Bindings { return config.Bindings{} }, h, nil, nil, newPreviewTools(mgr.hooks), false)("p", account.Resolved{IsDefault: true}, p); err != nil {
