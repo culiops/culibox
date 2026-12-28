@@ -38,7 +38,7 @@ const PAGE_PLAIN_CSS = ":where(body){margin:20px 24px;font:15px/1.5 system-ui,sa
 const PAGE_OWN_CSS = "[data-cb-opt]{cursor:pointer!important}:where([data-cb-on]){position:relative}" +
   "[data-cb-on]{outline:3px solid #2f6fed!important;outline-offset:4px!important}" +
   "[data-cb-on]::after{content:'\\2713  Picked'!important;display:block!important;position:absolute!important;inset:0 0 auto auto!important;width:max-content!important;" +
-  "margin:0!important;padding:2px 10px!important;border-radius:99px!important;background:#2f6fed!important;color:#fff!important;font:600 12px/18px system-ui,sans-serif!important}";
+  "margin:0!important;padding:2px 10px!important;border-radius:99px!important;background:#2f6fed!important;color:#fff!important;font:600 12px/18px system-ui,sans-serif!important}[data-cb-on=small]::after{content:none!important}";
 
 // --- CSS out and in ---------------------------------------------------------------------------------------------------------------
 

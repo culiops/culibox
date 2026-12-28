@@ -6,7 +6,7 @@
 // shrinks to a slim bar that keeps the "Sent (N)" toggle reachable (notesShowSent: sent notes are drawn muted in the diff, to check a fix
 // against them).
 //
-// What Paste does. This is the one place the page types a block into an agent's terminal, so everything is decided at the click, in
+// What Paste does (pasteAtPrompt, which the answer bar of an agent's page shares). Everything is decided at the click, in
 // this order, and a refusal at any step types nothing and sends nothing:
 //   1. reviewBarLive: pasteBarState (reviewmodel.js): the agent-state gate (pasteGate: idle, or a finished turn; not working, not asking,
 //      bracketed paste on), the socket open, and no open file with pending notes holding an unsaved edit (R12: the lines would not be the
@@ -149,36 +149,54 @@ function reviewBarPaint(bar, st, sid) {
 
 // --- Paste ------------------------------------------------------------------------------------------------------------------
 
-// reviewBarPaste: the click. Refuses at once on the state (no point leaving Full mode for a paste that cannot happen), then leaves Full mode
-// when it is on and pastes from where the prompt is on screen. The state is read AGAIN inside reviewBarPasteNow, which is what decides.
-function reviewBarPaste(sid) {
+// pasteAtPrompt puts a block of text at session `sid`'s prompt: the notes of this bar, and the answer to an agent's page (pagebar.js).
+//   gate()   {ok, why, label: "Paste to <session>"}, read now;
+//   text()   {ok, why, text}, the block;
+//   after()  the block is at the prompt.
+// It refuses at once on the state (no point leaving Full mode for a paste that cannot happen), then leaves Full mode when it is on and
+// pastes from where the prompt is on screen. The state is read AGAIN inside pasteAtPromptNow, which is what decides.
+function pasteAtPrompt(sid, o) {
   if (!sid) return false;
-  const st = reviewBarLive(sid);
+  const st = o.gate();
   if (!st.ok) { showToast(st.why, { error: true }); return false; }
-  editorRunLeavingFull(() => { reviewBarPasteNow(sid); });
+  editorRunLeavingFull(() => { pasteAtPromptNow(sid, o); });
   return true;
 }
 
-// reviewBarPasteNow: the gate, the visibility decision, the message, the paste. Everything is read now, synchronously: a paste is a thing
+// pasteAtPromptNow: the gate, the visibility decision, the message, the paste. Everything is read now, synchronously: a paste is a thing
 // this click does, never something queued. Answers whether it pasted.
-function reviewBarPasteNow(sid) {
-  const term = sid ? terminalTabFor(sid) : null;
-  const st = reviewBarLive(sid);
+function pasteAtPromptNow(sid, o) {
+  const term = terminalTabFor(sid);
+  const st = o.gate();
   if (!st.ok) { showToast(st.why, { error: true }); return false; }
   if (insertRefused(term)) return false;
-  const list = notesFor(sid);
-  const msg = composeMessage(list);
+  const msg = o.text();
   if (!msg.ok) { showToast("Nothing was pasted: " + msg.why, { error: true }); return false; }
-  const ids = list.filter((n) => n.status === "pending").map((n) => n.id);
   term.term.paste(msg.text);
-  notesUpdate(sid, (cur) => markSent(cur, ids));
+  o.after();
   const name = st.label.replace(/^Paste to /, "");
   showToast("Pasted at " + name + "'s prompt — press Enter to send");
-  // The next key is the user's Enter: the pane that holds the terminal is the focused one, and the terminal has the keyboard.
+  // The next key is the user's Enter: the pane that holds the terminal is the focused one, and the terminal has the keyboard. An Enter
+  // that pressed the button and is still down is not that one (savedtype.js).
+  if (typeof svHoldEnter === "function") svHoldEnter();
   const at = insertPlace(term);
   if (at) setFocusedCell(at.cell);
   term.grabFocus();
   return true;
+}
+
+// reviewBarPaste: the click on this bar's Paste.
+function reviewBarPaste(sid) {
+  let ids = [];
+  return pasteAtPrompt(sid, {
+    gate: () => reviewBarLive(sid),
+    text: () => {
+      const list = notesFor(sid);
+      ids = list.filter((n) => n.status === "pending").map((n) => n.id);
+      return composeMessage(list);
+    },
+    after: () => { notesUpdate(sid, (cur) => markSent(cur, ids)); },
+  });
 }
 
 // --- Preview ----------------------------------------------------------------------------------------------------------------

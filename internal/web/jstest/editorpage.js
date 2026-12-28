@@ -279,6 +279,14 @@ function page(over) {
         for (const t of text.split("\f")) { st.steps = (st.steps || 0) + 1; yield null; st.steps++; if (st.failAt === t) throw new Error("boom"); yield part(t); }
       })();
     },
+    // The Page view of an .html file (pageview.js, pagebar.js, with tests of their own): here what the tab asks of it.
+    AgentPage: class {
+      constructor(o) { this.o = o; this.texts = []; this.scroll = 0; this.focused = 0; this.disposed = false; this.el = new El("div", doc); this.el.className = "pg"; st.pages = (st.pages || []).concat(this); }
+      setText(t) { this.texts.push(t); }
+      focus() { this.focused++; }
+      left() { return { kept: this.o.path }; }
+      dispose() { this.disposed = true; this.el.remove(); }
+    },
     fetch: async (url, init) => {
       const body = JSON.parse(init.body);
       // POST /api/git/blame (editorblame.js): its own record and answer (an object, a function of the body, or null for a failure),

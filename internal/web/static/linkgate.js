@@ -510,6 +510,7 @@ function lgSourcePieces(ctx, first) {
   const where = ctx && ctx.where ? String(ctx.where) : "";
   if (ctx && ctx.source === "terminal") return where ? [from + "the terminal of ", { mono: where }] : [from + "the terminal"];
   if (ctx && ctx.source === "markdown") return where ? [from, { mono: where }] : [from + "a markdown file"];
+  if (ctx && ctx.source === "page") return where ? [from, { mono: where }] : [from + "an agent's page"];
   if (ctx && ctx.source === "editor") return [from + "the Files editor"];
   return [];
 }
@@ -650,7 +651,7 @@ function lgOpen(v) {
   if (v.rewritten) lgToast("opened " + v.u.host + " instead of localhost");
 }
 
-// openAgentLink is the one way an agent-controlled link opens. ctx = {source: "terminal"|"markdown"|"editor", where?}.
+// openAgentLink is the one way an agent-controlled link opens. ctx = {source: "terminal"|"markdown"|"page"|"editor", where?}.
 // Resolves true when the link was opened. The clean, trusted case opens before any await, inside the click's own activation.
 async function openAgentLink(raw, ctx) {
   const v = lgBuildView(raw, ctx, typeof location !== "undefined" ? location.hostname : "", lgTrustHosts);

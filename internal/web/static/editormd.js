@@ -11,7 +11,13 @@
 // dot, Mod+S (the tab's own keydown, so the pane takes the keyboard) and the conflict bar are the tab's and keep working: a buffer
 // that is replaced under Preview (the agent's text coming in, Discard) is drawn again.
 //
+// An .html file has the same third view, Page | Source | Changes: the page as an agent meant it, with a bar to answer it (AgentPage,
+// pagebar.js). It is this file's Preview with another pane: the same rules say when it is drawn, kept and let go; drawing it is the
+// AgentPage's, which also keeps its own place (its frame is loaded anew each time it comes back to the screen).
+//
 // What a tab keeps here, as `tab.md`:
+//   page   an .html file's AgentPage (`pane` is then only its holder), else null;
+//   left   what an earlier AgentPage of this file held (the pick, the note), for the first one of this tab;
 //   view   "preview" | "source": which of the two the tab shows when it is not in Changes (Changes is `tab.diff`);
 //   pane   the scroller that holds the rendered document, kept while the tab shows Source or Changes, null until the first Preview and
 //          after the close;
@@ -32,7 +38,7 @@ const EMD_CHUNK_CHARS = 8192;  // the source a chunk of the document holds, abou
 const EMD_SLICE_MS = 30;       // how long a slice of a big file's draw runs before it lets the page breathe
 
 function editorMdOf(tab) {
-  if (!tab.md) tab.md = { view: "preview", pane: null, text: null, timer: null, sub: null, top: tab.lastScroll || 0, live: false, gen: 0, job: null, drawn: null, restore: null, restoreAt: null };
+  if (!tab.md) tab.md = { view: "preview", pane: null, text: null, timer: null, sub: null, top: tab.lastScroll || 0, live: false, gen: 0, job: null, drawn: null, restore: null, restoreAt: null, page: null, left: null };
   return tab.md;
 }
 
@@ -41,21 +47,53 @@ function editorMdIs(tab) {
   return !tab.inner && MD_EXTS.has(extOf(tab.path));
 }
 
+// editorPageIs: a file that has a Page view: an HTML file.
+const PAGE_EXTS = new Set(["html", "htm"]);
+
+function editorPageIs(tab) {
+  return !tab.inner && PAGE_EXTS.has(extOf(tab.path));
+}
+
+// editorHasPreview: a file with a view of its own beside its source: the Preview of markdown, the Page of HTML.
+function editorHasPreview(tab) {
+  return editorMdIs(tab) || editorPageIs(tab);
+}
+
 // editorMdUp: Preview is in the tab's body (it is not while the tab shows Source or Changes).
 function editorMdUp(tab) {
   const m = tab.md;
   return !!m && !!m.pane && m.pane.parentNode === tab.bodyEl;
 }
 
-// editorMdView: which of Preview and Source a markdown tab shows when it is not in Changes ("" for any other file).
+// editorMdView: which of Preview and Source such a tab shows when it is not in Changes ("" for any other file).
 function editorMdView(tab) {
-  return editorMdIs(tab) ? editorMdOf(tab).view : "";
+  return editorHasPreview(tab) ? editorMdOf(tab).view : "";
 }
 
 // editorMdScroll: where Preview is read, in px.
 function editorMdScroll(tab) {
   const m = tab.md;
-  return m.live ? m.pane.scrollTop : m.top;
+  return m.live ? editorMdTop(m) : m.top;
+}
+
+// editorMdTop / editorMdGo: the place of the view in the pane, read and set. The pane scrolls a document; a page scrolls itself.
+function editorMdTop(m) {
+  return m.page ? m.page.scroll : m.pane.scrollTop;
+}
+
+function editorMdGo(m, top) {
+  if (m.page) m.page.scroll = top; else m.pane.scrollTop = top;
+}
+
+// editorMdReader: what takes the keyboard while Preview is up.
+function editorMdReader(tab) {
+  return tab.md.page || tab.md.pane;
+}
+
+// editorMdLeft: what the tab's page held (AgentPage.left), for the tab made in this one's place.
+function editorMdLeft(tab) {
+  const m = tab.md;
+  return m ? { view: m.view, top: m.top, page: m.page ? m.page.left() : m.left } : null;
 }
 
 // editorMdSay: a line in the pane in place of the document, saying why there is none.
@@ -111,6 +149,7 @@ function editorMdRender(tab, text) {
   if (text === undefined) text = tab.model.getValue();
   if (m.text === text) return;
   m.text = text;
+  if (m.page) { m.page.setText(text); return; }
   const gen = ++m.gen;
   if (m.job) { clearTimeout(m.job); m.job = null; }
   const body = editorMdBody(tab, text);
@@ -189,7 +228,13 @@ function editorMdStop(m) {
 // editorMdShow puts the pane in the body showing `text` (drawn only if it is not what the pane already shows), at the place it was read.
 function editorMdShow(tab, text) {
   const m = tab.md;
-  if (!m.pane) {
+  if (!m.pane && editorPageIs(tab)) {
+    m.page = new AgentPage({ path: tab.path, box: tab.box, sid: () => (tab.host && typeof tab.host.sessionId === "function" ? tab.host.sessionId() : null), left: m.left });
+    m.left = null;
+    m.pane = document.createElement("div");
+    m.pane.className = "dk-page";
+    m.pane.append(m.page.el);
+  } else if (!m.pane) {
     m.pane = document.createElement("div");
     m.pane.className = "dk-md";
     m.pane.tabIndex = 0; // the keyboard can be here: Mod+S saves through the tab's keydown, and the arrow keys scroll the document
@@ -200,16 +245,16 @@ function editorMdShow(tab, text) {
     tab.stashView(); // the editor, if this body has it, keeps its place for the way back
     editorMdRender(tab, text);
     tab.bodyEl.replaceChildren(m.pane);
-    m.pane.scrollTop = m.top;
+    editorMdGo(m, m.top);
     if (m.job && m.top) { m.restore = m.top; m.restoreAt = m.pane.scrollTop; } // the document is still coming: keep putting it back
     m.live = true;
   } else {
     editorMdRender(tab, text);
   }
-  tab.takeWantedFocus(m.pane);
+  tab.takeWantedFocus(editorMdReader(tab));
 }
 
-// editorMdAttach puts Preview in the body when the tab is a markdown file whose view is Preview, and returns true; otherwise it
+// editorMdAttach puts Preview in the body when the tab has one (editorHasPreview) and its view is Preview, and returns true; otherwise it
 // returns false and the caller gives the body to the editor (Source, any other file). A tab that comes back from being hidden
 // draws the buffer again only if it changed meanwhile, and is read at the place it was left.
 function editorMdAttach(tab) {
@@ -239,7 +284,7 @@ function editorMdEarly(tab) {
 // that place, unless the user has scrolled since (the pane is no longer where the draw last put it), in which case theirs.
 function editorMdPlace(m) {
   if (m.restore !== null && !(m.restoreAt !== null && m.pane.scrollTop !== m.restoreAt)) return m.restore;
-  return m.pane.scrollTop;
+  return editorMdTop(m);
 }
 
 // editorMdDetach: the tab is not on screen. Its redraw and its subscription stop until it is shown again (a big file's draw under way
@@ -288,6 +333,7 @@ function editorMdDispose(tab) {
   editorMdDrop(tab);
   if (m.job) { clearTimeout(m.job); m.job = null; }
   m.gen++;
+  if (m.page) { m.left = m.page.left(); m.page.dispose(); m.page = null; }
   m.pane = null;
   m.text = null;
   m.drawn = null;

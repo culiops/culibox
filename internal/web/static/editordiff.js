@@ -189,13 +189,13 @@ function editorDiffToggle(tab) {
   const el = editorDiffSeg("View");
   const preview = editorDiffSegItem("Preview", "preview", () => { editorMdPick(tab, "preview"); tab.focusReader(); });
   const code = editorDiffSegItem("Code", "code", () => {
-    if (editorMdIs(tab)) editorMdPick(tab, "source"); else tab.showChanges(false);
+    if (editorHasPreview(tab)) editorMdPick(tab, "source"); else tab.showChanges(false);
     tab.focusReader();
   });
   const changes = editorDiffSegItem("Changes", "changes", () => { tab.showChanges(true); });
-  preview.hidden = true; // until paint knows the file is markdown
+  preview.hidden = true; // until paint knows the file has one
   el.append(preview, code, changes);
-  tab.seg = { el, preview, code, changes, codeText: code.querySelector(".dk-seg-t") };
+  tab.seg = { el, preview, code, changes, codeText: code.querySelector(".dk-seg-t"), previewText: preview.querySelector(".dk-seg-t") };
   return el;
 }
 
@@ -291,9 +291,11 @@ function editorDiffPaintToggle(tab) {
   const on = !!tab.diff || (!tab.model && !!tab.pendingChanges); // Changes asked for while the editor loads shows as pressed
   const why = on ? "" : editorDiffWhy(tab);
   const ch = tab.changes;
-  const md = editorMdIs(tab);
+  const md = editorHasPreview(tab);
   const prev = md && !on && editorMdView(tab) === "preview";
   t.preview.hidden = !md;
+  const view = editorPageIs(tab) ? "Page" : "Preview";
+  if (t.previewText.textContent !== view) { t.previewText.textContent = view; t.preview.title = view; }
   const label = md ? "Source" : "Code";
   if (t.codeText.textContent !== label) t.codeText.textContent = label;
   if (t.code.title !== label) t.code.title = label;
