@@ -128,16 +128,43 @@ test("a letter that gets longer in lower case moves no cut", () => {
     { text: '<h1>\u0130stanbul \u0130zmir</h1><STYLE data-cb-css="0"></style><p>kept</p>'.replace("<STYLE ", "<style "), css: ["p{}"] });
 });
 
-test("<use> cannot multiply: one inside a drawing that is used itself goes, and the copies have a limit", () => {
+// A document for pageUses: tree is [tag, attributes, ...children]. outerHTML is as long as what it stands for.
+function useDoc(...tree) {
+  const all = [];
+  const make = ([tag, attrs, ...kids], parentElement) => {
+    const el = { localName: tag, id: attrs.id || "", parentElement, attributes: Object.keys(attrs).map((name) => ({ name, value: attrs[name] })) };
+    el.removeAttributeNode = (x) => { el.attributes = el.attributes.filter((y) => y !== x); };
+    all.push(el);
+    el.outerHTML = "<" + tag + JSON.stringify(attrs) + ">" + kids.map((k) => (typeof k === "string" ? k : make(k, el).outerHTML)).join("");
+    return el;
+  };
+  tree.forEach((t) => make(t, null));
+  return {
+    querySelectorAll: (q) => all.filter((e) => e.localName === q), getElementById: (id) => (id ? all.find((e) => e.id === id) || null : null),
+    left: () => all.filter((e) => e.localName === "use").map((e) => e.attributes.some((x) => /href$/.test(x.name))),
+  };
+}
+const usesLeft = (...tree) => { const d = useDoc(...tree); P.pageUses(d); return d.left(); };
+const use = (to, more) => ["use", Object.assign({ href: "#" + to }, more)];
+
+test("an icon drawn once is used as often as the page likes", () => {
+  assert.deepEqual(usesLeft(["symbol", { id: "i" }, ["path", { d: "M0 0" }]], use("i"), ["g", { id: "page" }, use("i"), ["use", { "xlink:href": " #i" }]]), [true, true, true]);
+});
+
+test("<use> cannot multiply: what is used itself holds none, and is none", () => {
   // Ten levels of ten uses each are a few hundred bytes and ten thousand million copies: measured, the tab stopped.
-  const sizes = new Map([["icon", 3], ["row", 4], ["big", P.PAGE_USE_COPIES]]);
-  const keep = (...uses) => P.pageUseKeep(uses.map(([to, ...inside]) => ({ to, inside })), sizes);
-  assert.deepEqual(keep(["icon"], ["icon", "page"]), [true, true]);
-  assert.deepEqual(keep(["row"], ["icon", "row"]), [true, false], "the use inside #row, which is used");
-  assert.deepEqual(keep(["icon", "row"]), [true], "#row is used by nothing");
-  assert.deepEqual(keep(["row", "row"]), [false], "a drawing that uses itself");
-  assert.deepEqual(keep(["gone"], ["a%62"]), [false, false]);
-  assert.deepEqual(keep(["big"], ["icon"]), [true, false], "the limit is for all of them together");
+  assert.deepEqual(usesLeft(["g", { id: "a" }, ["rect", {}]], ["g", { id: "b" }, use("a")], use("b")), [false, true], "the use inside #b, which is used");
+  assert.deepEqual(usesLeft(["g", { id: "a" }, ["rect", {}]], use("a", { id: "u" }), use("u")), [false, true], "the use that is #u, which is used");
+  assert.deepEqual(usesLeft(["g", { id: "a" }, use("a")]), [false], "a drawing that uses itself");
+});
+
+test("<use> has one limit for all it copies, long words and long lines too", () => {
+  assert.deepEqual(usesLeft(["text", { id: "t" }, "x".repeat(P.PAGE_USE_COPIES * 0.6)], use("t"), use("t")), [true, false]);
+  assert.deepEqual(usesLeft(["path", { id: "p", d: "M".repeat(P.PAGE_USE_COPIES * 0.6) }], use("p"), use("p")), [true, false]);
+});
+
+test("a <use> of nothing loses its address and stops nothing", () => {
+  assert.deepEqual(usesLeft(["div", { id: "" }], use(""), use("gone"), ["g", { id: "a%62" }], use("a%62")), [false, false, false]);
 });
 
 test("a long run of spaces does not hold the page: a tag's, an address's", () => {

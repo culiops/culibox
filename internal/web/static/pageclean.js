@@ -32,7 +32,7 @@ const PAGE_PURIFY = Object.freeze({
   FORBID_TAGS: Object.freeze(["script", "noscript", "link", "meta", "base", "iframe", "frame", "object", "embed", "form", "template"]),
 });
 const PAGE_NAME_MAX = 80;     // characters of an option's name or a question
-const PAGE_USE_COPIES = 20000; // elements all the <use> of a page may draw again, together
+const PAGE_USE_COPIES = 1 << 20; // characters of the page all its <use> may draw again, together
 const PAGE_OPTIONS_MAX = 60;  // options one page may offer: the bar lists each as a button
 
 // Styles of CuliBox's own in the page. PAGE_BASE_CSS comes before the page's and weighs nothing (:where), so any rule of the page
@@ -156,40 +156,33 @@ function pageAttr(tag, attr, value) {
   return { act: "drop", left: "other" };
 }
 
-// pageUseKeep says which <use> stay. One inside a drawing that is itself used is copied with it, so a few levels of that are more elements
-// than any browser can hold and CuliBox's tab stops with them; and many uses of one big drawing come to the same.
-//   uses   [{to, inside}] in page order: the id it draws, the ids it sits in;   sizes   id -> elements in it.
-function pageUseKeep(uses, sizes) {
-  const used = new Set(uses.map((u) => u.to));
-  let left = PAGE_USE_COPIES;
-  return uses.map((u) => {
-    const n = u.to.includes("%") ? undefined : sizes.get(u.to); // the browser reads the %xx: it could be another id than the one counted here
-    if (n === undefined || n > left || u.inside.some((id) => used.has(id))) return false;
-    left -= n;
-    return true;
-  });
-}
-
-// pageUses takes the address off every <use> that does not stay.
+// pageUses takes the address off every <use> that could hold the tab: the browser copies what a <use> draws, with every <use> in it.
+//   - one inside a drawing that is itself used, or that is used itself: a few levels of that are more copies than any browser can make;
+//   - one of a drawing that is not there, or whose id is written with %xx (the browser reads that as another id than the one looked at here);
+//   - all from the first that brings what is copied, in characters of the page (long words and long lines weigh too), over PAGE_USE_COPIES.
 function pageUses(doc) {
-  const at = [], uses = [], sizes = new Map(), insides = new Map(); // insides: parent -> the ids round it, once for all the uses in it
+  const uses = [], insides = new Map(); // insides: parent -> the ids round it, once for all the uses in it
   for (const el of doc.querySelectorAll("use")) {
     let inside = insides.get(el.parentElement);
     if (!inside) {
       insides.set(el.parentElement, inside = []);
       for (let p = el.parentElement; p; p = p.parentElement) if (p.id) inside.push(p.id);
     }
-    for (const a of [...el.attributes]) {
-      if (!/^(xlink:)?href$/i.test(a.name)) continue;
-      at.push([el, a]);
-      uses.push({ to: pcNormalize(a.value).slice(1), inside });
-    }
+    for (const a of [...el.attributes]) if (/^(xlink:)?href$/i.test(a.name)) uses.push({ el, a, inside, to: pcNormalize(a.value).slice(1) });
   }
-  if (!uses.length) return;
-  for (const el of doc.querySelectorAll("[id]")) if (!sizes.has(el.id)) sizes.set(el.id, 0);
-  const wanted = new Set(uses.map((u) => u.to));
-  for (const id of sizes.keys()) if (wanted.has(id)) sizes.set(id, doc.getElementById(id).getElementsByTagName("*").length + 1);
-  pageUseKeep(uses, sizes).forEach((stays, i) => { if (!stays) at[i][0].removeAttributeNode(at[i][1]); });
+  const used = new Set(uses.map((u) => u.to));
+  const sizes = new Map(); // id -> characters
+  let left = PAGE_USE_COPIES;
+  for (const u of uses) {
+    let stays = left > 0 && !u.to.includes("%") && !used.has(u.el.id) && !u.inside.some((id) => used.has(id));
+    if (stays) {
+      if (!sizes.has(u.to)) { const t = doc.getElementById(u.to); sizes.set(u.to, t ? t.outerHTML.length : -1); }
+      const n = sizes.get(u.to);
+      stays = n >= 0 && n <= left;
+      if (n >= 0) left = stays ? left - n : 0; // none after it either: each would be measured again
+    }
+    if (!stays) u.el.removeAttributeNode(u.a);
+  }
 }
 
 // pageCount: what the page as written holds that the frame will not: {scripts, images, sheets, other}. `doc` is the original text parsed inert.
@@ -286,5 +279,5 @@ function pageClean(text, opts) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUseKeep, pageCssOut, pageCssIn, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
+  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUses, pageCssOut, pageCssIn, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
 }
