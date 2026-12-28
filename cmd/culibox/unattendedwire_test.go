@@ -749,7 +749,7 @@ func TestUnattendedProjectsFileUnreadable(t *testing.T) {
 					t.Errorf("%s is %s, paused %q, %+v", project, r.state, r.instance.Paused, r.target)
 				}
 				for what, err := range map[string]error{
-					"project":     second(appsProject(g.ad.projects, nil)(project)),
+					"project":     second(appsProject(g.ad.projects, "", nil)(project)),
 					"connections": second(appsConns(g.ad.projects)(project)),
 				} {
 					if err == nil || errors.Is(err, apps.ErrNoProject) {

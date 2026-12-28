@@ -15,6 +15,7 @@ import (
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -88,7 +89,7 @@ func TestAppsSkillProject(t *testing.T) {
 		if err != nil || n.SkillFolder != c.folder || n.Home != d.home {
 			t.Errorf("%s: the summary's folder %q home %q, %v; want %q and %q", name, n.SkillFolder, n.Home, err, c.folder, d.home)
 		}
-		if n, _ := appsProject(pj, nil)("proj"); n.SkillFolder != c.folder || n.SkillBoxes != (c.boxes != "") {
+		if n, _ := appsProject(pj, "", nil)("proj"); n.SkillFolder != c.folder || n.SkillBoxes != (c.boxes != "") {
 			t.Errorf("%s: the card's and the gate's folder %q, boxes %v", name, n.SkillFolder, n.SkillBoxes)
 		}
 	}
@@ -166,7 +167,7 @@ func TestAppsWiringSkillRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The folder it read, which the runner holds against the confirmed one.
-		if p, _ := appsProject(pj, nil)("proj"); folder != p.SkillFolder || folder == "" {
+		if p, _ := appsProject(pj, "", nil)("proj"); folder != p.SkillFolder || folder == "" {
 			t.Errorf("collected from %q, the summary names %q", folder, p.SkillFolder)
 		}
 		var texts []string
@@ -233,6 +234,51 @@ func TestAppsWebSkillsWithNoFolder(t *testing.T) {
 	got, notRead, err := appsWeb(&appsEngine{deps: d}, nil).Skills(context.Background(), "proj")
 	if err != nil || got == nil || len(got) != 0 || !slices.Equal(notRead, []string{needs.NoFolderText}) {
 		t.Fatalf("%+v %q %v", got, notRead, err)
+	}
+}
+
+// The card and the confirm read a project from one place, so both show the
+// skill folder as ~/…; the home is in no needs hash.
+func TestAppsWebShowsTheSkillFolderAsTheConfirmDoes(t *testing.T) {
+	d, _, _, _ := skillDeps(t)
+	m, err := manifest.Parse([]byte(`
+app: skill-fixture
+version: 1.0.0
+summary: Looks at how skills ran.
+workspace: none
+params:
+  skills: {type: skills, label: Skills to watch}
+sources:
+  past:
+    label: Past runs
+    skill_runs: {param: skills}
+steps:
+  - {id: collect, kind: code, command: [python3, a.py], sources: past, state: write}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(p needs.Project, err error) *needs.Resolution {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := needs.Resolve(m, p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	read := appsWeb(&appsEngine{deps: d}, nil).Project
+	card := resolve(read("proj"))
+	confirm := resolve(appsWiring(d).svc.Project("proj"))
+	if card.SkillFolderShown != "~/repo" || confirm.SkillFolderShown != "~/repo" {
+		t.Errorf("the card shows %q and the confirm %q, want ~/repo in both", card.SkillFolderShown, confirm.SkillFolderShown)
+	}
+	bare, err := read("proj")
+	bare.Home = ""
+	if h := resolve(bare, err).NeedsHash; card.NeedsHash != h || confirm.NeedsHash != h {
+		t.Errorf("needs hash %s on the card, %s at the confirm, %s without a home", card.NeedsHash, confirm.NeedsHash, h)
 	}
 }
 

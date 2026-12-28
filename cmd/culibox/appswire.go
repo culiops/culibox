@@ -108,8 +108,9 @@ func appsProjectsReadable(pj appsProjects) error {
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
 // (launcher.HeadlessReady: HeadlessAuth's rules as a presence check, so the
-// cards and the Library's fits decrypt nothing).
-func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
+// cards and the Library's fits decrypt nothing). home is the person's home, only
+// to show the skill folder as ~/…; "" from a caller that shows none of it.
+func appsProject(pj appsProjects, home string, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
 		if err := appsProjectsReadable(pj); err != nil {
 			return needs.Project{}, err
@@ -118,7 +119,7 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
-		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p), SkillBoxes: p.DefaultCwd != ""}
+		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p), Home: home, SkillBoxes: p.DefaultCwd != ""}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
 		}
@@ -448,10 +449,9 @@ type appsParts struct {
 }
 
 func appsWiring(d appsDeps) appsParts {
-	stored := appsProject(d.projects, d.headless)
+	stored := appsProject(d.projects, d.home, d.headless)
 	project := func(name string) (needs.Project, error) {
 		out, err := stored(name)
-		out.Home = d.home
 		out.OnDefault = err == nil && d.canonical != nil && d.canonical(out.Account) == account.Default
 		return out, err
 	}
@@ -491,7 +491,7 @@ func appsWiring(d appsDeps) appsParts {
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
 func appsApprovalLive(pj appsProjects, un *unattendedWire, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
-	project := appsProject(pj, nil)
+	project := appsProject(pj, "", nil)
 	if now == nil {
 		now = time.Now
 	}
@@ -518,7 +518,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.
 		SignInLead:  d.cfg.AppsSignInLead(),
-		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects), st.LatestRequest),
+		SignInConns: appsSignInConns(appsProject(d.projects, "", d.headless), appsConns(d.projects), st.LatestRequest),
 		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
 			return broker.RenewSSO(ctx, c.SourceProfile)
 		},
@@ -579,7 +579,7 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 		return &web.AppsEngine{}
 	}
 	d := e.deps
-	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.headless),
+	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.home, d.headless),
 		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn),
 		Projects: d.projects, ReposElsewhere: webReposElsewhere, Skills: appsSeenSkills(d)}
 	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
