@@ -46,6 +46,13 @@ test("insertGate allows need turn: a finished turn is the open prompt (ruling R1
   assert.deepStrictEqual(insertGate({ name: "web", activity: "working", need: "turn" }), { ok: true, why: "" });
 });
 
+test("insertGate allows a session that had no turn yet, when the agent itself says it is at its prompt", () => {
+  const s = { name: "web", activity: "waiting", activity_source: "agent" };
+  assert.deepStrictEqual(insertGate(s), { ok: true, why: "" });
+  for (const o of [{ activity_source: "pty" }, { need: "ask" }, { need: "sso" }]) assert.strictEqual(insertGate({ ...s, ...o }).ok, false, JSON.stringify(o));
+  assert.strictEqual(insertGate({ ...s, exited: true }).ok, false);
+});
+
 test("insertGate refuses an exited session and a missing one", () => {
   for (const s of [
     { name: "web", activity: "done" },

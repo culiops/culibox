@@ -575,8 +575,9 @@ func (m *Manager) boundTranscript(id string) (located, bool) {
 // PollConversations keeps every live claude session's conversation history
 // current with no browser open: each tick locates the session, and locate
 // notes the registry's current sid as a side effect, so a /clear is recorded
-// within one interval. It blocks until ctx is done; run it in its own
-// goroutine. No lock is held across locate, which does its own file I/O.
+// within one interval. The tick also records every session's terminal modes
+// (recordTermModes). It blocks until ctx is done; run it in its own goroutine. No
+// lock is held across locate, which does its own file I/O.
 func (m *Manager) PollConversations(ctx context.Context, every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -586,6 +587,7 @@ func (m *Manager) PollConversations(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
+		m.recordTermModes()
 		for _, id := range m.liveClaudeIDs() {
 			if ctx.Err() != nil {
 				return

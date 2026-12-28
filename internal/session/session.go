@@ -2252,6 +2252,8 @@ type Manager struct {
 	// The clock of a lost attach client (reattach.go; tests set it directly).
 	reattachIn                             []time.Duration
 	clientSettle, clientStable, agentCheck time.Duration
+	// modesMu makes recordTermModes one step. Taken before mu.
+	modesMu sync.Mutex
 	// detaching is set by DetachAll; attachMu is read-held while an attempt starts
 	// a client, so DetachAll can wait for it.
 	detaching atomic.Bool
@@ -4993,7 +4995,13 @@ func (m *Manager) MarkSeen() {
 // BeginShutdown records that the daemon received its shutdown signal. From then
 // on an agent exit is not marked ended: a reboot kills boxed agents while the
 // daemon is still draining, and those sessions are stopped, not ended.
-func (m *Manager) BeginShutdown() { m.shuttingDown.Store(true) }
+//
+// The terminal modes are recorded here too: what follows can take a minute, and may
+// be cut short.
+func (m *Manager) BeginShutdown() {
+	m.shuttingDown.Store(true)
+	m.recordTermModes()
+}
 
 // BoxedCwds returns the working directory of every boxed session, retained and
 // exited ones included (the tree a box wrote stays untrusted after it exits),
@@ -5288,6 +5296,7 @@ func (m *Manager) DetachAll() int {
 	m.detaching.Store(true)
 	m.attachMu.Lock()
 	m.attachMu.Unlock() //nolint:staticcheck // taken only to wait
+	m.recordTermModes()
 	m.mu.Lock()
 	sessions := make([]*Session, 0, len(m.sessions))
 	for _, s := range m.sessions {
@@ -5866,6 +5875,9 @@ func (m *Manager) reattach(id string, md sessionMeta) error {
 	m.mu.Lock()
 	sess := newSessionFrom(id, md.Agent, metaName(md, id), md.Cwd, created, cmd, ptmx, out, m.ringCap, m.backend)
 	m.applyMetaLocked(sess, id, md, bin, cwdForms)
+	sess.mu.Lock()
+	sess.rb.startsWith(md.TermModes)
+	sess.mu.Unlock()
 	// What only a re-attached session holds: its box's broker socket reference
 	// and its own Host dir.
 	sess.brokerBox = heldBox

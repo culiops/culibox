@@ -898,7 +898,7 @@ class TerminalTab {
 
   // watchPasteMode: did this connection see the program turn bracketed paste on? A shell that never does (dash, bash 3.2) cannot take a
   // pasted block at all; one that did and has it off now is running something. connect() forgets it, as it resets the mode itself: the
-  // replay tells both again. After a CuliBox restart there is no old output, and a shell that waits at its prompt is not "running".
+  // replay tells both again. A CuliBox restart keeps what they say (lostmodes.go), not the output.
   watchPasteMode(term) {
     if (!term.parser || !term.parser.registerCsiHandler) return;
     this.pasteSeen = false;
