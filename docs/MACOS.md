@@ -113,6 +113,12 @@ In Safari the tab keeps the CuliBox logo in every state
 you, `✓N` for N finished sessions, and an `Offline ·` prefix when the server cannot be
 reached. Settings > Alerts says the same.
 
+In a page an agent made ([Pages from the agent](FEATURES.md)), Safari does not tell CuliBox
+about a click inside the page, and on an iPhone or iPad no browser does. Pick an option with the
+buttons under the page; an option pressed in the page, and a link in it, do nothing there. The
+place you had scrolled to is not kept either. This is what WebKit is known to do with a page that
+may run no script; CuliBox was not tried in Safari for it yet.
+
 ## Configure
 
 Everything CuliBox writes lives in one directory, `~/.local/share/culibox`
