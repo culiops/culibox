@@ -588,7 +588,13 @@ func TestStepGitHubEndsWithTheStep(t *testing.T) {
 	t.Run("the approval ends during the mint", func(t *testing.T) {
 		s, w := late(t, func(s *ghStep) { s.says(fmt.Errorf("%w yesterday", permission.ErrEnded)) })
 		noGitHub(t, w)
-		if r := s.rec.snapshot()[1]; r.Outcome != OutcomeDeniedApproval || !r.Expires.IsZero() || r.Error != "the approval ended yesterday"+whyApprovalMint {
+		// The end also revokes the token handed out before, on its own: that row can come before or after this one.
+		rows := s.rec.snapshot()
+		i := slices.Index(outcomes(rows), OutcomeDeniedApproval)
+		if i < 0 {
+			t.Fatalf("no denied row: %+v", rows)
+		}
+		if r := rows[i]; !r.Expires.IsZero() || r.Error != "the approval ended yesterday"+whyApprovalMint {
 			t.Errorf("row %+v", r)
 		}
 		s.nothingLeft()
