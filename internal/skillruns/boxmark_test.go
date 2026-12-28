@@ -197,7 +197,17 @@ func TestMarkPersonsLinkedSkill(t *testing.T) {
 	}
 }
 
-// What cannot be told is marked.
+// boxedOnce is each trace that says a box worked on this machine, none of them
+// near the file that is read.
+var boxedOnce = map[string]func(w *world, p *Project){
+	"a folder boxed":           func(w *world, p *Project) { w.boxedIn(filepath.Join(w.home, "elsewhere")) },
+	"a repository copied":      func(w *world, p *Project) { p.CopiedFrom = []string{filepath.Join(w.home, "elsewhere")} },
+	"a copy made":              func(w *world, p *Project) { w.write(filepath.Join(w.data, "clone-dirs"), w.home+"/copies/a\n") },
+	"a record of a return":     func(w *world, p *Project) { w.imported(filepath.Join(w.home, "elsewhere")) },
+	"the records not readable": func(w *world, p *Project) { w.write(filepath.Join(w.data, "clone-imports"), "x") },
+}
+
+// What cannot be told is marked, but for a person who never boxed anything.
 func TestMarkWhenItCannotBeTold(t *testing.T) {
 	git := func(w *world, repo string, elem ...string) string {
 		return filepath.Join(append([]string{repo, ".git"}, elem...)...)
@@ -245,7 +255,44 @@ func TestMarkWhenItCannotBeTold(t *testing.T) {
 			w.skill(filepath.Join(repo, "skills", "far"), "far")
 			w.link(filepath.Join(repo, "skills", "far"), filepath.Join(w.home, ".claude", "skills", "far"))
 			make(t, w, repo)
-			wantMarks(t, w.marks(w.project(), "far"), map[string]bool{"far": true})
+			wantMarks(t, w.marks(w.project(), "far"), map[string]bool{"far": false})
+			for trace, leave := range boxedOnce {
+				if trace == "the records not readable" {
+					continue // the link is refused then: TestMarkAHardLink has it
+				}
+				t.Run(trace, func(t *testing.T) {
+					w := newWorld(t)
+					repo := filepath.Join(w.home, "repos", "kit")
+					w.skill(filepath.Join(repo, "skills", "far"), "far")
+					w.link(filepath.Join(repo, "skills", "far"), filepath.Join(w.home, ".claude", "skills", "far"))
+					make(t, w, repo)
+					p := w.project()
+					leave(w, &p)
+					wantMarks(t, w.marks(p, "far"), map[string]bool{"far": true})
+				})
+			}
+		})
+	}
+}
+
+// A branch of a box that can be read marks, whatever else of the repository
+// cannot be, also where no box ever worked by CuliBox's own lists.
+func TestMarkARefBesideWhatCannotBeRead(t *testing.T) {
+	for name, spoil := range map[string]func(w *world, repo string){
+		"a reftable":               func(w *world, repo string) { w.mkdir(filepath.Join(repo, ".git", "reftable")) },
+		"refs/heads/box is a link": func(w *world, repo string) { w.link(w.home, filepath.Join(repo, ".git", "refs", "heads", "box")) },
+		"a worktree that is gone": func(w *world, repo string) {
+			w.write(filepath.Join(repo, ".git", "worktrees", "old", "gitdir"), "/nowhere/at/all/.git\n")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.skill(filepath.Join(w.proj, ".claude", "skills", "x"), "x")
+			w.repo(w.proj, "main")
+			spoil(w, w.proj)
+			wantMarks(t, w.marks(w.project(), "x"), map[string]bool{"x": false})
+			w.packed(w.proj, "main", "box/fix")
+			wantMarks(t, w.marks(w.project(), "x"), map[string]bool{"x": true})
 		})
 	}
 }
@@ -256,6 +303,8 @@ func TestMarkWithAListUnread(t *testing.T) {
 	for name, spoil := range map[string]func(w *world){
 		"the copies": func(w *world) { w.mkdir(filepath.Join(w.data, "clone-dirs")) },
 		"the boxed":  func(w *world) { w.write(filepath.Join(w.data, "boxed-workspaces.json"), "{") },
+		// No list, but it tells of boxes too.
+		"the records": func(w *world) { w.write(filepath.Join(w.data, "clone-imports"), "x") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
@@ -390,14 +439,91 @@ func TestABoxesLinkInside(t *testing.T) {
 	w.boxedIn(w.proj)
 	wantMarks(t, w.marks(p, "x", "z"), map[string]bool{"x": true, "z": false})
 
-	// A box working in a folder of a repository may link anywhere in it.
+	// A box working in a folder of a repository has that folder alone.
 	sub := filepath.Join(w.proj, "sub")
 	w.repo(w.proj, "main")
-	w.skill(filepath.Join(w.proj, "docs", "far"), "far")
+	w.write(filepath.Join(w.proj, "docs", "far", "SKILL.md"), skillFile("far", privateWords))
 	w.link(filepath.Join(w.proj, "docs", "far"), filepath.Join(sub, "far"))
 	w.link(filepath.Join(sub, "far"), filepath.Join(w.home, ".claude", "skills", "far"))
 	w.boxedIn(sub)
-	wantMarks(t, w.marks(p, "far"), map[string]bool{"far": true})
+	wantRefused(t, w.collect(p, "far"), "far")
+}
+
+// A link a box can write is bounded by the folder that box works in, and by the
+// nearest repository when that is less, never by the home folder or one above
+// it. A file inside the bound is read, and nothing takes its mark away.
+func TestABoxesLinkIsBounded(t *testing.T) {
+	for name, c := range map[string]struct {
+		folder string // of the project, below the home
+		make   func(w *world, folder string, p *Project)
+	}{
+		"a boxed folder of a repository": {"mono/sub", func(w *world, folder string, p *Project) {
+			w.repo(filepath.Dir(folder), "main")
+			w.boxedIn(folder)
+		}},
+		"a boxed folder of a copied repository": {"mono/sub", func(w *world, folder string, p *Project) {
+			p.CopiedFrom = []string{w.repo(filepath.Dir(folder), "box/fix")}
+			w.boxedIn(folder)
+		}},
+		"a repository in a boxed folder": {"work/clienta", func(w *world, folder string, p *Project) {
+			w.repo(folder, "box/fix")
+			w.boxedIn(filepath.Dir(folder))
+		}},
+		"a repository in a copied one": {"work/clienta", func(w *world, folder string, p *Project) {
+			w.repo(folder, "box/fix")
+			p.CopiedFrom = []string{w.repo(filepath.Dir(folder), "main")}
+		}},
+		"a repository in one with a box ref": {"work/clienta", func(w *world, folder string, p *Project) {
+			w.repo(folder, "main")
+			w.repo(filepath.Dir(folder), "box/fix")
+		}},
+		// A box may have made it: it bounds its own links and is marked as before.
+		"a .git file in a boxed folder": {"work/clienta", func(w *world, folder string, p *Project) {
+			w.write(filepath.Join(folder, ".git"), "gitdir: /nowhere\n")
+			w.boxedIn(filepath.Dir(folder))
+		}},
+		"the home is boxed":      {"proj", func(w *world, folder string, p *Project) { w.boxedIn(w.home) }},
+		"the folder above it is": {"proj", func(w *world, folder string, p *Project) { w.boxedIn(filepath.Dir(w.home)) }},
+		"the home is copied":     {"proj", func(w *world, folder string, p *Project) { p.CopiedFrom = []string{w.home} }},
+		"the home has a box ref": {"proj", func(w *world, folder string, p *Project) { w.repo(w.home, "box/fix") }},
+		"the home has a record":  {"proj", func(w *world, folder string, p *Project) { w.imported(w.home) }},
+		"the home's .git leads away": {"proj", func(w *world, folder string, p *Project) {
+			w.write(filepath.Join(w.home, ".git"), "x")
+			w.imported(w.proj)
+		}},
+		"a repository in a boxed home": {"proj", func(w *world, folder string, p *Project) { w.repo(folder, "main"); w.boxedIn(w.home) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			folder := filepath.Join(w.home, filepath.FromSlash(c.folder))
+			w.write(filepath.Join(filepath.Dir(folder), "private", "SKILL.md"), skillFile("out", privateWords))
+			w.link("../../../private", filepath.Join(folder, ".agents", "skills", "out"))
+			w.skill(filepath.Join(folder, "docs"), "in")
+			w.link("../../docs", filepath.Join(folder, ".agents", "skills", "in"))
+			for _, n := range []string{"in", "out"} {
+				w.link("../../.agents/skills/"+n, filepath.Join(folder, ".claude", "skills", n))
+			}
+			w.write(filepath.Join(folder, "AGENTS.md"), "Ask first.\n") // no link on the way
+			p := w.project()
+			p.Folder = folder
+			c.make(w, folder, &p)
+			wantMarks(t, w.marks(p, "in"), map[string]bool{"in": true, "AGENTS.md": true})
+			wantRefused(t, w.collect(p, "out"), "out")
+		})
+	}
+}
+
+// A link lying in the home folder itself has nothing below the home to be
+// bounded by.
+func TestALinkInABoxedHomeIsNotFollowed(t *testing.T) {
+	w := newWorld(t)
+	w.link(filepath.Dir(w.private()), filepath.Join(w.home, "x"))
+	w.link(filepath.Join(w.home, "x"), filepath.Join(w.proj, ".claude", "skills", "x"))
+	w.repo(w.proj, "main")
+	p := w.project()
+	wantMarks(t, w.marks(p, "x"), map[string]bool{"x": false})
+	w.repo(w.home, "box/fix")
+	wantRefused(t, w.collect(p, "x"), "x")
 }
 
 // Rules files go the same way: the link at the top is held back by the merge,
@@ -557,15 +683,34 @@ func TestMarkWithNoTimeLeft(t *testing.T) {
 	}
 }
 
-// A second name of the same file can be anywhere a box writes.
+// A second name of the same file can be anywhere a box writes, where one ever
+// did.
 func TestMarkAHardLink(t *testing.T) {
-	w := newWorld(t)
-	file := filepath.Join(w.home, ".claude", "skills", "own", "SKILL.md")
-	w.skill(filepath.Dir(file), "own")
-	if err := os.Link(file, filepath.Join(w.home, "second-name")); err != nil {
-		t.Fatal(err)
+	linked := func(t *testing.T) *world {
+		w := newWorld(t)
+		file := filepath.Join(w.home, ".claude", "skills", "own", "SKILL.md")
+		w.skill(filepath.Dir(file), "own")
+		if err := os.Link(file, filepath.Join(w.home, "second-name")); err != nil {
+			t.Fatal(err)
+		}
+		return w
 	}
-	wantMarks(t, w.marks(w.project(), "own"), map[string]bool{"own": true})
+	w := linked(t)
+	wantMarks(t, w.marks(w.project(), "own"), map[string]bool{"own": false})
+	unread := map[string]func(w *world, p *Project){
+		"the copies not readable": func(w *world, p *Project) { w.mkdir(filepath.Join(w.data, "clone-dirs")) },
+		"the boxed not readable":  func(w *world, p *Project) { w.write(filepath.Join(w.data, "boxed-workspaces.json"), "{") },
+	}
+	for _, traces := range []map[string]func(w *world, p *Project){boxedOnce, unread} {
+		for name, leave := range traces {
+			t.Run(name, func(t *testing.T) {
+				w := linked(t)
+				p := w.project()
+				leave(w, &p)
+				wantMarks(t, w.marks(p, "own"), map[string]bool{"own": true})
+			})
+		}
+	}
 }
 
 // A second worktree shares the repository: what counts for one counts for all.
@@ -636,6 +781,7 @@ func TestMarkRefsReadInAllAreBounded(t *testing.T) {
 		dirs = append(dirs, filepath.Join(dir, "SKILL.md"))
 		w.write(dirs[len(dirs)-1], "x")
 	}
+	w.boxedIn(filepath.Join(w.home, "elsewhere"))
 	lower(t, &maxRefBytes, 250)
 	r, err := w.c.newReading(context.Background(), w.project())
 	if err != nil {
@@ -644,5 +790,37 @@ func TestMarkRefsReadInAllAreBounded(t *testing.T) {
 	got := []bool{r.boxMayWrite(dirs[0]), r.boxMayWrite(dirs[1]), r.boxMayWrite(dirs[2]), r.boxMayWrite(dirs[0])}
 	if !slices.Equal(got, []bool{false, false, true, false}) || r.refBytes > 250 {
 		t.Errorf("marks %v after %d bytes", got, r.refBytes)
+	}
+}
+
+// A repository with a great many worktrees does not hold up a reading whose time
+// is over.
+func TestMarkManyWorktreesStopInTime(t *testing.T) {
+	w := newWorld(t)
+	w.repo(w.proj, "main")
+	const many = 200
+	for i := range many {
+		n := fmt.Sprint("w", i)
+		w.write(filepath.Join(w.proj, ".git", "worktrees", n, "gitdir"), filepath.Join(w.home, n, ".git")+"\n")
+	}
+	w.boxedIn(filepath.Join(w.home, "elsewhere"))
+	r, err := w.c.newReading(context.Background(), w.project())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The time runs out at the tenth look at the clock, then at each later one.
+	for _, left := range []int{10, many + 20} {
+		r.records, r.repos = map[string]gitRepo{}, map[string]gitRepo{}
+		looks := 0
+		r.c.Now = func() time.Time {
+			if looks++; looks > left {
+				return r.deadline.Add(time.Second)
+			}
+			return r.now
+		}
+		marked := r.boxMayWrite(filepath.Join(w.proj, "SKILL.md"))
+		if !marked || len(r.records) > 50 || looks > left+5 {
+			t.Errorf("time for %d looks: marked %v, %d looks at the clock, %d records looked up", left, marked, looks, len(r.records))
+		}
 	}
 }

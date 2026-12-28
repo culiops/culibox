@@ -78,10 +78,13 @@ func parents(p string) []string {
 
 // boxMayWrite reports that a box can write the file really at real, or has
 // written there (writtenBy), or that the file has a second name, which can be
-// where a box writes.
+// where a box writes. Where no box ever worked a second name is the person's own.
 func (r *reading) boxMayWrite(real string) bool {
 	if _, can := r.writtenBy(real); can {
 		return true
+	}
+	if r.neverBoxed {
+		return false
 	}
 	fi, err := os.Lstat(real)
 	if err != nil {
@@ -92,9 +95,9 @@ func (r *reading) boxMayWrite(real string) bool {
 }
 
 // writtenBy says whether a box can write p, or has written there: p is in a
-// folder, or below one, where a box works or worked. at is the folder that box
-// works in, "" when no place is to be trusted: p is in a copy, or the time ran
-// out. Those folders are:
+// folder, or below one, where a box works or worked. at is the folder of these
+// that is nearest to p, "" when no place is to be trusted: p is in a copy, or the
+// time ran out. Those folders are:
 //
 //   - the ones boxed in place. A box there is kept from .claude and .git alone,
 //     which its guards mount read-only (internal/box); a rules file is guarded
@@ -105,13 +108,20 @@ func (r *reading) boxMayWrite(real string) bool {
 //     by CuliBox's merge or by the person's own;
 //   - the other worktrees of any of these repositories.
 //
-// What cannot be told is taken as written. What cannot be told at all, and is
-// taken as the person's: a copy made by hand of which no box/ branch is left;
-// on a Mac, a repository whose project is gone and was named in another case or
-// Unicode form than its folder has, with no box/ branch left; the same for a
-// worktree that git no longer lists, as the record is kept by its path; and a
-// part of a box's folder that the person mounts at a second place (a bind
-// mount).
+// What cannot be told is taken as written, but where no box ever worked
+// (reading.neverBoxed): there only a box/ branch that can be read counts. What
+// cannot be told at all, and is taken as the person's, its links too, which then
+// lead where they like:
+//
+//   - a copy made by hand, or a second clone, of which no box/ branch is left;
+//   - a folder boxed in place that was renamed or moved later: the list has its
+//     old path;
+//   - a repository whose project is gone, with no box/ branch left, that was
+//     renamed or moved after the return (the record is kept by its path) or, on a
+//     Mac, was named in another case or Unicode form than its folder has. The same
+//     for a worktree that git no longer lists;
+//   - a part of a box's folder that the person mounts at a second place (a bind
+//     mount).
 func (r *reading) writtenBy(p string) (at string, can bool) {
 	switch {
 	case r.fence.holds(p) || r.late():
@@ -131,18 +141,27 @@ func (r *reading) writtenBy(p string) (at string, can bool) {
 			return dir, true
 		}
 	}
+	// The nearest folder that is no repository and whose record cannot be read: a
+	// repository above it, whose record cannot be read either, says it better.
+	doubt := ""
 	for _, dir := range above {
 		if r.late() {
 			return "", true
 		}
 		// A folder boxed in place that is left here has p in what its guards keep.
 		here := onList(r.boxed, folderOf(dir))
-		if g := r.repository(dir); !g.sure || g.copied || g.boxed && !here {
+		switch g := r.repository(dir); {
+		case g.copied, g.boxed && !here, g.git && !g.sure && !r.neverBoxed:
 			return dir, true
+		case !g.sure && !r.neverBoxed && doubt == "":
+			doubt = dir
 		}
 	}
 	// Time that ran out during the last look leaves the answer in doubt.
-	return "", r.late()
+	if r.late() {
+		return "", true
+	}
+	return doubt, doubt != ""
 }
 
 // keptFromBox reports a path, told from a folder boxed in place, that the box
@@ -154,11 +173,16 @@ func keptFromBox(rel string) bool {
 
 // boxTurn judges the links followed on the way from path to the file at real.
 // turned: one of them lies where a box can write or has written, so a box has a
-// hand in which file is read. Such a link may lead only inside the folder that
-// box works in, or its repository: ok is false when it leads out, as when the
-// way cannot be told (too many links, a step that is gone, another end than
-// real, a link in a copy). The file is not read then, or a box would choose any
-// file of the disk to be put into a prompt.
+// hand in which file is read. Such a link may lead only inside its bound (see
+// bound): ok is false when it leads out, as when the way cannot be told (too many
+// links, a step that is gone, another end than real, a link in a copy). The file
+// is not read then, or a box would choose any file of the disk to be put into a
+// prompt.
+//
+// What is left to a box: a link it brought home into a copied repository may lead
+// to any file in the folder of that repository, one that git does not track and
+// one of a repository nested in it included. Only a SKILL.md or a Markdown rules
+// file is read by it, and it is marked.
 func (r *reading) boxTurn(path, real string) (turned, ok bool) {
 	at, rest, links := "/", strings.Split(path, "/"), 0
 	var within []string
@@ -185,7 +209,7 @@ func (r *reading) boxTurn(path, real string) (turned, ok bool) {
 			return true, false
 		}
 		if dir, can := r.writtenBy(next); can {
-			if dir == "" {
+			if dir = r.bound(next, dir); dir == "" {
 				return true, false
 			}
 			within = append(within, dir)
@@ -203,55 +227,67 @@ func (r *reading) boxTurn(path, real string) (turned, ok bool) {
 		return true, false
 	}
 	for _, dir := range within {
-		if !under(real, dir) && !under(real, r.repositoryOf(dir)) {
+		if !under(real, dir) {
 			return true, false
 		}
 	}
 	return len(within) > 0, true
 }
 
-// repositoryOf is the top of the repository dir is in, dir itself when there is
-// none below the home folder: a home that is a repository bounds nothing.
-func (r *reading) repositoryOf(dir string) string {
-	for _, d := range append([]string{dir}, parents(dir)...) {
-		if under(r.home, d) {
+// bound is the folder that a link at p may not lead out of, "" when it may lead
+// nowhere. at is writtenBy's: a box in place has that folder alone, and what is
+// copied is the top of its repository (clone.CheckOf). A repository nearer to p
+// bounds it more, as the box may have worked in that one; a .git the box made
+// only takes from its own reach, and no mark hangs on this. The home folder and
+// those above it bound nothing: there it is the folder below the home, if any.
+func (r *reading) bound(p, at string) string {
+	below := ""
+	for _, dir := range parents(p) {
+		if at == "" || onList(r.homes, folderOf(dir)) {
 			break
 		}
-		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			return d
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); dir == at || !absent(err) {
+			return dir
 		}
+		below = dir
 	}
-	return dir
+	if at == "" {
+		return ""
+	}
+	return below
 }
 
 // gitRepo is what is known of a repository: a box's work came home into it, or a
-// box works in another worktree of it. sure is false when it cannot be told.
-type gitRepo struct{ copied, boxed, sure bool }
+// box works in another worktree of it. sure is false when it cannot be told; git
+// says there is a .git at all.
+type gitRepo struct{ copied, boxed, sure, git bool }
 
 // repository is what is known of the folder dir as a repository.
 func (r *reading) repository(dir string) gitRepo {
-	copied := r.recorded(dir)
+	rec := r.recorded(dir)
 	common, ok := gitCommonDir(dir)
 	switch {
 	case !ok:
-		return gitRepo{copied: copied}
+		return gitRepo{copied: rec.copied, git: true}
 	case common == "":
-		return gitRepo{copied: copied, sure: true}
+		return rec
 	}
 	g := r.shared(common)
-	g.copied = g.copied || copied
+	g.copied, g.sure = g.copied || rec.copied, g.sure && rec.sure
 	return g
 }
 
-// recorded reports that work of a box came home into dir, by the host's own
-// record of it, which stays when the branches and the project are gone. A record
-// that cannot be read counts.
-func (r *reading) recorded(dir string) bool {
+// recorded is what the host's own record says of work of a box that came home
+// into dir. It stays when the branches and the project are gone.
+func (r *reading) recorded(dir string) gitRepo {
+	if r.neverBoxed { // there are no records
+		return gitRepo{sure: true}
+	}
 	if got, ok := r.records[dir]; ok {
 		return got
 	}
 	_, exists, err := clone.ReadImportRecord(r.data, dir)
-	r.records[dir] = exists || err != nil
+	r.records[dir] = gitRepo{copied: exists, sure: err == nil}
 	return r.records[dir]
 }
 
@@ -263,13 +299,22 @@ func (r *reading) shared(common string) gitRepo {
 	}
 	r.listRepositories()
 	f := folderOf(common)
-	g := gitRepo{copied: onList(r.copiedGit, f), boxed: onList(r.boxedGit, f), sure: true}
+	g := gitRepo{copied: onList(r.copiedGit, f), boxed: onList(r.boxedGit, f), sure: true, git: true}
 	if !g.copied {
-		roots, all := worktreeRoots(common)
+		roots, all := r.worktreeRoots(common)
 		// The records first: they cost less than the branches.
-		if slices.ContainsFunc(roots, r.recorded) {
-			g.copied = true
-		} else {
+		for _, root := range roots {
+			if r.late() {
+				all = false
+				break
+			}
+			rec := r.recorded(root)
+			if all = all && rec.sure; rec.copied {
+				g.copied = true
+				break
+			}
+		}
+		if !g.copied {
 			g.copied, g.sure = r.branchesUnderBox(common)
 			g.sure = g.sure && all
 		}
@@ -311,8 +356,8 @@ func (r *reading) listRepositories() {
 
 // worktreeRoots is the folders checked out from the git folder common: the one
 // it lies in, and those of its worktrees, the removed ones git still lists too.
-// all is false when they cannot all be told.
-func worktreeRoots(common string) (roots []string, all bool) {
+// all is false when they cannot all be told, or the time ran out.
+func (r *reading) worktreeRoots(common string) (roots []string, all bool) {
 	if filepath.Base(common) == ".git" {
 		roots = append(roots, filepath.Dir(common))
 	}
@@ -327,6 +372,9 @@ func worktreeRoots(common string) (roots []string, all bool) {
 	ents, more, ok := boxread.ReadDirIn(root, "worktrees", maxRefFolders)
 	all = ok && !more
 	for _, e := range ents {
+		if r.late() {
+			return roots, false
+		}
 		if !e.Mode.IsDir() {
 			continue
 		}
@@ -394,48 +442,59 @@ func gitLeads(dir, name, prefix string) (string, bool) {
 }
 
 // branchesUnderBox looks for a branch under box/ in the git folder common,
-// loose or packed.
+// loose or packed. One that is found counts, whatever else could not be read.
 func (r *reading) branchesUnderBox(common string) (has, sure bool) {
 	root, err := os.OpenRoot(common)
 	if err != nil {
 		return false, false
 	}
 	defer root.Close()
+	has, sure = looseUnderBox(root)
+	if has {
+		return true, true
+	}
 	// Branches kept in another format are not read here.
 	if _, err := root.Lstat("reftable"); !absent(err) {
-		return false, false
-	}
-	const loose = "refs/heads/box"
-	switch fi, err := root.Lstat(loose); {
-	case absent(err):
-	case err != nil, fi.Mode()&fs.ModeSymlink != 0:
-		return false, false
-	case fi.IsDir(): // a file is a branch named box, with none under it
-		folders := []string{loose}
-		for i := 0; i < len(folders); i++ {
-			ents, more, ok := boxread.ReadDirIn(root, folders[i], maxRefEntries)
-			if !ok || more {
-				return false, false
-			}
-			for _, e := range ents {
-				if !e.Mode.IsDir() {
-					return true, true
-				}
-				if len(folders) > maxRefFolders {
-					return false, false
-				}
-				folders = append(folders, path.Join(folders[i], e.Name))
-			}
-		}
+		sure = false
 	}
 	fi, err := root.Lstat("packed-refs")
 	switch {
 	case absent(err):
-		return false, true
+		return false, sure
 	case err != nil || r.refBytes+fi.Size() > int64(maxRefBytes):
 		return false, false
 	}
 	r.refBytes += fi.Size()
 	b, ok := readIn(root, "packed-refs", maxPackedRefs)
-	return bytes.Contains(b, []byte(" refs/heads/box/")), ok
+	return bytes.Contains(b, []byte(" refs/heads/box/")), sure && ok
+}
+
+// looseUnderBox is branchesUnderBox for the branches that are files of their own.
+func looseUnderBox(root *os.Root) (has, sure bool) {
+	const loose = "refs/heads/box"
+	switch fi, err := root.Lstat(loose); {
+	case absent(err):
+		return false, true
+	case err != nil, fi.Mode()&fs.ModeSymlink != 0:
+		return false, false
+	case !fi.IsDir(): // a branch named box, with none under it
+		return false, true
+	}
+	folders := []string{loose}
+	for i := 0; i < len(folders); i++ {
+		ents, more, ok := boxread.ReadDirIn(root, folders[i], maxRefEntries)
+		for _, e := range ents {
+			if !e.Mode.IsDir() {
+				return true, true
+			}
+			if len(folders) > maxRefFolders {
+				return false, false
+			}
+			folders = append(folders, path.Join(folders[i], e.Name))
+		}
+		if !ok || more {
+			return false, false
+		}
+	}
+	return false, true
 }

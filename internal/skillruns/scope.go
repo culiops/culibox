@@ -178,9 +178,15 @@ type reading struct {
 	boxed, copied, boxedGit, copiedGit []boxFolder
 	copiedFrom                         []string
 	listed                             bool
-	records                            map[string]bool
+	records                            map[string]gitRepo
 	repos                              map[string]gitRepo
 	refBytes                           int64
+	// homes is the home folder and those above it. neverBoxed says that nothing
+	// tells of a box that ever worked on this machine, and that all that would
+	// was read: both lists of the fence and Project.CopiedFrom are empty, and no
+	// work ever came home (clone.ReadImportRecord).
+	homes      []boxFolder
+	neverBoxed bool
 	// home and data are the machine's home and CuliBox's data folder; folder is
 	// the project's, "" when there is none to read. All three with their links
 	// resolved; spelled is folder as the project names it.
@@ -202,7 +208,10 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	r.deadline = r.until.Add(-2 * r.reserve)
 	r.fence = newFence(r.data, r.gone)
 	r.boxed, r.copied, r.copiedFrom = boxFolders(r.fence.boxed), boxFolders(p.CopiedFrom), p.CopiedFrom
-	r.records, r.repos = map[string]bool{}, map[string]gitRepo{}
+	r.records, r.repos = map[string]gitRepo{}, map[string]gitRepo{}
+	r.homes = boxFolders(append([]string{r.home}, parents(r.home)...))
+	_, err := os.Lstat(filepath.Join(r.data, "clone-imports"))
+	r.neverBoxed = r.fence.none && len(p.CopiedFrom) == 0 && errors.Is(err, fs.ErrNotExist)
 	if filepath.IsAbs(p.Folder) {
 		r.folder, r.spelled = resolved(p.Folder), filepath.Clean(p.Folder)
 		if r.fence.holds(r.folder) {
@@ -305,6 +314,8 @@ type fence struct {
 	boxed []string
 	// unsure says one of the two lists could not be read.
 	unsure bool
+	// none says both lists were read and name nothing.
+	none bool
 }
 
 // maxCloneDirs bounds the read of the list of copies.
@@ -321,6 +332,7 @@ func newFence(data string, stop func() bool) fence {
 	} else {
 		f.boxed = reg.List()
 	}
+	f.none = !f.unsure && len(f.boxed) == 0
 	// The daemon's list of every folder it made a copy in (cmd/culibox). It
 	// outlives the profile that made the copy.
 	if _, err := os.Lstat(filepath.Join(data, "clone-dirs")); errors.Is(err, fs.ErrNotExist) {
@@ -333,10 +345,13 @@ func newFence(data string, stop func() bool) fence {
 			f.unsure = true
 			break
 		}
-		if line = strings.TrimSpace(line); filepath.IsAbs(line) {
+		line = strings.TrimSpace(line)
+		f.none = f.none && line == ""
+		if filepath.IsAbs(line) {
 			f.dirs = append(f.dirs, filepath.Clean(line), resolved(line))
 		}
 	}
+	f.none = f.none && !f.unsure
 	return f
 }
 
