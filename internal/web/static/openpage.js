@@ -2,20 +2,21 @@
 
 // Open page (spec "Agent pages", section 4.2): the button in the "Your turn" strip of a boxed session that shows the .html file its agent
 // ended the turn with. The server gives the name (row.page), which is the agent's own words. What the name is, if it is anything, is
-// answered by the resolver the terminal's links use (POST /api/fs/resolve): the same folders, the same limits. Nothing found: no button.
+// answered by the resolver the terminal's links use (POST /api/fs/resolve): the same folders, the same limits. When the message names a
+// file that is not there, the page the agent wrote in the turn (row.page_written) is asked for next. Nothing found: no button.
 
 const OPEN_PAGE_KEEP = 200; // answers kept, the oldest go
 
 const openPageKept = new Map(); // key -> {ask: Promise, page: what openPageFor answers, once it is known}
 
-// openPagePlace: the folder and the name in it that the resolver is asked for; null for a file that is not below a folder of the session.
+// openPagePlace: the folder and the name in it that the resolver is asked for, for the file `page`; null for a file that is not below a folder of the session.
 // A session's own words for the folders: where the agent works now, where it started, and that with its links followed.
-function openPagePlace(row) {
+function openPagePlace(row, page) {
   const term = typeof terminalTabFor === "function" ? terminalTabFor(row.id) : null;
   const dirs = [term && term.agentCwd, row.cwd, row.cwd_resolved]
     .filter((d) => typeof d === "string" && d.startsWith("/")).map((d) => normalizePath(d));
-  if (!dirs.length || row.page.startsWith("~")) return null;
-  const file = normalizePath(row.page.startsWith("/") ? row.page : dirs[0] + "/" + row.page);
+  if (!dirs.length || !page || page.startsWith("~")) return null;
+  const file = normalizePath(page.startsWith("/") ? page : dirs[0] + "/" + page);
   const base = dirs.find((d) => file.startsWith(d === "/" ? d : d + "/"));
   return base ? { base, token: file.slice(base === "/" ? 1 : base.length + 1) } : null;
 }
@@ -24,18 +25,20 @@ function openPagePlace(row) {
 // forgotten, so the next poll asks again.
 function openPageAsk(row) {
   if (!row || !row.page) return null;
-  const at = openPagePlace(row);
-  if (!at) return null;
-  const key = JSON.stringify([row.id, row.page, row.state_since || "", at.base]);
+  const places = [openPagePlace(row, row.page), openPagePlace(row, row.page_written)].filter(Boolean);
+  if (!places.length) return null;
+  const key = JSON.stringify([row.id, row.state_since || "", places]);
   let e = openPageKept.get(key);
   if (e) return e;
   e = { page: null };
   e.ask = (async () => {
     try {
-      const got = await fsResolve(at.base, [at.token], false);
-      const res = got && Array.isArray(got.results) ? got.results[0] : null;
-      if (res && Array.isArray(res.candidates) && res.candidates.length) {
+      for (const at of places) {
+        const got = await fsResolve(at.base, [at.token], false);
+        const res = got && Array.isArray(got.results) ? got.results[0] : null;
+        if (!res || !Array.isArray(res.candidates) || !res.candidates.length) continue;
         e.page = Object.assign({}, res, at, { label: "Open page: " + at.token.slice(at.token.lastIndexOf("/") + 1) });
+        break;
       }
     } catch (_) {
       if (openPageKept.get(key) === e) openPageKept.delete(key);
@@ -75,8 +78,9 @@ function openPageButton(row, page) {
     e.stopPropagation();
     const plan = termResolvedOpen(page, page.base, page.token, {});
     if (!plan) return;
-    if (opensInDock()) dockOpenFile(row.id, plan.path, plan.opts);
-    else openFile(plan.path, plan.opts);
+    const opts = Object.assign({}, plan.opts, { view: "page" });
+    if (opensInDock()) dockOpenFile(row.id, plan.path, opts);
+    else openFile(plan.path, Object.assign(opts, { sid: row.id }));
   };
   return b;
 }

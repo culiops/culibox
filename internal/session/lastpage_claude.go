@@ -15,7 +15,7 @@ var claudeOwnMarks = []string{"<task-notification>", claudeInterrupted}
 // peekPage is lastPageOf for the last turn in lines, the end of a transcript: what the
 // agent said and the .html files it wrote since the person's last message. A write
 // counts once its result says it worked.
-func peekPage(lines []string) string {
+func peekPage(lines []string) (page, spare string) {
 	var text string
 	var written []string
 	worked := map[string]bool{}
@@ -56,5 +56,6 @@ func peekPage(lines []string) string {
 		}
 	}
 	slices.Reverse(written)
-	return mask.Display(lastPageOf(text, written))
+	page, spare = lastPageOf(text, written)
+	return mask.Display(page), mask.Display(spare)
 }

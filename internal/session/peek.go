@@ -65,8 +65,9 @@ type Peek struct {
 	LoginRefused string `json:"-"`
 
 	// page is the .html file the agent shows at the end of its turn (peekPage), "" while
-	// it is in a call. List hands it out as Info.Page.
-	page string
+	// it is in a call; pageWritten is the one it wrote, when page is one it only named.
+	// List hands them out as Info.Page and Info.PageWritten.
+	page, pageWritten string
 
 	// askID and the askSrc* fields identify the exact pending-prompt READ
 	// AskFull came from. Never serialised, never exposed outside this
@@ -419,7 +420,7 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 		}
 	}
 	if !p.Pending && bytes.Contains(bytes.ToLower(b), []byte(".htm")) {
-		p.page = peekPage(lines)
+		p.page, p.pageWritten = peekPage(lines)
 	}
 	return p, parsedAny
 }

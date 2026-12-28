@@ -21,13 +21,18 @@
 
 const PAGE_FRAME_SANDBOX = "allow-same-origin";
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'";
+// SANITIZE_DOM off: it takes away every id and name that is also a property of a document or a form (before, title, links), and CSS-only
+// tabs hang on those. It guards scripts that read document.<name>. No script runs in the frame, and CuliBox, which does read its document,
+// is safe because nothing whose name lands there is left: form, embed, object and iframe go here, an image's name in pageAttr.
 const PAGE_PURIFY = Object.freeze({
   WHOLE_DOCUMENT: true,
-  ADD_TAGS: Object.freeze(["style"]),
+  SANITIZE_DOM: false,
+  ADD_TAGS: Object.freeze(["style", "use"]), // <use>: an icon drawn once and used again; pageAttr leaves it only an address inside the page
   ADD_ATTR: Object.freeze(["data-cb-css"]),
   FORBID_TAGS: Object.freeze(["script", "noscript", "link", "meta", "base", "iframe", "frame", "object", "embed", "form", "template"]),
 });
 const PAGE_NAME_MAX = 80;     // characters of an option's name or a question
+const PAGE_USE_COPIES = 20000; // elements all the <use> of a page may draw again, together
 const PAGE_OPTIONS_MAX = 60;  // options one page may offer: the bar lists each as a button
 
 // Styles of CuliBox's own in the page. PAGE_BASE_CSS comes before the page's and weighs nothing (:where), so any rule of the page
@@ -50,7 +55,7 @@ const PC_TEXT_TAGS = { "!--": "-->", script: "</script", textarea: "</textarea",
 // a browser reads it. When it reads the text differently from a browser the page looks wrong and nothing worse: all of it is cleaned after.
 function pageCssOut(text) {
   const src = String(text);
-  const low = src.toLowerCase();
+  const low = src.replace(/[^\x00-\x7f]/g, " ").toLowerCase(); // ASCII only: "\u0130" gets longer in lower case, and every place after it would be off
   const css = [];
   const open = /<(!--|script|style|textarea|title)(?![a-z0-9-])|<!--/g;
   let out = "";
@@ -130,7 +135,7 @@ function pcRelative(url) {
 //   image  an image beside the page: CuliBox reads it and hands it over as data:;
 //   left   what the reader misses by the drop: "images" or "other".
 function pageAttr(tag, attr, value) {
-  if (attr.startsWith("on") || PC_DROP.has(attr)) return { act: "drop" };
+  if (attr.startsWith("on") || PC_DROP.has(attr) || (attr === "name" && tag === "img")) return { act: "drop" };
   if (attr !== "src" && attr !== "href" && attr !== "xlink:href") return { act: "keep" };
   // What a browser reads: tab and line ends dropped anywhere, control characters and spaces trimmed (mdsafe.js msNormalize).
   const v = String(value).replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
@@ -145,6 +150,42 @@ function pageAttr(tag, attr, value) {
   if (v.startsWith("#")) return { act: "keep" };
   if (tag === "image" || tag === "feimage") return /^data:image\//i.test(v) ? { act: "keep" } : { act: "drop", left: "images" };
   return { act: "drop", left: "other" };
+}
+
+// pageUseKeep says which <use> stay. One inside a drawing that is itself used is copied with it, so a few levels of that are more elements
+// than any browser can hold and CuliBox's tab stops with them; and many uses of one big drawing come to the same.
+//   uses   [{to, inside}] in page order: the id it draws, the ids it sits in;   sizes   id -> elements in it.
+function pageUseKeep(uses, sizes) {
+  const used = new Set(uses.map((u) => u.to));
+  let left = PAGE_USE_COPIES;
+  return uses.map((u) => {
+    const n = u.to.includes("%") ? undefined : sizes.get(u.to); // the browser reads the %xx: it could be another id than the one counted here
+    if (n === undefined || n > left || u.inside.some((id) => used.has(id))) return false;
+    left -= n;
+    return true;
+  });
+}
+
+// pageUses takes the address off every <use> that does not stay.
+function pageUses(doc) {
+  const at = [], uses = [], sizes = new Map(), insides = new Map(); // insides: parent -> the ids round it, once for all the uses in it
+  for (const el of doc.querySelectorAll("use")) {
+    let inside = insides.get(el.parentElement);
+    if (!inside) {
+      insides.set(el.parentElement, inside = []);
+      for (let p = el.parentElement; p; p = p.parentElement) if (p.id) inside.push(p.id);
+    }
+    for (const a of [...el.attributes]) {
+      if (!/^(xlink:)?href$/i.test(a.name)) continue;
+      at.push([el, a]);
+      uses.push({ to: a.value.replace(/[\t\n\r]/g, "").trim().slice(1), inside });
+    }
+  }
+  if (!uses.length) return;
+  for (const el of doc.querySelectorAll("[id]")) if (!sizes.has(el.id)) sizes.set(el.id, 0);
+  const wanted = new Set(uses.map((u) => u.to));
+  for (const id of sizes.keys()) if (wanted.has(id)) sizes.set(id, doc.getElementById(id).getElementsByTagName("*").length + 1);
+  pageUseKeep(uses, sizes).forEach((stays, i) => { if (!stays) at[i][0].removeAttributeNode(at[i][1]); });
 }
 
 // pageCount: what the page as written holds that the frame will not: {scripts, images, sheets, other}. `doc` is the original text parsed inert.
@@ -222,6 +263,7 @@ function pageClean(text, opts) {
   const leftOut = pageCount(opts.parse(String(text)), cut.css);
   const doc = opts.parse(opts.purify.sanitize(cut.text, Object.assign({}, PAGE_PURIFY)));
   const found = pageWalk(doc);
+  pageUses(doc);
   const style = (css) => { const s = doc.createElement("style"); s.textContent = css; return s; };
   for (const s of doc.querySelectorAll("style")) {
     const n = s.getAttribute("data-cb-css");
@@ -240,5 +282,5 @@ function pageClean(text, opts) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, pageCssOut, pageCssIn, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
+  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUseKeep, pageCssOut, pageCssIn, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
 }

@@ -229,6 +229,8 @@ class EditorTab {
     this.innerLeft = null;      // what an image or a video was left at, for its viewer (mountInner)
     this.goneLeft = false;      // the viewer before this one showed a deleted file's Changes
     if (o.left) this.takeLeft(o.left);
+    if (this.pendingLine && editorPageIs(this)) editorMdOf(this).view = "source"; // a page has no line to show
+    if (o.view === "page" && editorHasPreview(this)) { editorMdOf(this).view = "preview"; this.pendingChanges = false; }
     this.img = null;            // imagediff.js: an image's Image | Changes toggle and its comparer ({seg, on, view}), built with the bar
 
     this.el = document.createElement("div");
@@ -931,9 +933,11 @@ class EditorTab {
 
   // revealLine puts the cursor on `line` (1-based; and `col`) and shows it, without taking the keyboard: Follow and a
   // terminal link both come here and neither may steal focus from where the user is. A tab that is not on screen, or
-  // not read yet, keeps the line for when it is.
-  revealLine(line, col) {
+  // not read yet, keeps the line for when it is. `asked`: a person asked for this line (a link, Go to file), so an HTML
+  // file on its page goes to Source, which has lines. Follow only says where the agent works, and the page stays up.
+  revealLine(line, col, asked) {
     if (this.inner) { this.inner.revealLine(line, col); return; }
+    if (asked && !this.diff && !this.pendingChanges && editorPageIs(this)) editorMdPick(this, "source");
     // In Preview there is no line to show: it is kept for Source (restoreView), which is where the user can ask for it.
     if (!this.model || !this.attached || (!this.diff && (dockEditorOwner !== this || editorMdUp(this)))) { this.pendingLine = { line, col }; return; }
     this.revealNow(line, col);
@@ -950,6 +954,11 @@ class EditorTab {
     ed.setPosition({ lineNumber: c.line, column: col > 0 ? col : 1 });
     ed.revealLineInCenter(c.line, dockMonaco.editor.ScrollType.Immediate);
     editorDiffTarget(this, c.line);
+  }
+
+  // showPage: the page of an HTML file, whatever the tab shows now (Open page, openpage.js).
+  showPage() {
+    if (editorHasPreview(this)) editorMdPick(this, "preview");
   }
 
   // showChanges(on): the Changes view (editordiff.js), the file against git's base, read-only; false goes back to Code. A call with

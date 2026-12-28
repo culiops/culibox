@@ -109,3 +109,33 @@ test("DOMPurify gets the whole document with the settings below, and its safety 
   assert.match(src, /opts\.purify\.sanitize\(cut\.text, Object\.assign\(\{\}, PAGE_PURIFY\)\)/);
   assert.ok(src.indexOf(".sanitize(") < src.indexOf("pageCssIn(cut.css["), "the CSS goes back after the cleaning");
 });
+
+test("ids that are also names of the document's own (before, title, links) stay: a page's CSS-only tabs hang on them", () => {
+  assert.equal(P.PAGE_PURIFY.SANITIZE_DOM, false);
+  for (const tag of ["input", "div", "label", "a"]) assert.deepEqual(P.pageAttr(tag, "id", "before"), { act: "keep" }, tag);
+  assert.deepEqual(P.pageAttr("input", "name", "title"), { act: "keep" }, "radio buttons are a group by their name");
+  // A name on an image is the one left that could stand in for a property of the frame's document (document.body), which CuliBox reads.
+  assert.deepEqual(P.pageAttr("img", "name", "body"), { act: "drop" });
+  for (const t of ["form", "embed", "object", "iframe"]) assert.ok(P.PAGE_PURIFY.FORBID_TAGS.includes(t), t + " has a name on the document too");
+});
+
+test("an icon drawn once and used again (<use href=\"#icon\">) is kept", () => {
+  assert.ok(P.PAGE_PURIFY.ADD_TAGS.includes("use"));
+});
+
+test("a letter that gets longer in lower case moves no cut", () => {
+  assert.deepEqual(P.pageCssOut("<h1>\u0130stanbul \u0130zmir</h1><STYLE>p{}</STYLE><p>kept</p>"),
+    { text: '<h1>\u0130stanbul \u0130zmir</h1><STYLE data-cb-css="0"></style><p>kept</p>'.replace("<STYLE ", "<style "), css: ["p{}"] });
+});
+
+test("<use> cannot multiply: one inside a drawing that is used itself goes, and the copies have a limit", () => {
+  // Ten levels of ten uses each are a few hundred bytes and ten thousand million copies: measured, the tab stopped.
+  const sizes = new Map([["icon", 3], ["row", 4], ["big", P.PAGE_USE_COPIES]]);
+  const keep = (...uses) => P.pageUseKeep(uses.map(([to, ...inside]) => ({ to, inside })), sizes);
+  assert.deepEqual(keep(["icon"], ["icon", "page"]), [true, true]);
+  assert.deepEqual(keep(["row"], ["icon", "row"]), [true, false], "the use inside #row, which is used");
+  assert.deepEqual(keep(["icon", "row"]), [true], "#row is used by nothing");
+  assert.deepEqual(keep(["row", "row"]), [false], "a drawing that uses itself");
+  assert.deepEqual(keep(["gone"], ["a%62"]), [false, false]);
+  assert.deepEqual(keep(["big"], ["icon"]), [true, false], "the limit is for all of them together");
+});

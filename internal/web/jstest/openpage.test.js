@@ -98,6 +98,8 @@ test("the button opens the page in the dock of its own session; on the phone in 
     assert.equal(r.opened.length, 1);
     assert.equal(r.opened[0].path, "/w/mockups/options.html");
     assert.equal(r.opened[0].sid, dock ? "s1" : undefined);
+    assert.equal(r.opened[0].opts.view, "page", "the page, not the view the tab was left at");
+    assert.equal(r.opened[0].opts.sid, dock ? undefined : "s1", "the phone's viewer goes to the pane of this session");
   }
 });
 
@@ -140,4 +142,18 @@ test("the strip: the key moves with the page, the phone keeps a strip that has o
   const body = fnSrc(app, "renderNeedsBody");
   assert.equal((body.match(/openPageButton\(/g) || []).length, 2, "the phone's row and the desktop's");
   assert.ok(body.lastIndexOf("openPageButton(") < body.lastIndexOf("stripOpenButton(s)"));
+});
+
+test("the message names a file that is not there: the page the agent wrote in the turn is offered", async () => {
+  const row = { ...ROW, page: "old.html", page_written: "/w/new.html" };
+  const r = rig({ files: { "new.html": ["/w/new.html"] } });
+  assert.equal((await r.box.openPageFor(row)).label, "Open page: new.html");
+  assert.deepEqual(r.asked.map((a) => a[1][0]), ["old.html", "new.html"]);
+  await r.box.openPageFor({ ...row });
+  assert.equal(r.asked.length, 2);
+  const both = rig({ files: { "old.html": ["/w/old.html"], "new.html": ["/w/new.html"] } });
+  assert.equal((await both.box.openPageFor(row)).label, "Open page: old.html");
+  assert.equal(both.asked.length, 1);
+  const out = rig({ files: { "new.html": ["/w/new.html"] } });
+  assert.equal((await out.box.openPageFor({ ...row, page: "/tmp/old.html" })).label, "Open page: new.html", "the named one is outside the folder");
 });

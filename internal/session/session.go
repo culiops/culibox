@@ -925,8 +925,11 @@ type Info struct {
 	// Page is the .html file the agent shows at the end of its turn, a name the agent
 	// gave: not checked, relative or absolute. List sets it for a boxed session whose
 	// need is "turn"; the browser asks /api/fs/resolve before it offers it.
-	Page      string `json:"page,omitempty"`
-	Replyable bool   `json:"replyable"`
+	// PageWritten is the page it wrote in the turn, when Page is one it only named: what
+	// to offer if Page is not there.
+	Page        string `json:"page,omitempty"`
+	PageWritten string `json:"page_written,omitempty"`
+	Replyable   bool   `json:"replyable"`
 	// Claude reports isClaudeBin(Bin) — the seam every peek/reply feature is
 	// scoped by. The client needs it to decide whether a session HAS a peek at
 	// all, which it cannot infer from Summary (empty also means "transcript
@@ -5121,7 +5124,7 @@ func (m *Manager) List() []Info {
 		out[i].Activity, out[i].ActivitySource = regActivity(out[i].Activity, q.act, reg, q.silent)
 		out[i].Activity, out[i].Need, out[i].Ask = needOf(out[i].Activity, out[i].Claude, p, ok, blocked)
 		if out[i].Need == "turn" && out[i].Runtime == config.RuntimeBox {
-			out[i].Page = p.page
+			out[i].Page, out[i].PageWritten = p.page, p.pageWritten
 		}
 		if out[i].Need == "ask" && out[i].Replyable && blocked && ok && out[i].Box == "" { // boxed: ErrBoxedYes
 			out[i].AskFull = p.AskFull

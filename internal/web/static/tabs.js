@@ -2799,13 +2799,17 @@ function openFile(path, opts) {
     dockOpenFile(dockOpenSid(), path, opts);
     return;
   }
-  for (const c of cells) {
+  // opts.sid: the file is opened for that session (Open page), so it goes to the pane of its terminal: what a page pastes goes there,
+  // and another session of the same folder may have the file open in its own.
+  const home = opts && opts.sid ? cells.find((c) => (cellTerminal(c) || {}).id === opts.sid) || null : null;
+  for (const c of home ? [home] : cells) {
     // !t.box: a box file at the same path is a different file (see openBoxFile).
     const t = c.tabs.find((t) => t.kind === "viewer" && !t.box && t.path === path);
     if (t) {
       setFocusedCell(c); c.activate(t);
       if (opts && opts.line && typeof t.revealLine === "function") t.revealLine(opts.line, opts.col);
       if (opts && opts.view === "changes" && typeof t.showChanges === "function") t.showChanges();
+      if (opts && opts.view === "page" && typeof t.showPage === "function") { if (t.changes) t.leaveChanges(); t.showPage(true); }
       if (typeof closeDrawerFor === "function") closeDrawerFor(undefined, "files");
       if (typeof mobileActive === "function" && typeof setMobileScreen === "function" && mobileActive(window.innerWidth)) setMobileScreen("terminal");
       if (typeof renderMobileChips === "function") renderMobileChips();
@@ -2813,7 +2817,8 @@ function openFile(path, opts) {
       return;
     }
   }
-  const cell = focusedCellOrCreate();
+  if (home) setFocusedCell(home);
+  const cell = home || focusedCellOrCreate();
   const vopts = {};
   if (opts && opts.line) { vopts.line = opts.line; vopts.col = opts.col; }
   if (opts && opts.alt) vopts.alt = opts.alt; // a relative terminal link: viewer-tab.js looks in other checkouts on a 404 (#53)

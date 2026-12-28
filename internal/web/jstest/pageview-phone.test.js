@@ -157,3 +157,19 @@ test("toolbar model: what does nothing on a page is off, and says why", () => {
   const e = viewerToolbarModel({ path: "/a.html", insert: ok, reveal: ok, rel: ok, pageFile: true, page: false, editing: true });
   assert.equal(e.page.shown || e.source.shown, false, "not while the file is edited");
 });
+
+test("a line asked for shows the source at that line, in a new tab and in one that shows its page", async () => {
+  const r = rig();
+  await settle();
+  r.ctx.vmTargets = [];
+  const seen = [];
+  r.tab.markTarget = (l) => seen.push(l);
+  r.tab.scrollTargetIntoView = () => {};
+  r.ctx.clampLine = (l) => ({ line: l, clamped: false });
+  r.tab.revealLine(1, 1);
+  assert.equal(r.tab.pageShown(), false);
+  assert.deepEqual(seen, [1]);
+  const nt = new r.ctx.ViewerTab("/w/index.html", { line: 7 });
+  assert.equal(nt.pageShown(), false);
+  assert.equal(new r.ctx.ViewerTab("/w/index.html", {}).pageShown(), true);
+});

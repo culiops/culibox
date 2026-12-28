@@ -38,8 +38,26 @@ func TestLastPageOf(t *testing.T) {
 		{"a letter that turns the line round", "see a\u202elmth.html", nil, ""},
 	}
 	for _, c := range cases {
-		if got := lastPageOf(c.text, c.written); got != c.want {
+		if got, _ := lastPageOf(c.text, c.written); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// A message may name a file that is not there: the written page goes along as the second choice.
+func TestLastPageOfSpare(t *testing.T) {
+	for _, c := range []struct {
+		name, text        string
+		written           []string
+		want, wantWritten string
+	}{
+		{"named but not written", "Replaces old.html.", []string{"/w/a.html", "/w/b.html"}, "old.html", "/w/b.html"},
+		{"named and written", "See b.html", []string{"/w/b.html", "/w/c.html"}, "/w/b.html", ""},
+		{"only written", "Done.", []string{"/w/a.html"}, "/w/a.html", ""},
+		{"only named", "See a.html", nil, "a.html", ""},
+	} {
+		if p, w := lastPageOf(c.text, c.written); p != c.want || w != c.wantWritten {
+			t.Errorf("%s: %q, %q, want %q, %q", c.name, p, w, c.want, c.wantWritten)
 		}
 	}
 }
@@ -92,8 +110,11 @@ func TestListPage(t *testing.T) {
 	if got := info(done, nil); got.Need != "turn" || got.Page != "/w/a.html" {
 		t.Fatalf("a finished turn in a box: need %q page %q, want turn and /w/a.html", got.Need, got.Page)
 	}
-	if got := info(done, func(s *Session) { s.Runtime = config.RuntimeHost }); got.Page != "" {
-		t.Errorf("a Host session: page %q", got.Page)
+	if got := info(pgAsk+pgWrite+pgOK+pgNamed, nil); got.Page != "old.html" || got.PageWritten != "/w/a.html" {
+		t.Errorf("named one, wrote another: page %q written %q", got.Page, got.PageWritten)
+	}
+	if got := info(pgAsk+pgWrite+pgOK+pgNamed, func(s *Session) { s.Runtime = config.RuntimeHost }); got.Page != "" || got.PageWritten != "" {
+		t.Errorf("a Host session: page %q written %q", got.Page, got.PageWritten)
 	}
 	if got := info(done, func(s *Session) { s.lastActivityAt = time.Now() }); got.Need == "turn" || got.Page != "" {
 		t.Errorf("a working session: need %q page %q", got.Need, got.Page)

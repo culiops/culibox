@@ -89,3 +89,44 @@ test("the menu has no font size while a page is shown: it would change nothing t
   tab.seg.code.click();
   assert.ok(tab.fontRow());
 });
+
+test("a line asked for opens Source, at the line: a page has none", async () => {
+  const { p, tab, pages } = await open("/p/index.html", { line: 1, col: 3 });
+  assert.equal(tab.previewing, false);
+  assert.equal(pages().length, 0);
+  assert.deepEqual(p.st.editors[0].centered, [1]);
+});
+
+test("a line asked for in a tab that shows its page brings Source up; in Changes it stays there", async () => {
+  const { p, tab } = await open();
+  assert.equal(tab.previewing, true);
+  tab.revealLine(1, 1, true);
+  assert.equal(tab.previewing, false);
+  assert.deepEqual(p.st.editors[0].centered, [1]);
+  const md = await open("/p/a.md");
+  md.tab.revealLine(1, 1, true);
+  assert.equal(md.tab.previewing, true, "a document keeps its Preview, as it did");
+});
+
+test("Follow agent's own line leaves the page up, for the pick is being made there", async () => {
+  const { tab } = await open();
+  tab.revealLine(1);
+  assert.equal(tab.previewing, true);
+});
+
+test("the page asked for (Open page) is what shows, whatever the tab was left at, and what was picked is kept", async () => {
+  const { p, tab, pages } = await open();
+  tab.seg.code.click();
+  tab.showPage();
+  assert.equal(tab.previewing, true);
+  tab.seg.code.click();
+  const left = tab.leave();
+  tab.dispose();
+  const back = await p.open("/p/options.html", { left, view: "page" });
+  await p.settle();
+  assert.equal(back.previewing, true);
+  assert.deepEqual(pages().at(-1).o.left, { kept: "/p/options.html" });
+  const changed = await p.open("/p/options.html", { left: Object.assign({}, left, { changes: true }), view: "page" });
+  await p.settle();
+  assert.equal(changed.previewing, true);
+});

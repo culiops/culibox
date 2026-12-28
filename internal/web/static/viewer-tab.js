@@ -137,7 +137,7 @@ class ViewerTab {
     this.isImage = !this.review && IMAGE_EXTS.has(ext0);
     // An HTML file is shown as its page or as its source (Page | Source); `page` is its AgentPage once one was drawn.
     this.isPage = !this.review && PAGE_EXTS.has(ext0);
-    this.pageOn = this.isPage;
+    this.pageOn = this.isPage && !this.pendingLine; // a line asked for is in the source
     this.page = null;
     this.pageText = null;   // the text the page was drawn from
     this.otherScroll = 0;   // where the other of the two was read
@@ -930,6 +930,7 @@ class ViewerTab {
       return;
     }
     if (this.changes) return; // a diff's gutter is not the file's line numbers: nothing to reveal
+    if (this.pageShown()) this.showPage(false); // a page has no lines
     if (this.copyRefusal === "loading") { // the first read has not landed: ask again then
       this.pendingLine = { line, col };
       return;
