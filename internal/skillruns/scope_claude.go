@@ -388,9 +388,10 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 				continue
 			}
 			tier := TierBox
-			// The write proves this folder's file only: as it named the folder, or
-			// by where that leads.
-			here := func(d string) bool { return samePath(d, dir) || samePath(resolved(d), dir) }
+			// The write proves this folder's file only.
+			here := func(d string) bool {
+				return samePath(d, dir) || r.claudeMayResolve(d) && samePath(resolved(d), dir)
+			}
 			if sure && host[session] && slices.ContainsFunc(wrote[[2]string{session, e.Name}], here) &&
 				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
 				tier = TierHost
@@ -417,6 +418,19 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 		r.gaps.say("The records of the boxes' notes could not be read whole: saved notes count as from a box")
 	}
 	return out
+}
+
+// claudeMayResolve reports a written folder whose links may be followed to
+// where it is now: one spelled under the projects folder or an account's, and
+// not where a box can write. Anywhere else a box may since have put a link, in
+// the place the Host once wrote to, leading to the folder that is read.
+func (r *reading) claudeMayResolve(dir string) bool {
+	roots := []string{
+		filepath.Join(r.c.Home, ".claude", "projects"), filepath.Join(r.home, ".claude", "projects"),
+		filepath.Join(r.c.DataDir, "accounts"), filepath.Join(r.data, "accounts"),
+	}
+	return slices.ContainsFunc(roots, func(root string) bool { return under(dir, root) }) &&
+		!r.fence.leads(dir) && !r.fence.leads(resolved(filepath.Dir(dir)))
 }
 
 // claudeNote reads the header of a memory note: its type and the session that

@@ -307,3 +307,43 @@ func TestNoteWrittenByAnotherSpelling(t *testing.T) {
 	wantTier(t, in, "by-link.md", TierHost)
 	wantTier(t, in, "by-real.md", TierHost)
 }
+
+// A box can put a link where the Host once wrote a note of its own, leading to
+// the folder that is read: that write proves nothing of what is there.
+func TestNoteOfAFolderLinkedSinceItWasWritten(t *testing.T) {
+	for name, c := range map[string]struct {
+		place func(w *world) string
+		box   func(w *world, place string)
+	}{
+		"a project boxed in place": {
+			func(w *world) string { return filepath.Join(w.proj, "docs", "memory") },
+			func(w *world, _ string) { w.boxedIn(w.proj) },
+		},
+		"a project folder without that record": {
+			func(w *world) string { return filepath.Join(w.proj, "docs", "memory") },
+			func(*world, string) {},
+		},
+		"a copy": {
+			func(w *world) string { return filepath.Join(w.home, "copies", "proj", "memory") },
+			func(w *world, place string) {
+				w.write(filepath.Join(w.data, "clone-dirs"), filepath.Dir(place)+"\n")
+				w.record(keyA, nil) // without one, no name is sure at all
+			},
+		},
+		// Under the projects folder, where links are followed, but boxed.
+		"a boxed folder among the projects": {
+			func(w *world) string { return filepath.Join(w.home, ".claude", "projects", "-other", "memory") },
+			func(w *world, place string) { w.boxedIn(filepath.Dir(place)) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			place := c.place(w)
+			w.write(w.memoryFile("lesson.md"), note(sidA, "From a box."))
+			w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").wrote(filepath.Join(place, "lesson.md")))
+			c.box(w, place)
+			w.link(w.memory(), place)
+			wantTier(t, w.collect(w.project(), "ship"), "lesson.md", TierBox)
+		})
+	}
+}

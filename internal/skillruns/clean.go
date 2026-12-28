@@ -90,20 +90,59 @@ func credentialIn(s, seen string) bool {
 
 // The one value that is no credential is the name of a variable in capitals,
 // $NAME or ${NAME}, as a whole: quotes or backticks may stand around it, and it
-// ends there. What only looks like it stands for a value (<x>, ***, $name) can
-// be a password all the same.
+// ends there (variableEnds). What only looks like it stands for a value (<x>,
+// ***, $name) can be a password all the same.
 const (
-	variable = `\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})`
-	// afterQuote is what may follow a closing quote: a quote may close around it.
-	afterQuote = "(?:$|[\\s,;)}\\]\\\\]|\\.(?:\\s|$)|[\"'`](?:$|[\\s,;)}\\]]))"
+	variable   = `\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})`
+	quoteMarks = "\"'`"
+	spaces     = " \t\r\n\f"
 )
 
-// variableAt is a separator behind a credential's name with nothing but a
-// variable given by it.
+// variableAt is a separator behind a credential's name, and the variable it
+// gives; what follows is for variableEnds.
 var variableAt = regexp.MustCompile("^[:=][ \t]*" +
 	"(?:[\"'`]?(?i:bearer|basic|token|apikey)[ \t]+)?" +
-	"(?:\"" + variable + "\"" + afterQuote + "|'" + variable + "'" + afterQuote + "|`" + variable + "`" + afterQuote +
-	"|" + variable + "(?:[\\s,;)]|\\\\\r?\n|\\\\$|$|[\"'`]" + afterQuote + "))")
+	"(?:\"" + variable + "\"|'" + variable + "'|`" + variable + "`|" + variable + ")")
+
+// variableEnds reports that nothing more of a value stands in rest, what
+// follows a variable; quoted says it had quotes of its own.
+func variableEnds(rest string, quoted bool) bool {
+	i := 0
+	has := func(set string) bool { return i < len(rest) && strings.IndexByte(set, rest[i]) >= 0 }
+	ends := func() bool { return i == len(rest) || has(spaces) }
+	// Quotes that close around the value: two at most, its own counted.
+	for n := 0; has(quoteMarks) && (n == 0 || n == 1 && !quoted); n++ {
+		i++
+	}
+	closed := quoted || i > 0
+	switch {
+	case ends():
+		return true
+	case has(`\`):
+		i++
+		return i == len(rest) || has("\n") || strings.HasPrefix(rest[i:], "\r\n")
+	case has("."): // the end of a sentence
+		i++
+		return closed && ends()
+	case !has(",;)") && !(closed && has("}]")):
+		return false
+	}
+	// A run of marks that close a list, a call or a block.
+	for {
+		square := has("}]") // else , ; or )
+		i++
+		switch {
+		case ends() || has("([{"):
+			return true
+		case !square && has(quoteMarks):
+			return true
+		case has(")}]"):
+		case square && has(","):
+		default:
+			return false
+		}
+	}
+}
 
 // unvaried is s with the separator of every name that is given only a variable
 // turned into a full stop, so that no rule reads the variable as a value. It
@@ -134,12 +173,17 @@ func unvaried(s string) string {
 			for sep < len(s) && strings.IndexByte("*_\"'` \t", s[sep]) >= 0 {
 				sep++
 			}
-			if sep < len(s) && (s[sep] == ':' || s[sep] == '=') && variableAt.MatchString(s[sep:]) {
-				if out == nil {
-					out = []byte(s)
-				}
-				out[sep] = '.'
+			if sep == len(s) || s[sep] != ':' && s[sep] != '=' {
+				continue
 			}
+			at := variableAt.FindStringIndex(s[sep:])
+			if at == nil || !variableEnds(s[sep+at[1]:], strings.IndexByte(quoteMarks, s[sep+at[1]-1]) >= 0) {
+				continue
+			}
+			if out == nil {
+				out = []byte(s)
+			}
+			out[sep] = '.'
 		}
 	}
 	if out == nil {
