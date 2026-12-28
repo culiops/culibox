@@ -95,7 +95,11 @@ func credentialIn(s, seen string) bool {
 const (
 	variable   = `\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})`
 	quoteMarks = "\"'`"
-	spaces     = " \t\r\n\f"
+	// closingMarks close or part things; at most maxClosing of them may stand
+	// behind a variable, its own closing quote counted.
+	closingMarks = quoteMarks + ")]},;"
+	maxClosing   = 8
+	spaces       = " \t\r\n\f"
 )
 
 // variableAt is a separator behind a credential's name, and the variable it
@@ -105,43 +109,25 @@ var variableAt = regexp.MustCompile("^[:=][ \t]*" +
 	"(?:\"" + variable + "\"|'" + variable + "'|`" + variable + "`|" + variable + ")")
 
 // variableEnds reports that nothing more of a value stands in rest, what
-// follows a variable; quoted says it had quotes of its own.
+// follows a variable and its own quote, when it had one: a run of closing
+// marks, then white space, a \ at a line's end, or the end.
 func variableEnds(rest string, quoted bool) bool {
-	i := 0
-	has := func(set string) bool { return i < len(rest) && strings.IndexByte(set, rest[i]) >= 0 }
-	ends := func() bool { return i == len(rest) || has(spaces) }
-	// Quotes that close around the value: two at most, its own counted.
-	for n := 0; has(quoteMarks) && (n == 0 || n == 1 && !quoted); n++ {
-		i++
+	run := 0
+	if quoted {
+		run = 1
 	}
-	closed := quoted || i > 0
-	switch {
-	case ends():
-		return true
-	case has(`\`):
-		i++
-		return i == len(rest) || has("\n") || strings.HasPrefix(rest[i:], "\r\n")
-	case has("."): // the end of a sentence
-		i++
-		return closed && ends()
-	case !has(",;)") && !(closed && has("}]")):
+	i := 0
+	for i < len(rest) && run <= maxClosing && strings.IndexByte(closingMarks, rest[i]) >= 0 {
+		i, run = i+1, run+1
+	}
+	if run > maxClosing {
 		return false
 	}
-	// A run of marks that close a list, a call or a block.
-	for {
-		square := has("}]") // else , ; or )
-		i++
-		switch {
-		case ends() || has("([{"):
-			return true
-		case !square && has(quoteMarks):
-			return true
-		case has(")}]"):
-		case square && has(","):
-		default:
-			return false
-		}
+	rest = rest[i:]
+	if after, ok := strings.CutPrefix(rest, `\`); ok {
+		return after == "" || strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n")
 	}
+	return rest == "" || strings.IndexByte(spaces, rest[0]) >= 0
 }
 
 // unvaried is s with the separator of every name that is given only a variable
