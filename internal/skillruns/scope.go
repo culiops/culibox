@@ -440,6 +440,12 @@ func readIn(root *os.Root, rel string, max int) ([]byte, bool) {
 	return b, err == nil && len(b) <= max
 }
 
+// exists reports that something is at path, or cannot be told not to be.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return !absent(err)
+}
+
 // absent reports that err says there is nothing at a path.
 func absent(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)

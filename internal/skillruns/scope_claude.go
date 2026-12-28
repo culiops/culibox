@@ -69,7 +69,13 @@ func (r *reading) claudeTranscripts(p Project) (host, boxes []transcript, done f
 		}
 		if data := open(r.data); data != nil {
 			for _, a := range r.accounts {
-				host = r.hostTranscripts(host, data, r.data, path.Join("accounts", a, "claude", "projects"))
+				projects := path.Join("accounts", a, "claude", "projects")
+				// CuliBox's data can lie in a repository too.
+				if dir := filepath.Join(r.data, filepath.FromSlash(projects)); exists(dir) && r.boxWroteIn(dir) {
+					r.gaps.say("A folder of Host conversations is one a box can write: it is not read")
+					continue
+				}
+				host = r.hostTranscripts(host, data, r.data, projects)
 			}
 		}
 	}
@@ -102,11 +108,20 @@ func (r *reading) claudeOwnProjects() string {
 	case err != nil:
 		r.gaps.say("The folder of Host conversations could not be read")
 		return ""
-	case r.fence.leads(real) || under(resolved(filepath.Join(r.data, "boxstate")), real):
+	// writtenBy also: a repository that boxes copy takes their commits, so a
+	// dotfiles repository or a home under git can hold transcripts a box made up.
+	case r.fence.leads(real) || under(resolved(filepath.Join(r.data, "boxstate")), real) || r.boxWroteIn(real):
 		r.gaps.say("The folder of Host conversations leads into a place a box can write: it is not read")
 		return ""
 	}
 	return real
+}
+
+// boxWroteIn reports a folder that a box can write in, or has: writtenBy of a
+// file in it, so that the folder itself counts too.
+func (r *reading) boxWroteIn(dir string) bool {
+	_, can := r.writtenBy(filepath.Join(dir, "x"))
+	return can
 }
 
 // hostTranscripts adds the files of the folders under base that Claude Code may
@@ -254,12 +269,27 @@ func (r *reading) claudeRead(t transcript, max int64, want func(string) bool, st
 	if size = fi.Size(); size > max {
 		return tr, 0, true, nil
 	}
+	whole := func() io.Reader { return timedReader{io.LimitReader(f, size), r} }
+	if !startsOnly {
+		// Most conversations hold no wanted run, and a look at the lines that
+		// can start one is many times faster than reading them all.
+		look := newClaudeStartsReader(t.tier)
+		look.want, look.look, look.stop = want, true, r.expired
+		tr, err = look.read(whole())
+		if err != nil || len(tr.Runs) == 0 && look.open == nil {
+			tr.Texts = nil
+			return tr, size, false, err
+		}
+		if _, err = f.Seek(0, io.SeekStart); err != nil { // the same open file
+			return Transcript{}, size, false, err
+		}
+	}
 	c := newClaudeReader(t.tier, want)
 	if startsOnly {
 		c = newClaudeStartsReader(t.tier)
 	}
 	c.stop = r.expired
-	tr, err = c.read(timedReader{io.LimitReader(f, size), r})
+	tr, err = c.read(whole())
 	// Today's file is what an app is given, never a loaded text.
 	tr.Texts = nil
 	return tr, size, false, err

@@ -323,3 +323,86 @@ func TestAppsLibrarySkillWhose(t *testing.T) {
 		}
 	}
 }
+
+// entryRows stands in for the Library store, whole entries.
+type entryRows struct {
+	unread error
+	rows   map[string]library.Entry // by name
+}
+
+func (l entryRows) LoadErr() error { return l.unread }
+
+func (l entryRows) Get(k library.Kind, name string) (library.Entry, bool) {
+	e, ok := l.rows[name]
+	return e, ok && e.Kind == k
+}
+
+// The collector judges a Library copy by where it was made from, so the Library
+// is asked for that, and the step's input is read with it.
+func TestAppsLibraryCopySource(t *testing.T) {
+	entry := func(k library.Kind, from library.Source) library.Entry { return library.Entry{Kind: k, Source: from} }
+	rows := map[string]library.Entry{
+		"ship":    entry(library.KindSkill, library.Source{Type: library.SourceHost, Path: "~/.claude/skills/ship"}),
+		"nowhere": entry(library.KindSkill, library.Source{Type: library.SourceHost}),
+		"git":     entry(library.KindSkill, library.Source{Type: "git", Repo: "https://example.com/r"}),
+		"ours":    {Kind: library.KindSkill, Origin: library.OriginShipped},
+		"kit":     entry(library.KindPlugin, library.Source{Type: library.SourceHost, Path: "~/.claude/plugins/cache/m/kit/1"}),
+		"other":   entry(library.KindSkill, library.Source{Type: "image"}),
+	}
+	if appsLibrarySource(nil) != nil {
+		t.Error("the Library that is off is asked")
+	}
+	source := appsSourceOf(entryRows{rows: rows})
+	for _, c := range []struct {
+		plugin bool
+		name   string
+		path   string
+		known  bool
+	}{
+		{false, "ship", "~/.claude/skills/ship", true},
+		{false, "nowhere", "", false},
+		{false, "git", "", true},
+		{false, "ours", "", true},
+		{true, "kit", "~/.claude/plugins/cache/m/kit/1", true},
+		{false, "kit", "", false},
+		{false, "other", "", false},
+		{false, "gone", "", false},
+	} {
+		if path, known := source(c.plugin, c.name); path != c.path || known != c.known {
+			t.Errorf("%v %s: %q, %v; want %q, %v", c.plugin, c.name, path, known, c.path, c.known)
+		}
+	}
+	if _, known := appsSourceOf(entryRows{unread: errors.New("damaged"), rows: rows})(false, "ship"); known {
+		t.Error("a list that was not read answers")
+	}
+
+	d, _, repo, _ := skillDeps(t)
+	from := filepath.Join(d.dataDir, "library-sessions", "b", "s", "plugins", "culibox-library", "skills", "git")
+	writeFile(t, filepath.Join(from, "SKILL.md"), "Ship it.\n")
+	var lines []byte
+	for i, rec := range []map[string]any{
+		{"type": "assistant", "message": map[string]any{"id": "m1", "role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "t1", "name": "Skill", "input": map[string]any{"skill": "culibox-library:git"}}}}},
+		{"type": "user", "isMeta": true, "sourceToolUseID": "t1", "message": map[string]any{"role": "user",
+			"content": []any{map[string]any{"type": "text", "text": "Base directory for this skill: " + from + "\n\nShip it."}}}},
+	} {
+		rec["uuid"], rec["sessionId"], rec["cwd"] = fmt.Sprintf("a-%d", i), "11111111-aaaa-4aaa-8aaa-123456789012", repo
+		rec["timestamp"] = time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+		line, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(append(lines, line...), '\n')
+	}
+	writeFile(t, filepath.Join(d.home, ".claude", "projects", memhome.ClaudeProjectSlug(repo), "s1.jsonl"), string(lines))
+	for name, c := range map[string]struct {
+		source func(bool, string) (string, bool)
+		marked bool
+	}{"from a repository": {source, false}, "no Library": {nil, true}} {
+		d.librarySource = c.source
+		in, _, err := appsSkillRuns(d)(context.Background(), "proj", []string{"culibox-library:git"})
+		if err != nil || len(in.Skills) != 1 || in.Skills[0].Text == "" || in.Skills[0].BoxMayWrite != c.marked {
+			t.Errorf("%s: %+v, %v; want marked %v", name, in.Skills, err, c.marked)
+		}
+	}
+}

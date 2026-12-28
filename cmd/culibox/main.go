@@ -1156,7 +1156,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		projects: pm, unattended: unattendedSvc,
 		headless: lnch.HeadlessReady, canonical: accts.Canonical,
 		home: home, accounts: accountNames(accts.List), libraryCopy: appsLibraryCopy(libStore),
-		auth: lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
+		librarySource: appsLibrarySource(libStore),
+		auth:          lnch, audit: storeAudit, catalog: catalog.Default(), logf: log.Printf,
 		opens: mgr, sessions: mgr, // after mgr.Reconcile, which dropped every Open session
 	})
 

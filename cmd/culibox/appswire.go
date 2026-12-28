@@ -241,11 +241,46 @@ func appsCopyOf(lib appsLibraryEntries) func(string) bool {
 	}
 }
 
+// appsLibrarySource is appsDeps.librarySource for the Library's store; nil when
+// the Library is off.
+func appsLibrarySource(st *library.Store) func(bool, string) (string, bool) {
+	if st == nil {
+		return nil
+	}
+	return appsSourceOf(st)
+}
+
+// appsSourceOf says where the Library's entry of a skill, or (plugin) of a
+// plugin, was made from, as skillruns.Collector.LibrarySource asks it: the path
+// on this machine of a copy from here, "" for one of a repository or shipped
+// with CuliBox. Anything else, and a list that was not read whole, is not known.
+func appsSourceOf(lib appsLibraryEntries) func(bool, string) (string, bool) {
+	return func(plugin bool, name string) (string, bool) {
+		kind := library.KindSkill
+		if plugin {
+			kind = library.KindPlugin
+		}
+		if lib.LoadErr() != nil {
+			return "", false
+		}
+		e, ok := lib.Get(kind, name)
+		switch {
+		case !ok:
+			return "", false
+		case e.Origin == library.OriginShipped || e.Source.Type == "git":
+			return "", true
+		case e.Source.Type == library.SourceHost:
+			return e.Source.Path, e.Source.Path != ""
+		}
+		return "", false
+	}
+}
+
 // appsSkillRuns is the runner's collector of past skill runs
 // (runner.Config.SkillRuns). It says which folder of the Host it read.
 func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, string, error) {
 	project := appsSkillProject(d)
-	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir, LibrarySource: d.librarySource}
 	return func(ctx context.Context, name string, skills []string) (skillruns.Input, string, error) {
 		p, err := project(name)
 		if err != nil {
@@ -390,6 +425,9 @@ type appsDeps struct {
 	// libraryCopy says whether the Library's skill of that name is a copy from
 	// this machine (appsLibraryCopy); nil = it cannot be asked.
 	libraryCopy func(name string) bool
+	// librarySource says where a Library copy was made from
+	// (appsLibrarySource); nil = it cannot be asked.
+	librarySource func(plugin bool, name string) (string, bool)
 	// accounts names the agent accounts (account.Store.List); nil = none named.
 	accounts func() []string
 	// canonical is account.Store.Canonical, for the account the summary shows;

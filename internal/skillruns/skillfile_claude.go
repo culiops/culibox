@@ -27,6 +27,8 @@ type skillAt struct {
 	real  string // its SKILL.md with the links resolved; "" when it is not to be read
 	// turned says a box has a hand in which file that is: see boxTurn.
 	turned bool
+	// copied says it is a copy of what a box can write: see claudeCopyMarked.
+	copied bool
 	place  string // what is told of where it is
 	why    string // why it is not to be read; "" when it is, or there is none
 }
@@ -114,6 +116,7 @@ func (r *reading) claudePluginSkill(plugin, skill, loadedFrom string) skillAt {
 	at.dir = filepath.Clean(loadedFrom)
 	if at.turned, at.why = r.claudeRefused(filepath.Join(loadedFrom, claudeSkillFile), real, true); at.why == "" {
 		at.real = real
+		at.copied = r.claudeCopyMarked(plugin, skill, at.dir)
 	}
 	return at
 }

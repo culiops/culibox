@@ -75,6 +75,11 @@ type Collector struct {
 	Home, DataDir string
 	Now           func() time.Time // nil: time.Now
 	Clock         Limits
+	// LibrarySource says where the Library's copy of a skill, or (plugin) of a
+	// plugin, was made from: a path of this machine, "~/..." under the home, or
+	// "" for one that was fetched from elsewhere or ships with CuliBox. known is
+	// false when that cannot be told, as with a nil LibrarySource.
+	LibrarySource func(plugin bool, name string) (path string, known bool)
 }
 
 // Collect is everything about the picked skills in one project. A file that
@@ -125,7 +130,7 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 		at := r.claudeSkill(name, newest[name])
 		s := Skill{Name: name, Text: r.claudeText(name, at), Whose: at.whose, Place: at.place}
 		if s.Text != "" {
-			s.BoxMayWrite = at.turned || r.boxMayWrite(at.real)
+			s.BoxMayWrite = at.turned || at.copied || r.boxMayWrite(at.real)
 			var forms map[string]string
 			s.SHA, forms = r.skillForms(name, s.Text, at.dir, in.Runs)
 			for _, run := range in.Runs {

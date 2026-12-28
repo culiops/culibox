@@ -265,7 +265,7 @@ type gitRepo struct{ copied, boxed, sure, git bool }
 // repository is what is known of the folder dir as a repository.
 func (r *reading) repository(dir string) gitRepo {
 	rec := r.recorded(dir)
-	common, ok := gitCommonDir(dir)
+	common, ok := r.gitCommonDir(dir)
 	switch {
 	case !ok:
 		return gitRepo{copied: rec.copied, git: true}
@@ -338,9 +338,11 @@ func (r *reading) listRepositories() {
 		}
 		p = resolved(p)
 		for _, dir := range append([]string{p}, parents(p)...) {
-			common, ok := gitCommonDir(dir)
+			common, ok := r.gitCommonDir(dir)
 			if common != "" {
 				r.copiedGit = append(r.copiedGit, folderOf(common))
+			} else if !ok {
+				r.copiedGit = append(r.copiedGit, namedGit(dir)...)
 			}
 			if !ok || common != "" {
 				break
@@ -348,7 +350,10 @@ func (r *reading) listRepositories() {
 		}
 	}
 	for _, p := range r.fence.boxed {
-		if common, ok := gitCommonDir(p); ok && common != "" {
+		switch common, ok := r.gitCommonDir(p); {
+		case !ok:
+			r.boxedGit = append(r.boxedGit, namedGit(p)...)
+		case common != "":
 			r.boxedGit = append(r.boxedGit, folderOf(common))
 		}
 	}
@@ -394,8 +399,9 @@ func (r *reading) worktreeRoots(common string) (roots []string, all bool) {
 
 // gitCommonDir is the folder that holds the branches of the repository at dir,
 // "" when dir is none. A .git that is a file is a worktree's or a separate git
-// folder's; ok is false for any .git that does not lead to one.
-func gitCommonDir(dir string) (common string, ok bool) {
+// folder's; ok is false for any .git that does not lead to one, and for one a
+// box can have written that leads where it is not followed (see gitFollow).
+func (r *reading) gitCommonDir(dir string) (common string, ok bool) {
 	common = filepath.Join(dir, ".git")
 	fi, err := os.Lstat(common)
 	switch {
@@ -404,7 +410,7 @@ func gitCommonDir(dir string) (common string, ok bool) {
 	case err != nil:
 		return "", false
 	case fi.Mode().IsRegular():
-		if common, ok = gitLeads(dir, ".git", "gitdir: "); !ok {
+		if common, ok = r.gitLeads(dir, dir, ".git", "gitdir: "); !ok {
 			return "", false
 		}
 	case !fi.IsDir():
@@ -415,11 +421,12 @@ func gitCommonDir(dir string) (common string, ok bool) {
 	} else if err != nil {
 		return "", false
 	}
-	return gitLeads(common, "commondir", "")
+	return r.gitLeads(dir, common, "commondir", "")
 }
 
-// gitLeads is the git folder that the one line of dir/name names after prefix.
-func gitLeads(dir, name, prefix string) (string, bool) {
+// gitLine is what the one line of dir/name names after prefix, as an absolute
+// path that is not cleaned: a ".." is taken where the links lead.
+func gitLine(dir, name, prefix string) (string, bool) {
 	b, _, ok := boxread.ReadFile(dir, name, maxGitLine)
 	if !ok {
 		return "", false
@@ -429,16 +436,109 @@ func gitLeads(dir, name, prefix string) (string, bool) {
 		return "", false
 	}
 	if !filepath.IsAbs(to) {
-		to = dir + "/" + to // not cleaned: a ".." is taken where the links lead
+		to = dir + "/" + to
 	}
-	real, err := filepath.EvalSymlinks(to)
-	if err != nil {
+	return to, true
+}
+
+// gitLeads is the git folder that the one line of in/name names after prefix,
+// for the repository at dir.
+func (r *reading) gitLeads(dir, in, name, prefix string) (string, bool) {
+	to, ok := gitLine(in, name, prefix)
+	if !ok {
 		return "", false
 	}
-	if _, err := os.Stat(filepath.Join(real, "HEAD")); err != nil {
+	var real string
+	if r.boxMade(dir) || r.boxMade(in) {
+		if real, ok = r.gitFollow(dir, to); !ok {
+			return "", false
+		}
+	} else if to, err := filepath.EvalSymlinks(to); err == nil {
+		real = to
+	} else {
+		return "", false
+	}
+	if _, err := os.Lstat(filepath.Join(real, "HEAD")); err != nil {
 		return "", false
 	}
 	return real, true
+}
+
+// boxMade reports a folder whose .git or commondir a box can have written: one
+// in, or below, a folder that was boxed in place. Nothing else gets such a file
+// from a box: a copy is not read, and a merge carries no .git.
+func (r *reading) boxMade(dir string) bool {
+	return !r.neverBoxed && (r.fence.unsure ||
+		slices.ContainsFunc(r.fence.boxed, func(b string) bool { return under(dir, b) || under(dir, resolved(b)) }))
+}
+
+// gitFollow is the folder really at to, a path a box chose. The path may be on
+// a mount that never answers, so it is compared as text first, and each step
+// before it is looked at: only towards, or into, a listed folder, the folder
+// dir, or the .git of a repository around dir.
+func (r *reading) gitFollow(dir, to string) (string, bool) {
+	allowed := []string{dir}
+	for _, p := range parents(dir) {
+		allowed = append(allowed, filepath.Join(p, ".git"))
+	}
+	for _, p := range slices.Concat(r.fence.boxed, r.copiedFrom) {
+		if filepath.IsAbs(p) {
+			allowed = append(allowed, filepath.Clean(p), resolved(p))
+		}
+	}
+	within := func(p string) bool { return slices.ContainsFunc(allowed, func(a string) bool { return under(p, a) }) }
+	at, rest, links := "/", strings.Split(to, "/"), 0
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..": // of where the links led, as the kernel takes it
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, name)
+		if !within(next) && !slices.ContainsFunc(allowed, func(a string) bool { return under(a, next) }) {
+			return "", false
+		}
+		fi, err := os.Lstat(next)
+		switch {
+		case err != nil:
+			return "", false
+		case fi.Mode()&fs.ModeSymlink == 0:
+			at = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", false
+		}
+		led, err := os.Readlink(next)
+		if err != nil {
+			return "", false
+		}
+		if filepath.IsAbs(led) {
+			at = "/"
+		}
+		rest = append(strings.Split(led, "/"), rest...)
+	}
+	return at, within(at)
+}
+
+// namedGit is the git folder that the .git file of dir names, by its words
+// alone, none of them looked for on the disk: that of a worktree's repository.
+// It can only add a repository to those that count as a box's, so a worktree
+// that is boxed still counts for its repository.
+func namedGit(dir string) []boxFolder {
+	to, ok := gitLine(dir, ".git", "gitdir: ")
+	if !ok {
+		return nil
+	}
+	to = filepath.Clean(to)
+	if up := filepath.Dir(to); filepath.Base(up) == "worktrees" {
+		to = filepath.Dir(up)
+	}
+	return []boxFolder{{key: clone.FoldKey(to)}}
 }
 
 // branchesUnderBox looks for a branch under box/ in the git folder common,

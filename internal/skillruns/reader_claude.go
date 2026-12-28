@@ -101,6 +101,10 @@ type claudeReader struct {
 	want func(skill string) bool
 	// only, when set, says which lines are read at all.
 	only func(line []byte) bool
+	// look, with only, asks just whether a wanted run is in the file: reading
+	// ends at the first, and a line that is passed by is counted as unread when
+	// it is no record.
+	look bool
 	// stop, when set, says the time for reading ran out.
 	stop func() bool
 	out  Transcript
@@ -171,8 +175,14 @@ func (c *claudeReader) read(r io.Reader) (Transcript, error) {
 		case over:
 			c.unread()
 		case c.only != nil && !c.only(line):
+			if rec := bytes.TrimSpace(line); c.look && len(rec) > 0 && (rec[0] != '{' || !json.Valid(rec)) {
+				c.unread()
+			}
 		case len(bytes.TrimSpace(line)) > 0:
 			c.record(line)
+		}
+		if c.look && c.open != nil {
+			return c.out, nil
 		}
 		if err == nil {
 			continue
