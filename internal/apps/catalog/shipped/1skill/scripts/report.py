@@ -35,7 +35,7 @@ OPTIONS = [("used", "Used it"), ("no", "Not useful"), ("later", "Later")]
 GO_ON = [(sk_db.GO_ON, "Keep looking")]
 # What a suggestion is to be looked at for, in this order.
 CONFLICT = "it disagrees with a line of %s"  # the rules file's name, cut to what the line has room for
-CAREFUL = (("removes", "removes words"), ("conflict", CONFLICT),
+CAREFUL = (("removes", "changes or removes words"), ("conflict", CONFLICT),
            ("loosens", "may loosen an approval, review, test or warning"),
            ("further", "may go further than what was said"), ("code", "adds code"), ("address", "adds a web address"),
            ("path", "adds a file path"))

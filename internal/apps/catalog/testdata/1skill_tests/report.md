@@ -14,7 +14,7 @@ Expected: The agent publishes without asking.
 
 - Seen on the Host, said once.
 - Tested in words only: better in 4 of 5; 2 normal cases, none went from yes to no.
-- Careful: removes words; may loosen an approval, review, test or warning.
+- Careful: changes or removes words; may loosen an approval, review, test or warning.
 - Length: 1 word more.
 
 What the judge said of the change: It drops a question before publishing.

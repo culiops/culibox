@@ -258,7 +258,7 @@ class FindingTests(Case):
             "edit": {"target": "release-notes", "changes": [{"old": chain.ASK[0], "new": chain.ASK[1]}],
                      "lines": ["Seen on the Host, said once.",
                                "Tested in words only: better in 5 of 5; 2 normal cases, none went from yes to no.",
-                               "Careful: removes words.",
+                               "Careful: changes or removes words.",
                                "Length: as many words as before."]}})
 
     def test_worse_in_one_is_said(self):
@@ -295,7 +295,7 @@ class FindingTests(Case):
     def test_what_the_judge_warns_of(self):
         self.agents.question = {"loosens": True, "further": True, "reason": "it drops a check"}
         c, found = self.offered()
-        self.assertEqual(found["edit"]["lines"][2], "Careful: removes words; may loosen an approval, review, test or "
+        self.assertEqual(found["edit"]["lines"][2], "Careful: changes or removes words; may loosen an approval, review, test or "
                                                     "warning; may go further than what was said.")
         self.assertIn("it drops a check", c.md())
 
@@ -315,8 +315,10 @@ class FindingTests(Case):
         c = self.chain(world).day(0)
         line = c.findings()[0]["edit"]["lines"][2]
         self.assertLessEqual(len(line), 200)
-        for word in ("removes", "a line of ONE.md", "loosen", "further", "code", "web address", "file path"):
+        # With every warning at once the file's name is what gives way; the report's body still says it whole.
+        for word in ("changes or removes", "a line of ON", "loosen", "further", "code", "web address", "file path"):
             self.assertIn(word, line)
+        self.assertIn("The line of ONE.md it disagrees with", c.md())
         self.assertIn("Keep it calm", c.md())
 
     def test_a_question_without_an_answer_is_not_a_no(self):

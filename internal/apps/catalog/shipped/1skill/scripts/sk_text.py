@@ -399,12 +399,12 @@ def _kept_words(s):
 
 
 def _removes(old, new):
-    """Whether a word of old is not in new, the words taken in their order."""
+    """Whether the words of old no longer stand together and in their order in new: one taken out, or one put between
+    two of them, can turn the meaning round."""
     had = _kept_words(old)
     if not had:
         return fold(old) not in fold(new)
-    left = iter(_kept_words(new))
-    return not all(word in left for word in had)  # `in` takes up to the word it finds
+    return "\0%s\0" % "\0".join(had) not in "\0%s\0" % "\0".join(_kept_words(new))
 
 
 def marks(changes, text, tier, conflict):

@@ -480,3 +480,56 @@ func TestCleanKeepsProse(t *testing.T) {
 		}
 	}
 }
+
+// A name of the close spellings beside a word that says a type, or a yes or no,
+// gives no credential; neither does the word pwd inside another, nor a Bearer
+// before the path of a file. A value beside such a word is still found.
+func TestCleanTellsAWordFromAValue(t *testing.T) {
+	pw := "hunt" + "er2x9"
+	for _, s := range []string{
+		"client" + "Secret: string",
+		"  client" + "Secret: string;",
+		"secret" + "_key: required",
+		"private" + "_key: optional",
+		`"client-` + `secret": "string",`,
+		"**api" + "-key:** required",
+		"api" + "-key=none",
+		"BUILD_" + "PASS=true",
+		"TESTS_" + "PASS: always",
+		"SKIP_" + "PASS=no and go on",
+		"OLD" + "PWD=x",
+		"cd \"$OLD" + "PWD\" after OLD" + "PWD=/tmp",
+		"p" + "wd=`pwd`",
+		"pass --to" + "ken \"boolean\"",
+		"Bear" + "er internal/web/auth2/middleware.go",
+		"see Bear" + "er internal/web/auth2/middleware.go:12, then",
+		"(Bear" + "er docs/oauth2/how-it-works.md).",
+	} {
+		if text, leftOut := Clean(s, 1000); leftOut || text == "" {
+			t.Errorf("%q: left out", s)
+		}
+	}
+	for name, secret := range map[string]string{
+		"after a line with a type":  "client" + "Secret: string\nclient" + "Secret: " + pw,
+		"a value after a type":      "secret" + "_key: string, secret" + "_key: " + pw,
+		"a type word and more":      "secret" + "_key: " + "required" + "9x2k",
+		"a type word, then a mark":  "private" + "_key: " + "optional" + "-x9k2mm",
+		"a camel name":              "client" + "Secret: " + "string" + "9x2kq",
+		"a dashed client":           "client-" + "secret: " + "number" + "7781xx",
+		"a dashed name":             "api" + "-key=" + "true" + "-9x2kq",
+		"a spaced name":             "api " + "key: " + "never" + "4you2x",
+		"a pass variable":           "BUILD_" + "PASS=" + "true" + "Xy7pq",
+		"a pass variable, colon":    "TESTS_" + "PASS: " + "always" + "99zz",
+		"pwd after an underscore":   "DB_" + "PWD=" + pw,
+		"pwd that begins with pwd":  "p" + "wd=" + "pwd" + "9x2kq7",
+		"a password flag":           "--pass" + "word " + "string" + "9x2kq",
+		"a token with slashes":      "Bear" + "er " + "a1B2c3D4/e5F6g7H8+i9J0k1L2/m3N4==",
+		"slashes and no plus":       "Bear" + "er " + "a1B2c3D4/e5F6g7H8/i9J0k1L2m3N4",
+		"a token with a dot":        "Bear" + "er " + "a1B2c3D4e5F6g7H8.i9J0k1L2m3",
+		"a path, then a real token": "Bear" + "er internal/web/auth2/middleware.go and Bear" + "er " + strings.Repeat("a1B2", 6),
+	} {
+		if text, leftOut := Clean(secret, 1000); !leftOut || text != "" {
+			t.Errorf("%s: left out %v, text %q", name, leftOut, text)
+		}
+	}
+}

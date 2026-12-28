@@ -134,11 +134,14 @@ func marketCases() map[string]struct {
 			w.marketFolder(filepath.Join(kit, "market"), "./plugins/kit")
 			w.marketplace(cfg, map[string]any{"source": "git", "url": "file://" + filepath.Join(kit, "market")})
 		}, true},
-		"a folder":              {local("./plugins/kit", clean), false},
-		"the box's folder":      {local("./plugins/kit", boxed), true},
-		"a plugin from GitHub":  {local(map[string]any{"source": "github", "repo": "o/r"}, clean), false},
-		"a plugin of no kind":   {local(map[string]any{"source": "else"}, clean), true},
-		"a plugin that is gone": {local("./plugins/other", clean), true},
+		"a folder":                        {local("./plugins/kit", clean), false},
+		"the box's folder":                {local("./plugins/kit", boxed), true},
+		"a plugin from GitHub":            {local(map[string]any{"source": "github", "repo": "o/r"}, clean), false},
+		"a plugin of no kind":             {local(map[string]any{"source": "else"}, clean), true},
+		"a plugin by GitHub's short form": {local(map[string]any{"source": "git-subdir", "url": "o/r"}, clean), false},
+		"a plugin by a folder above":      {local(map[string]any{"source": "git", "url": "../kit2"}, clean), true},
+		"a plugin by a folder beside":     {local(map[string]any{"source": "url", "url": "./kit2"}, clean), true},
+		"a plugin that is gone":           {local("./plugins/other", clean), true},
 		"a plugin linked into the box's folder": {func(w *world, cfg, clean, kit string) {
 			w.skill(filepath.Join(kit, "plug", "skills", "plan"), "plan")
 			local("./linked", func(c, _ string) string { return c })(w, cfg, clean, kit)

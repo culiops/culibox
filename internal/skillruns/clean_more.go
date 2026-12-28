@@ -31,7 +31,50 @@ var (
 	// A token alone before the host of an address.
 	tokenLoginTail = regexp.MustCompile("^([^\\s/?#@:\"'<>]+)@")
 	wholeVariable  = regexp.MustCompile("^" + variable)
+	// The word right behind a name, after a separator or a space, with the
+	// quote that opens it.
+	saidHead = regexp.MustCompile("^[*_\"'`]*(?:[ \t]*[:=]|[ \t])[ \t*_]*([\"'`]?)([A-Za-z]{1,9})")
+	// The characters a Bearer value is made of, and those of them that make the
+	// path of a file: a slash, and an extension at the end. A token in base64 can
+	// hold a slash, but no extension.
+	bearerRun = regexp.MustCompile("^[A-Za-z0-9._~+/=-]*")
+	filePath  = regexp.MustCompile("^[A-Za-z0-9._~/-]*/[A-Za-z0-9._~-]*\\.[a-z]{1,5}$")
 )
+
+// noValue are the words that say a type, or a yes or no: they give nobody
+// anything.
+var noValue = map[string]bool{
+	"string": true, "str": true, "text": true, "bytes": true, "number": true, "boolean": true, "required": true,
+	"optional": true, "true": true, "false": true, "yes": true, "no": true, "none": true, "null": true,
+	"always": true, "never": true,
+}
+
+// saysNoValue reports that all name is given in rest is a word of noValue,
+// ended as a variable's name ends. pwd=`pwd` names the command that prints a
+// folder.
+func saysNoValue(name, rest string) bool {
+	m := saidHead.FindStringSubmatch(rest)
+	if m == nil {
+		return false
+	}
+	if word := strings.ToLower(m[2]); !noValue[word] && (name != "pwd" || word != "pwd") {
+		return false
+	}
+	after, quoted := rest[len(m[0]):], false
+	if m[1] != "" {
+		if after, quoted = strings.CutPrefix(after, m[1]); !quoted {
+			return false
+		}
+	}
+	return variableEnds(after, quoted)
+}
+
+// aPath reports a Bearer value that is the path of a file. One cut at maxValue
+// is not told by its end.
+func aPath(v string) bool {
+	run := bearerRun.FindString(v)
+	return len(run) < maxValue && filePath.MatchString(strings.TrimRight(run, "."))
+}
 
 // maxValue is how much of a value is looked at: a box writes what it likes, and
 // a name can stand a thousand times in one word.
@@ -107,7 +150,7 @@ var closeMarks, capitalMarks = func() (lower, capital []closeMark) {
 				return false
 			}
 			v, _ := valueAt(rest[m[2]:])
-			return hasDigit(v)
+			return hasDigit(v) && !aPath(v)
 		}},
 		closeMark{"://", func(rest string) bool {
 			m := tokenLoginTail.FindStringSubmatch(rest)
@@ -216,6 +259,8 @@ func tokenByte(c byte) bool {
 }
 
 // hasMark looks for the names of marks in hay, and judges what follows each in s.
+// pwd is a name only where no letter or digit stands before it: OLDPWD is a
+// shell's last folder.
 func hasMark(s, hay string, marks []closeMark) bool {
 	for _, m := range marks {
 		for from := 0; ; {
@@ -223,8 +268,10 @@ func hasMark(s, hay string, marks []closeMark) bool {
 			if i < 0 {
 				break
 			}
-			from += i + len(m.name)
-			if m.gave(s[from:]) {
+			i += from
+			from = i + len(m.name)
+			inWord := m.name == "pwd" && i > 0 && ('a' <= hay[i-1] && hay[i-1] <= 'z' || '0' <= hay[i-1] && hay[i-1] <= '9')
+			if !inWord && m.gave(s[from:]) && !saysNoValue(m.name, s[from:]) {
 				return true
 			}
 		}

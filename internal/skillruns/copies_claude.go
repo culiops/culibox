@@ -155,8 +155,10 @@ func (r *reading) claudeListedMarked(root, list, plugin, rel string) bool {
 		case "github", "npm", "pip":
 			return false
 		case "url", "git", "git-subdir":
-			// "owner/repo" alone is GitHub's short form.
-			if remoteAddress(from.URL) || !filepath.IsAbs(localAddress(from.URL)) && strings.Count(from.URL, "/") == 1 {
+			// "owner/repo" alone is GitHub's short form; "./kit" and "../kit" are folders.
+			owner, _, _ := strings.Cut(from.URL, "/")
+			short := strings.Count(from.URL, "/") == 1 && owner != "." && owner != ".."
+			if remoteAddress(from.URL) || short && !filepath.IsAbs(localAddress(from.URL)) {
 				return false
 			}
 			if dir := localAddress(from.URL); filepath.IsAbs(dir) {

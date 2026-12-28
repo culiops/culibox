@@ -429,7 +429,7 @@ class ConflictTests(Case):
 
     def test_the_file_is_named(self):
         line, md = self.careful("ONE.md")
-        self.assertEqual(line, "Careful: removes words; it disagrees with a line of ONE.md.")
+        self.assertEqual(line, "Careful: changes or removes words; it disagrees with a line of ONE.md.")
         self.assertIn("The line of ONE.md it disagrees with: ", md)
 
     def test_the_quoted_line_has_no_list_mark(self):
@@ -445,30 +445,34 @@ class ConflictTests(Case):
         world.rule("ONE.md", "- Something new.\n")
         c = Chain(self.work, world, self.agents).day(1)
         self.assertEqual(c.findings()[0]["edit"]["lines"][2],
-                         "Careful: removes words; it disagrees with a line of a rules file.")
+                         "Careful: changes or removes words; it disagrees with a line of a rules file.")
 
     def test_a_name_holds_nothing_unseen(self):
         line, _ = self.careful("ON\u200bE\u202e.md")
-        self.assertEqual(line, "Careful: removes words; it disagrees with a line of ONE.md.")
+        self.assertEqual(line, "Careful: changes or removes words; it disagrees with a line of ONE.md.")
 
     def test_a_long_name_is_cut_and_no_warning_is_lost(self):
         self.agents.changes = [(chain.ASK[0], "Publish `make all` to http://example.test from ~/out ZZEDIT")]
         line, _ = self.careful("A" * 70 + ".md", loosens=True, further=True)
         self.assertLessEqual(len(line), 200)
-        for word in ("removes", "it disagrees with a line of AAAA", "\u2026", "loosen", "further", "code",
+        for word in ("changes or removes", "it disagrees with a line of A", "\u2026", "loosen", "further", "code",
                      "web address", "file path."):
             self.assertIn(word, line)
 
 
 class RemovesTests(unittest.TestCase):
-    """"removes words" is said when a word of the old text is no longer there, in its order."""
+    """"changes or removes words" is said unless the old words stand together and in their order in the new text:
+    a word put between two of them can turn the meaning round."""
 
     def test_removes(self):
         for old, new, removes in (
                 ("Write one line for each.", "Write one line for each, the newest first.", False),
                 ("Write one line for each.", "Write, for each, one line.", True),
                 ("Write one line for each.", "Write one line.", True),
-                ("Read, then write.", "Read, check, then write.", False),
+                ("Read, then write.", "Read, check, then write.", True),
+                ("Read, then write.", "First. Read, then write. Stop.", False),
+                ("Publish when the checks pass.", "Publish when the checks do not pass.", True),
+                ("Run it.", "Run items.", True),
                 ("Read, then write.", "Write, then read.", True),
                 ("Do not publish.", "Do publish.", True),
                 ("Stop!!", "Stop", False),
