@@ -498,7 +498,7 @@ func TestCleanKeepsProse(t *testing.T) {
 }
 
 // A name of the close spellings beside a word that says a type, or a yes or no,
-// gives no credential; neither does the word pwd inside another, nor a Bearer
+// gives no credential; neither does OLDPWD, nor a Bearer
 // before the path of a file. A value beside such a word is still found.
 func TestCleanTellsAWordFromAValue(t *testing.T) {
 	pw := "hunt" + "er2x9"
@@ -537,6 +537,10 @@ func TestCleanTellsAWordFromAValue(t *testing.T) {
 		"a pass variable":           "BUILD_" + "PASS=" + "true" + "Xy7pq",
 		"a pass variable, colon":    "TESTS_" + "PASS: " + "always" + "99zz",
 		"pwd after an underscore":   "DB_" + "PWD=" + pw,
+		"pwd after letters":         "db" + "pwd=" + pw,
+		"pwd after a digit":         "db2" + "pwd=" + pw,
+		"pwd in a joined name":      "user" + "Pwd: " + pw,
+		"pwd after a longer old":    "gold" + "pwd=" + pw,
 		"pwd that begins with pwd":  "p" + "wd=" + "pwd" + "9x2kq7",
 		"a password flag":           "--pass" + "word " + "string" + "9x2kq",
 		"a token with slashes":      "Bear" + "er " + "a1B2c3D4/e5F6g7H8+i9J0k1L2/m3N4==",

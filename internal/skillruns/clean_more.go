@@ -258,9 +258,10 @@ func tokenByte(c byte) bool {
 	return c == '_' || c == '-' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
 }
 
+func letterOrDigit(c byte) bool { return c != '_' && c != '-' && tokenByte(c) }
+
 // hasMark looks for the names of marks in hay, and judges what follows each in s.
-// pwd is a name only where no letter or digit stands before it: OLDPWD is a
-// shell's last folder.
+// OLDPWD is no name of a password: it is a shell's last folder.
 func hasMark(s, hay string, marks []closeMark) bool {
 	for _, m := range marks {
 		for from := 0; ; {
@@ -270,8 +271,8 @@ func hasMark(s, hay string, marks []closeMark) bool {
 			}
 			i += from
 			from = i + len(m.name)
-			inWord := m.name == "pwd" && i > 0 && ('a' <= hay[i-1] && hay[i-1] <= 'z' || '0' <= hay[i-1] && hay[i-1] <= '9')
-			if !inWord && m.gave(s[from:]) && !saysNoValue(m.name, s[from:]) {
+			lastFolder := m.name == "pwd" && strings.HasSuffix(hay[:i], "old") && (i == 3 || !letterOrDigit(hay[i-4]))
+			if !lastFolder && m.gave(s[from:]) && !saysNoValue(m.name, s[from:]) {
 				return true
 			}
 		}
