@@ -1,0 +1,10 @@
+{"type":"user","uuid":"u0","sessionId":"s1","timestamp":"2026-01-05T09:59:00.000Z","promptSource":"typed","message":{"role":"user","content":"before any skill"}}
+{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-01-05T10:00:00.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"ship"}}]}}
+{"type":"user","uuid":"u1","sessionId":"s1","timestamp":"2026-01-05T10:01:00.000Z","promptSource":"typed","message":{"role":"user","content":"first run"}}
+{"type":"assistant","uuid":"a2","sessionId":"s1","timestamp":"2026-01-05T10:02:00.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Skill","input":{"skill":"tidy"}}]}}
+{"type":"user","uuid":"u2","sessionId":"s1","timestamp":"2026-01-05T10:03:00.000Z","promptSource":"typed","message":{"role":"user","content":"said during the unwanted skill"}}
+{"type":"assistant","uuid":"a3","sessionId":"s1","timestamp":"2026-01-05T10:04:00.000Z","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Skill","input":{"skill":"ship"}}]}}
+{"type":"user","uuid":"u3","sessionId":"s1","timestamp":"2026-01-05T10:05:00.000Z","message":{"role":"user","content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}
+{"type":"user","uuid":"u4","sessionId":"s1","timestamp":"2026-01-05T10:06:00.000Z","promptSource":"typed","message":{"role":"user","content":"after the clear"}}
+{"type":"assistant","uuid":"a4","sessionId":"s1","timestamp":"2026-01-05T10:07:00.000Z","message":{"id":"m4","role":"assistant","content":[{"type":"tool_use","id":"t4","name":"Skill","input":{"skill":"ship"}}]}}
+{"type":"user","uuid":"u5","sessionId":"s1","timestamp":"2026-01-05T10:08:00.000Z","promptSource":"typed","message":{"role":"user","content":"last words"}}

@@ -1,0 +1,10 @@
+{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-01-05T10:00:00.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"ship","args":"planted-marker in args"}}]}}
+{"type":"assistant","uuid":"a2","sessionId":"s1","timestamp":"2026-01-05T10:00:10.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"thinking","thinking":"planted-marker in thinking"}]}}
+{"type":"assistant","uuid":"a3","sessionId":"s1","timestamp":"2026-01-05T10:00:11.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/home/u/planted-marker"}}]}}
+{"type":"user","uuid":"r2","sessionId":"s1","timestamp":"2026-01-05T10:00:12.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":"planted-marker in a result"}]},"toolUseResult":{"type":"text","file":{"content":"planted-marker in a file"}}}
+{"type":"assistant","uuid":"a4","sessionId":"s1","timestamp":"2026-01-05T10:00:13.000Z","message":{"id":"m3","role":"assistant","content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"echo planted-marker"}}]}}
+{"type":"user","uuid":"r3","sessionId":"s1","timestamp":"2026-01-05T10:00:14.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","is_error":true,"content":[{"type":"text","text":"planted-marker in an error"}]}]},"toolUseResult":"Error: planted-marker"}
+{"type":"attachment","uuid":"f1","sessionId":"s1","timestamp":"2026-01-05T10:00:15.000Z","attachment":{"type":"file","filename":"planted-marker","content":"planted-marker in an attached file"}}
+{"type":"system","subtype":"stop_hook_summary","uuid":"y1","sessionId":"s1","timestamp":"2026-01-05T10:00:16.000Z","content":"planted-marker from a hook"}
+{"type":"assistant","uuid":"a5","sessionId":"s1","timestamp":"2026-01-05T10:00:17.000Z","message":{"id":"m4","role":"assistant","content":[{"type":"text","text":"Done."}]}}
+{"type":"user","uuid":"u1","sessionId":"s1","timestamp":"2026-01-05T10:01:00.000Z","promptSource":"typed","message":{"role":"user","content":"thank you"}}
