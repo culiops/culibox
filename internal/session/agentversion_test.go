@@ -5,9 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
@@ -28,72 +26,61 @@ func TestNewerVersion(t *testing.T) {
 	}
 }
 
-// settled asks until the running look is over.
-func settled(t *testing.T, v *installedVersions, bin string) string {
-	t.Helper()
-	for range 500 {
-		got := v.get(bin)
-		v.mu.Lock()
-		busy := v.of[bin].busy
-		v.mu.Unlock()
-		if !busy {
-			return got
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the look does not end")
-	return ""
-}
-
-func (v *installedVersions) stale(bin string) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	v.of[bin].looked = time.Time{}
-}
-
-// The way Claude Code updates itself: a link to another file.
+// The answer follows the project's program and its file, and a program is asked once.
 func TestInstalledVersionFollowsTheFile(t *testing.T) {
 	dir := t.TempDir()
-	put := func(name, body string) string {
+	put := func(name string) string {
 		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		if err := os.WriteFile(p, []byte(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	bin := filepath.Join(dir, "agent")
+	link := filepath.Join(dir, "claude")
 	point := func(to string) {
-		if err := errors.Join(os.RemoveAll(bin), os.Symlink(to, bin)); err != nil {
+		if err := errors.Join(os.RemoveAll(link), os.Symlink(to, link)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var asks atomic.Int32
-	v := &installedVersions{ask: func(f string) string { asks.Add(1); return askVersion(f) }}
-	look := func(want string, n int32) {
+	program, there, asked := launcher.Program{File: link, Path: "/bin"}, true, []string{}
+	v := &installedVersions{
+		program: func(string) (launcher.Program, bool) { return program, there },
+		ask: func(p launcher.Program) string {
+			b, _ := os.ReadFile(p.File)
+			asked = append(asked, p.File+" "+p.Path)
+			return strings.TrimPrefix(string(b), "none")
+		},
+	}
+	look := func(want string, asks int) {
 		t.Helper()
-		v.stale(bin)
-		v.get(bin)
-		if got := settled(t, v, bin); got != want || asks.Load() != n {
-			t.Fatalf("version %q after %d asks, want %q after %d", got, asks.Load(), want, n)
+		if got := v.now("p"); got != want || len(asked) != asks {
+			t.Fatalf("version %q after %v, want %q after %d", got, asked, want, asks)
 		}
 	}
-	t.Setenv("CULIBOX_TEST_SECRET", "s3cret")
-	point(put("one", `echo "2.1.356 (Claude Code)"`))
-	if got := v.get(bin); got != "" {
+	point(put("2.1.356"))
+	if got := v.get("p"); got != "" {
 		t.Fatalf("%q before anything was asked", got)
 	}
-	settled(t, v, bin)
+	look("2.1.356", 1) // the look that get began
 	look("2.1.356", 1)
-	look("2.1.356", 1)
-	point(put("two", `echo "2.1.358 (Claude Code)"`))
+	if got := v.get("p"); got != "2.1.356" {
+		t.Fatalf("get: %q", got)
+	}
+	point(put("2.1.358"))
 	look("2.1.358", 2)
-	point(put("three", `[ -z "$CULIBOX_TEST_SECRET" ] && echo codex-cli 0.9.1`))
-	look("0.9.1", 3)
-	point(put("four", "exit 1"))
+	program.File, program.Path = filepath.Join(dir, "2.1.356"), "/other" // the project was edited
+	look("2.1.356", 3)
+	program.File = put("none")
 	look("", 4)
 	look("", 4) // not at each look
-	point(filepath.Join(dir, "nothing"))
+	there = false
 	look("", 4)
+	there = true
+	program.File = link
+	look("2.1.358", 5)
+	if asked[1] != link+" /bin" {
+		t.Fatalf("asked %q, want the program by its own name", asked[1])
+	}
 }
 
 // updateRig is a signInRig whose agent says it is idle and runs 2.1.356, with
@@ -101,7 +88,9 @@ func TestInstalledVersionFollowsTheFile(t *testing.T) {
 func updateRig(t *testing.T) *signInRig {
 	t.Helper()
 	r := newSignInRig(t, launcher.SpawnEnvNames{OwnLogin: true})
-	r.write(t, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n")
+	r.s.options = map[string]any{config.PermissionModeKey: config.ManualMode}
+	r.write(t, `{"type":"user","permissionMode":"default","message":{"role":"user","content":"go"}}`+"\n"+
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n")
 	r.m.backend = &pidKill{Backend: newFakeBackend(), s: r.s}
 	r.m.procStart = func(int) (string, bool) { return "5000", true }
 	r.says(t, "idle", "2.1.356")
@@ -110,9 +99,14 @@ func updateRig(t *testing.T) *signInRig {
 		t.Fatal(err)
 	}
 	r.l.bin = bin
-	r.m.versions.ask = func(string) string { return "2.1.358" }
-	r.m.versions.get(bin)
-	settled(t, &r.m.versions, bin)
+	r.m.versions.program = func(string) (launcher.Program, bool) { return launcher.Program{File: r.l.bin}, true }
+	r.m.versions.ask = func(p launcher.Program) string {
+		if p.File != bin {
+			return ""
+		}
+		return "2.1.358"
+	}
+	r.m.versions.now(r.s.Agent)
 	return r
 }
 
@@ -166,21 +160,24 @@ func TestUpdateAgentRefusals(t *testing.T) {
 		want    error
 		offered bool
 	}{
-		"working":                  {func(t *testing.T, r *signInRig) { r.says(t, "busy", "2.1.356") }, ErrAgentBusy, true},
-		"asks":                     {func(t *testing.T, r *signInRig) { r.says(t, "waiting", "2.1.356") }, ErrAgentBusy, true},
-		"a command in the back":    {func(t *testing.T, r *signInRig) { r.says(t, "shell", "2.1.356") }, ErrAgentBusy, true},
-		"a message on its way":     {func(t *testing.T, r *signInRig) { r.s.answerMu.Lock() }, ErrAgentBusy, true},
-		"another press":            {func(t *testing.T, r *signInRig) { r.s.switching = true }, ErrRestarting, true},
-		"the installed one":        {func(t *testing.T, r *signInRig) { r.says(t, "idle", "2.1.358") }, ErrNoAgentUpdate, false},
-		"a later one":              {func(t *testing.T, r *signInRig) { r.says(t, "idle", "2.1.400") }, ErrNoAgentUpdate, false},
-		"no version":               {func(t *testing.T, r *signInRig) { r.says(t, "idle", "<b>") }, ErrNoAgentUpdate, false},
-		"in a box":                 {func(t *testing.T, r *signInRig) { r.s.Runtime = "box" }, ErrNoAgentUpdate, false},
-		"another program by now":   {func(t *testing.T, r *signInRig) { r.l.bin = "/usr/bin/zsh" }, ErrNoAgentUpdate, false},
-		"nothing is installed now": {func(t *testing.T, r *signInRig) { r.m.versions.of[r.l.bin].version = "" }, ErrNoAgentUpdate, false},
+		"working":                {func(t *testing.T, r *signInRig) { r.says(t, "busy", "2.1.356") }, ErrAgentBusy, true},
+		"asks":                   {func(t *testing.T, r *signInRig) { r.says(t, "waiting", "2.1.356") }, ErrAgentBusy, true},
+		"a command in the back":  {func(t *testing.T, r *signInRig) { r.says(t, "shell", "2.1.356") }, ErrAgentBusy, true},
+		"a message on its way":   {func(t *testing.T, r *signInRig) { r.s.answerMu.Lock() }, ErrAgentBusy, true},
+		"another press":          {func(t *testing.T, r *signInRig) { r.s.switching = true }, ErrRestarting, true},
+		"the installed one":      {func(t *testing.T, r *signInRig) { r.says(t, "idle", "2.1.358") }, ErrNoAgentUpdate, false},
+		"a later one":            {func(t *testing.T, r *signInRig) { r.says(t, "idle", "2.1.400") }, ErrNoAgentUpdate, false},
+		"no version":             {func(t *testing.T, r *signInRig) { r.says(t, "idle", "<b>") }, ErrNoAgentUpdate, false},
+		"in a box":               {func(t *testing.T, r *signInRig) { r.s.Runtime = "box" }, ErrNoAgentUpdate, false},
+		"another program by now": {func(t *testing.T, r *signInRig) { r.l.bin = "/usr/bin/zsh" }, ErrNoAgentUpdate, false},
+		"nothing is installed now": {func(t *testing.T, r *signInRig) {
+			r.m.versions.program = func(string) (launcher.Program, bool) { return launcher.Program{}, false }
+		}, ErrNoAgentUpdate, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := updateRig(t)
 			c.set(t, r)
+			r.m.versions.now(r.s.Agent)
 			if in := r.info(t, r.s.ID); (in.AgentUpdate != "") != c.offered {
 				t.Errorf("offered %q", in.AgentUpdate)
 			}
@@ -243,8 +240,9 @@ func TestUpdateAgentKeepsTheMode(t *testing.T) {
 		"Claude's word":      {"acceptEdits", "default", config.ManualMode, false},
 		"wider":              {config.ManualMode, "acceptEdits", config.ManualMode, true},
 		"to Bypass":          {"auto", config.BypassMode, "auto", true},
-		"one nobody knows":   {"auto", "yolo", "auto", false},
-		"not said":           {"auto", "", "auto", false},
+		"one nobody knows":   {"auto", "yolo", config.ManualMode, true},
+		"not said":           {config.BypassMode, "", config.ManualMode, true},
+		"not said, stricter": {"plan", "", "plan", true},
 		"none at the start":  {"", "plan", "plan", false},
 		"and wider than one": {"", "auto", "", true},
 	} {
@@ -271,4 +269,58 @@ func TestUpdateAgentKeepsTheMode(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeLastMode(t *testing.T) {
+	user := func(mode, more string) string {
+		return `{"type":"user","permissionMode":"` + mode + `"` + more + `,"message":{"role":"user","content":"x"}}` + "\n"
+	}
+	record := `{"type":"permission-mode","permissionMode":"acceptEdits"}` + "\n"
+	reply := `{"type":"assistant","message":{"content":"\"permissionMode\":\"auto\""}}` + "\n"
+	for name, c := range map[string]struct{ in, want string }{
+		"from a message":       {user("plan", "") + reply, "plan"},
+		"record after it":      {user("plan", "") + record, "acceptEdits"},
+		"message after it":     {record + user("default", ""), config.ManualMode},
+		"a subagent's message": {user("plan", "") + user("auto", `,"isSidechain":true`), "plan"},
+		"a tool's answer":      {user("plan", "") + `{"type":"user","message":{}}` + "\n", "plan"},
+		"cut line":             {user("plan", "") + `{"type":"user","permissionMode":"au`, "plan"},
+		"nothing":              {reply, ""},
+	} {
+		if got := claudeLastMode([]byte(c.in)); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+	// One turn longer than the first look.
+	file := filepath.Join(t.TempDir(), "t.jsonl")
+	if err := os.WriteFile(file, []byte(user("plan", "")+strings.Repeat(reply, 2*usageTailBytes/len(reply))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := claudeModeIn(f, fi); got != "plan" {
+		t.Fatalf("far back: %q", got)
+	}
+}
+
+// A shell moves to its new parent while a page reads the list (go test -race).
+func TestAgentUpdateWhileAShellMoves(t *testing.T) {
+	r := updateRig(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			r.m.relink(r.s.ID, r.s, "")
+		}
+	}()
+	for range 200 {
+		r.m.agentUpdate(r.s, r.m.versions.get)
+	}
+	<-done
 }

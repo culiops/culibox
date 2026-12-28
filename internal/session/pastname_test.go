@@ -41,6 +41,8 @@ func TestOldNameWasGiven(t *testing.T) {
 		"none":                       {"", "learning", false},
 		"a second one of the folder": {"learning-2", "learning", false},
 		"the twelfth":                {"learning-12", "learning", false},
+		"one more of a second":       {"learning-2-3", "learning", false},
+		"typed, with a one":          {"learning-1", "learning", true},
 		"typed, starts as a second":  {"learning-2b", "learning", true},
 		"typed, with a part":         {"learning-prd", "learning", true},
 		"typed, no number":           {"learning-", "learning", true},

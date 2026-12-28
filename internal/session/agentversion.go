@@ -1,11 +1,9 @@
 package session
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,7 +24,7 @@ import (
 
 var (
 	// ErrNoAgentUpdate refuses an UpdateAgent that would change nothing.
-	ErrNoAgentUpdate = errors.New("this session already runs the installed version of its agent, so nothing was changed")
+	ErrNoAgentUpdate = errors.New("no newer version of this session's agent is installed, so nothing was changed")
 	// ErrAgentBusy refuses one that would cut the agent off.
 	ErrAgentBusy = errors.New("the agent is working or waits for your answer; try again when its turn has ended")
 	// ErrAgentNotEnded: it was told to end and did not in time. It may still.
@@ -55,101 +53,113 @@ func newerVersion(a, b string) bool {
 const (
 	versionFresh = 30 * time.Second // how old an answer may be
 	versionRetry = 10 * time.Minute // after a program that did not say its version
-	versionWait  = 5 * time.Second  // for the program to say it
 )
 
-// installedVersions knows the version of the agents installed on this machine. It
-// asks a program again only when its file is another one. The zero value is ready.
+// HostProgramResolver is implemented by launchers that say which program a Host start
+// of a project runs. Optional, like BinResolver: without it no version is known.
+type HostProgramResolver interface {
+	HostProgram(agent string) (launcher.Program, bool)
+}
+
+func hostProgramOf(l any) func(string) (launcher.Program, bool) {
+	if r, ok := l.(HostProgramResolver); ok {
+		return r.HostProgram
+	}
+	return func(string) (launcher.Program, bool) { return launcher.Program{}, false }
+}
+
+// installedVersions knows the version of the agent that a Host start of a project
+// would run. It asks a program again only when its file is another one.
 type installedVersions struct {
-	ask func(file string) string // nil: askVersion
+	program func(agent string) (launcher.Program, bool)
+	ask     func(launcher.Program) string
 
 	mu sync.Mutex
-	of map[string]*installedVersion // by the name or path a project has
+	of map[string]*installedVersion // by project
 }
 
 type installedVersion struct {
-	file    string // links followed
+	program launcher.Program
+	file    string // program.File, links followed
 	size    int64
 	mod     time.Time
 	version string // "": it did not say
 	looked  time.Time
 	asked   time.Time
-	busy    bool
+	busy    chan struct{} // closed when the look under way ends; nil: none
 }
 
-// get is the version of program bin as last seen, "" when it is not known. It never
+// get is the version for the project as last seen, "" when it is not known. It never
 // waits: an answer that is not fresh is looked up for the next call.
-func (v *installedVersions) get(bin string) string {
+func (v *installedVersions) get(agent string) string {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.of == nil {
-		v.of = map[string]*installedVersion{}
-	}
-	is := v.of[bin]
-	if is == nil {
-		is = &installedVersion{}
-		v.of[bin] = is
-	}
-	if !is.busy && time.Since(is.looked) > versionFresh {
-		is.busy = true
-		go v.look(bin, is)
+	is := v.entry(agent)
+	if is.busy == nil && time.Since(is.looked) > versionFresh {
+		is.busy = make(chan struct{})
+		go v.look(agent, is)
 	}
 	return is.version
 }
 
-func (v *installedVersions) look(bin string, is *installedVersion) {
-	file, fi := "", os.FileInfo(nil)
-	if p, err := exec.LookPath(bin); err == nil {
-		if file, err = filepath.EvalSymlinks(p); err == nil {
-			fi, _ = os.Stat(file)
+// now is get with a look of its own, or the end of the one under way.
+func (v *installedVersions) now(agent string) string {
+	v.mu.Lock()
+	is := v.entry(agent)
+	wait := is.busy
+	if wait == nil {
+		is.busy = make(chan struct{})
+	}
+	v.mu.Unlock()
+	if wait == nil {
+		v.look(agent, is)
+	} else {
+		<-wait
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return is.version
+}
+
+// entry needs v.mu.
+func (v *installedVersions) entry(agent string) *installedVersion {
+	is := v.of[agent]
+	if is == nil {
+		if v.of == nil {
+			v.of = map[string]*installedVersion{}
+		}
+		is = &installedVersion{}
+		v.of[agent] = is
+	}
+	return is
+}
+
+// look is for the one that set is.busy.
+func (v *installedVersions) look(agent string, is *installedVersion) {
+	next := installedVersion{}
+	if p, ok := v.program(agent); ok {
+		if file, err := filepath.EvalSymlinks(p.File); err == nil {
+			if fi, err := os.Stat(file); err == nil {
+				next.program, next.file, next.size, next.mod = p, file, fi.Size(), fi.ModTime()
+			}
 		}
 	}
 	v.mu.Lock()
-	same := fi != nil && file == is.file && fi.Size() == is.size && fi.ModTime().Equal(is.mod) &&
-		(is.version != "" || time.Since(is.asked) < versionRetry)
-	version, ask := is.version, v.ask
+	was := *is
 	v.mu.Unlock()
-	now := time.Now()
-	if !same {
-		version = ""
-		if fi != nil {
-			if ask == nil {
-				ask = askVersion
-			}
-			version = ask(file)
+	next.version, next.asked = was.version, was.asked
+	if next.program != was.program || next.file != was.file || next.size != was.size || !next.mod.Equal(was.mod) ||
+		was.version == "" && time.Since(was.asked) >= versionRetry {
+		next.version = ""
+		if next.file != "" {
+			next.version, next.asked = v.ask(next.program), time.Now()
 		}
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if !same {
-		is.version, is.asked, is.file = version, now, file
-		if fi != nil {
-			is.size, is.mod = fi.Size(), fi.ModTime()
-		}
-	}
-	is.looked, is.busy = time.Now(), false
-}
-
-// askVersion runs `file --version` and answers the first word that is a release. The
-// program gets nothing of CuliBox's own environment but where things are.
-func askVersion(file string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), versionWait)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, file, "--version")
-	cmd.Dir = "/"
-	cmd.WaitDelay = time.Second
-	for _, k := range []string{"HOME", "PATH", "LANG", "TMPDIR"} {
-		if val, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+val)
-		}
-	}
-	out, _ := cmd.Output()
-	for _, w := range strings.Fields(string(out[:min(len(out), 200)])) {
-		if agentVersionRe.MatchString(w) {
-			return w
-		}
-	}
-	return ""
+	next.looked = time.Now()
+	close(is.busy)
+	*is = next
 }
 
 // noteAgentVersion keeps the version that the agent of a Host session says it runs.
@@ -159,25 +169,21 @@ func (s *Session) noteAgentVersion(v string) {
 	s.agentVersion = v
 }
 
-// agentUpdate is the installed version of the agent of live Host session s, when that
-// is later than the one it runs and a restart goes on with the conversation; else "".
-func (m *Manager) agentUpdate(s *Session) string {
+// agentUpdate is the version that a restart of live Host session s would run, when
+// that is later than the one its agent runs and the restart goes on with the
+// conversation; else "". installed says the version for a project (installedVersions).
+func (m *Manager) agentUpdate(s *Session, installed func(agent string) string) string {
 	m.mu.Lock()
-	bin := s.Bin
-	ok := s.onHost() && s.appOpen == nil && !s.Login && s.ParentID == "" && m.restartResume(s.Agent, bin, s.lastConversation()) != ""
-	if br, has := m.launcher.(BinResolver); ok && has { // what a restart starts
-		if now, err := br.BinFor(launcher.SpawnSpec{Agent: s.Agent}); err == nil {
-			bin = now
-		}
-	}
+	ok := s.onHost() && s.appOpen == nil && !s.Login && m.restartResume(s.Agent, s.Bin, s.lastConversation()) != ""
 	m.mu.Unlock()
 	s.mu.Lock()
-	live, runs := s.status == statusLive, s.agentVersion
+	ok = ok && s.status == statusLive && s.ParentID == ""
+	runs := s.agentVersion
 	s.mu.Unlock()
-	if !ok || !live || !agentVersionRe.MatchString(runs) {
+	if !ok || !agentVersionRe.MatchString(runs) {
 		return ""
 	}
-	if have := m.versions.get(bin); newerVersion(have, runs) {
+	if have := installed(s.Agent); newerVersion(have, runs) {
 		return have
 	}
 	return ""
@@ -196,7 +202,7 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 	}
 	defer release()
 	l := m.locate(id) // the agent's version as it is now, whether or not the list was read
-	if m.agentUpdate(s) == "" {
+	if m.agentUpdate(s, m.versions.now) == "" {
 		return nil, "", ErrNoAgentUpdate
 	}
 	if !s.answerMu.TryLock() { // a message or an answer is being typed into it
@@ -215,40 +221,50 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 }
 
 // keepMode has the next Restart of s, which has ended, start in the permission mode
-// its agent was in at the end, when that asks for more than the one s was started
-// in. A wider one is not carried over, as nobody confirms it here: the note says so.
+// its agent was in at the end, when that lets it do less than the one s was started
+// in. A wider one is not carried over, as nobody confirms it here. When the last mode
+// is not known it may have been a stricter one, so the start is in Manual at most. The
+// note says every mode that is not the one the agent was in.
 func (m *Manager) keepMode(s *Session, l located) (note string) {
 	r, ok := m.launcher.(ReachResolver)
-	f, fi, there := l.openTranscript()
-	if there {
-		defer f.Close()
-	}
-	if !ok || !there {
+	if !ok {
 		return ""
 	}
-	tail, _, err := readUsageTail(f, fi)
-	if err != nil {
-		return ""
+	last := ""
+	if f, fi, there := l.openTranscript(); there {
+		last = claudeModeIn(f, fi)
+		f.Close()
 	}
-	last := claudeLastMode(tail)
 	spec := launcher.SpawnSpec{Agent: s.Agent, Cwd: s.Cwd, Runtime: s.Runtime, Account: s.Account, Options: maps.Clone(s.options)}
 	start := r.PermissionModeFor(spec)
-	if last == "" || last == start || !slices.Contains(config.PermissionModes(), last) {
+	if last == start && last != "" {
 		return ""
 	}
-	if !config.PermissionModeWider(start, last) {
+	known := slices.Contains(config.PermissionModes(), last)
+	want := last
+	if !known {
+		want = config.ManualMode
+	}
+	now := start
+	if start != want && !config.PermissionModeWider(start, want) {
 		if spec.Options == nil {
 			spec.Options = map[string]any{}
 		}
-		spec.Options[config.PermissionModeKey] = last
-		if r.PermissionModeFor(spec) == last {
+		spec.Options[config.PermissionModeKey] = want
+		if r.PermissionModeFor(spec) == want {
 			s.mu.Lock()
-			s.endMode = last
+			s.endMode = want
 			s.mu.Unlock()
-			return ""
+			now = want
 		}
 	}
-	return "Permission mode is " + config.PermissionModeLabel(start) + " again, as this session was started. It was " + config.PermissionModeLabel(last) + "."
+	switch {
+	case known && now == last:
+		return ""
+	case known:
+		return "Permission mode is " + config.PermissionModeLabel(now) + " now. Before the restart it was " + config.PermissionModeLabel(last) + "."
+	}
+	return "Permission mode is " + config.PermissionModeLabel(now) + " now. CuliBox could not tell which one it was before the restart."
 }
 
 // switchLive claims live session id for a change that ends it and starts it again.

@@ -187,6 +187,24 @@ test("Use the saved token: the page says what the session really signed in with"
   }
 });
 
+test("Restart on the installed version: a refusal before the agent ended is no failure, one after it is", async () => {
+  const s = { id: "c1", name: "api", agent_update: "2.1.358" };
+  for (const [body, says, kind] of [
+    [{ error: "the agent is working or waits for your answer; try again when its turn has ended" }, "The agent is working or waits for your answer; try again when its turn has ended", "warn"],
+    [{ error: "its conversation is open in another session", code: "conversation_open", session_id: "c9" }, "Restart failed: its conversation is open in another session", "error"],
+  ]) {
+    const p = page({ answer: () => ({ ok: false, status: 409, json: async () => body }), PS_LEFT_LINK: "" });
+    await p.ctx.restartSessionRun(s, "update-agent");
+    assert.strictEqual(p.out.toasts.length, 1);
+    assert.strictEqual(p.out.toasts[0][0], says);
+    assert.strictEqual(p.out.toasts[0][1][kind], true);
+    assert.strictEqual(!!p.out.toasts[0][1].link, kind === "error", "the way to the other session");
+  }
+  const p = page({ answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api", start_notice: "Permission mode is Manual now." }) }) });
+  await p.ctx.restartSessionRun(s, "update-agent");
+  assert.deepStrictEqual(p.out.toasts.map((x) => x[0]), ["api restarted on the installed version, in the same conversation.", "Permission mode is Manual now."]);
+});
+
 test("Use the saved token refused: the server's sentence, nothing is claimed, and the button works again", async () => {
   for (const [status, body, says] of [
     [409, { error: "this session's login was not refused, so nothing was changed" }, "Restart failed: this session's login was not refused, so nothing was changed"],

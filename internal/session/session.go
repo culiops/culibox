@@ -2632,6 +2632,7 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 	m := &Manager{
 		sessions:    map[string]*Session{},
 		launcher:    l,
+		versions:    installedVersions{program: hostProgramOf(l), ask: launcher.AgentVersion},
 		backend:     backend,
 		counters:    map[string]int{},
 		idMark:      map[string]int{},
@@ -5110,7 +5111,7 @@ func (m *Manager) List() []Info {
 			out[i].CostUSD = &c
 		}
 		p, ok, reg := m.peekAndReg(out[i].ID)
-		out[i].AgentUpdate = m.agentUpdate(sessOf[out[i].ID])
+		out[i].AgentUpdate = m.agentUpdate(sessOf[out[i].ID], m.versions.get)
 		blocked := reg == regStatusWaiting
 		if ok {
 			out[i].Summary = summaryLine(p.Text)
@@ -5965,14 +5966,25 @@ func numberedName(base string, n int) string {
 
 // nameWasGiven reports whether a person named the session of record md. Records
 // from before 0.78.0 do not say so: there, a name CuliBox would not have made up
-// itself was given.
+// itself was given. A made-up name that was taken gets a number, and one more when
+// that was taken too.
 func nameWasGiven(md sessionMeta, id string) bool {
-	made := deriveName("", md.Cwd, id)
-	if md.NameGiven || md.Name == "" || md.Name == made {
+	if md.NameGiven || md.Name == "" {
 		return md.NameGiven
 	}
-	n, err := strconv.Atoi(md.Name[strings.LastIndex(md.Name, "-")+1:])
-	return err != nil || md.Name != numberedName(made, n)
+	made := deriveName("", md.Cwd, id)
+	for rest := md.Name; rest != made; {
+		i := strings.LastIndex(rest, "-")
+		n, err := strconv.Atoi(rest[i+1:])
+		if i < 0 || err != nil || n < 2 {
+			return true
+		}
+		if rest == numberedName(made, n) {
+			break
+		}
+		rest = rest[:i]
+	}
+	return false
 }
 
 // Rename updates a session's display label (not its id). Persisted to the sidecar

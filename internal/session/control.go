@@ -239,7 +239,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 			opts[k] = v
 		}
 	}
-	if endMode != "" {
+	if endMode != "" && pick == nil { // a picked row shows the recorded mode, and starts in that
 		if opts == nil {
 			opts = map[string]any{}
 		}

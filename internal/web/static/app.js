@@ -2697,8 +2697,8 @@ async function restartSessionRun(s, action = "restart") {
         toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
       }
     }
-    // Nothing failed: the agent works, or runs the installed version by now.
-    if (action === "update-agent" && res.status === 409 && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
+    // Refused before anything was ended: the agent works, or runs the installed version by now. With a code it is the start that failed.
+    if (action === "update-agent" && res.status === 409 && !code && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
     else showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
@@ -2723,7 +2723,7 @@ async function restartSessionRun(s, action = "restart") {
   const note = restartNotice(ns);
   if (note) showToast(note);
   // A line the server wants said once at start (Desk's guides could not be refreshed), as a fresh spawn says it (spawnSession).
-  if (action === "update-agent") showToast((ns.name || ns.id) + " runs on " + s.agent_update + " now, in the same conversation.");
+  if (action === "update-agent") showToast((ns.name || ns.id) + " restarted on the installed version, in the same conversation.");
   if (ns.start_notice) showToast(ns.start_notice, { warn: true });
   return ns;
 }
