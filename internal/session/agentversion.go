@@ -73,6 +73,7 @@ func hostProgramOf(l any) func(string) (launcher.Program, bool) {
 
 // installedVersions knows the version of the agent that a Host start of a project
 // would run. It asks a program again only when its file is another one.
+// The zero value knows none.
 type installedVersions struct {
 	program func(agent string) (launcher.Program, bool)
 	ask     func(launcher.Program) string
@@ -147,6 +148,9 @@ func (v *installedVersions) look(agent string, is *installedVersion) {
 		close(is.busy)
 		*is = next
 	}()
+	if v.program == nil {
+		return
+	}
 	if p, ok := v.program(agent); ok {
 		if file, err := filepath.EvalSymlinks(p.File); err == nil {
 			if fi, err := os.Stat(file); err == nil {

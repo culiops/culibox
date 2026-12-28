@@ -302,6 +302,12 @@ func TestUpdateAgentWithoutAModeAtTheEnd(t *testing.T) {
 	}
 }
 
+func TestInstalledVersionsZeroValue(t *testing.T) {
+	if got := new(installedVersions).now("p"); got != "" {
+		t.Fatal(got)
+	}
+}
+
 // A look that dies does not hold up the next one.
 func TestInstalledVersionAfterAPanic(t *testing.T) {
 	v := &installedVersions{
