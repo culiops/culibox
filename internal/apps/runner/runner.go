@@ -33,6 +33,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/skillruns"
 )
 
 // RunStore is what a run needs of the apps store. *store.Store is the real one.
@@ -104,6 +105,10 @@ type Config struct {
 	// does not, read before each attempt of a step that uses a GitHub source. Its
 	// error, nil here, and a list that covers nothing fail that step.
 	GitHubRepos func(project, app string) (GitHubRepos, error)
+	// SkillRuns collects the records of past runs of the picked skills in a
+	// project, read before each attempt of the step whose source has
+	// skill_runs. Its error, and nil here, fail that step.
+	SkillRuns func(ctx context.Context, project string, skills []string) (skillruns.Input, error)
 }
 
 var (
@@ -165,6 +170,7 @@ func New(cfg Config) *Runner {
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	code.broker = cfg.Broker
 	code.repos = cfg.GitHubRepos
+	code.skillRuns = cfg.SkillRuns
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth), askTimeout: askTimeout}
 }
 

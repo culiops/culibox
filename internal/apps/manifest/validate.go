@@ -316,6 +316,7 @@ func (v *validator) sources() {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	skillRuns := "" // the first source with skill_runs
 	for _, name := range names {
 		src := v.m.Sources[name]
 		where := fmt.Sprintf("source %q", name)
@@ -349,6 +350,15 @@ func (v *validator) sources() {
 		if src.GitHub != nil {
 			v.githubSource(where, src)
 		}
+		if src.SkillRuns != nil {
+			// A step gets the records in one folder, so there is one such source.
+			if skillRuns != "" {
+				v.add(where, "skill_runs", "is already in source %q: an app has at most one", skillRuns)
+			} else {
+				skillRuns = name
+			}
+			v.skillRunsSource(where, src)
+		}
 		for i, h := range src.Egress {
 			field := fmt.Sprintf("egress[%d]", i)
 			if why := checkHost(h); why != "" {
@@ -377,6 +387,60 @@ func (v *validator) sources() {
 			if p.TypicalRequests != 0 && (p.TypicalRequests < 0 || p.TypicalRequests > p.PerRunRequests) {
 				v.add(where, "paid_api.typical_requests", "%d must be above 0 and at most per_run_requests (%d), or left out", p.TypicalRequests, p.PerRunRequests)
 			}
+		}
+	}
+}
+
+// skillRunsSource checks a source of past skill runs: it has nothing else, so
+// that the step given what the person said reaches no one with it, and it names
+// the setting that picks the skills.
+func (v *validator) skillRunsSource(where string, src Source) {
+	for _, other := range []struct {
+		field string
+		set   bool
+	}{{"aws", src.AWS != nil}, {"github", src.GitHub != nil}, {"egress", len(src.Egress) > 0}, {"paid_api", src.PaidAPI != nil}} {
+		if other.set {
+			v.add(where, "skill_runs", "cannot be in the same source as %s: it reaches nothing", other.field)
+		}
+	}
+	name := src.SkillRuns.Param
+	if p, ok := v.m.Params[name]; !ok || p.Type != ParamSkills {
+		v.add(where, "skill_runs.param", "%q must name a setting of this app with type skills", name)
+	}
+}
+
+// skillRunsSteps checks who gets the records: one code step at most, and one
+// that reaches no host and holds no credential through another source.
+func (v *validator) skillRunsSteps() {
+	var name string
+	for n, src := range v.m.Sources {
+		if src.SkillRuns != nil && (name == "" || n < name) {
+			name = n
+		}
+	}
+	if name == "" {
+		return
+	}
+	first := ""
+	for _, s := range v.m.Steps {
+		if !s.Uses(name) {
+			continue
+		}
+		where := fmt.Sprintf("step %q", s.ID)
+		if first != "" {
+			v.add(where, "sources", "only one code step may take source %q, and step %q does", name, first)
+			continue
+		}
+		first = s.ID
+		var others []string
+		for n, src := range v.m.Sources {
+			if n != name && s.Uses(n) && (src.AWS != nil || src.GitHub != nil || len(src.Egress) > 0 || src.PaidAPI != nil) {
+				others = append(others, n)
+			}
+		}
+		sort.Strings(others)
+		for _, n := range others {
+			v.add(where, "sources", "the step that takes source %q reaches no host: it cannot also take %q", name, n)
 		}
 	}
 }
@@ -572,6 +636,7 @@ func (v *validator) steps() {
 		}
 	}
 	v.readAfterChecker()
+	v.skillRunsSteps()
 }
 
 // readAfterChecker: a step that takes a checked agent step as input, or names

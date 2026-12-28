@@ -47,6 +47,9 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	}
 
 	parts := make([]string, 0, 8)
+	if past := skillRunsReads(m, p, r); past != "" {
+		parts = append(parts, past)
+	}
 	if len(reads) == 0 {
 		parts = append(parts, "Reads no cloud account")
 	} else {
@@ -79,11 +82,7 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 
 	when, per := describeSchedule(m.Schedule.Default)
 	if r.Agent {
-		acct := "the default account"
-		if p.Account != "" && !p.OnDefault {
-			acct = "account " + p.Account
-		}
-		when += " under " + acct
+		when += " under " + accountWords(p, "account ")
 	}
 	parts = append(parts, when)
 
@@ -188,6 +187,44 @@ func githubReads(sources []SourceState) (reads, notCovered string) {
 		notCovered = "does not cover " + joinWords(project.Skipped) + ": they use personal access tokens"
 	}
 	return reads, notCovered
+}
+
+// skillRunsReads words what a source with skill_runs that is on reads, "" for
+// none. It says only what is read: without a folder there are no Host
+// conversations, notes or rules files, and without an agent step nothing goes
+// to an AI service.
+func skillRunsReads(m *manifest.Manifest, p Project, r *Resolution) string {
+	if !slices.ContainsFunc(r.Sources, func(st SourceState) bool { return st.On && m.Sources[st.Name].SkillRuns != nil }) {
+		return ""
+	}
+	text := "Reads your past conversations in this project's boxes (this project has no folder, so none from the Host) and the skills you pick."
+	if r.SkillFolder != "" {
+		text = "Reads your past conversations in " + homeShort(r.SkillFolder, p.Home) +
+			" (Host, also ones started in a plain terminal) and in this project's boxes, the skills you pick, " +
+			"notes agents saved here, and this project's rules files."
+	}
+	if !r.Agent {
+		return text
+	}
+	return text + " They go to the AI service of " + accountWords(p, "the account ") + "."
+}
+
+// accountWords is the agent account as the summary names it: named is what goes
+// before the name of one that is not the default.
+func accountWords(p Project, named string) string {
+	if p.Account != "" && !p.OnDefault {
+		return named + p.Account
+	}
+	return "the default account"
+}
+
+// homeShort shows a folder under home as ~/…, as the person writes it.
+func homeShort(dir, home string) string {
+	home = strings.TrimSuffix(home, "/")
+	if rest, ok := strings.CutPrefix(dir, home); ok && home != "" && (rest == "" || rest[0] == '/') {
+		return "~" + rest
+	}
+	return dir
 }
 
 // FullAccessWarning is the warning of an sso_direct connection known to be

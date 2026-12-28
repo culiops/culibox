@@ -29,6 +29,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/skillruns"
 )
 
 // StepBox is what a code step needs of internal/apps/stepbox. *stepbox.Runner
@@ -77,14 +78,16 @@ var (
 // if a caller ever runs two steps of one instance at once. state.BeginRun (the
 // once-per-run snapshot) is the run loop's call, not made here.
 type CodeExecutor struct {
-	box     StepBox
-	store   StepStore
-	egress  StepEgress
-	broker  StepBroker
-	repos   func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
-	dataDir string
-	now     func() time.Time
-	locks   instanceLocks
+	box    StepBox
+	store  StepStore
+	egress StepEgress
+	broker StepBroker
+	repos  func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
+	// skillRuns is Config.SkillRuns.
+	skillRuns func(ctx context.Context, project string, skills []string) (skillruns.Input, error)
+	dataDir   string
+	now       func() time.Time
+	locks     instanceLocks
 }
 
 // NewCodeExecutor returns an executor over a step box runner, the store and
@@ -447,6 +450,15 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		return crash(reasonReposUnread, err)
 	} else if ok {
 		inputs[stepbox.GitHubInput] = repos
+	}
+	switch past, ok, err := e.skillRunsInput(ctx, cs); {
+	case errors.Is(err, errStoredSkills):
+		return crash("the app's settings could not be read", nil)
+	case err != nil:
+		// The class only goes to the log: an error here can name files.
+		return crash(reasonRunsUnread, errors.New(SkillRunsErrClass(err)))
+	case ok:
+		inputs[stepbox.SkillRunsInput] = past
 	}
 	usesState := cs.Step.State == "read" || cs.Step.State == "write"
 	folder, err := e.box.Prepare(stepbox.Spec{

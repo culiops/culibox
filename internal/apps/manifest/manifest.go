@@ -82,6 +82,14 @@ type Source struct {
 	GitHub  *GitHubNeed `yaml:"github" json:",omitempty"`
 	Egress  []string    `yaml:"egress"`
 	PaidAPI *PaidAPI    `yaml:"paid_api"`
+	// SkillRuns: the source is records of past skill runs, which CuliBox
+	// prepares for the step (in/_skill_runs/). Such a source has nothing else.
+	SkillRuns *SkillRunsNeed `yaml:"skill_runs" json:",omitempty"`
+}
+
+// SkillRunsNeed names the setting that says which skills the records are of.
+type SkillRunsNeed struct {
+	Param string `yaml:"param"` // a param of type skills
 }
 
 // AWSNeed lists the exact AWS actions a source uses.

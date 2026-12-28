@@ -14,6 +14,7 @@ package main
 // Sched from serve (appsEng in main.go).
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -41,6 +42,7 @@ import (
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/skillruns"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -113,7 +115,7 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
-		out := needs.Project{Account: p.Account}
+		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p)}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
 		}
@@ -128,6 +130,101 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 			out.EffectiveEgress = needs.Egress{Allow: egress.Effective(bs)}
 		}
 		return out, nil
+	}
+}
+
+// appsSkillFolder is the folder of the Host whose past conversations are a
+// project's: the repository it copies, else its default folder; "" for none.
+// Never the copy: a box writes there. The summary a person confirms, its hash
+// and the records collected are all of this one folder.
+func appsSkillFolder(p config.AgentConfig) string {
+	dir := cmp.Or(p.CloneOf, p.DefaultCwd)
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
+// appsSkillProject is what skillruns is told of a project, read from the config
+// now: the one for the step's input and the picker's list alike.
+func appsSkillProject(d appsDeps) func(name string) (skillruns.Project, error) {
+	var keyFor func(workspace, account, profile string) string
+	if d.layer != nil && d.layer.boxes != nil {
+		keyFor = d.layer.boxes.ConversationsKeyFor
+	}
+	var other func(string) string
+	if d.canonical != nil {
+		other = otherAccountName(d.canonical)
+	}
+	return func(name string) (skillruns.Project, error) {
+		if err := appsProjectsReadable(d.projects); err != nil {
+			return skillruns.Project{}, err
+		}
+		p, _, ok := d.projects.GetWithBindings(name)
+		if !ok {
+			return skillruns.Project{}, apps.ErrNoProject
+		}
+		out := skillruns.Project{Name: name, Folder: appsSkillFolder(p)}
+		if keyFor != nil {
+			var accounts []string
+			if d.accounts != nil {
+				accounts = d.accounts()
+			}
+			// Its boxes start in the default folder: the copy, for a project
+			// that works on one.
+			out.BoxKeys = skillruns.ConversationKeys(keyFor, p.DefaultCwd, name, accounts, other)
+		}
+		return out, nil
+	}
+}
+
+// accountNames is the names of the agent accounts, as list gives them now.
+func accountNames(list func() []account.Resolved) func() []string {
+	return func() []string {
+		var out []string
+		for _, a := range list() {
+			out = append(out, a.Name)
+		}
+		return out
+	}
+}
+
+// appsSkillRuns is the runner's collector of past skill runs (runner.Config.SkillRuns).
+func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	return func(ctx context.Context, name string, skills []string) (skillruns.Input, error) {
+		p, err := project(name)
+		if err != nil {
+			return skillruns.Input{}, err
+		}
+		return c.Collect(ctx, p, skills)
+	}
+}
+
+// appsSeenSkills is the list the skills picker offers (web.AppsEngine.Skills).
+// The web shows and logs nothing of an error, so its class is logged here.
+func appsSeenSkills(d appsDeps) func(context.Context, string) ([]web.AppSkill, []string, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	return func(ctx context.Context, name string) ([]web.AppSkill, []string, error) {
+		var seen []skillruns.SeenSkill
+		var notRead []string
+		p, err := project(name)
+		if err == nil {
+			seen, notRead, err = c.Seen(ctx, p)
+		}
+		if err != nil {
+			if d.logf != nil {
+				d.logf("apps: your past runs could not be read: %s", runner.SkillRunsErrClass(err))
+			}
+			return nil, nil, err
+		}
+		out := make([]web.AppSkill, len(seen))
+		for i, s := range seen {
+			out[i] = web.AppSkill{Name: s.Name, Whose: s.Whose, Place: s.Place, Runs: s.Runs}
+		}
+		return out, notRead, nil
 	}
 }
 
@@ -226,6 +323,11 @@ type appsDeps struct {
 	broker   *brokerService
 	projects appsProjects
 	headless func(project string) error // launcher.HeadlessReady: a presence check, nothing decrypted
+	// home is the person's home: the records of past skill runs are read under
+	// it, and a summary shows a folder under it as ~/….
+	home string
+	// accounts names the agent accounts (account.Store.List); nil = none named.
+	accounts func() []string
 	// canonical is account.Store.Canonical, for the account the summary shows;
 	// nil = the name as stored.
 	canonical func(name string) string
@@ -260,6 +362,7 @@ func appsWiring(d appsDeps) appsParts {
 	stored := appsProject(d.projects, d.headless)
 	project := func(name string) (needs.Project, error) {
 		out, err := stored(name)
+		out.Home = d.home
 		out.OnDefault = err == nil && d.canonical != nil && d.canonical(out.Account) == account.Default
 		return out, err
 	}
@@ -277,6 +380,8 @@ func appsWiring(d appsDeps) appsParts {
 		Project: project,
 		Audit:   d.audit,
 		DataDir: d.dataDir,
+		// The records of past skill runs, for the step whose source asks.
+		SkillRuns: appsSkillRuns(d),
 	}
 	if d.layer != nil {
 		p.run.Ready = appsReady(d.layer.appsPrepare, d.layer.vmOffByHand, d.logf)
@@ -387,7 +492,7 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 	d := e.deps
 	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.headless),
 		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn),
-		Projects: d.projects, ReposElsewhere: webReposElsewhere}
+		Projects: d.projects, ReposElsewhere: webReposElsewhere, Skills: appsSeenSkills(d)}
 	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
 	if e.Svc != nil {
 		w.Store = e.Store

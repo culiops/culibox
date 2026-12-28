@@ -22,6 +22,7 @@ import (
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/schedule"
@@ -1187,6 +1188,24 @@ func TestAppsCatalog(t *testing.T) {
 	}
 	if w := g.call("POST", "/api/apps", ""); w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST /api/apps: %d", w.Code)
+	}
+}
+
+// The catalog says which source of an app reads past skill runs: without it
+// such a source looks like one that takes nothing.
+func TestAppsCatalogSkillRunsSource(t *testing.T) {
+	m := &manifest.Manifest{App: "past", Sources: map[string]manifest.Source{
+		"past": {Label: "Past runs", SkillRuns: &manifest.SkillRunsNeed{Param: "skills"}},
+		"web":  {Label: "Web", Egress: []string{"feed.example.com"}},
+	}}
+	b, err := json.Marshal(catalogView("past", "1.0.0", m, time.UTC, time.Now()).Sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[{"name":"past","label":"Past runs","aws_actions":[],"egress":[],"skill_runs":true},` +
+		`{"name":"web","label":"Web","aws_actions":[],"egress":["feed.example.com"]}]`
+	if string(b) != want {
+		t.Fatalf("sources = %s\nwant %s", b, want)
 	}
 }
 

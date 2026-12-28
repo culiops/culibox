@@ -162,6 +162,11 @@ type Project struct {
 	AccountHasToken bool
 	EffectiveEgress Egress
 	GitHub          GitHubAccess
+	// SkillFolder is the folder of the Host whose past conversations are the
+	// project's, absolute and clean: the one it copies, else its default
+	// folder; "" for none. It is the folder skillruns.Collect is given. Home is
+	// the person's home, only to show that folder as ~/…
+	SkillFolder, Home string
 }
 
 // SourceState is one manifest source after resolution.
@@ -233,6 +238,9 @@ type Resolution struct {
 	Hosts   []string // hosts reached (sources that are on, plus AgentHosts), sorted
 	Agent   bool     // the app has an agent step
 	Summary string   // what the person confirms
+	// SkillFolder is the project's (Project.SkillFolder) when a source with
+	// skill_runs is on, else "".
+	SkillFolder string
 	// Acks is the instance's acceptances that hold now: connection name to
 	// the digest of the connection's full-access acknowledgement, for each
 	// source that is Acked. What a confirm stores.
@@ -319,6 +327,9 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 			for _, a := range src.AWS.Actions {
 				actions[a] = true
 			}
+		}
+		if src.SkillRuns != nil {
+			r.SkillFolder = p.SkillFolder
 		}
 		for _, h := range src.Egress {
 			hosts[h] = true
@@ -564,6 +575,16 @@ type hashSource struct {
 	// GitHub is nil, and so absent, for every source without GitHub, so their
 	// hashes are as before.
 	GitHub *hashGitHub `json:"github,omitempty"`
+	// SkillRuns is nil, and so absent, for every source without skill_runs.
+	SkillRuns *hashSkillRuns `json:"skill_runs,omitempty"`
+}
+
+// hashSkillRuns is what the person confirms of a source of past skill runs:
+// whose conversations, and the account whose AI service gets them. Which skills
+// are picked is a setting, so picking another one asks nobody.
+type hashSkillRuns struct {
+	Folder  string `json:"folder"`
+	Account string `json:"account"`
 }
 
 // hashGitHub is what the person confirms of a GitHub source: whose repositories,
@@ -634,6 +655,9 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 				}
 				hs.Acked = st.Acked
 			}
+			if src.SkillRuns != nil {
+				hs.SkillRuns = &hashSkillRuns{Folder: p.SkillFolder, Account: p.Account}
+			}
 			if pa := src.PaidAPI; pa != nil {
 				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests, Backfill: pa.BackfillRequests}
 			}
@@ -663,7 +687,8 @@ func sortedUnique(in []string) []string {
 // Grows reports whether next asks for more than old already had confirmed: an
 // action, a GitHub permission, a host (not already covered by a wildcard old
 // held), a source, a credential kind (AWS access, GitHub access or a paid API on
-// a source that had none, a first agent step), a source on a step that did not
+// a source that had none, a first agent step), past skill runs on a source that
+// had none, a source on a step that did not
 // use it (see sourceUseGrows), a new input to a step that holds a credential
 // (see credInputsGrow), more tools for an agent step (see toolsGrow), a
 // schedule that fires more often (see
@@ -702,6 +727,9 @@ func Grows(old, next *manifest.Manifest) bool {
 					return true
 				}
 			}
+		}
+		if ns.SkillRuns != nil && os.SkillRuns == nil {
+			return true
 		}
 		if ns.GitHub != nil {
 			if os.GitHub == nil {

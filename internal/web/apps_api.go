@@ -2079,6 +2079,8 @@ type appSourceView struct {
 	Actions []string     `json:"aws_actions"`
 	Egress  []string     `json:"egress"`
 	PaidAPI *appPaidView `json:"paid_api,omitempty"`
+	// SkillRuns: the source is records of past skill runs.
+	SkillRuns bool `json:"skill_runs,omitempty"`
 }
 
 type appCatalogView struct {
@@ -2109,7 +2111,8 @@ func catalogView(name, version string, m *manifest.Manifest, loc *time.Location,
 	v := appCatalogView{App: name, Version: version, Summary: m.Summary, Schedule: scheduleView(m.Schedule, "", loc, now),
 		Sources: []appSourceView{}, Steps: []appMapStep{}, Params: paramsView(m, ""), Fits: []string{}}
 	for n, src := range m.Sources {
-		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...)}
+		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...),
+			SkillRuns: src.SkillRuns != nil}
 		if src.AWS != nil {
 			sv.Actions = append(sv.Actions, src.AWS.Actions...)
 		}
