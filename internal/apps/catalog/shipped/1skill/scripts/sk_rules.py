@@ -1,0 +1,28 @@
+"""The numbers the steps agree on, in one place. The money and the minutes of the agent steps are in app.yaml;
+how much of a run CuliBox records (20 messages, 700 characters of the agent before each) is CuliBox's."""
+
+# When a look (a skill on one side, host or box) is due: this many new runs or a new saved note, and this many
+# days since the last look ended.
+NEW_RUNS = 5
+LOOK_DAYS = 7
+# A test that ended without enough scores is tried again until this many such tests; an edit that changed nothing
+# or made things worse is written again this many times.
+MAX_TRIES = 3
+MAX_REWRITES = 1
+
+MAX_OPEN = 3       # open suggestions per skill
+MAX_CHANGES = 4    # replacements per lesson
+SITUATIONS = 5     # made-up situations an edit is tried on
+NORMAL = 2         # and normal ones, which must not get worse
+STOP_AFTER = 10    # suggestions offered with none used: the skill is not looked at until the person says go on
+
+KEEP_DAYS = 90     # what a person said is kept this long, longer only while an open suggestion uses it
+# Far above what a person says in 90 days: only invented records reach these, and they cannot grow the state
+# without end. Per skill and side.
+MAX_LINES = 5000
+MAX_RUNS = 5000
+TEXT_BODIES = 10   # versions of a skill whose text is kept; older ones keep their sha and date
+
+# What `read` is given: an agent reads about 25,000 tokens a call.
+WORDS_FILES = 6
+WORDS_FILE_BYTES = 40 << 10  # also the most known.json holds

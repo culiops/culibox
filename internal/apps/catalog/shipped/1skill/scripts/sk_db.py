@@ -1,0 +1,296 @@
+"""The app's state file: one SQLite database, schema v1. Times are TEXT, "YYYY-MM-DDTHH:MM:SSZ", "" for none.
+
+A look is a skill on one side (tier "host" or "box"). The two sides never meet: every table of a look has the tier
+in its key, and the foreign keys carry it, so a box line cannot be joined to a Host lesson, nor a box edit.
+
+skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
+  it is stopped. A skill no longer picked stays, with picked 0.
+text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
+  for one only a run named.
+rule: the project's rules files of today.
+look: when a look last ended.
+run, line, note: what happened and what was said. covered = 1 once a look that ended has read it.
+lesson, evidence, edit: what `pick`, `check` and `report` make of it.
+app_run: what one run of the app decided, by name; only the current run's rows are kept.
+
+What grows, and why it stays small: line and note hold what a person said and go after 90 days unless an open
+suggestion uses them; run is one short row for a use of a watched skill (some hundreds a month); text is one row
+for a version of a skill or a sha a run named, with the bodies of the newest 10; lesson, evidence and edit are a
+few rows a look, and evidence goes with its line or note. Records a box invents are capped at 5,000 lines and
+5,000 runs for one skill and side."""
+import hashlib
+import json
+import re
+import sqlite3
+
+import sk_rules
+
+SCHEMA_VERSION = 1
+HOST, BOX = "host", "box"
+
+# The states of an edit. An open one can still be offered, or is.
+NEW, OFFERED, NO_EFFECT, WORSE = "new", "offered", "no_effect", "worse"
+FOLDED, WITHDRAWN, ANSWERED = "folded", "withdrawn", "answered"
+OPEN_STATES = (NEW, OFFERED, NO_EFFECT, WORSE)
+_OPEN = "('new', 'offered', 'no_effect', 'worse')"
+
+# The person's answers on a finding.
+USED, NOT_USEFUL, GO_ON = "used", "no", "go_on"
+
+SKILL_CHANGED = "the skill changed since"
+
+_TIER = "tier text not null check(tier in ('host', 'box'))"
+
+_TABLES = """
+create table if not exists meta(key text primary key, value text not null);
+create table if not exists app_run(run_id text not null, key text not null, value text not null,
+    primary key(run_id, key));
+create table if not exists skill(
+    name text primary key, sha text not null default '', whose text not null default '',
+    picked integer not null default 0, stopped text not null default '', went_on text not null default '');
+create table if not exists text(sha text not null, skill text not null, first_seen text not null,
+    body text not null default '', primary key(skill, sha));
+create table if not exists rule(n integer primary key, name text not null, body text not null);
+create table if not exists look(skill text not null, {tier}, last_look text not null default '',
+    primary key(skill, tier));
+create table if not exists run(
+    {tier}, id text not null, skill text not null, session text not null default '',
+    start text not null default '', text_sha text not null default '', messages integer not null default 0,
+    interrupts integer not null default 0, refused integer not null default 0, covered integer not null default 0,
+    primary key(tier, id));
+create table if not exists line(
+    {tier}, id text not null, run text not null, how text not null, before text not null, text text not null,
+    at text not null, mark text not null default '', covered integer not null default 0,
+    primary key(tier, id), foreign key(tier, run) references run(tier, id) on delete cascade);
+create index if not exists line_of_run on line(tier, run);
+create table if not exists note(
+    {tier}, id text not null, name text not null, sha text not null, skill text not null, session text not null,
+    text text not null, first_seen text not null, covered integer not null default 0,
+    primary key(tier, id), unique(tier, skill, name, sha));
+create table if not exists lesson(
+    {tier}, id text not null, skill text not null, lesson text not null, expected text not null,
+    first_seen text not null, primary key(tier, id));
+create table if not exists evidence(
+    {tier}, lesson text not null, line text, note text, quote text not null, how text not null,
+    session text not null,
+    check((line is null) <> (note is null)),
+    foreign key(tier, lesson) references lesson(tier, id) on delete cascade,
+    foreign key(tier, line) references line(tier, id) on delete cascade,
+    foreign key(tier, note) references note(tier, id) on delete cascade);
+create unique index if not exists evidence_once on evidence(tier, lesson, ifnull(line, ''), ifnull(note, ''), quote);
+create index if not exists evidence_of_line on evidence(tier, line);
+create index if not exists evidence_of_note on evidence(tier, note);
+create table if not exists edit(
+    {tier}, id text not null, lesson text not null, changes_json text not null, base_sha text not null,
+    state text not null check(state in
+        ('new', 'offered', 'no_effect', 'worse', 'folded', 'withdrawn', 'answered')),
+    tries integer not null default 0, rewrites integer not null default 0 check(rewrites in (0, 1)),
+    tries_json text not null default '', failed_answer text not null default '',
+    marks_json text not null default '', conflict text not null default '', offered_at text not null default '',
+    answer text not null default '', answered_at text not null default '', why text not null default '',
+    primary key(tier, id), foreign key(tier, lesson) references lesson(tier, id));
+""".format(tier=_TIER)
+
+
+def connect(path):
+    """Open the state file. journal_mode DELETE, because the engine checkpoints and copies this one file and a
+    -wal file beside it would be lost."""
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("pragma journal_mode = delete")
+    conn.execute("pragma foreign_keys = on")
+    return conn
+
+
+def migrate(conn):
+    """Bring the file to SCHEMA_VERSION. Safe to run again, and on a zero-byte file.
+
+    A file written by a newer app is refused, not downgraded."""
+    row = None
+    if conn.execute("select 1 from sqlite_master where type = 'table' and name = 'meta'").fetchone():
+        row = conn.execute("select value from meta where key = 'schema_version'").fetchone()
+    if row is not None:
+        if not re.fullmatch(r"[0-9]+", row[0]) or int(row[0]) < 1:
+            raise RuntimeError("the state file's schema version is unreadable")
+        if int(row[0]) > SCHEMA_VERSION:
+            raise RuntimeError("the state is at a newer schema version than this app knows (%d)" % SCHEMA_VERSION)
+    conn.executescript("begin;" + _TABLES + "commit;")
+    conn.execute("insert or replace into meta(key, value) values ('schema_version', ?)", (str(SCHEMA_VERSION),))
+    conn.commit()
+
+
+def new_id(prefix, *parts):
+    """An id from what a thing is, so that writing it twice writes one row: prefix + 16 hex. A note, a lesson and
+    an edit start with their tier, and an edit's id is its finding's id."""
+    return prefix + hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+# What a run of the app decided.
+
+def get_value(conn, app_run, key, default=None):
+    row = conn.execute("select value from app_run where run_id = ? and key = ?", (app_run, key)).fetchone()
+    return default if row is None else json.loads(row[0])
+
+
+def set_value(conn, app_run, key, value):
+    conn.execute("insert into app_run(run_id, key, value) values (?, ?, ?) "
+                 "on conflict(run_id, key) do update set value = excluded.value",
+                 (app_run, key, json.dumps(value)))
+
+
+def chosen(conn, app_run):
+    """What `collect` chose in this run: {"due": 0 or 1, "skill", "tier"}; None before it ran."""
+    return get_value(conn, app_run, "look")
+
+
+def given(conn, app_run):
+    """The ids `collect` put in the words files of this run: {"lines": [...], "notes": [...]}, the only ones `read`
+    could have seen."""
+    return get_value(conn, app_run, "given", {"lines": [], "notes": []})
+
+
+def say(conn, app_run, line):
+    """Add a line for the report of this run, once."""
+    lines = remarks(conn, app_run)
+    if line not in lines:
+        set_value(conn, app_run, "remarks", lines + [line])
+
+
+def remarks(conn, app_run):
+    return get_value(conn, app_run, "remarks", [])
+
+
+# Today.
+
+def today_text(conn, name):
+    """Today's SKILL.md, header included; "" when it was not read."""
+    row = conn.execute("select t.body from skill s join text t on t.skill = s.name and t.sha = s.sha "
+                       "where s.name = ? and s.sha <> ''", (name,)).fetchone()
+    return row[0] if row else ""
+
+
+def rules(conn):
+    """The project's rules files: rows (name, body)."""
+    return conn.execute("select name, body from rule order by n").fetchall()
+
+
+# One side of one skill. A box's records are never in an answer for "host", nor the other way round.
+
+def new_runs(conn, skill, tier):
+    return conn.execute("select count(*) from run where skill = ? and tier = ? and covered = 0",
+                        (skill, tier)).fetchone()[0]
+
+
+def new_lines(conn, skill, tier):
+    """The lines no ended look has read: the newest run first, its lines in the order they were said."""
+    return conn.execute(
+        "select l.id, l.run, l.how, l.before, l.text, l.at from line l join run r on r.tier = l.tier and r.id = l.run "
+        "where r.skill = ? and l.tier = ? and l.covered = 0 order by r.start desc, r.id, l.rowid",
+        (skill, tier)).fetchall()
+
+
+def new_notes(conn, skill, tier):
+    """The notes no ended look has read, the newest first."""
+    return conn.execute("select id, session, text from note where skill = ? and tier = ? and covered = 0 "
+                        "order by first_seen desc, rowid", (skill, tier)).fetchall()
+
+
+def lessons(conn, skill, tier):
+    """The lessons of this skill on this side, the newest first."""
+    return conn.execute("select id, lesson, expected from lesson where skill = ? and tier = ? "
+                        "order by first_seen desc, rowid desc", (skill, tier)).fetchall()
+
+
+# Edits.
+
+_EDITS = ("select e.*, l.skill, l.lesson as lesson_text, l.expected from edit e "
+          "join lesson l on l.tier = e.tier and l.id = e.lesson ")
+
+
+def open_edits(conn, skill, tier=None):
+    """The open suggestions of a skill, on one side or (tier None, to count or close them) on both."""
+    return conn.execute(_EDITS + "where l.skill = ? and e.state in %s and (? is null or e.tier = ?) order by e.rowid"
+                        % _OPEN, (skill, tier, tier)).fetchall()
+
+
+def shown_edits(conn):
+    """Every open suggestion of a picked skill, for the report. Those of a skill no longer picked are kept, and not
+    shown. Each row has its tier: never put the two under one heading without it."""
+    return conn.execute(_EDITS + "join skill s on s.name = l.skill where s.picked = 1 and e.state in %s "
+                        "order by l.skill, e.tier desc, e.rowid" % _OPEN).fetchall()
+
+
+def rework(conn, skill, tier):
+    """The edits to write again: they changed nothing, or made things worse, and were not rewritten yet."""
+    return [e for e in open_edits(conn, skill, tier)
+            if e["state"] in (NO_EFFECT, WORSE) and e["rewrites"] < sk_rules.MAX_REWRITES]
+
+
+def untested(conn, skill, tier):
+    """The edits still to be tried."""
+    return [e for e in open_edits(conn, skill, tier) if e["state"] == NEW and e["tries"] < sk_rules.MAX_TRIES]
+
+
+def offer(conn, tier, edit_id, now):
+    """Mark an edit as shown to the person. The first time is what counts for stopping a skill."""
+    conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end "
+                 "where tier = ? and id = ?", (now, tier, edit_id))
+
+
+def apply_answers(conn, answers):
+    """Used it / Not useful answer a suggestion, once; Later changes nothing. answers is sk_io.read_feedback()."""
+    for finding, (answer, at) in answers.items():
+        if answer in (USED, NOT_USEFUL):
+            conn.execute("update edit set state = 'answered', answer = ?, answered_at = ? "
+                         "where id = ? and answer = ''", (answer, at, finding))
+
+
+# Stopping a skill whose suggestions are not used.
+
+def stopped_id(name, stopped):
+    """The id of the finding that says a skill is stopped. Each stop has its own, so that an old "go on", which
+    stays in the answers, does not end a later one."""
+    return new_id("stopped-", name, stopped)
+
+
+def stopped_skills(conn):
+    """[(skill, its finding's id)] of the picked skills that are stopped."""
+    rows = conn.execute("select name, stopped from skill where picked = 1 and stopped <> '' order by name")
+    return [(r["name"], stopped_id(r["name"], r["stopped"])) for r in rows]
+
+
+def go_on(conn, answers):
+    """Start again each stopped skill whose finding was answered "go on". The count starts at that answer."""
+    for r in conn.execute("select name, stopped from skill where stopped <> ''").fetchall():
+        answer, at = answers.get(stopped_id(r["name"], r["stopped"]), ("", ""))
+        if answer == GO_ON:
+            conn.execute("update skill set stopped = '', went_on = ? where name = ?", (at, r["name"]))
+
+
+def stop_unused(conn, now):
+    """Stop each skill with STOP_AFTER offered suggestions and none used since the last "used" or "go on"."""
+    for r in conn.execute("select name, went_on from skill where stopped = ''").fetchall():
+        used = conn.execute("select max(e.answered_at) from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
+                            "where l.skill = ? and e.answer = 'used'", (r["name"],)).fetchone()[0]
+        offered = conn.execute(
+            "select count(*) from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
+            "where l.skill = ? and e.offered_at > ? and e.answer <> 'used'",
+            (r["name"], max(r["went_on"], used or ""))).fetchone()[0]
+        if offered >= sk_rules.STOP_AFTER:
+            conn.execute("update skill set stopped = ? where name = ?", (now, r["name"]))
+
+
+# The end of a look.
+
+def end_look(conn, app_run, now):
+    """The look of this run ended: what it was given counts as read, what did not fit too, and its 7 days start.
+    Does nothing for a run with nothing due. `report` calls it."""
+    look = chosen(conn, app_run)
+    if not look or not look["due"]:
+        return
+    key = (look["skill"], look["tier"])
+    conn.execute("update line set covered = 1 where (tier, run) in (select tier, id from run "
+                 "where skill = ? and tier = ?)", key)
+    conn.execute("update run set covered = 1 where skill = ? and tier = ?", key)
+    conn.execute("update note set covered = 1 where skill = ? and tier = ?", key)
+    conn.execute("update look set last_look = ? where skill = ? and tier = ?", (now,) + key)
