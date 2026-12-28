@@ -14,6 +14,7 @@ out/output.json is {"check": "pass" or "retry", "message", "tries": the edits of
 tried}. out/tries.json is {"lessons": [{"id" (the edit's), "lesson", "expected", "exchanges": [{"before", "said"}]}],
 "normal_lines": [{"line", "before", "said"}]}. `scenes` sees both and must judge without the skill, the rules or the
 edit: none of them, and no agent's words about them, go into either."""
+import collections
 import json
 import os
 import sys
@@ -51,7 +52,7 @@ def read_changes(raw):
         old, new = field(c, "old"), field(c, "new")
         if not isinstance(old, str) or not isinstance(new, str):
             raise Refused("it has no words to change")
-        if sk_text.hidden(old, "\n\t") or sk_text.hidden(new, "\n\t"):
+        if sk_text.hidden(old, "\n\t") or sk_text.hidden(new, "\n\t") or sk_text.holds_marker(old + new):
             raise Refused(UNSEEN)
         new = new if new.strip() else ""
         if not old.strip() and not new:
@@ -73,6 +74,10 @@ def check_rule(changes, rules):
         raise Refused("a rule is added, with no old words")
     if sk_text.words(new) > sk_rules.RULE_WORDS or len(new) > sk_rules.RULE_CHARS:
         raise Refused("a rule has at most %d words" % sk_rules.RULE_WORDS)
+    if sk_text.pulls_in(new):
+        raise Refused("a rule cannot pull in another file")
+    if not sk_text.one_paragraph(new):
+        raise Refused("a rule is one paragraph, with no heading, comment or block")
     if sk_text.runs_a_command("", new, changes):
         raise Refused("it would run a command while the skill loads")
     if any(sk_text.fold(new) in sk_text.fold(body) for body in rules):
@@ -88,24 +93,34 @@ def places(text, old):
     return found
 
 
-def check_skill(changes, text, grown):
-    """An edit of the skill's own text. grown is the words accepted edits have added to it."""
-    start, spans = sk_text.body_start(text), []
+def spans_of(changes, text):
+    """(start, end, new words) of each change in text, in the order of the text; Refused when they cannot be applied."""
+    spans = []
     for c in changes:
         if not c["old"].strip():
             raise Refused("it has no old words")
         found = places(text, c["old"])
         if len(found) != 1:
             raise Refused("its old words are not in the skill exactly once")
-        if start is None or found[0] < start:
-            raise Refused("it changes more than the body")
         spans.append((found[0], found[0] + len(c["old"]), c["new"]))
     spans.sort()
     if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
         raise Refused("its changes overlap")
-    after = text
+    return spans
+
+
+def apply(text, spans):
     for a, b, new in reversed(spans):
-        after = after[:a] + new + after[b:]
+        text = text[:a] + new + text[b:]
+    return text
+
+
+def check_skill(changes, text, grown):
+    """An edit of the skill's own text. grown is the words accepted edits have added to it."""
+    start, spans = sk_text.body_start(text), spans_of(changes, text)
+    if start is None or spans[0][0] < start:
+        raise Refused("it changes more than the body")
+    after = apply(text, spans)
     if sk_text.body_start(after) != start or after[:start] != text[:start]:
         raise Refused("it changes more than the body")
     if sk_text.runs_a_command(text, after, changes):
@@ -128,7 +143,7 @@ def grown_by_answers(conn, skill):
 def usable(look, answer, asked, target):
     """The changes of one edit of the answer; Refused says why there are none."""
     changes = read_changes(field(answer, "changes"))
-    if asked["failed"] and json.dumps(changes) == asked["failed"]:
+    if asked["failed"] and same_words(changes, json.loads(asked["failed"]), sk_db.today_text(look.conn, look.skill)):
         raise Refused("these are the words that did not work")
     if target:
         check_rule(changes, [r["body"] for r in sk_db.rules(look.conn)])
@@ -137,18 +152,51 @@ def usable(look, answer, asked, target):
     return changes
 
 
+def pairs(changes):
+    """The changes in no order, their words folded."""
+    return collections.Counter((sk_text.fold(c["old"]), sk_text.fold(c["new"])) for c in changes)
+
+
+def result(changes, text):
+    """The text after the changes, folded; None when they cannot be applied to it."""
+    try:
+        return sk_text.fold(apply(text, spans_of(changes, text)))
+    except Refused:
+        return None
+
+
+def same_words(changes, before, text):
+    """Whether changes say what `before` said: the same changes in any order, the same skill after them (so more old
+    lines around them make no difference), or a rule that holds the earlier one."""
+    if pairs(changes) == pairs(before):
+        return True
+    if not changes[0]["old"] and not before[0]["old"]:
+        return sk_text.fold(before[0]["new"]) in sk_text.fold(changes[0]["new"])
+    after = result(changes, text)
+    return after is not None and after == result(before, text)
+
+
 def words_taken(look, lesson_id, changes):
-    """Why these words are not opened under this lesson, as write_edit names it; "" when no other one has them.
-    write_edit knows one lesson only, and the same thing said in other words is another lesson."""
+    """Why these words are not opened under this lesson, as write_edit names it; "" when no other edit says them.
+    write_edit knows one lesson and one order only, and the same thing said in other words is another lesson."""
+    text = sk_db.today_text(look.conn, look.skill)
     rows = look.conn.execute(
-        "select e.tier, e.lesson, e.state, e.answer from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
-        "where l.skill = ? and e.changes_json = ?", (look.skill, json.dumps(changes))).fetchall()
+        "select e.tier, e.lesson, e.state, e.answer, e.changes_json, e.was_json from edit e join lesson l "
+        "on l.tier = e.tier and l.id = e.lesson where l.skill = ?", (look.skill,)).fetchall()
+    there = False
     for r in rows:
-        if r["answer"]:
+        before = json.loads(r["changes_json"])
+        same = same_words(changes, before, text)
+        # What the person answered is not asked again with more changes beside it either.
+        if r["answer"] and (same or not pairs(before) - pairs(changes)):
             return r["answer"]
-        if r["state"] == sk_db.FOLDED:
+        if same and r["state"] == sk_db.FOLDED:
             return "folded"
-    there = any(r["state"] in sk_db.OPEN_STATES and r["tier"] == look.tier and r["lesson"] != lesson_id for r in rows)
+        if r["was_json"] and same_words(changes, json.loads(r["was_json"]), text):
+            return "rewritten"
+        # Its own words, in their own order, are write_edit's to know.
+        there = there or (same and r["state"] in sk_db.OPEN_STATES and r["tier"] == look.tier
+                          and (r["lesson"] != lesson_id or before != changes))
     return "there" if there else ""
 
 
@@ -268,10 +316,22 @@ def normal_lines(look):
     return out
 
 
+def exchanges(proof):
+    """At most 3 messages of a lesson's evidence, each once, one of each conversation before a second of one."""
+    first, more, lines, sessions = [], [], set(), set()
+    for v in proof:
+        if v["line"] and v["line"] not in lines:
+            lines.add(v["line"])
+            session = v["session"] if v["session"] not in collect.NO_SESSION else v["line"]
+            (more if session in sessions else first).append(v)
+            sessions.add(session)
+    return (first + more)[:3]
+
+
 def tries_file(look):
     lessons = []
     for e in sk_db.untested(look.conn, look.skill, look.tier):
-        said = [v for v in sk_db.evidence(look.conn, look.tier, e["lesson"]) if v["line"]][:3]
+        said = exchanges(sk_db.evidence(look.conn, look.tier, e["lesson"]))
         lessons.append({"id": e["id"], "lesson": e["lesson_text"], "expected": e["expected"],
                         "exchanges": [{"before": v["before"], "said": sk_text.cut(v["text"], 1000)} for v in said]})
     return {"lessons": lessons, "normal_lines": normal_lines(look) if lessons else []}

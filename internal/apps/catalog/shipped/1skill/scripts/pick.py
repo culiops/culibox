@@ -26,7 +26,8 @@ import sk_text
 
 MARKS = ("correction", "wish", "approval", "task")
 TYPED = ("typed", "queued")
-OTHERS = ("plugin", "library")  # a skill that is not the person's to change
+# The only skill that is not the person's to change: CuliBox says "library" of a copy from this machine alone.
+OTHERS = ("plugin",)
 MISSING_SHOWN = 20
 
 
@@ -56,6 +57,7 @@ class Look:
 
 
 def take_marks(look, marks):
+    """Store the marks of the answer. False when messages were given and none got one: that is no answer."""
     given = sk_db.given(look.conn, look.app_run)["lines"]
     asked, marked, strangers = set(given), {}, 0
     for m in items(marks):
@@ -68,12 +70,15 @@ def take_marks(look, marks):
                           [(mark, look.tier, line) for line, mark in marked.items()])
     if strangers:
         look.say("%s for messages that were not asked about." % counted(strangers, "mark was", "marks were"))
+    if given and not marked:
+        return False
     missing = [i for i in given if i not in marked]
     if missing:
         more = len(missing) - MISSING_SHOWN
         look.say("%s got no mark: %s%s." % (counted(len(missing), "message", "messages"),
                                            ", ".join(missing[:MISSING_SHOWN]),
                                            " and %d more" % more if more > 0 else ""))
+    return True
 
 
 def rows_given(look):
@@ -274,8 +279,7 @@ def main(clock=time.time):
             look = Look(conn, app_run, chosen)
             skill, text = look.skill, sk_db.today_text(conn, look.skill)
             given = sk_db.given(conn, app_run)
-            if read is not None:
-                take_marks(look, field(read, "marks"))
+            if read is not None and take_marks(look, field(read, "marks")):
                 judge_heard(look, take_lessons(look, field(read, "lessons"), now))
             elif given["lines"] or given["notes"]:
                 sk_db.set_value(conn, app_run, "unread", True)

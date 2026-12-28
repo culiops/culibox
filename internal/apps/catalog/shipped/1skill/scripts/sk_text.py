@@ -1,5 +1,6 @@
 """Words a person or an agent wrote: what in them cannot be seen, how a quote is compared and a text cut, what an
 edit of a skill would do, and the lines a suggestion carries when a box may be behind it."""
+import itertools
 import re
 import unicodedata
 
@@ -100,15 +101,48 @@ def one_line(s, limit):
     return cut(fold(s), limit).strip()
 
 
+# A word of a script that writes spaces is not cut in a quote. A script without spaces shows no edge of a word.
+_UNSPACED_RE = re.compile("[\u0e00-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+                          "\U00020000-\U0003ffff]")
+_JOINERS = "'\u2019-\u2010\u2011"  # between two letters these are inside one word: don't, re-publish
+# A shorter quote says too little to trace a lesson to what was meant, unless it is all that was said: "ok", "safe" and
+# "publish" are below it, "not safe" and "đừng hỏi" reach it. A character of a script without spaces counts as two.
+QUOTE_CHARS = 8
+
+
+def _wordy(c):
+    return unicodedata.category(c)[0] in "LMN" and not _UNSPACED_RE.match(c)
+
+
+def _in_word(s, at):
+    """Whether the place `at` of s is inside a word."""
+    if not 0 < at < len(s):
+        return False
+    before, after = s[at - 1], s[at]
+    if after in _JOINERS:
+        return _wordy(before) and at + 1 < len(s) and _wordy(s[at + 1])
+    if before in _JOINERS:
+        return _wordy(after) and at > 1 and _wordy(s[at - 2])
+    return _wordy(before) and _wordy(after)
+
+
+def _bare(s):
+    """s without what stands around its first and last letter or number."""
+    keep = [i for i, c in enumerate(s) if unicodedata.category(c)[0] in "LMN"]
+    return s[keep[0]:keep[-1] + 1] if keep else ""
+
+
 def quoted(quote, text):
     """The quote as it stands in text, word for word after folding both; "" when it does not, when it would start or
-    end inside a character, or when it holds no letter or digit."""
+    end inside a word or a character, when it holds no letter or digit, or when it is short and not all that was said."""
     quote, text = fold(quote), fold(text)
     if not any(c.isalnum() for c in quote):
         return ""
+    if sum(2 if _UNSPACED_RE.match(c) else 1 for c in quote) < QUOTE_CHARS and _bare(quote) != _bare(text):
+        return ""
     at = text.find(quote)
     while at >= 0:
-        if not _inside(text, at) and not _inside(text, at + len(quote)):
+        if not any(_inside(text, place) or _in_word(text, place) for place in (at, at + len(quote))):
             return quote
         at = text.find(quote, at + 1)
     return ""
@@ -149,11 +183,31 @@ def body_start(text):
 
 
 # The two forms of a command that runs while a skill loads: !`…`, and a block fenced with "!". Matched as widely as
-# CuliBox's own check of a skill, and once more with what gets filled in taken out.
-_INLINE_RE = re.compile(r"(?s)(?:^|[^0-9A-Za-z_])(!`(?:[^`]+`|[^`]*$))")
+# CuliBox's own rule for a skill of the Host (internal/bundle/hostlibrary.go): both are tested against one list.
+_INLINE_RE = re.compile(r"(?s)(?<![0-9A-Za-z_])(?=(!`(?:[^`]+`|[^`]*$)))")  # each one, also inside another
 _FENCE_RE = re.compile(r"(```|~~~)[ \t]*!")
-# The name in ${…} is bounded: a file of nothing but "${" must not take minutes to read.
-_FILLED_RE = re.compile(r"\$(?:ARGUMENTS(?:\[\d+\])?|\d+|\{[^}!`\n]{0,200}\}|[A-Za-z_]\w*)")
+_MARKERS = "\x00\ufffe\uffff"  # what an agent marks its work with and takes out at the end
+
+
+def holds_marker(s):
+    return any(c in s for c in _MARKERS)
+
+
+# A "$" with all that may belong to its name. Whatever an agent fills in lies inside one of these, however it is nested
+# and whatever names a skill declares.
+_FILLED_RE = re.compile(r"\$[\w$\[\]{}.\-]+")
+# A ${PREFIX_name} may be a value of the session, filled in without an argument, and CuliBox's rule reads the text once
+# more without the agent's own. The app knows no agent's prefix, so it reads once for each prefix the text holds.
+_SESSION_RE = re.compile(r"\$\{(user_config|[A-Za-z0-9]+_)[A-Za-z0-9_.\-]*\}")
+_MOST_PREFIXES = 8  # a text with more is taken to run as a whole
+_NESTED = 3  # a name with more "$" than this may still hold one after that many passes: it is not followed
+# Filled in with nothing, with backquotes or with "!", a name completes a marker here. Each \x00 is a place of a name.
+_BESIDE_RE = re.compile(r"!\x00|`\x00*`\x00*`[ \t]*\x00|~\x00*~\x00*~[ \t]*\x00")  # after a "!" or a fence
+_BANG_RE = re.compile(r"(?<![`\x00])[`\x00]+[ \t]*!")  # before a "!"
+_TWO_RUNS_RE = re.compile(r"[^`]*`+[^`]*`+")
+_FENCE_MARK_RE = re.compile(r"```|~~~")
+_NAME_FIRST_RE = re.compile(r"^([ \t>]*)\x00+(?=[ \t]*!)")  # a name that a value may make a fence of
+_MOST_PLACES = 50  # beyond these the whole text is taken to run, so that reading it stays quick
 
 
 def _commands(text):
@@ -164,33 +218,135 @@ def _commands(text):
     return found
 
 
-def _loads(text):
-    return _commands(text), _commands(_FILLED_RE.sub("", text)), text.count("!$")
+def _value_opens(line):
+    """Whether a value "!" at a name of this line would start a command: before the backquotes that open code, or in
+    the line that opens a fence. Backquotes are paired from the left, so a name that ends a piece of code
+    ("`git show $1`") is not one; with a piece left open, or closed by another number of backquotes, any name before a
+    backquote counts. The same steps as the Go rule's."""
+    runs, before, uneven, last = 0, False, False, 0
+    for m in re.finditer("`+", line):
+        if m.start() and line[m.start() - 1] == "\x00":
+            if runs % 2 == 0:
+                return True
+            before = True
+        n = len(m.group())
+        uneven = uneven or runs % 2 == 1 and n != last
+        runs, last = runs + 1, n
+    if runs % 2 == 0:
+        return before and uneven
+    return before or last >= 3 and "\x00" in line[line.rindex("`"):]
+
+
+def _reach(s, marked, at):
+    """What may run from the place `at`: from the start of its line through the close of a fence that line may open,
+    else through the second run of backquotes after `at`, or to the end of the text."""
+    start, end = s.rfind("\n", 0, at) + 1, s.find("\n", at)
+    end = len(s) if end < 0 else end
+    # The line with each name as a value of one backquote, or of a fence where it begins the line.
+    filled = re.sub("\x00+", "`", _NAME_FIRST_RE.sub(r"\1```", marked[start:end]))
+    fence = _FENCE_MARK_RE.search(filled)
+    if fence:
+        close = s.find(fence.group(), end)
+        stop = close + 3 if close >= 0 else len(s)
+    else:
+        m = _TWO_RUNS_RE.match(s, at)
+        stop = m.end() if m else len(s)
+    return s[start:stop]
+
+
+def _beside(s, marked):
+    """What may run where a name stands beside a marker, one for each such place."""
+    for m in _BESIDE_RE.finditer(marked):
+        yield _reach(s, marked, m.start())
+    for m in _BANG_RE.finditer(marked):
+        if "\x00" in m.group():
+            yield _reach(s, marked, m.start())
+    start = 0
+    for line in marked.split("\n"):
+        if "\x00" in line and _value_opens(line):
+            yield _reach(s, marked, start + max(0, line.rfind("\x00", 0, line.rfind("`"))))
+        start += len(line) + 1
+
+
+def _hazards_in(text):
+    found = _commands(text) + _commands(_FILLED_RE.sub("", text))  # a name may split a marker: ~$0~~!
+    if any(m.group().count("$") > _NESTED for m in _FILLED_RE.finditer(text)):
+        found.append(text)
+    marked = _FILLED_RE.sub(lambda m: "\x00" * len(m.group()), text)  # the same places as in text
+    beside = list(itertools.islice(_beside(text, marked), _MOST_PLACES + 1))
+    return found + (beside if len(beside) <= _MOST_PLACES else [text])
+
+
+def load_hazards(text):
+    """What may run while a skill of this text loads, [] for nothing. Each entry holds what would run, so two texts
+    with the same list run the same."""
+    if holds_marker(text):  # an agent takes it for a name's place, and no header or body should hold one
+        return [text]
+    found, prefixes = _hazards_in(text), sorted({m.group(1) for m in _SESSION_RE.finditer(text)})
+    if len(prefixes) > _MOST_PREFIXES:
+        return found + [text]
+    for prefix in prefixes:
+        found += _hazards_in(_SESSION_RE.sub(lambda m: "" if m.group(1) in (prefix, "user_config") else m.group(), text))
+    return found
 
 
 def runs_a_command(before, after, changes):
     """Whether the changes would add or alter what runs while the skill loads."""
-    return _loads(before) != _loads(after) or any(
+    return load_hazards(before) != load_hazards(after) or any(
         "!`" in c["new"] or "!$" in c["new"] or _FENCE_RE.search(c["new"]) for c in changes)
+
+
+# What a rule for a rules file may be: words of one paragraph or one list item.
+
+_IMPORT_RE = re.compile(r"@(?=\S)")  # an agent reads "@name" in its rules as a file to pull in
+_QUOTE_OR_MARK = r"(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+)"
+_HEADING_RE = re.compile(r"^[ \t]{0,3}%s{0,8}#{1,6}(?:[ \t]|$)" % _QUOTE_OR_MARK)
+_BLOCK_RE = re.compile(r"^(?: {4}|\t)|^[ \t]*(?:>|\||```|~~~)")  # code, a quote, a table, a fence
+_NEXT_RE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|>|\||```|~~~|=+[ \t]*$|-+[ \t]*$)|"
+                      r"^[ \t]*([*_])(?:[ \t]*\1){2,}[ \t]*$")  # a second item, a block, or a line under a heading
+
+
+def pulls_in(s):
+    return _IMPORT_RE.search(s) is not None
+
+
+def one_paragraph(s):
+    lines = s.strip("\n").split("\n")
+    return ("<!--" not in s and "-->" not in s and not _BLOCK_RE.match(lines[0])
+            and all(line.strip() and not _HEADING_RE.match(line) for line in lines)
+            and not any(_NEXT_RE.match(line) for line in lines[1:]))
 
 
 # What the person is told to look at.
 
-_CODE_RE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)|(`+)(?!`)[^\n]*?(?<!`)\2(?!`)")
-_ADDRESS_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s)\]>\"']+|\bwww\.[^\s)\]>]+|[\w.+-]+@[\w-]+\.[\w.-]+|"
-                         r"\b(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|app|ai|co|vn|info)\b")
-_PATH_RE = re.compile(r"(?:[\w.~-]+[/\\]|[/\\~][\w.])[\w./\\~-]*|\b[\w-]+\.(?:md|txt|sh|py|js|ts|go|rs|rb|json|ya?ml|"
-                      r"toml|env|ini|cfg|conf|sql|html|css|xml|pem|key)\b")
+# Each repeat below is bounded or begins at one place only, so that reading a long text stays quick.
+_CODE_RE = re.compile(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)|(?<!`)(`{1,8})(?!`)[^\n]{0,400}?(?<!`)\2(?!`)")
+_INDENTED_RE = re.compile(r"(?m)^(?: {4}|\t)[^\n]*")  # a line that markdown may show as code
+# Endings of a domain, without those that file names and code use more (sh, md, py, in, it, to, so, is).
+_DOMAINS = ("com|org|net|io|dev|app|ai|co|vn|info|xyz|biz|me|gg|tech|cloud|online|site|top|page|zip|mov|ru|cn|uk|de|fr|jp|"
+            "nl|eu|us|ca|au|br|kr|tv|cc|ly|internal|local|lan|corp")
+_ADDRESS_RE = re.compile(
+    r"(?i)\b[a-z][a-z0-9+.-]{0,30}://[^\s)\]>\"']+|\bwww\.[^\s)\]>]+|[\w.+-]{1,64}@[\w-]{1,63}\.[\w.-]{1,100}|"
+    r"\b(?:[a-z0-9-]{1,63}\.){1,8}(?:%s)\b|\blocalhost(?::\d{1,5})?\b|"
+    r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b|"  # IPv4
+    r"(?<![\w:])(?=[0-9a-f:]{0,40}?::|(?:[0-9a-f]{1,4}:){4})[0-9a-f:]{2,45}" % _DOMAINS)  # IPv6
+_PATH_RE = re.compile(
+    r"(?:[\w.~-]{1,100}[/\\]|[/\\~][\w.])[\w./\\~-]*|"
+    r"\b[\w-]{1,100}\.(?:md|txt|sh|py|js|ts|go|rs|rb|json|ya?ml|toml|env|ini|cfg|conf|sql|html|css|xml|pem|key)\b|"
+    r"(?<![\w.+-])@[\w~./\\-]{1,100}|"  # a name an agent may read as a file to pull in
+    r"(?<![\w.)\]])\.[A-Za-z_][\w.-]{0,100}|"  # a file that starts with a dot
+    r"\b(?:[Mm]akefile|Dockerfile|Containerfile|Rakefile|Gemfile|Procfile|Jenkinsfile|Vagrantfile|Brewfile|[Jj]ustfile|"
+    r"CODEOWNERS|LICENSE)\b")
 
 
 def _code(s):
-    return {m.group() for m in _CODE_RE.finditer(s)}
+    return {m.group() for m in _CODE_RE.finditer(s)} | set(_INDENTED_RE.findall(s))
 
 
 def marks(changes, text, tier, conflict):
     """The names of what a change does that the person should see. text is the skill the changes are made in, "" for
     a rule that is added."""
-    spans = [m.span() for m in _CODE_RE.finditer(text)]
+    spans = [m.span() for pattern in (_CODE_RE, _INDENTED_RE) for m in pattern.finditer(text)]
     found = set()
     for c in changes:
         old, new = c["old"], c["new"]

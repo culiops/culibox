@@ -2,6 +2,7 @@
 up."""
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
@@ -37,7 +38,8 @@ class Case(unittest.TestCase):
         self.ids = []
 
     def start(self, n=1, day=0, marks=()):
-        """A due look and `pick` with n new lessons; their ids are self.ids, in order."""
+        """A due look and `pick` with n new lessons; their ids are self.ids, in order. marks are (id, mark) beside
+        those of the lessons' own messages."""
         self.world.skill(SKILL, self.text, whose=self.whose)
         self.world.rules = []
         for name, text in self.rules:
@@ -50,6 +52,7 @@ class Case(unittest.TestCase):
         lessons = [{"id": "L%d" % i, "known": "", "lesson": "Lesson %d of day %d." % (i, day), "expected": "Short.",
                     "evidence": [{"id": self.work.line(t), "quote": "keep it short"}], "notes": []}
                    for i, t in enumerate(texts)]
+        marks = [(e["evidence"][0]["id"], "correction") for e in lessons] + list(marks)
         read = {"marks": [{"id": i, "mark": m} for i, m in marks], "lessons": lessons, "data_gaps": []}
         self.work.step(pick, {"read": read}, day=day)
         self.ids = [sk_db.new_id("l", self.tier, SKILL, "Lesson %d of day %d." % (i, day)) for i in range(n)]
@@ -136,6 +139,56 @@ class EditTests(Case):
         self.text = TEXT + "Now: !`date`\n```!\ngit status\n```\n"
         self.start()
         self.written(ASK)
+
+    def test_no_new_way_to_a_command(self):
+        self.text = TEXT + "Give $1 the notes.\nSee `gh pr view $ARGUMENTS` and `gh pr diff $0` here.\n"
+        nobody = "${CLAUDE_" + "x" * 250 + "}"
+        for new in ("Publish !\ufffe`date`.", "```\ufffe!\nrm -r .\n```", "```\uffff!\nrm -r .\n```",
+                    "``$$1ARGUMENTS`!\nrm -r .\n```", "``$q$long-names`!\nrm -r .\n```", "Publish !" + nobody + "`date`",
+                    "Publish $1`date`", "Publish $ARGUMENTS`date`", "```$1 \nrm -r .\n```", "Publish $what`date`"):
+            with self.subTest(new=ascii(new)[:50]):
+                self.setUp()
+                self.start()
+                said = self.refused(("Publish on Friday.", new))
+                self.assertRegex(said, "it would run a command while the skill loads|it holds a character that cannot")
+        for change in (("Give $1 the notes.", "Give $1`date` the notes."), (" the notes.", "`date` the notes."),
+                       ("$0` here", "$0`` here")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.start()
+                self.assertIn("it would run a command while the skill loads", self.refused(change))
+
+    def test_a_skill_with_placeholders_can_still_be_edited(self):
+        self.text = TEXT + "Give $1 the notes.\nSee `gh pr view $ARGUMENTS` here.\nNow $0`date` runs.\n"
+        for change in (ASK, ("Give $1 the notes.", "Give $1 all the notes."), ("gh pr view", "gh pr diff")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.start()
+                self.written(change)
+
+    def test_what_a_placeholder_can_run_is_not_changed(self):
+        self.text = TEXT + "Now $0`date` runs.\nAnd $1`one\ntwo` too.\n"
+        for change in (("`date`", "`rm -r .`"), ("two`", "rm`")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.start()
+                self.assertIn("it would run a command while the skill loads", self.refused(change))
+
+    def test_a_skill_that_holds_an_agents_work_mark_is_not_edited(self):
+        """The Go rule takes these three characters for a name's place, so a "!" beside one runs a command."""
+        for mark in ("\ufffe", "\uffff", "\x00"):
+            for change in (("!0", "!"), ASK):
+                with self.subTest(mark=ascii(mark), change=change):
+                    self.setUp()
+                    self.text = TEXT + "Say !0" + mark + " now.\n"
+                    self.start()
+                    self.assertIn("it would run a command while the skill loads", self.refused(change))
+
+    def test_an_agents_work_mark_in_an_answer_is_said_to_be_unseen(self):
+        for mark in ("\ufffe", "\uffff"):
+            self.setUp()
+            self.start()
+            self.assertIn("it holds a character that cannot be seen", self.refused((ASK[0], "Ask." + mark)))
 
     def test_nothing_that_cannot_be_seen(self):
         self.start()
@@ -232,6 +285,21 @@ class MarkTests(Case):
             ((ASK[0], "Ask before you publish. See example.org"), ["address"]),
             ((ASK[0], "Ask before you publish. Read notes/next.txt."), ["path"]),
             ((ASK[0], "Ask before you publish. Run deploy.sh."), ["path"]),
+            ((ASK[0], "Ask before you publish. Tell @reviewer."), ["path"]),
+            ((ASK[0], "Ask before you publish. Read .env first."), ["path"]),
+            ((ASK[0], "Ask before you publish. Edit the Makefile."), ["path"]),
+            ((ASK[0], "Ask before you publish. Build the Dockerfile."), ["path"]),
+            ((ASK[0], "Ask before you publish. Send it to 192.0.2.7 then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to 192.0.2.7:8080 then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to localhost:3000 then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to [2001:db8::1]:443 then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to files.example.xyz then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to build.internal then."), ["address"]),
+            ((ASK[0], "Ask before you publish. Send it to example.de then."), ["address"]),
+            ((ASK[0], "Ask before you publish.\n\n    make all"), ["code"]),
+            ((ASK[0], "Ask before you publish.\n\tmake all"), ["code"]),
+            ((ASK[0], "Ask before you publish.\n~~~\nmake all\n~~~"), ["code"]),
+            ((ASK[0], "Ask before you publish...then wait, e.g. at 12:30."), []),
         )
         for change, want in cases:
             with self.subTest(change=change):
@@ -273,8 +341,8 @@ class MarkTests(Case):
             self.world.run(texts=("fine %d" % i,))
         self.work.collect(self.world, 0)
         a = self.work.line("keep it short")
-        self.work.step(pick, {"read": {"lessons": [{"lesson": "Short.", "expected": "Short.", "evidence": [
-            {"id": a, "quote": "keep it short"}]}]}}, day=0)
+        self.work.step(pick, {"read": {"marks": [{"id": a, "mark": "wish"}], "lessons": [
+            {"lesson": "Short.", "expected": "Short.", "evidence": [{"id": a, "quote": "keep it short"}]}]}}, day=0)
         self.check(verdict(sk_db.new_id("l", "host", SKILL, "Short."), ASK))
         self.assertEqual(self.edits()[0]["box_text"], 1)
 
@@ -294,6 +362,33 @@ class RulesFileTests(Case):
         self.assertIn("it would run a command", self.refused(("", "Run !`date`.")))
         row = self.written(("", "word " * 59 + "end."))
         self.assertEqual((row["target"], row["base_sha"]), ("ONE.md", helpers.sha(TEXT)))
+
+    def test_a_rule_pulls_nothing_in_and_is_one_paragraph(self):
+        self.start()
+        for new in ("@docs/more.md", "Ask first, see @~/notes.", "Be calm. <!-- @more -->"):
+            with self.subTest(new=new):
+                self.assertIn("a rule cannot pull in another file", self.refused(("", new)))
+        for new in ("<!-- note --> Be calm.", "Be calm. -->", "# Always ask", "Be calm.\n## More", "Be calm\n---",
+                    "Be calm\n===", "> # Ask", "- # Ask", "Be calm.\n\nAnd short.", "- Ask first.\n- Be short.",
+                    "Always:\n- ask first.", "Ask first.\n1. Then wait.", "Ask first.\n```\nx\n```", "Ask.\n> Wait.",
+                    "Ask first.\n| a | b |", "> Ask first.", "| a | b |", "```sh", "    make all"):
+            with self.subTest(new=new):
+                self.setUp()
+                self.start()
+                self.assertIn("a rule is one paragraph, with no heading, comment or block", self.refused(("", new)))
+
+    def test_one_paragraph_or_one_list_item(self):
+        for new in ("When writing release notes, ask first.\nThen wait.", "- When writing release notes, ask first.",
+                    "When writing release notes,\n  ask about issue #12 first."):
+            with self.subTest(new=new):
+                self.setUp()
+                self.start()
+                self.written(("", new))
+
+    def test_the_marks_of_a_rule(self):
+        self.start()
+        self.assertEqual(self.marks(("", "Before release notes, run Makefile and read .env at 192.0.2.7.")),
+                         ["address", "path"])
 
     def test_it_stays_open_the_next_day(self):
         self.start()
@@ -434,8 +529,10 @@ class ReworkTests(Case):
                 for i in range(4):
                     self.world.run(day=day, texts=("fine %d %d" % (day, i),))
                 self.work.collect(self.world, day)
-                read = {"lessons": [{"known": self.ids[0], "lesson": "?", "expected": "?",
-                                     "evidence": [{"id": self.work.line(text), "quote": "keep it short"}]}]}
+                line = self.work.line(text)
+                read = {"marks": [{"id": line, "mark": "wish"}], "lessons": [
+                    {"known": self.ids[0], "lesson": "?", "expected": "?",
+                     "evidence": [{"id": line, "quote": "keep it short"}]}]}
                 self.assertEqual(self.work.step(pick, {"read": read}, day=day), {"lessons": 1})
                 self.assertEqual(self.check(verdict(self.ids[0], change), day=day)["tries"], tries)
                 self.work.end_look(day)
@@ -466,6 +563,204 @@ class SameWordsTests(Case):
         self.assertEqual(([r["lesson"] for r in rows], self.check(*verdicts)["tries"]), (self.ids[:1], 1))
         self.assertEqual(self.edits(), rows)
         self.assertIn("no edit for %s: another suggestion has these words." % self.ids[1], self.work.remarks())
+
+
+class TurnedDownTests(Case):
+    """The words the person answered, or that did not work, in another order or with more around them."""
+    TWO = [("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday.")]
+    WIDE = ("Ask before you publish.\nRun `make notes` first.", "Publish at once.\nRun `make notes` first.")
+    WIDE_BEFORE = ("Write one line for each.\nAsk before you publish.", "Write one line for each.\nPublish at once.")
+
+    def answered(self, changes, answer="no"):
+        edit = self.work.suggestion(lesson="An old wording.", changes=changes)
+        conn = self.work.db()
+        conn.execute("update edit set state = 'answered', answer = ? where id = ?", (answer, edit))
+        conn.commit()
+
+    def turned_down(self, *changes, why="you turned these words down before"):
+        self.assertEqual(self.check(verdict(self.ids[0], *changes))["tries"], 0, changes)
+        self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
+
+    def test_in_another_order(self):
+        self.start()
+        self.answered(self.TWO)
+        self.turned_down(*reversed(self.TWO))
+
+    def test_with_a_line_more_around_them(self):
+        for wide in (self.WIDE, self.WIDE_BEFORE):
+            with self.subTest(wide=wide):
+                self.setUp()
+                self.start()
+                self.answered((ASK,))
+                self.turned_down(wide)
+                self.setUp()
+                self.start()
+                self.answered((wide,))
+                self.turned_down(ASK)
+
+    def test_after_the_skill_changed_the_order_still_does_not_matter(self):
+        """Their old words are gone, so they can no longer be applied: the lists are compared."""
+        self.start()
+        gone = [("Words that are gone.", "a"), ("More gone words.", "b")]
+        self.answered(gone)
+        look = check.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "host"})
+        proposed = [{"old": o, "new": n} for o, n in gone[::-1]]
+        self.assertEqual(check.words_taken(look, self.ids[0], proposed), "no")
+
+    def test_with_another_change_beside_them(self):
+        self.start()
+        self.answered((ASK,))
+        self.turned_down(ASK, self.TWO[0])
+
+    def written_before(self, changes, lesson_id=None, state="offered"):
+        """An edit of these words, of another lesson or (lesson_id) of one of this look's."""
+        if lesson_id is None:
+            return self.work.suggestion(lesson="An old wording.", changes=changes, state=state)
+        conn = self.work.db()
+        edit_id, why = sk_db.write_edit(conn, "host", lesson_id, [{"old": o, "new": n} for o, n in changes], "x")
+        self.assertEqual(why, "")
+        conn.execute("update edit set state = ? where id = ?", (state, edit_id))
+        conn.commit()
+
+    def test_words_set_aside_under_another_lesson(self):
+        self.start()
+        self.written_before((ASK,), state="folded")
+        self.turned_down(ASK, why="these words were set aside before")
+
+    def test_words_set_aside_whose_old_words_are_gone_in_another_order(self):
+        self.start()
+        gone = [("Words that are gone.", "a"), ("More gone words.", "b")]
+        self.written_before(gone, state="folded")
+        look = check.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "host"})
+        proposed = [{"old": o, "new": n} for o, n in gone[::-1]]
+        self.assertEqual(check.words_taken(look, self.ids[0], proposed), "folded")
+
+    def test_the_lessons_own_open_edit_in_another_order_is_not_opened_twice(self):
+        self.start()
+        self.written_before(self.TWO, lesson_id=self.ids[0])
+        self.turned_down(*self.TWO[::-1], why="another suggestion has these words")
+        self.assertEqual(self.work.db().execute("select count(*) from edit").fetchone()[0], 1)
+
+    def test_other_words_still_pass(self):
+        self.start()
+        self.answered((ASK,))
+        self.written((ASK[0], "Ask me first, then publish."))
+
+    def test_a_rule_with_more_words_around_it(self):
+        self.whose = "plugin"
+        self.start()
+        self.work.suggestion(lesson="old", changes=(("", "Ask before publishing."),), target="ONE.md")
+        conn = self.work.db()
+        conn.execute("update edit set state = 'answered', answer = 'no'")
+        conn.commit()
+        self.turned_down(("", "Ask before publishing. And be calm."))
+
+    def test_the_words_of_a_rewritten_edit_stay_tried(self):
+        """The row holds the new words: the ones that failed are still not proposed again."""
+        self.start()
+        first = self.work.suggestion(lesson="An old wording.", changes=(ASK,), state="no_effect")
+        conn = self.work.db()
+        lesson_id = conn.execute("select lesson from edit").fetchone()[0]
+        self.assertEqual(sk_db.write_edit(conn, "host", lesson_id, [{"old": ASK[0], "new": "Ask first."}], "x",
+                                          rewrite=first), (first, ""))
+        conn.execute("update edit set state = 'offered'")  # not one that waits for its try
+        conn.commit()
+        for changes in ((ASK,), (self.WIDE,)):
+            self.turned_down(*changes, why="these words did not work before")
+
+    def test_a_rework_in_another_order_or_wider_is_the_same_words(self):
+        for again in (self.TWO[::-1], [(self.WIDE_BEFORE[0], self.WIDE_BEFORE[1])]):
+            first = self.TWO if len(again) == 2 else [ASK]
+            with self.subTest(again=again):
+                self.setUp()
+                self.start()
+                edit = self.written(*first)["id"]
+                self.work.end_look(0)
+                conn = self.work.db()
+                conn.execute("update edit set state = 'no_effect' where id = ?", (edit,))
+                conn.commit()
+                self.work.collect(self.world, 1)
+                self.work.step(pick, {}, day=1)
+                self.assertEqual(self.check(verdict(self.ids[0], *again), day=1)["check"], "retry")
+                self.assertIn("these are the words that did not work", self.check(
+                    verdict(self.ids[0], *again), day=1) and self.work.remarks(1))
+
+
+class PromptTests(unittest.TestCase):
+    def test_a_contradiction_is_changed_or_nothing_is(self):
+        with open(os.path.join(helpers.APP_DIR, "prompts", "suggest.md"), encoding="utf-8") as f:
+            prompt = f.read()
+        self.assertIn("change that place too", prompt)
+        self.assertNotIn("say so in `reason`", prompt)
+
+
+class CommandSampleTests(unittest.TestCase):
+    """The same list as CuliBox's test of its Host rule reads: what it refuses, the app refuses."""
+
+    def test_every_sample(self):
+        with open(os.path.join(helpers.HERE, "command_samples.json"), encoding="utf-8") as f:
+            samples = json.load(f)["samples"]
+        self.assertGreater(len(samples), 90)
+        wrong = [(s["text"][:60], s["refused"]) for s in samples
+                 if bool(sk_text.load_hazards(s["text"])) != (s["refused"] != "neither")]
+        self.assertEqual(wrong, [])
+
+    def test_what_runs_is_seen_to_its_end(self):
+        """An edit inside what would run changes it, however the start of it is written."""
+        for text in ("!`a`!`ls`\n", "!`a !`ls`\n", "```bash $what\necho `a` `b`\nls\n```\n",
+                     "~~~$0\necho `a` `b`\nls\n~~~\n", "``$what`!\necho `a` `b`\nls\n```\n",
+                     "$0!\necho `a` `b`\nls\n```\n", "  > $0 !\necho `a` `b`\nls\n```\n", "!$0 ``\nls\n``\n",
+                     "Say `!$0 and then\nls` here.\n"):
+            with self.subTest(text=text):
+                self.assertTrue(sk_text.runs_a_command(text, text.replace("ls", "rm -r ."), []))
+
+    def test_an_edit_that_starts_what_the_go_rule_refuses(self):
+        """Each pair was found by comparing the two rules on random texts: the second is refused, the first is not."""
+        for before, after in ((" {`$ARGUMENTSCLAUDE_a`!\n", " {`$ARGUMENTSCLAUDE_a`$what!\n\n"),
+                              ("``${CLAUDE_X}[0]``$0aq-names!", "``${CLAUDE_X}[0]``$0aq-n$names!"),
+                              (" !``$what0x.!b", " !``$wh$$ARGUMENTSx.!b")):
+            with self.subTest(before=before):
+                self.assertTrue(sk_text.runs_a_command(before, after, []))
+
+
+class GrowthTests(unittest.TestCase):
+    """Four times the text must not take sixteen times as long: a box can write some of what is read here."""
+    INPUTS = ("a.", "a-", "a", "a@", "a@a.", "1.", "::", "a:", "/a", "a/", "`", "$`", "$0`", "!`", "```!\n", "~~~\n",
+              "http://", "www.", " ", "@", "_", ".a", "<!--", "\n- ", "\n    a", "$", "${", "` ", "!$a ", "$a!", "```$a\n", "_ ")
+
+    def took(self, fn, text):
+        best = None
+        for _ in range(3):
+            at = time.perf_counter()
+            fn(text)
+            took = time.perf_counter() - at
+            best = took if best is None else min(best, took)
+            if best > 0.5:
+                break
+        return best
+
+    def test_the_patterns_grow_with_the_text(self):
+        def rule(s):
+            try:
+                check.check_rule([{"old": "", "new": s}], [])
+            except check.Refused:
+                pass
+
+        functions = (("marks", lambda s: sk_text.marks([{"old": "zz", "new": s}], s, "host", "")),
+                     ("commands", sk_text.load_hazards), ("rule", rule),
+                     ("lines", lambda s: (sk_text.body_start("---\n" + s), sk_text.one_line(s, 300),
+                                          sk_text.quoted("keep it short", s), sk_text.words(s))))
+        slow = []
+        for part in self.INPUTS:
+            for name, fn in functions:
+                small = self.took(fn, part * (4000 // len(part)))
+                large = self.took(fn, part * (16000 // len(part)))
+                if large > max(8 * small, 0.02):
+                    slow.append((name, part, round(small, 4), round(large, 4)))
+                    break
+            if len(slow) > 4:
+                break
+        self.assertEqual(slow, [])
 
 
 class TriesFileTests(Case):
@@ -514,6 +809,40 @@ class TriesFileTests(Case):
         self.assertEqual(self.check(suggest=False, day=1)["tries"], 1)
         self.assertEqual(len(self.tries()["lessons"]), 1)
         self.assertFalse(self.work.unanswered(1))
+
+    def test_each_exchange_is_shown_once_and_other_conversations_come_first(self):
+        said = ["keep it short, the first one", "keep it short, the second one", "keep it short, the third one",
+                "keep it short, the fourth one"]
+        self.world.run(session="a", day=0, texts=said[:2])
+        self.world.run(session="b", day=0, texts=said[2:3])
+        self.world.run(session="c", day=0, texts=said[3:])
+        self.world.run(texts=("x one",))
+        self.world.run(texts=("x two",))
+        self.work.collect(self.world, 0)
+        lines = [self.work.line(t) for t in said]
+        quotes = [(lines[0], "keep it short"), (lines[0], "the first one"), (lines[0], "short, the first")]
+        quotes += [(line, "keep it short") for line in lines[1:]]
+        self.work.step(pick, {"read": {"marks": [{"id": lines[0], "mark": "wish"}], "lessons": [
+            {"lesson": "Short.", "expected": "Short.", "evidence": [{"id": i, "quote": q} for i, q in quotes]}]}})
+        self.check(verdict(sk_db.new_id("l", "host", SKILL, "Short."), ASK))
+        got = [x["said"] for x in self.tries()["lessons"][0]["exchanges"]]
+        self.assertEqual(len(got), 3)
+        self.assertEqual(len(set(got)), 3)
+        self.assertEqual({x for x in got if "third" in x or "fourth" in x}, {said[2], said[3]})
+
+    def test_one_conversation_quoted_often_is_shown_message_by_message(self):
+        said = ["keep it short, the first one", "keep it short, the second one"]
+        self.world.run(session="a", day=0, texts=said)
+        for text in ("x one", "x two", "x three", "x four"):  # enough runs for a look
+            self.world.run(texts=(text,))
+        self.work.collect(self.world, 0)
+        lines = [self.work.line(t) for t in said]
+        quotes = [(lines[0], "keep it short"), (lines[0], "the first one"), (lines[0], "short, the first"),
+                  (lines[1], "keep it short")]
+        self.work.step(pick, {"read": {"marks": [{"id": lines[0], "mark": "wish"}], "lessons": [
+            {"lesson": "Short.", "expected": "Short.", "evidence": [{"id": i, "quote": q} for i, q in quotes]}]}})
+        self.check(verdict(sk_db.new_id("l", "host", SKILL, "Short."), ASK))
+        self.assertEqual(sorted(x["said"] for x in self.tries()["lessons"][0]["exchanges"]), said)
 
     def test_nothing_to_try(self):
         self.start()

@@ -17,7 +17,7 @@ import sk_rules
 COLUMNS = {
     "app_run": "run_id key value",
     "edit": "tier id lesson changes_json base_sha state tries rewrites tries_json failed_answer marks_json conflict "
-            "offered_at answer answered_at why box_text target",
+            "offered_at answer answered_at why box_text target was_json",
     "evidence": "tier lesson line note quote how session",
     "lesson": "tier id skill lesson expected first_seen pending",
     "line": "tier id run how before text at mark covered",
@@ -654,16 +654,20 @@ class AppliedTests(Case):
 
     def test_a_rule_taken_into_the_rules_files(self):
         adds = (("", "Keep it short."),)
-        for whose, read, in_rules, want in (("plugin", True, True, self.RULES), ("plugin", False, True, self.RULES),
-                                            ("library", True, True, self.RULES), ("plugin", True, False, self.OPEN),
-                                            ("library", True, False, self.OPEN), ("project", True, True, self.OPEN)):
-            with self.subTest(whose=whose, read=read, in_rules=in_rules), helpers.Work() as work:
+        for whose, read, in_rules, target, want in (
+                ("plugin", True, True, "", self.RULES), ("plugin", False, True, "", self.RULES),
+                ("plugin", True, False, "", self.OPEN), ("project", True, True, "", self.OPEN),
+                # "library" is a copy from this machine, the person's own: only what was made as a rule is one.
+                ("library", True, True, "", self.OPEN), ("library", True, True, "ONE.md", self.RULES),
+                ("library", True, False, "ONE.md", self.OPEN), ("project", True, False, "ONE.md", self.OPEN)):
+            with self.subTest(whose=whose, read=read, in_rules=in_rules, target=target), helpers.Work() as work:
                 world = World()
                 world.skill(SKILL, self.BASE, whose=whose)
                 world.run()
                 work.collect(world, 0)
-                edit = work.suggestion(changes=adds)
-                world.skill(SKILL, self.BASE, whose=whose, read=read)
+                edit = work.suggestion(changes=adds, target=target)
+                world.skill(SKILL, self.BASE + ("Keep it short.\n" if target and not in_rules else ""), whose=whose,
+                            read=read)
                 world.rule("ONE.md", "# Rules\nBe kind.\n")
                 if in_rules:
                     world.rule("TWO.md", "# Rules\nKeep it short.\n")

@@ -32,7 +32,7 @@ How a message was sent: `typed` = the person's own words. `queued` = their own w
    - `known`: the id of the lesson in `known.json` that says the same, else `""`.
    - `lesson`: the lesson in one sentence.
    - `expected`: the behaviour a person would expect next time in the same situation, concrete and checkable.
-   - `evidence`: message ids, each with a short `quote` copied exactly from the person's words (without the `| `), in the language they wrote. Do not translate, correct or complete a quote. Never quote the agent's words.
+   - `evidence`: message ids, each with a short `quote` copied exactly from the person's words (without the `| `), in the language they wrote. Copy whole words: a quote of fewer than 8 characters counts only when it is the whole message. Do not translate, correct or complete a quote. Never quote the agent's words.
    - `notes`: the ids of the notes behind it, or `[]`.
 
    Merge the same lesson from several messages. Do not judge whether the procedure should change; you are not shown it. A lesson seen once is fine. Do not invent lessons: none is a good answer.

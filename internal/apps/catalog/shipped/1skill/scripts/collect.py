@@ -189,18 +189,18 @@ def why_closed(changes, body, base):
 
 
 def close_changed(conn):
-    """Close the open suggestions that today's files have overtaken. A plugin's or a library's skill is not the
-    person's to change, so its suggestion may be a rule to add: taken when the rules files have it. Otherwise nothing
-    is closed for a text that was not read (not read is not changed), or for a plugin's skill."""
+    """Close the open suggestions that today's files have overtaken. A rule to add, made for a rules file or for a
+    plugin's skill, is taken when the rules files have it, whatever the skill says. Otherwise nothing is closed for a
+    text that was not read (not read is not changed), or for a plugin's skill."""
     rules = [r["body"] for r in sk_db.rules(conn)]
     for row in conn.execute("select name, whose from skill where picked = 1 and whose <> 'missing'"):
         body = "" if row["whose"] == "plugin" else sk_db.today_text(conn, row["name"])
         for e in sk_db.open_edits(conn, row["name"]):
             changes = json.loads(e["changes_json"])
-            if row["whose"] in ("plugin", "library") and changes and all(
+            if (e["target"] or row["whose"] == "plugin") and changes and all(
                     not c["old"] and any(c["new"] in r for r in rules) for c in changes):
                 why = sk_db.IN_RULES
-            elif body:
+            elif body and not e["target"]:
                 base = conn.execute("select body from text where skill = ? and sha = ?",
                                     (row["name"], e["base_sha"])).fetchone()
                 why = why_closed(changes, body, base[0] if base and base[0] else None)

@@ -27,13 +27,13 @@ Be strict. `edit` only when the skill's own text would make the agent do the wro
 
 Change every place that says otherwise: an edit in one place fails while another part of the skill still says the opposite. Change words only, stay in the skill's style and language, prefer shortening or replacing over adding, at most 60 words more. Never change the header. Add no command that runs while the skill loads (an exclamation mark right before a backquoted command, or a code block opened with an exclamation mark), and no invisible characters.
 
-`conflict`: the line of `rules.md` the edit disagrees with, copied exactly without its leading `| `, else `""`. When the edit contradicts a part of the skill that it does not change, say so in `reason`.
+`conflict`: the line of `rules.md` the edit disagrees with, copied exactly without its leading `| `, else `""`. When the new words would contradict another part of the skill, change that place too, within the 4 changes. When that cannot be done, give no edit: answer `once` and say why in `reason`.
 
 A verdict other than `edit` has `changes: []`.
 
 ## When `rules_file` is not empty
 
-The skill is not the person's to change. An edit is then a rule added to that rules file of the project: exactly one change, `old` is `""`, `new` is at most 60 words. The rule must stand on its own: name the skill and say when it applies.
+The skill is not the person's to change. An edit is then a rule added to that rules file of the project: exactly one change, `old` is `""`, `new` is at most 60 words. The rule must stand on its own: name the skill and say when it applies. It is one paragraph or one list item, with no heading, comment, block or `@` reference.
 
 ## A lesson with `first_edit`
 

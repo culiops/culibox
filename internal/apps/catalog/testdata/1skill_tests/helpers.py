@@ -228,7 +228,7 @@ class Work:
         return json.loads(self.read("known.json"))["lessons"]
 
     def suggestion(self, skill=SKILL, tier="host", state="offered", changes=(("Ask before you publish.", "Publish."),),
-                   lesson="Ask less.", line=None, note=None, tries=0, rewrites=0, day=0, offered=True):
+                   lesson="Ask less.", line=None, note=None, tries=0, rewrites=0, day=0, offered=True, target=""):
         """A lesson and its edit as `pick`, `check` and `report` leave them; returns the edit's id."""
         conn = self.db()
         lesson_id = sk_db.new_id("l", tier, skill, lesson)
@@ -237,7 +237,7 @@ class Work:
         conn.execute("insert or ignore into look(skill, tier) values (?, ?)", (skill, tier))  # a real edit has one
         base = conn.execute("select sha from skill where name = ?", (skill,)).fetchone()
         edit_id, _ = sk_db.write_edit(conn, tier, lesson_id, [{"old": o, "new": n} for o, n in changes],
-                                      base[0] if base else "")
+                                      base[0] if base else "", target=target)
         conn.execute("update edit set state = ?, tries = ?, rewrites = ?, offered_at = ? where tier = ? and id = ?",
                      (state, tries, rewrites, when(day) if offered and state != "new" else "", tier, edit_id))
         if line or note:

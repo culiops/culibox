@@ -116,7 +116,7 @@ create table if not exists edit(
     marks_json text not null default '', conflict text not null default '', offered_at text not null default '',
     answer text not null default '', answered_at text not null default '', why text not null default '',
     box_text integer not null default 0 check(box_text in (0, 1)),
-    target text not null default '',
+    target text not null default '', was_json text not null default '',
     primary key(tier, id), foreign key(tier, lesson) references lesson(tier, id));
 create index if not exists edit_of_lesson on edit(tier, lesson);
 create trigger if not exists edit_made after insert on edit begin {mark_box_text}; end;
@@ -353,6 +353,8 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
         return row["id"], "rewritten"
     conn.execute("update edit set changes_json = ?, base_sha = ?, marks_json = ?, conflict = ?, target = ? "
                  "where tier = ? and id = ?", values + (tier, row["id"]))
+    if rewrite and row["changes_json"] != words:  # the words that failed stay known
+        conn.execute("update edit set was_json = ? where tier = ? and id = ?", (row["changes_json"], tier, row["id"]))
     if rewrite or row["state"] == WITHDRAWN:
         conn.execute("update edit set state = 'new', tries = 0, tries_json = '', why = '', rewrites = max(rewrites, ?) "
                      "where tier = ? and id = ?", (1 if rewrite else 0, tier, row["id"]))

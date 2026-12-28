@@ -13,8 +13,12 @@ import sk_rules
 SAY = "Please keep every line short."
 
 
-def answer(marks=(), lessons=()):
-    return {"marks": [{"id": i, "mark": m} for i, m in marks], "lessons": list(lessons), "data_gaps": []}
+def answer(marks=None, lessons=()):
+    """An answer of `read`. With no marks said, `Case.pick` marks every message as a task."""
+    out = {"lessons": list(lessons), "data_gaps": []}
+    if marks is not None:
+        out["marks"] = [{"id": i, "mark": m} for i, m in marks]
+    return out
 
 
 def lesson(text="Keep lines short.", evidence=(), notes=(), known="", expected="The lines are short."):
@@ -40,6 +44,9 @@ class Case(unittest.TestCase):
         return run
 
     def pick(self, read, day=0):
+        if isinstance(read, dict) and "marks" not in read:
+            given = sk_db.given(self.work.db(), "%016x" % (day + 1))["lines"]
+            read = dict(read, marks=[{"id": i, "mark": "task"} for i in given])
         return self.work.step(pick, {"read": read}, day=day)
 
     def asked(self):
@@ -71,6 +78,18 @@ class MarkTests(Case):
         self.assertEqual(self.rows("select mark from line where id = '%s'" % a), [("wish",)])
         self.assertIn("release-notes (host): 2 marks were for messages that were not asked about.", self.work.remarks())
         self.assertNotIn("r9999", self.work.remarks())
+
+    def test_an_answer_that_marks_nothing_is_no_answer(self):
+        self.start(SAY)
+        a = self.work.line(SAY)
+        for marks in ([], [("r9999.m1", "wish")], [(a, "praise")]):
+            with self.subTest(marks=marks):
+                self.assertEqual(self.pick(answer(marks=marks, lessons=[lesson(evidence=[(a, "line short")])])),
+                                 {"lessons": 0})
+                self.assertTrue(self.work.unanswered())
+                self.assertEqual(self.rows("select count(*) from lesson"), [(0,)])
+        self.assertIn("release-notes (host): what was said was not read this time.", self.work.remarks())
+        self.assertNotIn("got no mark", self.work.remarks())
 
     def test_the_other_side_is_not_marked(self):
         self.world.run(tier="box", texts=("said in a box",))
@@ -111,6 +130,53 @@ class QuoteTests(Case):
         # Thai: the tone mark belongs to the letter before it. Hindi: a virama joins the two consonants.
         self.assertEqual(self.heard("ไม่ กี่ บรรทัด क्षमा", "กี", "क्", "बरรทัด"), [])
         self.assertEqual(self.heard("ไม่ กี่ บรรทัด ok", "กี่ บรรทัด"), ["กี่ บรรทัด"])
+
+    def test_a_quote_starts_and_ends_at_a_word(self):
+        said = "That is unsafe. Do not republish it, 2026"
+        self.assertEqual(self.heard(said, "safe", "publish it", "e", "t", "at is un", "publish it, 2026",
+                                    "Do not republish it, 202"), [])
+        self.assertEqual(self.heard(said + " ok", "That is unsafe", "Do not republish it", "republish it, 2026"),
+                         ["That is unsafe", "Do not republish it", "republish it, 2026"])
+
+    def test_a_hyphen_or_an_apostrophe_is_inside_a_word(self):
+        self.assertEqual(self.heard("Do not re-publish it now, don't ask twice", "publish it now", "t ask twice",
+                                    "Do not re-", "don\u2019t ask", "Do not re", "now, don"), [])
+
+    def test_a_quote_is_not_too_short_unless_it_is_the_whole_message(self):
+        self.assertEqual(self.heard("it is not safe to go on", "not safe", "safe", "to go on", "it is"),
+                         ["not safe", "to go on"])  # 8 characters
+        self.setUp()
+        self.assertEqual(self.heard("please be calm now", "be calm", "be calm now"), ["be calm now"])  # 7 are too few
+        self.setUp()
+        for said, quote in (("ok go", "ok go"), ("  Stop! ", "Stop"), ("no.", "no.")):
+            with self.subTest(said=said):
+                self.setUp()
+                self.assertEqual(self.heard(said, quote), [quote])
+        self.setUp()
+        self.assertEqual(self.heard("ok go", "k", "ok", "go"), [])
+
+    def test_vietnamese_in_both_forms(self):
+        for form in ("NFC", "NFD"):
+            with self.subTest(form=form):
+                self.setUp()
+                said = unicodedata.normalize(form, "Đừng hỏi lại nữa nhé")
+                other = "NFD" if form == "NFC" else "NFC"
+                quotes = [unicodedata.normalize(other, q) for q in ("Đừng hỏi lại", "ừng hỏi lại", "Đừng hỏi lạ",
+                                                                     "hỏi lại nữa nhé")]
+                self.assertEqual(self.heard(said, *quotes),
+                                 [unicodedata.normalize("NFC", q) for q in ("Đừng hỏi lại", "hỏi lại nữa nhé")])
+
+    def test_scripts_without_spaces_have_no_word_boundary(self):
+        self.assertEqual(self.heard("请不要自动发布版本说明", "不要自动发布", "发布"), ["不要自动发布"])
+        self.setUp()
+        self.assertEqual(self.heard("อย่าเผยแพร่โดยไม่ถาม", "เผยแพร่โดยไม่"), ["เผยแพร่โดยไม่"])
+
+    def test_a_short_quote_does_not_lift_a_paste_over_the_bar(self):
+        paste = "ok " + "the log says it broke " * 60
+        self.start(paste, "ok go")
+        out = self.pick(answer(lessons=[lesson(evidence=[(self.work.line(paste), "the log says it broke"),
+                                                         (self.work.line("ok go"), "k")])]))
+        self.assertEqual(out, {"lessons": 0})
 
     def test_a_long_quote_is_cut_between_characters(self):
         text = "a" * 299 + "é" + "\u0301" * 3 + " and more"
@@ -384,21 +450,22 @@ class OthersSkillTests(Case):
         return self.pick(answer(lessons=[lesson(evidence=[(self.work.line(SAY), "line short")])]))
 
     def test_the_rules_file_is_named(self):
-        for whose in ("plugin", "library"):
-            with self.subTest(whose=whose):
-                self.setUp()
-                rules = [("ONE.md", "See TWO.md\n"), ("TWO.md", "# Rules\nThe long one.\n")]
-                self.assertEqual(self.asked_for(whose, rules), {"lessons": 1})
-                self.assertEqual(json.loads(self.work.read("lessons.json"))["rules_file"], "TWO.md")
+        rules = [("ONE.md", "See TWO.md\n"), ("TWO.md", "# Rules\nThe long one.\n")]
+        self.assertEqual(self.asked_for("plugin", rules), {"lessons": 1})
+        self.assertEqual(json.loads(self.work.read("lessons.json"))["rules_file"], "TWO.md")
 
     def test_no_rules_file_and_no_suggestion(self):
         self.assertEqual(self.asked_for("plugin"), {"lessons": 0})
         self.assertIn("release-notes (host): it is not yours to change and this project has no rules file, "
                       "so nothing is suggested.", self.work.remarks())
 
-    def test_a_linked_skill_is_edited(self):
-        self.assertEqual(self.asked_for("linked", [("ONE.md", "x\n")]), {"lessons": 1})
-        self.assertEqual(json.loads(self.work.read("lessons.json"))["rules_file"], "")
+    def test_the_persons_own_skill_is_edited(self):
+        """"library" is a copy from this machine: CuliBox tells every other Library skill as a plugin's."""
+        for whose in ("linked", "library", "person"):
+            with self.subTest(whose=whose):
+                self.setUp()
+                self.assertEqual(self.asked_for(whose, [("ONE.md", "x\n")]), {"lessons": 1})
+                self.assertEqual(json.loads(self.work.read("lessons.json"))["rules_file"], "")
 
 
 class NameTests(Case):
