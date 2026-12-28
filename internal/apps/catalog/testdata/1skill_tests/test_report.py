@@ -11,6 +11,8 @@ from helpers import SKILL, World, message, when
 import chain
 from chain import Agents, Chain, Stopped
 import deal
+import report
+import sk_db
 import made_reports
 import sk_list
 import sk_text
@@ -447,6 +449,82 @@ class ReportTests(Case):
                 {"id": "p2", "output": {"answer": "c"}}]
         self.assertEqual(sk_list.results({"results": rows}),
                          {"p1": (None, "crash"), "p2": ({"answer": "b"}, "")})
+
+    def test_what_the_agent_had_said_stands_above_a_quote(self):
+        long = "The first words. " + "and then more " * 40 + "Shall I [publish](x) <b>?"
+        for before, shown in ((long, None), ("Publish <now>?", "Publish \\<now\\>?"), ("", "")):
+            with self.subTest(before=before[:20]):
+                self.setUp()
+                world = World()
+                world.skill(SKILL, chain.TEXT)
+                world.run(messages=[message(chain.CORRECTION, before=before, at=when(0, 1))])
+                for i in range(4):
+                    world.run(messages=[message("%s %d" % (chain.APPROVAL, i), at=when(0, 2))])
+                md = self.chain(world).day(0).md()
+                quote = "typed, 2026-09-01: never ask me"
+                if shown == "":
+                    self.assertIn("- " + quote, md)
+                    self.assertNotIn("the agent had said", md)
+                    continue
+                said = re.search(r"(?m)^- the agent had said: (.*)\\\n  %s$" % re.escape(quote), md).group(1)
+                if shown:
+                    self.assertEqual(said, shown)
+                    continue
+                plain = said.replace("\\", "")
+                self.assertLessEqual(len(plain), 200)
+                self.assertGreater(len(plain), 190)
+                self.assertTrue(plain.startswith("\u2026") and plain.endswith("Shall I [publish](x) <b>?"), plain)
+                self.assertIn("\\[publish\\]", said)
+                SafeTests.check_md(self, md)
+
+    def test_words_given_back_to_suggest_keep_their_mark(self):
+        world = chain.started(World())
+        world.rule("ONE.md", "# Rules\n", box_may_write=True)
+        c = self.chain(world).day(0)
+        first = c.edit()
+        self.assertEqual(first["box_text"], 1)
+        world.rules = []  # no file is marked now
+        for i in range(5):
+            world.run(day=8, messages=[message("%s %d" % (chain.CORRECTION, i), at=when(8, i))])
+        self.agents.changes = [(chain.ASK[0], "Publish when the notes are ready ZZEDIT.")]
+        c.day(8, answers=[(first["id"], "no", when(1))])
+        self.assertIn("refused_before", c.seen("suggest"))
+        (_, new) = c.edits()
+        self.assertEqual(new["box_text"], 1)
+        (found,) = c.findings()
+        self.assertEqual(found["edit"]["warn"], sk_text.BOX_TEXT)
+
+    def test_a_run_note_says_a_lessons_words_not_its_id(self):
+        def read(files):
+            out = Agents().read(files)
+            line = out["lessons"][0]["evidence"][0]["id"]
+            out["lessons"] = [{"id": "L", "known": "", "lesson": "Keep <it> short, " + "very " * 30, "expected": "Short.",
+                               "evidence": [], "notes": [self.work.note_id("Keep it short.")]}]
+            return out
+
+        world = chain.started(World())
+        world.note("Keep it short.", "session-1")
+        self.agents.read = read
+        md = self.chain(world).day(0).md()
+        notes = md.split("## Notes on this run")[1]
+        self.assertNotRegex(notes, r"\b[le][0-9a-f]{16}\b")
+        said = re.search(r"heard once, not enough: \u201c(.*?)\u201d \(Host\)\.", notes).group(1)
+        self.assertTrue(said.startswith("Keep \\<it\\> short, very") and said.endswith("\u2026"), said)
+        self.assertLessEqual(len(said.replace("\\", "")), 80)
+
+    def test_an_id_no_row_has_is_called_a_suggestion(self):
+        conn = self.work.db()
+        lesson = sk_db.new_id("l", "host", SKILL, "nothing")
+        self.assertEqual(report.note_line(conn, "no edit for %s: %s." % (lesson, "e" + "0" * 16)),
+                         "no edit for a suggestion: a suggestion.")
+
+    def test_a_look_for_a_retry_alone_does_not_say_0_runs(self):
+        self.agents.scores = {"before": ["no"] * 5, "after": [None] * 5}
+        c = self.chain().day(0)
+        self.assertEqual(c.edit()["state"], "new")
+        md = c.day(1).md()
+        self.assertNotIn("0 runs read", md)
+        self.assertIn("no new run to read; a suggestion was tried or written again.", md)
 
     def test_heard_once_and_not_enough(self):
         def read(files):

@@ -252,14 +252,14 @@ class BarTests(Case):
         self.assertEqual(self.rows("select how, quote from evidence"), [("note", "")])
 
     def test_a_long_paste_only_supports(self):
-        for length, want in ((sk_rules.TYPED_CHARS, 1), (sk_rules.TYPED_CHARS + 1, 0)):
+        for length, want in ((1000, 1), (1001, 0)):
             with self.subTest(length=length):
                 self.setUp()
                 self.assertEqual(self.judged(text="keep every line short " + "x" * (length - 22)), want)
 
     def test_the_length_is_of_the_composed_text(self):
         text = unicodedata.normalize("NFD", "keep every line short " + "ố" * 900)
-        self.assertGreater(len(text), sk_rules.TYPED_CHARS)
+        self.assertGreater(len(text), 1000)
         self.assertEqual(self.judged(text=text), 1)
 
     def test_later_typed_words_lift_an_old_lesson_over_the_bar(self):

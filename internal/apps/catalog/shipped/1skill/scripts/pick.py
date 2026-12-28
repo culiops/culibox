@@ -51,6 +51,8 @@ class Look:
     def __init__(self, conn, app_run, look):
         self.conn, self.app_run = conn, app_run
         self.skill, self.tier = look["skill"], look["tier"]
+        # `suggest` was given words of an edit that carries the line about a box: what it writes may repeat them.
+        self.marked = False
 
     def say(self, line):
         sk_db.say(self.conn, self.app_run, "%s (%s): %s" % (self.skill, sk_db.SIDES[self.tier], line))
@@ -225,10 +227,11 @@ def entry(look, row, proof):
     out = {"id": row["id"], "lesson": row["lesson"], "expected": row["expected"], "said": typed, "also": also,
            "evidence": [{"how": v["how"], "date": v["at"][:10], "quote": v["quote"]} for v in proof if v["line"]][:4],
            "notes": [sk_text.cut(v["note_text"], 1500) for v in proof if v["note"]][:2]}
-    gone = [json.loads(e["changes_json"]) for e in sk_db.lesson_edits(look.conn, look.tier, row["id"])
-            if e["state"] in (sk_db.ANSWERED, sk_db.FOLDED)]
+    gone = [e for e in sk_db.lesson_edits(look.conn, look.tier, row["id"])
+            if e["state"] in (sk_db.ANSWERED, sk_db.FOLDED)][-3:]
     if gone:
-        out["refused_before"] = gone[-3:]
+        out["refused_before"] = [json.loads(e["changes_json"]) for e in gone]
+        look.marked = look.marked or any(e["box_text"] for e in gone)
     return out
 
 
@@ -260,6 +263,7 @@ def choose(look):
         out = entry(look, lesson_row, sk_db.evidence(look.conn, look.tier, e["lesson"]))
         out["first_edit"] = json.loads(e["changes_json"])
         out["failed_answer"] = sk_text.cut(e["failed_answer"], 1500)
+        look.marked = look.marked or bool(e["box_text"])
         entries.append(out)
         judge.append({"id": e["lesson"], "rework": e["id"], "failed": e["changes_json"]})
     asked = {j["id"] for j in judge}
@@ -288,7 +292,7 @@ def main(clock=time.time):
     conn = sk_db.connect(os.path.join("state", "state.db"))
     try:
         chosen = sk_db.chosen(conn, app_run)
-        entries, judge, target, skill, text = [], [], "", "", ""
+        entries, judge, target, skill, text, marked = [], [], "", "", "", False
         if chosen and chosen["due"]:
             look = Look(conn, app_run, chosen)
             skill, text = look.skill, sk_db.today_text(conn, look.skill)
@@ -299,7 +303,8 @@ def main(clock=time.time):
                 sk_db.set_value(conn, app_run, "unread", True)
                 look.say("what was said was not read this time.")
             entries, judge, target = choose(look)
-        sk_db.set_value(conn, app_run, "judge", {"target": target, "lessons": judge})
+            marked = look.marked
+        sk_db.set_value(conn, app_run, "judge", {"target": target, "lessons": judge, "marked": marked})
         sk_io.write_file("lessons.json", json.dumps(
             {"skill": skill, "rules_file": target, "lessons": entries}, ensure_ascii=False, indent=1))
         sk_io.write_file("skill.md", text if entries else "")

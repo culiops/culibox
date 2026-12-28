@@ -230,6 +230,9 @@ def words_taken(look, lesson_id, changes):
         held = not pairs(before) - pairs(changes) or cores(before) and not cores(before) - cores(changes)
         if r["answer"] and (same or held):
             return r["answer"]
+        # What a test made of an edit of boxes says nothing on the Host: a box has a hand in what it is tried on.
+        if r["tier"] == sk_db.BOX and look.tier == sk_db.HOST:
+            continue
         if same and r["state"] == sk_db.FOLDED:
             return "folded"
         if r["was_json"] and same_words(changes, json.loads(r["was_json"]), text):
@@ -315,7 +318,7 @@ def store(look, judge, answers, edits, bad):
                 edit_id, why = sk_db.write_edit(
                     conn, look.tier, lesson_id, changes, sha,
                     marks=sk_text.marks(changes, text, look.tier, conflict), conflict=conflict, rewrite=rework,
-                    target=judge["target"])
+                    target=judge["target"], box_text=judge.get("marked", False))
             sk_db.set_pending(conn, look.tier, lesson_id, False)
             if why:
                 fold_failed(look, rework)

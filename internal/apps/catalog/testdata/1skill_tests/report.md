@@ -21,7 +21,8 @@ What the judge said of the change: It drops a question before publishing.
 
 What was said:
 
-- typed, 2026-09-01: never ask me
+- the agent had said: Done?\
+  typed, 2026-09-01: never ask me
 
 The change to release-notes:
 
@@ -48,13 +49,14 @@ Expected: The notes are cheerful.
 - Careful: it disagrees with a line of RULES.md; may go further than what was said.
 - Length: 3 words more.
 
-The line of RULES.md it disagrees with: \- Keep the tone calm and plain.
+The line of RULES.md it disagrees with: Keep the tone calm and plain.
 
 What the judge said of the change: The words behind it ask for less.
 
 What was said:
 
-- typed, 2026-09-01: never ask me
+- the agent had said: Done?\
+  typed, 2026-09-01: never ask me
 
 The change to release-notes:
 
@@ -80,14 +82,14 @@ Expected: The notes start with the newest change.
 
 - Seen in boxes, said once.
 - Tested in words only: better in 4 of 5; 2 normal cases, none went from yes to no.
-- Careful: removes words.
 - Length: 3 words more.
 
 What the judge said of the change: It only sets an order.
 
 What was said:
 
-- typed, 2026-09-01: put the newest change first
+- the agent had said: Done?\
+  typed, 2026-09-01: put the newest change first
 
 The change to release-notes:
 

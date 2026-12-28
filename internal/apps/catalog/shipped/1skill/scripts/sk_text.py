@@ -100,6 +100,16 @@ def cut(s, limit):
     return s[:limit]
 
 
+def tail(s, limit):
+    """At most limit characters of the end of s, with an ellipsis where the front is cut off; never cut inside one."""
+    if len(s) <= limit:
+        return s
+    at = len(s) - limit + 1
+    while _inside(s, at):
+        at += 1
+    return "\u2026" + s[at:].lstrip()
+
+
 def one_line(s, limit):
     """s as one line with nothing that cannot be seen, at most limit characters."""
     drop = set(_unseen(s, "\n\t"))
@@ -382,6 +392,21 @@ def _code(s):
     return {m.group() for m in _CODE_RE.finditer(s)} | set(_INDENTED_RE.findall(s))
 
 
+def _kept_words(s):
+    """The words of s, folded, with the punctuation aside: a mark of it ends a word as a space does."""
+    bare = "".join(" " if c == "`" or unicodedata.category(c)[0] == "P" else c for c in fold(s))
+    return _WORD_RE.findall(bare)
+
+
+def _removes(old, new):
+    """Whether a word of old is not in new, the words taken in their order."""
+    had = _kept_words(old)
+    if not had:
+        return fold(old) not in fold(new)
+    left = iter(_kept_words(new))
+    return not all(word in left for word in had)  # `in` takes up to the word it finds
+
+
 def marks(changes, text, tier, conflict):
     """The names of what a change does that the person should see. text is the skill the changes are made in, "" for
     a rule that is added."""
@@ -389,7 +414,7 @@ def marks(changes, text, tier, conflict):
     found = set()
     for c in changes:
         old, new = c["old"], c["new"]
-        if old and fold(old) not in fold(new):
+        if old and _removes(old, new):
             found.add("removes")
         at = text.find(old) if old else -1
         if (_code(new) - _code(old) or new.count("`") > old.count("`") or new.count("~~~") > old.count("~~~")
@@ -407,6 +432,14 @@ def marks(changes, text, tier, conflict):
 
 
 _LIST_MARK_RE = re.compile(r"^(?:[-*+>#]+|\d+[.)]) *")
+
+
+_ITEM_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+")
+
+
+def unlisted(line):
+    """A line of a rules file as it is shown: without the mark of a list item."""
+    return _ITEM_RE.sub("", line)
 
 
 def rules_line(said, bodies):

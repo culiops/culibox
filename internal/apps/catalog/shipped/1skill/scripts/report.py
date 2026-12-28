@@ -28,6 +28,8 @@ TITLE_CHARS = LINE_CHARS = 200
 MD_LIMIT = 240 << 10
 MD_REST = 60 << 10  # what stays free for the sections after the suggestions
 NOTE_CHARS, HEARD_NOTE_CHARS, SHOWN_QUOTES, SHOWN_NOTES = 16000, 1500, 10, 3
+SAID_CHARS = 200  # of the agent's words above a quote
+NOTE_LESSON_CHARS = 80  # of a lesson's words where a run's note names it
 
 OPTIONS = [("used", "Used it"), ("no", "Not useful"), ("later", "Later")]
 GO_ON = [(sk_db.GO_ON, "Keep looking")]
@@ -224,10 +226,19 @@ def fit_findings(found):
 
 # ---- report.md ----
 
+def quote_line(v):
+    """A quote, under the end of what the agent had said right before: the person's "yes" can make the agent's words
+    a lesson, and the agent can repeat what it read."""
+    said = v["before"] or ""
+    said = sk_text.tail(sk_text.one_line(said, len(said)), SAID_CHARS)
+    line = "%s, %s: %s" % (md(v["how"], 20), md(v["at"][:10], 10), md(v["quote"]))
+    return "- the agent had said: %s\\\n  %s" % (md(said), line) if said else "- " + line
+
+
 def quotes_of(conn, tier, lesson_id, note_chars=NOTE_CHARS):
     """What was said, as lines, and the notes, whole up to note_chars, as blocks."""
     proof = sk_db.evidence(conn, tier, lesson_id)
-    lines = ["- %s, %s: %s" % (md(v["how"], 20), md(v["at"][:10], 10), md(v["quote"])) for v in proof if v["line"]]
+    lines = [quote_line(v) for v in proof if v["line"]]
     notes = [v["note_text"] for v in proof if v["note"]]
     out = ["What was said:\n\n" + "\n".join(lines[:SHOWN_QUOTES])] if lines else []
     if len(lines) > SHOWN_QUOTES:
@@ -251,7 +262,7 @@ def suggestion_block(conn, number, edit, finding):
     out.append("\n".join("- %s" % md(line) for line in shown["lines"]))
     if edit["conflict"]:
         out.append("The line of %s it disagrees with: %s"
-                   % (md(rules_file_of(conn, edit["conflict"]), 100), md(edit["conflict"], 400)))
+                   % (md(rules_file_of(conn, edit["conflict"]), 100), md(sk_text.unlisted(edit["conflict"]), 400)))
     reason = field(kept_json(edit["tries_json"], dict, {}), "reason")
     if isinstance(reason, str) and reason:
         out.append("What the judge said of the change: %s" % md(reason, 500))
@@ -350,6 +361,26 @@ def last_look(conn):
                         "s.picked = 1 and l.last_look <> '' order by l.last_look desc, l.skill, l.tier desc").fetchone()
 
 
+_ID_RE = re.compile(r"\b[le][0-9a-f]{16}\b")  # of a lesson or of an edit, as the steps name one
+
+
+def words_of(conn, ident):
+    """A lesson or an edit as the person can tell it: the lesson's words and its side."""
+    row = conn.execute("select tier, lesson from lesson where id = ? union all select l.tier, l.lesson from edit e "
+                       "join lesson l on l.tier = e.tier and l.id = e.lesson where e.id = ?", (ident, ident)).fetchone()
+    if row is None:
+        return "a suggestion"
+    words = sk_text.one_line(row["lesson"], 300)
+    if len(words) > NOTE_LESSON_CHARS:
+        words = sk_text.cut(words, NOTE_LESSON_CHARS - 1).rstrip() + "\u2026"
+    return "\u201c%s\u201d (%s)" % (md(words), sk_db.SIDES[row["tier"]])
+
+
+def note_line(conn, line):
+    """A line of the run's notes as markdown, its ids said in words; what the state keeps stays as it is."""
+    return _ID_RE.sub(lambda m: words_of(conn, m.group()), md(line))
+
+
 def today_line(conn, app_run, look, read, done):
     if not look or not look["due"]:
         return "No look was due today."
@@ -364,8 +395,12 @@ def today_line(conn, app_run, look, read, done):
     nothing = not (untried or sk_db.get_value(conn, app_run, "cast")
                    or sk_db.open_edits(conn, look["skill"], look["tier"])
                    or len(sk_db.held_places(conn, look["skill"], look["tier"])) >= sk_rules.MAX_OPEN)
-    return "Looked today at %s: %s read.%s" % (where, counted(read, "run", "runs"),
-                                              " No change worth making." if nothing else "")
+    given = sk_db.given(conn, app_run)
+    if read or given["lines"] or given["notes"]:
+        what = "%s read" % counted(read, "run", "runs")
+    else:  # due only for an edit to try or to write again
+        what = "no new run to read; a suggestion was tried or written again"
+    return "Looked today at %s: %s.%s" % (where, what, " No change worth making." if nothing else "")
 
 
 def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left):
@@ -403,7 +438,7 @@ def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left):
                 ("Stopped", ["- %s: %d suggestions were shown and none was used, so it is not looked at. To go on, "
                              "press Keep looking under Findings." % (md_side(skill, tier), sk_rules.STOP_AFTER)
                              for skill, tier, _ in stopped], "\n"),
-                ("Notes on this run", ["- " + md(x, 600) for x in sk_db.remarks(conn, app_run)], "\n")]
+                ("Notes on this run", ["- " + note_line(conn, x) for x in sk_db.remarks(conn, app_run)], "\n")]
     foot = ("A suggestion is tested in words only: the test does not see your machine, your files or your tools.\n\n"
             "Your own rules for all projects are not read.")
     for title, entries, gap in sections:

@@ -432,6 +432,12 @@ class ConflictTests(Case):
         self.assertEqual(line, "Careful: removes words; it disagrees with a line of ONE.md.")
         self.assertIn("The line of ONE.md it disagrees with: ", md)
 
+    def test_the_quoted_line_has_no_list_mark(self):
+        _, md = self.careful("ONE.md")
+        (line,) = [x for x in md.splitlines() if x.startswith("The line of ONE.md")]
+        self.assertNotIn("\\-", line)
+        self.assertTrue(line.endswith("disagrees with: Keep it calm."), line)
+
     def test_a_line_that_is_gone_names_no_file(self):
         line, _ = self.careful("ONE.md")
         self.assertIn("ONE.md", line)
@@ -452,6 +458,27 @@ class ConflictTests(Case):
         for word in ("removes", "it disagrees with a line of AAAA", "\u2026", "loosen", "further", "code",
                      "web address", "file path."):
             self.assertIn(word, line)
+
+
+class RemovesTests(unittest.TestCase):
+    """"removes words" is said when a word of the old text is no longer there, in its order."""
+
+    def test_removes(self):
+        for old, new, removes in (
+                ("Write one line for each.", "Write one line for each, the newest first.", False),
+                ("Write one line for each.", "Write, for each, one line.", True),
+                ("Write one line for each.", "Write one line.", True),
+                ("Read, then write.", "Read, check, then write.", False),
+                ("Read, then write.", "Write, then read.", True),
+                ("Do not publish.", "Do publish.", True),
+                ("Stop!!", "Stop", False),
+                ("!!", "?", True),
+                ("H\u1ecfi tr\u01b0\u1edbc khi g\u1eedi.", "H\u1ecfi tr\u01b0\u1edbc khi g\u1eedi, v\u00e0 ch\u1edd.", False),
+                ("\u8bf7\u5199\u4e00\u884c\u3002", "\u8bf7\u5199\u4e00\u884c\uff0c\u65b0\u7684\u5728\u524d\u3002", False),
+                ("\u8bf7\u5199\u4e00\u884c\u3002", "\u8bf7\u5199\u3002", True)):
+            with self.subTest(old=old, new=new):
+                found = sk_text.marks([{"old": old, "new": new}], old, "host", "")
+                self.assertEqual("removes" in found, removes, found)
 
 
 if __name__ == "__main__":

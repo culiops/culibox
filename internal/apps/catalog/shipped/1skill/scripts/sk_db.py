@@ -332,7 +332,12 @@ def _closed(row):
     return row["answer"] or FOLDED if row["state"] in (ANSWERED, FOLDED) else ""
 
 
-def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite="", target=""):
+def _mark(conn, tier, edit_id, box_text):
+    if box_text:
+        conn.execute("update edit set box_text = 1 where tier = ? and id = ?", (tier, edit_id))
+
+
+def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite="", target="", box_text=False):
     """The one way an edit is written: no step inserts or updates its words itself, and never `or replace`. changes
     is [{"old", "new"}]; rewrite is the id of the edit these words replace; target is the rules file the words are a
     rule for, "" for words of the skill.
@@ -343,7 +348,7 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
     Returns (the edit's id, why it was not opened): "" when it is open now, else "no" or "used" (the person answered
     it), "folded", "rewritten" (these are words that failed and were replaced), or for a rewrite "there" (another
     edit of the lesson has these words). Nothing is changed then. The database sets box_text, on the insert and on
-    every write of changes_json."""
+    every write of changes_json; box_text says whoever wrote the words was given marked ones, and sets it too."""
     words = json.dumps([{"old": c["old"], "new": c["new"]} for c in changes])
     edit_id = rewrite or new_id("e", tier, lesson_id, words)
     # By its words before its id: a rewritten row keeps its first id.
@@ -361,6 +366,7 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
             raise ValueError("no edit to rewrite")
         conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, marks_json, conflict, target, state) "
                      "values (?, ?, ?, ?, ?, ?, ?, ?, 'new')", (tier, edit_id, lesson_id) + values)
+        _mark(conn, tier, edit_id, box_text)
         return edit_id, ""
     if _closed(row):
         return row["id"], _closed(row)
@@ -368,6 +374,7 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
         return row["id"], "rewritten"
     conn.execute("update edit set changes_json = ?, base_sha = ?, marks_json = ?, conflict = ?, target = ? "
                  "where tier = ? and id = ?", values + (tier, row["id"]))
+    _mark(conn, tier, row["id"], box_text)
     if rewrite and row["changes_json"] != words:  # the words that failed stay known
         conn.execute("update edit set was_json = ? where tier = ? and id = ?", (row["changes_json"], tier, row["id"]))
     if rewrite or row["state"] == WITHDRAWN:

@@ -642,6 +642,36 @@ class TurnedDownTests(Case):
         self.written_before((ASK,), state="folded")
         self.turned_down(ASK, why="these words were set aside before")
 
+    def test_words_that_failed_a_test_in_boxes_do_not_block_the_host(self):
+        other = (ASK[0], "Publish when it is ready.")
+        for how in ("folded", "rewritten"):
+            with self.subTest(how=how):
+                self.setUp()
+                self.start()
+                edit = self.work.suggestion(lesson="An old wording.", tier="box", state="folded",
+                                            changes=(ASK if how == "folded" else other,))
+                if how == "rewritten":
+                    conn = self.work.db()
+                    conn.execute("update edit set was_json = ? where id = ?",
+                                 (json.dumps([{"old": ASK[0], "new": ASK[1]}]), edit))
+                    conn.commit()
+                self.assertEqual(self.written(ASK)["state"], "new")
+
+    def test_words_turned_down_in_boxes_stay_so_on_the_host(self):
+        self.start()
+        self.work.suggestion(lesson="An old wording.", tier="box", state="answered", changes=(ASK,))
+        conn = self.work.db()
+        conn.execute("update edit set answer = 'no'")
+        conn.commit()
+        self.turned_down(ASK)
+
+    def test_words_set_aside_on_the_host_stay_so_in_boxes(self):
+        self.tier = "box"
+        self.start()
+        self.work.suggestion(lesson="An old wording.", tier="host", state="folded", changes=(ASK,))
+        look = check.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "box"})
+        self.assertEqual(check.words_taken(look, self.ids[0], [{"old": ASK[0], "new": ASK[1]}]), "folded")
+
     def test_words_set_aside_whose_old_words_are_gone_in_another_order(self):
         self.start()
         gone = [("Words that are gone.", "a"), ("More gone words.", "b")]
