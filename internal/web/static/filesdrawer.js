@@ -238,6 +238,7 @@ function drawerSessionWhere(sid) {
 //  - view: "changes" opens the file's diff vs HEAD (a tree badge's click), in a
 //    viewer that is open already too (Changes compares the buffer, so an unsaved
 //    edit shows; it says why in a toast when git cannot give the HEAD text);
+//    "page" shows an HTML file's page, also in a tab left at its source (Open page);
 //  - box: the session id of a file that exists only in that session's box.
 // Returns false only for no path.
 function drawerShowFile(path, opts) {
@@ -262,8 +263,9 @@ function drawerShowFile(path, opts) {
   dockCommit(sid, next);
   dockShow({ user: key, line: o.line, col: o.col, alt: o.alt, view: o.view, pick: o.pick, from: o.from, fromDiffer: o.fromDiffer, differ: o.differ });
   if (had) { // an open viewer is told what the link or the badge asked of it
-    if (o.line && typeof had.revealLine === "function") had.revealLine(o.line, o.col);
+    if (o.line && typeof had.revealLine === "function") had.revealLine(o.line, o.col, true);
     if (o.view === "changes") had.showChanges(); // says why in a toast when it cannot
+    if (o.view === "page" && typeof had.showPage === "function") had.showPage();
   }
   dockTreeFold(); // a file chosen from the column opened off the strip: the column folds again
   return true;
@@ -390,7 +392,7 @@ function dockMount(sid, tab, o) {
     fromDiffer: asked ? o.fromDiffer : undefined,
     differ: asked ? o.differ : undefined,
     view: asked ? o.view : undefined,
-    left: asked && (o.line || o.view || o.pick) ? undefined : kept, // a line or a view asked for is where to be, not the place it was left at
+    left: asked && (o.line || (o.view && o.view !== "page") || o.pick) ? undefined : kept, // a line or a view asked for is where to be, not the place it was left at; a page keeps what was picked on it
     host: drawerToolbarHost,
   });
   v.onUpdate = () => drawerPaint(true);

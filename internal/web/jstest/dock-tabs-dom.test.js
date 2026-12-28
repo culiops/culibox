@@ -54,7 +54,8 @@ function page(over) {
     onShow() { this.calls.push("show"); }
     onAttach() { this.calls.push("attach"); }
     focusReader() { this.calls.push("focus"); }
-    revealLine(l, c) { this.calls.push(["line", l, c]); }
+    revealLine(l, c, asked) { this.calls.push(["line", l, c]); this.asked = asked; }
+    showPage() { this.calls.push("page"); }
     showChanges() { this.calls.push("changes"); }
     changed() { this.calls.push("changed"); if (this.onUpdate) this.onUpdate(); }
     // What the real editor does on the first typed edit: the host hears of it (the tab is pinned), then the buffer is dirty.
@@ -199,6 +200,9 @@ test("opening a file with a line or the diff tells a viewer that is already open
   assert.equal(va.opts.restored, false, "someone asked for it");
   p.show(a, { line: 30, view: "changes" });
   assert.deepEqual(va.calls.filter((c) => Array.isArray(c) || c === "changes"), [["line", 30, undefined], "changes"]);
+  assert.equal(va.asked, true, "a person asked, not Follow");
+  p.show(a, { view: "page" });
+  assert.equal(va.calls.filter((c) => c === "page").length, 1);
   p.show(b, { view: "changes" });
   assert.equal(p.viewer(b).opts.view, "changes");
 });

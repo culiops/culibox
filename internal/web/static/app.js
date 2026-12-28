@@ -3505,15 +3505,15 @@ function renderNeedsBody(s, opts) {
     rb.onclick = (e) => { e.stopPropagation(); openReplySheet(s); };
     return rb;
   };
-  // A turn on the phone is one row, the label and `Reply…` (design §2 A3); with no `Reply…` the phone builds no strip
+  const page = inStrip && !c.ask && opts.page || null; // the page the agent ended its turn with (openpage.js openPageNow), given by the strip
+  // A turn on the phone is one row, the label, `Open page: …` and `Reply…` (design §2 A3); with neither the phone builds no strip
   // for it at all (tabs.js phoneStripWanted). A turn has no Yes/No and no why line.
   if (phone && !c.ask) {
-    if (globalThis.repliesEnabled === true && s.claude) {
-      const acts = document.createElement("div");
-      acts.className = "nacts";
-      acts.appendChild(phoneReply());
-      body.appendChild(acts);
-    }
+    const acts = document.createElement("div");
+    acts.className = "nacts";
+    if (page) acts.appendChild(openPageButton(s, page));
+    if (globalThis.repliesEnabled === true && s.claude) acts.appendChild(phoneReply());
+    if (acts.children.length) body.appendChild(acts);
     return body;
   }
   // The text block doubles as the expand/collapse control — the sidebar's old
@@ -3646,7 +3646,10 @@ function renderNeedsBody(s, opts) {
   }
   if (phone) {
     if (globalThis.repliesEnabled === true && s.claude) acts.appendChild(phoneReply());
-  } else if (inStrip) acts.appendChild(stripOpenButton(s));
+  } else if (inStrip) {
+    if (page) acts.appendChild(openPageButton(s, page));
+    acts.appendChild(stripOpenButton(s));
+  }
   else {
     const open = document.createElement("button");
     open.type = "button";
@@ -4793,6 +4796,7 @@ async function refreshSessionsRun() {
   if (typeof notesLoad === "function") notesLoad(sessions.map((s) => s && s.id).filter(Boolean));
   // The review bars say "Paste to <session>" and may or may not act on the session's state, which this list just changed.
   if (typeof reviewBarRender === "function") reviewBarRender();
+  if (typeof pageBarRender === "function") pageBarRender(); // the answer bar of an agent's page, for the same reason
   refreshEmptyState();
   // The Files drawer reads the list (box tier, workspace): at a boot restore
   // it opened before the list was here.

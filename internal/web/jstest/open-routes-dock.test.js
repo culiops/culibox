@@ -28,7 +28,7 @@ test("openFile: the desktop branch shows the file in the dock; only the phone's 
   assert.ok(pane > dock, "the pane viewer is built after it: only a call that did not return gets there");
   assert.match(body.slice(0, pane), /if \(opensInDock\(\)\) \{[^}]*dockOpenFile\(dockOpenSid\(\), path, opts\);\s*return;\s*\}/);
   // The loop that finds a pane viewer already showing the file is the phone's too.
-  assert.ok(body.indexOf("for (const c of cells)") > dock, "no pane viewer is looked for on desktop");
+  assert.ok(body.indexOf("for (const c of home ? [home] : cells)") > dock, "no pane viewer is looked for on desktop");
   assert.match(fn("tabs.js", "opensInDock"), /!\(typeof mobileActive === "function" && mobileActive\(window\.innerWidth\)\)/);
 });
 
@@ -280,4 +280,21 @@ test("restoreLayout: a pane whose terminals have all exited is not restored, so 
   assert.deepEqual(adoptedSessions(st), ["y"], "only the pane with a running terminal gives its file to a dock");
   assert.deepEqual(st.plans[0].cells.map((c) => c.tabs), [[{ id: "y" }]], "and that is the only pane restored");
   assert.ok(!st.adopted.some((m) => m.has("x") || m.has("w")), "an exited session's dock gets nothing: no fallback to it");
+});
+
+test("the phone: a file opened for a session goes to that session's pane, also when another pane has it open", () => {
+  const st = [];
+  const mk = (sid, tabs) => { const c = { sid, tabs, activate: (t) => st.push(["activate", sid, t.path]), addTab: (t) => { c.tabs.push(t); st.push(["addTab", sid, t.path]); } }; return c; };
+  const old = { kind: "viewer", path: "/w/a.html", focusReader() {}, changes: true, leaveChanges() { this.changes = false; }, showPage(on) { st.push(["page", on]); } };
+  const a = mk("A", [old]), b = mk("B", []);
+  const { ctx } = opener(390, { cells: [a, b], cellTerminal: (c) => ({ id: c.sid }), setFocusedCell: (c) => st.push(["focus", c.sid]), focusedCellOrCreate: () => a });
+  ctx.openFile("/w/a.html", { sid: "B", view: "page" });
+  assert.deepEqual(st, [["focus", "B"], ["addTab", "B", "/w/a.html"]], "a pick made there goes to B");
+  st.length = 0;
+  ctx.openFile("/w/a.html", { sid: "A", view: "page" });
+  assert.deepEqual(st, [["focus", "A"], ["activate", "A", "/w/a.html"], ["page", true]]);
+  assert.equal(old.changes, false);
+  st.length = 0;
+  ctx.openFile("/w/a.html");
+  assert.deepEqual(st.slice(0, 2), [["focus", "A"], ["activate", "A", "/w/a.html"]], "with no session named: wherever it is open, as before");
 });

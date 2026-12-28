@@ -529,7 +529,7 @@ func TestSpawnLibraryFolderWriteFailureFallsBack(t *testing.T) {
 		t.Fatalf("drops = %+v\nwant %+v", s.BundleDrops, want)
 	}
 	note := argAfter(r.boxes.lastArgv, "--append-system-prompt")
-	if note != libraryAsk || strings.Contains(note, "docs-kb") || strings.Contains(note, "tf-review") {
+	if note != pageGuidance+" "+libraryAsk || strings.Contains(note, "docs-kb") || strings.Contains(note, "tf-review") {
 		t.Fatalf("the start note names an entry that did not load: %q", note)
 	}
 	if got := r.boxFolderEntries(t); !slices.Equal(got, []string{"plain-1"}) {
@@ -950,7 +950,7 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 	r.addSkill(t, "tf-review")
 	r.spawn(t, "hello")
 	note := noteOf(t, r.boxes.lastArgv)
-	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " +
+	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + pageGuidance + " " +
 		libraryGuidanceAs(libNames("grafana"), []string{"tf-review"}, nil, func(n string) string { return "culibox-library:" + n }, nil)
 	if note != want || !strings.HasSuffix(note, libraryAskSentence) ||
 		!strings.Contains(note, "From the CuliBox library for this project: MCP server grafana; skill culibox-library:tf-review. ") {
@@ -966,10 +966,10 @@ func TestSpawnStartNoteHasLibraryLine(t *testing.T) {
 		t.Fatalf("a shell got a note: %q", sh.boxes.lastArgv)
 	}
 
-	// No picks: only the second sentence.
+	// No picks: only how to show a page, and the second sentence.
 	none := libManager(t, "claude", account.DefaultResolved(""), libBundles(), nil)
 	none.spawn(t, "")
-	if got := noteOf(t, none.boxes.lastArgv); got != libraryAskSentence {
+	if got := noteOf(t, none.boxes.lastArgv); got != pageGuidance+" "+libraryAskSentence {
 		t.Fatalf("note = %q", got)
 	}
 }
@@ -1005,7 +1005,7 @@ func TestLibraryGuidanceFallbackAndNothingLoaded(t *testing.T) {
 	r.addSkill(t, "tf-review")
 	r.boxes.liveWithout = true
 	r.spawn(t, "")
-	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + libraryAskSentence
+	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + pageGuidance + " " + libraryAskSentence
 	if got := noteOf(t, r.boxes.lastArgv); got != want {
 		t.Fatalf("fallback note = %q\nwant %q", got, want)
 	}
@@ -1014,7 +1014,7 @@ func TestLibraryGuidanceFallbackAndNothingLoaded(t *testing.T) {
 	b.libResolves["sentry-mcp"] = false
 	n := libManager(t, "claude", account.DefaultResolved(""), b, []config.LibraryPick{pick("mcp", "docs-kb"), pick("mcp", "sentry")}, grafanaTok(t), sentryTok(t))
 	n.spawn(t, "")
-	want = credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t), sentryTok(t)}}) + " " + libraryAskSentence
+	want = credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t), sentryTok(t)}}) + " " + pageGuidance + " " + libraryAskSentence
 	if got := noteOf(t, n.boxes.lastArgv); got != want {
 		t.Fatalf("nothing-loaded note = %q\nwant %q", got, want)
 	}

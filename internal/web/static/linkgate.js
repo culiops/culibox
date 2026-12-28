@@ -510,6 +510,7 @@ function lgSourcePieces(ctx, first) {
   const where = ctx && ctx.where ? String(ctx.where) : "";
   if (ctx && ctx.source === "terminal") return where ? [from + "the terminal of ", { mono: where }] : [from + "the terminal"];
   if (ctx && ctx.source === "markdown") return where ? [from, { mono: where }] : [from + "a markdown file"];
+  if (ctx && ctx.source === "page") return where ? [from, { mono: where }] : [from + "an agent's page"];
   if (ctx && ctx.source === "editor") return [from + "the Files editor"];
   return [];
 }
@@ -650,9 +651,44 @@ function lgOpen(v) {
   if (v.rewritten) lgToast("opened " + v.u.host + " instead of localhost");
 }
 
-// openAgentLink is the one way an agent-controlled link opens. ctx = {source: "terminal"|"markdown"|"editor", where?}.
+const LG_ASK_PAGE = "I cannot open ports in this box. Show it as one self-contained .html file in the workspace and give me its path.";
+
+// lgBoxPort: the address when it is a localhost one from a boxed session (ctx.sid), so it is the box's and this browser cannot reach it;
+// else null. It is judged on the link as written: rewritten to CuliBox's own host (links.js) it would open that machine's port, and with
+// CuliBox itself on localhost the viewer's.
+function lgBoxPort(raw, ctx) {
+  const u = ctx && ctx.sid ? lgParse(raw) : null;
+  if (!u || !lgIsLoopbackHost(u.hostname)) return null;
+  const at = reviewBarRow(ctx.sid) || terminalTabFor(ctx.sid);
+  return at && at.runtime === "box" ? u : null;
+}
+
+// lgPortDialog says so, and offers what helps: the sentence that asks the agent for a page, pasted at its prompt for the person to send,
+// or the address. A session with no agent to ask (a shell) has the address alone.
+async function lgPortDialog(u, ctx) {
+  const row = reviewBarRow(ctx.sid);
+  const asks = !row || row.agent_prompt === true;
+  const ans = await askDialog({
+    title: "This address is inside the box.", body: "Your browser cannot reach it.", cls: "lk-ask", wide: false, extra: [lgUrlNode({ u })],
+    confirmLabel: asks ? "Ask the agent for a page" : "Copy address", altLabel: asks ? "Copy address" : "",
+  });
+  if (!ans || (ans.outcome !== "confirm" && ans.outcome !== "alt")) return;
+  if (asks && ans.outcome === "confirm") {
+    pasteAtPrompt(ctx.sid, { gate: () => pasteAgentGate(ctx.sid), text: () => ({ ok: true, why: "", text: LG_ASK_PAGE }), after: () => {}, show: ctx.show || null });
+    return;
+  }
+  copyText(u.href, (ok) => lgToast(ok ? "Copied the address" : "Could not copy the address — select it and copy by hand", { error: !ok }));
+}
+
+// openAgentLink is the one way an agent-controlled link opens. ctx = {source: "terminal"|"markdown"|"page"|"editor", where?, sid?, show?}: sid is
+// the session the link comes from, show() puts its terminal on the screen where the link's page covers it (the phone).
 // Resolves true when the link was opened. The clean, trusted case opens before any await, inside the click's own activation.
 async function openAgentLink(raw, ctx) {
+  const port = lgBoxPort(raw, ctx);
+  if (port) {
+    await lgPortDialog(port, ctx);
+    return false;
+  }
   const v = lgBuildView(raw, ctx, typeof location !== "undefined" ? location.hostname : "", lgTrustHosts);
   if (!v.ok) {
     lgToast("CuliBox opens only http and https links");

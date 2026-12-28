@@ -307,7 +307,7 @@ func TestSpawnNoteNamesLoadedToolsOnly(t *testing.T) {
 	st.set("opentofu", "1", 4, "tofu")
 	r.m.SetStoreTools(st)
 	r.spawn(t, "hello")
-	if got, want := noteOf(t, r.boxes.lastArgv), "From the CuliBox library for this project: MCP server docs-kb; tools kctx (not signed in to Google Cloud), opentofu (runs as tofu). "+libraryAskSentence; got != want {
+	if got, want := noteOf(t, r.boxes.lastArgv), pageGuidance+" From the CuliBox library for this project: MCP server docs-kb; tools kctx (not signed in to Google Cloud), opentofu (runs as tofu). "+libraryAskSentence; got != want {
 		t.Errorf("note = %q\nwant   %q", got, want)
 	}
 }
@@ -317,7 +317,7 @@ func TestSpawnNoteWithToolsAlone(t *testing.T) {
 	picks := []config.LibraryPick{pick("tool", "kctx")}
 	st := &fakeStoreTools{}
 	st.set("kctx", "1", 2, "kctx")
-	want := "From the CuliBox library for this project: tool kctx. " + libraryAskSentence
+	want := pageGuidance + " From the CuliBox library for this project: tool kctx. " + libraryAskSentence
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), picks)
 	r.m.SetStoreTools(st)
 	r.spawn(t, "hello")
@@ -354,7 +354,7 @@ func TestSpawnNoteNamesOnlyWhatRuns(t *testing.T) {
 	r.m.SetToolFolders(&fakeToolFolders{folders: []ToolFolder{{Name: "ops", Path: "/srv/ops", ID: folderID(5), Programs: []string{"tofu", "deploy.sh"}},
 		{Name: "own", Path: "/srv/own", ID: folderID(6), Programs: []string{"helm-docs"}}}})
 	r.spawn(t, "hello")
-	want := "Programs from the user's " + box.ToolFolderKind + "s: deploy.sh. From the CuliBox library for this project: tools helm (adds helm-docs), opentofu (runs as tofu), opentofu-old (adds tofu-old). " + libraryAskSentence
+	want := pageGuidance + " Programs from the user's " + box.ToolFolderKind + "s: deploy.sh. From the CuliBox library for this project: tools helm (adds helm-docs), opentofu (runs as tofu), opentofu-old (adds tofu-old). " + libraryAskSentence
 	if got := noteOf(t, r.boxes.lastArgv); got != want {
 		t.Errorf("note = %q\nwant   %q", got, want)
 	}
@@ -384,7 +384,7 @@ func TestSpawnNoteIsOfTheLastLook(t *testing.T) {
 	}
 	r.m.SetToolFolders(folders)
 	s := r.spawn(t, "hello")
-	want := "Programs from the user's " + box.ToolFolderKind + "s: new.sh. From the CuliBox library for this project: tool kctx (adds kns). " + libraryAskSentence
+	want := pageGuidance + " Programs from the user's " + box.ToolFolderKind + "s: new.sh. From the CuliBox library for this project: tool kctx (adds kns). " + libraryAskSentence
 	if got := noteOf(t, r.boxes.lastArgv); got != want {
 		t.Errorf("note = %q\nwant   %q", got, want)
 	}

@@ -1393,6 +1393,8 @@
      with margins of its own: 36px on the left and 28px on the right, 18px above. The pane takes the keyboard (Mod+S, the arrows),
      so its ring sits inside it. */
   .dk-ed-body > .dk-md { position: absolute; inset: 0; overflow: auto; background: var(--bg); }
+  /* The Page of an HTML file (editormd.js; the page and its bar are the kit's .pg) has the same place. */
+  .dk-ed-body > .dk-page { position: absolute; inset: 0; }
   .dk-md:focus-visible { outline: var(--focus); outline-offset: -2px; }
   .dk-md .md-body { padding: 18px 28px 24px 36px; }
   /* M1 (P5): the preview is Inter, as the rest of the app, at the reader's size and line-height (app.css: var(--fs-md),

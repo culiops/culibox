@@ -266,6 +266,7 @@ function page(over) {
     // The markdown Preview's render (mdsafe.js, tested on its own in md-render.test.js): here a fragment holding the text it was
     // asked for, so what a test sees is when the preview draws and from which buffer.
     MD_EXTS: new Set(["md", "markdown"]),
+    PAGE_EXTS: new Set(["html", "htm"]),
     MD_HL_MAX_CHARS: 102400,
     marked: { parse: () => "" },
     DOMPurify: {},
@@ -278,6 +279,14 @@ function page(over) {
       return (function* () {
         for (const t of text.split("\f")) { st.steps = (st.steps || 0) + 1; yield null; st.steps++; if (st.failAt === t) throw new Error("boom"); yield part(t); }
       })();
+    },
+    // The Page view of an .html file (pageview.js, pagebar.js, with tests of their own): here what the tab asks of it.
+    AgentPage: class {
+      constructor(o) { this.o = o; this.texts = []; this.scroll = 0; this.focused = 0; this.disposed = false; this.el = new El("div", doc); this.el.className = "pg"; st.pages = (st.pages || []).concat(this); }
+      setText(t) { this.texts.push(t); }
+      focus() { this.focused++; }
+      left() { return { kept: this.o.path }; }
+      dispose() { this.disposed = true; this.el.remove(); }
     },
     fetch: async (url, init) => {
       const body = JSON.parse(init.body);

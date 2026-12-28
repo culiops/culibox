@@ -1191,7 +1191,7 @@ test("a plain-text URL click goes to the link gate as a terminal link, named aft
     r.seen.provider.provideLinks(1, (l) => { links = l; });
     assert.strictEqual(links.length, 1);
     links[0].activate();
-    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session" }]]);
+    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session", sid: "s1" }]]);
     assert.deepStrictEqual(r.seen.opened, [], "the terminal opens nothing itself");
   } finally { r.cleanup(); }
 });
@@ -1203,8 +1203,8 @@ test("an OSC 8 link goes to the same gate, and a rename shows in where", () => {
     r.tab.setTitle("renamed");
     r.seen.opts.linkHandler.activate({}, "https://example.com/c");
     assert.deepStrictEqual(r.seen.gate, [
-      ["https://example.com/b", { source: "terminal", where: "s1" }], // no name: the id
-      ["https://example.com/c", { source: "terminal", where: "renamed" }],
+      ["https://example.com/b", { source: "terminal", where: "s1", sid: "s1" }], // no name: the id
+      ["https://example.com/c", { source: "terminal", where: "renamed", sid: "s1" }],
     ]);
     assert.deepStrictEqual(r.seen.opened, []);
   } finally { r.cleanup(); }
@@ -1397,7 +1397,7 @@ test("a URL on the same line links at once, before the resolver answers", async 
     assert.deepStrictEqual(got.map((l) => l.text), ["/etc/x.md", "https://example.com/a"], "returned before the resolver answered");
     assert.strictEqual(late, "pending");
     got[1].activate();
-    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session" }]]);
+    assert.deepStrictEqual(r.seen.gate, [["https://example.com/a", { source: "terminal", where: "my session", sid: "s1" }]]);
     release();
     await new Promise((res) => setImmediate(res));
     assert.strictEqual(late, undefined, "the unresolved name is not linked");

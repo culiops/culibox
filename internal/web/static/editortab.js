@@ -222,13 +222,15 @@ class EditorTab {
     this.followBtn = null;      // editorfollow.js: the Follow toggle in the bar
     this.dg = null;             // editordiff.js: the request slot, the gutter's debounce and decorations
     this.modeSeg = null;        // the Inline | Side by side control, shown while in Changes: {el, inline, side}
-    this.seg = null;            // the Code | Changes toggle in the bar (Preview | Source | Changes for markdown): {el, preview, code, changes}
+    this.seg = null;            // the Code | Changes toggle in the bar (Preview | Source | Changes for markdown, Page | … for HTML): {el, preview, code, changes}
     this.earlyText = null;      // a markdown file's read text while Monaco is still loading (editorMdEarly), else null
     this.md = null;             // editormd.js: a markdown file's view and its Preview pane ({view, pane, text, timer, sub, top, live})
-    if (o.view === "source" && editorMdIs(this)) editorMdOf(this).view = "source"; // a new, empty markdown file is there to be written
+    if (o.view === "source" && editorHasPreview(this)) editorMdOf(this).view = "source"; // a new, empty markdown file is there to be written
     this.innerLeft = null;      // what an image or a video was left at, for its viewer (mountInner)
     this.goneLeft = false;      // the viewer before this one showed a deleted file's Changes
     if (o.left) this.takeLeft(o.left);
+    if (this.pendingLine && editorPageIs(this)) editorMdOf(this).view = "source"; // a page has no line to show
+    if (o.view === "page" && editorHasPreview(this)) { editorMdOf(this).view = "preview"; this.pendingChanges = false; }
     this.img = null;            // imagediff.js: an image's Image | Changes toggle and its comparer ({seg, on, view}), built with the bar
 
     this.el = document.createElement("div");
@@ -413,7 +415,7 @@ class EditorTab {
     const askMonaco = () => loadMonaco().then((m) => ({ m }), (err) => ({ err }));
     // A markdown file that will open in Preview asks for Monaco only once its Preview is drawn and painted: the editor's start-up is a
     // long task (measured: about 150 ms) that would otherwise hold the first paint of a document that never needed it.
-    const previewFirst = !dockMonaco && !this.pendingChanges && editorMdIs(this) && (!this.md || this.md.view === "preview");
+    const previewFirst = !dockMonaco && !this.pendingChanges && editorHasPreview(this) && (!this.md || this.md.view === "preview");
     let monaco = previewFirst ? null : askMonaco();
     let res = await fsRead(this.path, url);
     if (this.disposed || seq !== this.loadSeq) return;
@@ -421,7 +423,7 @@ class EditorTab {
     // model made below from the same text finds it drawn. Monaco already up, Changes asked for, or anything but a readable text file:
     // the flow below, as for any other file.
     const readMode = res.ok && res.data ? editorMode({ kind: res.data.kind, readonly: res.data.readonly === true, box: !!this.box, utf8: res.data.utf8 }) : "";
-    if (!dockMonaco && readMode && readMode !== "image" && readMode !== "binary" && !this.pendingChanges && editorMdIs(this) && editorMdView(this) === "preview") {
+    if (!dockMonaco && readMode && readMode !== "image" && readMode !== "binary" && !this.pendingChanges && editorHasPreview(this) && editorMdView(this) === "preview") {
       this.earlyText = res.data.content || "";
       editorMdEarly(this);
       this.paint();
@@ -672,7 +674,7 @@ class EditorTab {
     return {
       view: this.viewState,
       scroll: this.lastScroll,
-      md: this.md ? { view: this.md.view, top: this.md.top } : null,
+      md: editorMdLeft(this),
       changes: this.pendingChanges || !!(dg && (dg.resume || dg.want)) || editorImageOn(this),
       diffTop: dg ? dg.diffTop : null,
       diffPos: dg ? dg.diffPos : null,
@@ -685,7 +687,7 @@ class EditorTab {
   takeLeft(left) {
     this.viewState = left.view;
     this.lastScroll = clampScroll(left.scroll);
-    if (left.md && editorMdIs(this)) Object.assign(editorMdOf(this), { view: left.md.view, top: left.md.top });
+    if (left.md && editorHasPreview(this)) Object.assign(editorMdOf(this), { view: left.md.view, top: left.md.top, left: left.md.page || null });
     if (left.changes) {
       this.pendingChanges = true;
       Object.assign(editorDiffOf(this), { diffTop: left.diffTop, diffPos: left.diffPos });
@@ -749,7 +751,7 @@ class EditorTab {
     if (this.img && this.img.view) { this.img.view.el.focus({ preventScroll: true }); return; } // an image's comparer
     if (this.inner) { this.inner.focusReader(); return; }
     if (this.diff) { this.diff.diff.getModifiedEditor().focus(); return; }
-    if (editorMdUp(this)) { this.md.pane.focus({ preventScroll: true }); return; }
+    if (editorMdUp(this)) { editorMdReader(this).focus({ preventScroll: true }); return; }
     if (this.attached && dockEditorOwner === this && dockEditor) { dockEditor.focus(); return; }
     this.wantFocus = true;
     // Off the terminal at once: what is typed before the file is up must not reach the agent, and takeWantedFocus leaves a
@@ -931,9 +933,11 @@ class EditorTab {
 
   // revealLine puts the cursor on `line` (1-based; and `col`) and shows it, without taking the keyboard: Follow and a
   // terminal link both come here and neither may steal focus from where the user is. A tab that is not on screen, or
-  // not read yet, keeps the line for when it is.
-  revealLine(line, col) {
+  // not read yet, keeps the line for when it is. `asked`: a person asked for this line (a link, Go to file), so an HTML
+  // file on its page goes to Source, which has lines. Follow only says where the agent works, and the page stays up.
+  revealLine(line, col, asked) {
     if (this.inner) { this.inner.revealLine(line, col); return; }
+    if (asked && !this.diff && !this.pendingChanges && editorPageIs(this)) editorMdPick(this, "source");
     // In Preview there is no line to show: it is kept for Source (restoreView), which is where the user can ask for it.
     if (!this.model || !this.attached || (!this.diff && (dockEditorOwner !== this || editorMdUp(this)))) { this.pendingLine = { line, col }; return; }
     this.revealNow(line, col);
@@ -950,6 +954,11 @@ class EditorTab {
     ed.setPosition({ lineNumber: c.line, column: col > 0 ? col : 1 });
     ed.revealLineInCenter(c.line, dockMonaco.editor.ScrollType.Immediate);
     editorDiffTarget(this, c.line);
+  }
+
+  // showPage: the page of an HTML file, whatever the tab shows now (Open page, openpage.js).
+  showPage() {
+    if (editorHasPreview(this)) editorMdPick(this, "preview");
   }
 
   // showChanges(on): the Changes view (editordiff.js), the file against git's base, read-only; false goes back to Code. A call with
@@ -1016,7 +1025,7 @@ class EditorTab {
     ];
     const nodes = this.inner
       ? (this.inner.openable ? [...common, kitMenuSep(), item("Open in new tab", "", () => this.inner.open())] : common)
-      : [...common, kitMenuSep(), ...viewRows(), ...(typeof editorBlameMenuRows === "function" ? editorBlameMenuRows(this, item, check) : []), this.fontRow(), kitMenuSep(), item("Copy contents", "copy", () => this.copyContents())];
+      : [...common, kitMenuSep(), ...viewRows(), ...(typeof editorBlameMenuRows === "function" ? editorBlameMenuRows(this, item, check) : []), ...[this.fontRow()].filter(Boolean), kitMenuSep(), item("Copy contents", "copy", () => this.copyContents())];
     ftShowMenu(more, nodes, false, "File actions");
     const first = menu.querySelector(".menu-item");
     if (first) first.focus();
@@ -1024,8 +1033,9 @@ class EditorTab {
 
   // fontRow: "Font size  A−  12.5  A+", the code size every file view shares (fontPrefs surface "code"), or the markdown size
   // while Preview is up (surface "markdown": the document reads --fs-md). A press steps it and leaves the menu open, so it can
-  // be pressed again.
+  // be pressed again. A page has the sizes its author gave it: no row.
   fontRow() {
+    if (editorMdUp(this) && this.md.page) return null;
     const surface = editorMdUp(this) ? "markdown" : "code";
     const row = document.createElement("div");
     row.className = "dk-fs";

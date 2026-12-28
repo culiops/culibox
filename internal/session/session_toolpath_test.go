@@ -657,7 +657,7 @@ func TestStartNoteHasToolsPart(t *testing.T) {
 	r := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("mcp", "grafana"), pick("folder", "ops"), pick("folder", "gone")}, grafanaTok(t))
 	r.m.SetToolFolders(hook)
 	r.spawn(t, "hello")
-	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + tools + " " + libraryGuidance(libNames("grafana"), nil, nil)
+	want := credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaTok(t)}}) + " " + pageGuidance + " " + tools + " " + libraryGuidance(libNames("grafana"), nil, nil)
 	if got := noteOf(t, r.boxes.lastArgv); got != want {
 		t.Errorf("note = %q\nwant   %q", got, want)
 	}
@@ -677,7 +677,7 @@ func TestStartNoteHasToolsPart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Kill(s.ID) })
 	note := noteOf(t, boxes.lastArgv)
-	want = cloneGuidance("/home/u/repo", false, true) + " " + credGuidance(config.Bindings{GitHub: gh}) + " " + tools + " " + libraryAsk
+	want = cloneGuidance("/home/u/repo", false, true) + " " + credGuidance(config.Bindings{GitHub: gh}) + " " + pageGuidance + " " + tools + " " + libraryAsk
 	if note != want {
 		t.Errorf("clone note = %q\nwant         %q", note, want)
 	}

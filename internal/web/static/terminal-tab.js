@@ -495,7 +495,7 @@ class TerminalTab {
       // plain one can be made to look like one you know), which asks before opening.
       // this.name, read at the click: it is the display name, or the id when there
       // is none, and a rename shows.
-      linkHandler: { activate: (_e, text) => openTerminalUrl(text, this.name) },
+      linkHandler: { activate: (_e, text) => openTerminalUrl(text, this.name, this.id) },
     });
     this.fitAddon = new FitAddon.FitAddon();
     this.term.loadAddon(this.fitAddon);
@@ -604,7 +604,7 @@ class TerminalTab {
           range: l.range,
           text: l.text,
           activate: () => {
-            if (l.kind === "url") openTerminalUrl(l.text, this.name);
+            if (l.kind === "url") openTerminalUrl(l.text, this.name, this.id);
             else if (result) this.openResolved(link);
             else this.openClickedPath(l.text, { line: l.line, col: l.col });
           },
@@ -1498,10 +1498,10 @@ class TerminalTab {
 // (openAgentLink, linkgate.js), which checks the scheme, rewrites localhost, asks,
 // and opens it. Terminal output is semi-trusted (agent output, cloned repos), so no
 // terminal link opens without that gate. where is the session's name, for the
-// dialog's "From the terminal of ..." line.
-function openTerminalUrl(raw, where) {
+// dialog's "From the terminal of ..." line; sid its id: a localhost address of a boxed one is the box's.
+function openTerminalUrl(raw, where, sid) {
   if (typeof openAgentLink !== "function") return Promise.resolve(false); // no gate loaded: nothing opens
-  return openAgentLink(raw, { source: "terminal", where });
+  return openAgentLink(raw, { source: "terminal", where, sid });
 }
 
 // resolveTermPath turns a path token clicked in terminal output into an absolute

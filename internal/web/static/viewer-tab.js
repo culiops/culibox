@@ -3,6 +3,8 @@
 // IMAGE_EXTS and extOf live in copyfile.js: the copy paths need them too, and a
 // pure module there is reachable from `node --test`, which this file is not.
 const MD_EXTS = new Set(["md", "markdown"]);
+const PAGE_EXTS = new Set(["html", "htm"]); // drawn as a page (pageview.js), here and in the dock
+const VT_PAGE_POLL_MS = 3000;
 // Rows per block in a big file's read view (renderCode, .vl-chunk in app.css).
 const VT_CHUNK = 500;
 // A diff over this many characters is shown without syntax highlighting: the
@@ -133,6 +135,13 @@ class ViewerTab {
       if (this.lineMenuOpen) { this.lineMenuOpen = false; closeRowMenu(); } // fixed-position: it would leave its number behind
     }, { passive: true });
     this.isImage = !this.review && IMAGE_EXTS.has(ext0);
+    // An HTML file is shown as its page or as its source (Page | Source); `page` is its AgentPage once one was drawn.
+    this.isPage = !this.review && PAGE_EXTS.has(ext0);
+    this.pageOn = this.isPage && !this.pendingLine; // a line asked for is in the source
+    this.page = null;
+    this.pageText = null;   // the text the page was drawn from
+    this.otherScroll = 0;   // where the other of the two was read
+    this.pageTimer = null;
     // Changes mode: the pane shows this file's diff vs HEAD instead of the file
     // (spec 5.2). Only a host text file has one. opts.view === "changes" opens
     // straight into it (a tree badge's click, openFile / drawerShowFile).
@@ -189,7 +198,7 @@ class ViewerTab {
   openFind(mode) {
     if (mode === "line") {
       if (!(this.editing && this.cm) && (!this.hasLines || this.changes)) return false;
-    } else if (this.isImage) return false;
+    } else if (this.isImage || this.pageShown()) return false;
     this.find.open(mode);
     return true;
   }
@@ -332,7 +341,10 @@ class ViewerTab {
   title() { return this.name; }
   status() { return this.statusText; }
   onShow() {}
-  onHide() { this.toolbarApi.closeMenus(); } // a menu belongs to the pane that is on screen
+  onHide() {
+    this.toolbarApi.closeMenus(); // a menu belongs to the pane that is on screen
+    this.pageFollow(false);
+  }
   // onAttach: the element was just (re)inserted, so the browser has reset the
   // scroller to the top. Idempotent and NON-CONSUMING — it never clears
   // this.scroll and never reads the applied value back — because it also fires
@@ -343,6 +355,7 @@ class ViewerTab {
   onAttach() {
     this.applyScroll();
     if (this.scrollToTarget) this.scrollTargetIntoView(); // a reveal that came while detached
+    this.pageFollow(this.isPage);
   }
   // `applying` is cleared on the next frame, not synchronously: a scroll event
   // caused by this assignment is dispatched during that frame's scroll steps,
@@ -357,6 +370,8 @@ class ViewerTab {
   dispose() {
     this.disposed = true; // a lookup still in flight must not touch a closed tab
     if (this.timer) clearInterval(this.timer); // stop polling on close (no leak)
+    this.pageFollow(false);
+    if (this.page) this.page.dispose();
     this.toolbarApi.closeMenus();
     if (this.lineMenuOpen) { this.lineMenuOpen = false; closeRowMenu(); } // its buttons would act on a closed viewer
     this.find.close(true); // frees the document-wide highlight names if this bar held them
@@ -772,8 +787,7 @@ class ViewerTab {
     this.lastContent = plan.text;
     this.version = res.data && res.data.version;
     this.lang = res.data && res.data.lang;
-    if (MD_EXTS.has(ext)) this.renderMarkdown(plan.text);
-    else this.renderCode(plan.text, res.data.lang);
+    this.renderText();
     // Replacing the scroller's children resets it. The field is already current
     // (the listener keeps it so), and this is also the path that lands a
     // restored offset, since the first read completes long after the attach.
@@ -916,6 +930,7 @@ class ViewerTab {
       return;
     }
     if (this.changes) return; // a diff's gutter is not the file's line numbers: nothing to reveal
+    if (this.pageShown()) this.showPage(false); // a page has no lines
     if (this.copyRefusal === "loading") { // the first read has not landed: ask again then
       this.pendingLine = { line, col };
       return;
@@ -1132,7 +1147,7 @@ class ViewerTab {
     this.changed(); // back to the read view's actions
     if (typeof savedText === "string") {
       this.lastContent = savedText;
-      this.renderCode(savedText, this.lang);
+      if (this.isPage) this.renderText(); else this.renderCode(savedText, this.lang);
       this.applyScroll();
     } else {
       this.load();
@@ -1222,6 +1237,67 @@ class ViewerTab {
     this.content.replaceChildren(wrap);
     this.hasLines = false;
     this.findRefresh();
+  }
+
+  // renderText draws the text last read, the way this file is shown.
+  renderText() {
+    if (MD_EXTS.has(extOf(this.path))) this.renderMarkdown(this.lastContent);
+    else if (this.pageOn) this.renderPage(this.lastContent);
+    else this.renderCode(this.lastContent, this.lang);
+  }
+
+  // --- the page of an HTML file (pageview.js, pagebar.js) ----------------------
+  // pageShown: the page is on show, not its source, its changes or the editor.
+  pageShown() { return this.pageOn && !this.changes && !this.editing; }
+
+  // renderPage puts the page in the pane; the same text is not drawn again. The page scrolls itself: its place is told to this.scroll,
+  // which is what the stored layout keeps.
+  renderPage(text) {
+    this.showingMsg = false;
+    this.hasLines = false;
+    if (!this.page) {
+      this.page = new AgentPage({
+        path: this.path, box: this.box,
+        sid: () => { const cell = cells.find((c) => c.tabs.includes(this)); const t = cell ? cellTerminal(cell) : null; return t ? t.id : null; },
+        show: (sid) => { const row = (lastSessions || []).find((s) => s.id === sid); openTerminal(sid, row ? row.name : sid); },
+        onScroll: (y) => { if (this.pageShown()) { this.scroll = y; markLayoutUnsaved(); } },
+      });
+      this.page.scroll = this.scroll;
+    }
+    if (this.content.firstChild !== this.page.el) this.content.replaceChildren(this.page.el);
+    if (text !== this.pageText) { this.pageText = text; this.page.setText(text); }
+    this.findRefresh();
+  }
+
+  // showPage: the Page | Source switch.
+  showPage(on) {
+    if (!this.isPage || this.editing || on === this.pageOn) return;
+    const here = !this.changes;
+    const was = on || !this.page ? this.scroll : this.page.scroll;
+    if (this.find.isOpen) this.find.close();
+    this.pageOn = on;
+    if (here) {
+      this.scroll = this.otherScroll;
+      this.otherScroll = was;
+      if (this.copyRefusal === null && !this.showingMsg) { this.renderText(); this.applyScroll(); }
+    }
+    this.changed();
+  }
+
+  // pageFollow: while an HTML file is on the screen its page follows the file. Only the version is asked for (a few bytes); the file is
+  // read when that changed. "Follow file" reads it by itself.
+  pageFollow(on) {
+    if (this.pageTimer) clearInterval(this.pageTimer);
+    this.pageTimer = on && !this.disposed ? setInterval(() => this.pageTick(), VT_PAGE_POLL_MS) : null;
+  }
+
+  async pageTick() {
+    if (this.pageAsking || this.auto || !this.pageShown() || !this.version || document.hidden || !this.el.getClientRects().length) return;
+    this.pageAsking = true;
+    const res = await fsRead(this.path, editorSyncMetaURL(this));
+    this.pageAsking = false;
+    if (this.disposed || !this.pageShown() || !res.ok || !res.data || !res.data.version || res.data.version === this.version) return;
+    this.load(true);
   }
 
   // --- wrap lines (D9) -------------------------------------------------------

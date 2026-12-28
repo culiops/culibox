@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,11 @@ type Peek struct {
 	// (loginExpired, loginRefused, loginNone, loginKey). "" when it is not, also once a
 	// message or a slash command came after it (the person signed in again).
 	LoginRefused string `json:"-"`
+
+	// page is the .html file the agent shows at the end of its turn (peekPage), "" while
+	// it is in a call; pageWritten is the one it wrote, when page is one it only named.
+	// List hands them out as Info.Page and Info.PageWritten.
+	page, pageWritten string
 
 	// askID and the askSrc* fields identify the exact pending-prompt READ
 	// AskFull came from. Never serialised, never exposed outside this
@@ -176,7 +182,8 @@ type contentBlock struct {
 	// message.id (measured 2026-09-29, fix round 2: 1,546 times in 400
 	// transcripts) — see parsePeekTail's resolvedIDs.
 	ToolUseID string          `json:"tool_use_id"`
-	Input     json.RawMessage `json:"input"` // tool_use
+	IsError   bool            `json:"is_error"` // tool_result
+	Input     json.RawMessage `json:"input"`    // tool_use
 }
 
 // contentBlocks decodes message.content as a block array. A bare string (or any
@@ -411,6 +418,9 @@ func parsePeekTailCut(b []byte, cut bool, created time.Time) (Peek, bool) {
 			p.AskFull = askFull
 			p.askID = onlyID
 		}
+	}
+	if !p.Pending && bytes.Contains(bytes.ToLower(b), []byte(".htm")) {
+		p.page, p.pageWritten = peekPage(lines)
 	}
 	return p, parsedAny
 }

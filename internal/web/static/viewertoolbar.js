@@ -24,6 +24,7 @@
 //      insert, reveal, rel, // {ok, title} from viewerpath.js; a boolean is accepted
 //      phone,            // the phone (mobileActive): the viewer is read-only there. Edit is never offered and Changes only as the way back
 //                        // while it is already on; Save and Cancel still follow `editing` (a window that crossed mid-edit keeps them)
+//      pageFile, page,   // an HTML file, which has Page | Source; its page is on show
 //      noInsert,         // the phone (insertOffered): Insert path at prompt is left out, not offered dead (insertDecision always refuses there)
 //      extras: [{key, label, title}],   // host buttons, between Find and ⋯
 //      keys: {find, gotoLine, save, zoomIn, zoomOut}}  // shortcutHint() strings, or absent
@@ -53,7 +54,15 @@ function viewerToolbarModel(s) {
   const noDiff = changes && !image ? s.diffNoText || "" : ""; // why there is no diff text to copy ("" = there is)
   m.copy = ent(true, !image && !noDiff, "Copy", image ? "An image has no text to copy" : changes ? noDiff || "Copy this diff" : "Copy this file's contents");
   m.path = ent(true, true, "Path ▾", "Copy, insert or reveal this file's path");
-  m.find = ent(true, !image, "Find", image ? "An image has no text to search" : "Find in this file" + hint("find"));
+  // An HTML file: its page or its source. On the page there is no text to search, and the path makes way for the page.
+  const page = !!s.pageFile && !!s.page;
+  if (s.pageFile) {
+    m.page = ent(!editing, true, "Page", "Show the page", page && !changes);
+    m.source = ent(!editing, true, "Source", "Show the file's text", !page && !changes);
+  }
+  const onPage = page && !changes && !editing;
+  const ON_PAGE = "Not on a page: Source shows the lines";
+  m.find = ent(!onPage, !image, "Find", image ? "An image has no text to search" : "Find in this file" + hint("find"));
   // Changes toggles the file and its diff vs HEAD. Offered for a git-changed file,
   // and kept while the diff is up even if the mark has gone (a revert), so the way
   // back to the file never disappears. Never over an image or the editor.
@@ -77,15 +86,16 @@ function viewerToolbarModel(s) {
   const NOT_IN_CHANGES = "Not available while showing changes";
   m.follow = ent(true, !image && !dirtyEdit && !changes, "Follow file",
     image ? "An image is not re-read automatically" : changes ? NOT_IN_CHANGES : dirtyEdit ? SAVE_FIRST : "Re-read the file every 2 seconds while it is open", !!s.auto);
-  m.wrap = ent(true, !image, "Wrap lines", image ? "An image has no lines to wrap" : "Wrap long lines (remembered in this browser)", !!s.wrap);
+  m.wrap = ent(true, !image && !onPage, "Wrap lines", onPage ? ON_PAGE : image ? "An image has no lines to wrap" : "Wrap long lines (remembered in this browser)", !!s.wrap);
   const noLines = s.lines === false;
   m.gotoLine = ent(true, !image && !s.markdown && !noLines && !changes, "Go to line…",
+    onPage ? ON_PAGE :
     image ? "An image has no lines" :
     changes ? NOT_IN_CHANGES :
     s.markdown ? "Markdown is shown rendered — no line numbers" :
     noLines ? "There are no numbered lines to go to" : "Go to a line number" + hint("gotoLine"));
-  m.smaller = ent(true, !image, "A−", image ? "An image has no text to resize" : "Smaller text" + hint("zoomOut"));
-  m.bigger = ent(true, !image, "A+", image ? "An image has no text to resize" : "Bigger text" + hint("zoomIn"));
+  m.smaller = ent(true, !image && !onPage, "A−", onPage ? "A page has its own text size: Source can be resized" : image ? "An image has no text to resize" : "Smaller text" + hint("zoomOut"));
+  m.bigger = ent(true, !image && !onPage, "A+", onPage ? "A page has its own text size: Source can be resized" : image ? "An image has no text to resize" : "Bigger text" + hint("zoomIn"));
   return m;
 }
 
@@ -162,6 +172,13 @@ function buildViewerToolbar(viewer, host) {
   const btns = {};
   const act = {}; // key -> handler; a disabled control does nothing
   const rowKeys = ["edit", "save", "cancel", "copy", "path", "find", "changes", ...extras.map((x) => x.key), "more"];
+  // Page | Source, one control in front of the row; an HTML file's only.
+  const seg = document.createElement("div");
+  seg.className = "vt-seg";
+  seg.setAttribute("role", "group");
+  seg.setAttribute("aria-label", "View");
+  for (const k of ["page", "source"]) seg.append(btns[k] = mkBtn(k));
+  el.append(seg);
   for (const k of rowKeys) {
     btns[k] = mkBtn(k, k === "save" ? "pri" : "");
     el.append(btns[k]);
@@ -185,6 +202,9 @@ function buildViewerToolbar(viewer, host) {
   act.copy = () => viewer.copy(btns.copy);
   act.find = () => viewer.openFind("find");
   act.changes = () => viewer.toggleChanges();
+  const showView = (page) => { if (viewer.changes) viewer.leaveChanges(); viewer.showPage(page); };
+  act.page = () => showView(true);
+  act.source = () => showView(false);
   for (const x of extras) act[x.key] = () => x.run();
 
   // --- menus -----------------------------------------------------------------
@@ -299,7 +319,7 @@ function buildViewerToolbar(viewer, host) {
     if (fromMenu && !STAYS.has(key) && trigger.isConnected &&
         (!document.activeElement || document.activeElement === document.body)) trigger.focus();
   };
-  for (const k of rowKeys) if (k !== "path" && k !== "more") btns[k].onclick = () => run(k, false);
+  for (const k of ["page", "source", ...rowKeys]) if (k !== "path" && k !== "more") btns[k].onclick = () => run(k, false);
   for (const k of VT_PATH_ITEMS) items[k].onclick = (e) => { e.stopPropagation(); run(k, true, btns.path); };
   for (const k of [...VT_MORE_ITEMS, "smaller", "bigger"]) items[k].onclick = (e) => { e.stopPropagation(); run(k, true, btns.more); };
 
@@ -328,6 +348,8 @@ function buildViewerToolbar(viewer, host) {
       editing: !!viewer.editing,
       dirty: !!(viewer.editing && viewer.dirty()),
       markdown: MD_EXTS.has(extOf(viewer.path)),
+      pageFile: !!viewer.isPage,
+      page: !!viewer.pageOn,
       auto: !!viewer.auto,
       wrap: isViewerWrap(),
       gitChanged: typeof gitStatusCodeFor === "function" && "MAUC".includes(gitStatusCodeFor(viewer.path) || "-") && !viewer.box,
@@ -347,6 +369,9 @@ function buildViewerToolbar(viewer, host) {
   function paint() {
     const m = viewerToolbarModel(state());
     for (const k of rowKeys) apply(btns[k], m[k], VT_ARIA[k] || m[k].label);
+    seg.hidden = !m.page || !m.page.shown;
+    for (const k of ["page", "source"]) if (m[k]) apply(btns[k], m[k], m[k].label); else btns[k].hidden = true;
+    pathLbl.hidden = !!m.page && !m.find.shown; // on the page
     for (const k of [...VT_PATH_ITEMS, ...VT_MORE_ITEMS, "smaller", "bigger"]) {
       apply(items[k], m[k], k === "smaller" || k === "bigger" ? VT_ARIA[k] : m[k].label);
     }

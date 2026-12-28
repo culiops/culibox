@@ -47,22 +47,31 @@ test("term.paste is called in two places in the whole page, here and for a saved
     if (n) sites.push(f + ":" + n);
   }
   assert.deepStrictEqual(sites, ["reviewbar.js:1", "savedtype.js:1"], "xterm's paste is the review bar's and a saved item's (the terminal's own paste goes through its DOM paste event)");
-  const now = fn(js(), "reviewBarPasteNow");
+  const now = fn(js(), "pasteAtPromptNow");
   const at = (re) => now.search(re);
-  const gate = at(/reviewBarLive\(/), see = at(/insertRefused\(/), msg = at(/composeMessage\(/), paste = at(/\.term\.paste\(/);
+  const gate = at(/o\.gate\(/), see = at(/insertRefused\(/), msg = at(/o\.text\(/), paste = at(/\.term\.paste\(/), after = at(/o\.after\(/);
   assert.ok(gate >= 0 && see > gate && msg > gate && paste > see && paste > msg, "state gate, then compose and the visibility decision, then paste: " + [gate, see, msg, paste]);
   assert.match(now, /if \(!st\.ok\)[\s\S]*?return false;/, "a refused state returns before anything");
   assert.match(now, /if \(insertRefused\(term\)\) return false;/);
   assert.match(now, /if \(!msg\.ok\)[\s\S]*?return false;/);
-  assert.ok(now.indexOf("markSent(", paste) > paste, "notes are marked sent only after the paste");
+  assert.match(now, /\.term\.paste\(msg\.text\);/, "what is typed is the message that was judged");
+  assert.ok(after > paste, "after() runs only after the paste");
+  const notes = fn(js(), "reviewBarPaste");
+  assert.match(notes, /gate: \(\) => reviewBarLive\(sid\)/);
+  assert.match(notes, /return composeMessage\(list\);/);
+  assert.match(notes, /after: \(\) => \{ notesUpdate\(sid, \(cur\) => markSent\(cur, ids\)\); \}/, "notes are marked sent only after the paste");
+  assert.equal((js().match(/markSent\(/g) || []).length, 1);
 });
 
-test("the click path leaves Full mode through the one shared flow (editorRunLeavingFull) and never calls reviewBarPasteNow from anywhere else", () => {
+test("the click path leaves Full mode through the one shared flow (editorRunLeavingFull) and never calls pasteAtPromptNow from anywhere else", () => {
   const src = js();
-  assert.match(fn(src, "reviewBarPaste"), /editorRunLeavingFull\(/);
-  const calls = src.match(/reviewBarPasteNow\(/g) || [];
-  assert.equal(calls.length, 2, "its definition and the one call inside reviewBarPaste's callback");
-  assert.match(fn(src, "reviewBarPaste"), /reviewBarPasteNow\(sid\)/);
+  assert.match(fn(src, "pasteAtPrompt"), /editorRunLeavingFull\(/);
+  const calls = src.match(/pasteAtPromptNow\(/g) || [];
+  assert.equal(calls.length, 2, "its definition and the one call inside pasteAtPrompt's callback");
+  assert.match(fn(src, "pasteAtPrompt"), /pasteAtPromptNow\(sid, o\)/);
+  const users = fs.readdirSync(STATIC).filter((n) => /\.js$/.test(n) && /pasteAtPrompt(Now)?\(/.test(stripComments(read(n))));
+  assert.deepEqual(users, ["linkgate.js", "pagebar.js", "reviewbar.js"], "the notes, the answer to an agent's page, and the request for one");
+  for (const f of ["linkgate.js", "pagebar.js"]) assert.doesNotMatch(stripComments(read(f)), /pasteAtPromptNow/);
   const sel = stripComments(read("editorselbar.js"));
   assert.match(fn(sel, "editorInsertLeavingFull"), /editorRunLeavingFull\(/, "the selection bar's Insert and the bar's Paste share it");
 });

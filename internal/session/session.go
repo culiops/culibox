@@ -921,8 +921,15 @@ type Info struct {
 	// Summary is the first line of the agent's last message, elided to
 	// summaryMax runes. Empty for a non-claude session or one whose transcript
 	// cannot be read — the client tells those apart via the /peek endpoint.
-	Summary   string `json:"summary,omitempty"`
-	Replyable bool   `json:"replyable"`
+	Summary string `json:"summary,omitempty"`
+	// Page is the .html file the agent shows at the end of its turn, a name the agent
+	// gave: not checked, relative or absolute. List sets it for a boxed session whose
+	// need is "turn"; the browser asks /api/fs/resolve before it offers it.
+	// PageWritten is the page it wrote in the turn, when Page is one it only named: what
+	// to offer if Page is not there.
+	Page        string `json:"page,omitempty"`
+	PageWritten string `json:"page_written,omitempty"`
+	Replyable   bool   `json:"replyable"`
 	// Claude reports isClaudeBin(Bin) — the seam every peek/reply feature is
 	// scoped by. The client needs it to decide whether a session HAS a peek at
 	// all, which it cannot infer from Summary (empty also means "transcript
@@ -3541,6 +3548,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if s := credGuidance(bs); s != "" {
 				guide = append(guide, s)
 			}
+			guide = append(guide, pageGuidance)
 			// The Library's part closes the note for every boxed spawn, after the
 			// programs of the user's folders. Which entries loaded and which
 			// programs run is only known at the box step, so the note is set here
@@ -5127,6 +5135,9 @@ func (m *Manager) List() []Info {
 		out[i].ReplyReady = &ready
 		out[i].Activity, out[i].ActivitySource = regActivity(out[i].Activity, q.act, reg, q.silent)
 		out[i].Activity, out[i].Need, out[i].Ask = needOf(out[i].Activity, out[i].Claude, p, ok, blocked)
+		if out[i].Need == "turn" && out[i].Runtime == config.RuntimeBox {
+			out[i].Page, out[i].PageWritten = p.page, p.pageWritten
+		}
 		if out[i].Need == "ask" && out[i].Replyable && blocked && ok && out[i].Box == "" { // boxed: ErrBoxedYes
 			out[i].AskFull = p.AskFull
 		}
