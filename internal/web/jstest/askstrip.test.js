@@ -1475,3 +1475,46 @@ test("crossing the edge with a turn mounted: the desktop pane strip comes back w
   assert.strictEqual(L.cell._strip.parent, L.host);
   assert.deepStrictEqual(shape(L.cell._strip), before, "the desktop strip comes back whole");
 });
+
+// --- Open page (openpage.js, spec "Agent pages" 4.2) in the strip ----------------------------------------------------------
+test("Open page: the strip has it once it is found, before the other buttons; the phone keeps a row for it", () => {
+  const known = { page: null };
+  const told = [];
+  const r = phoneLive({
+    openPageNow: (s, then) => { if (s.page) told.push(then); return s.page ? known.page : null; },
+    openPageButton: (s, page) => Object.assign(new Node("button"), { own: page.label }),
+    normalizePath: (p) => p,
+  });
+  r.setReplies(false);
+  const row = { ...WAIT, page: "a.html" };
+  r.box.lastSessions = [row];
+  r.sync();
+  assert.deepStrictEqual(r.slot.children.length, 0, "not known yet, and nothing else to press");
+  known.page = { label: "Open page: a.html", base: "/w", token: "a.html", candidates: [{ path: "/w/a.html" }] };
+  told[0]();
+  r.sync();
+  assert.deepStrictEqual(texts(r.slot), ["Open page: a.html"]);
+  r.setReplies(true);
+  r.sync();
+  assert.deepStrictEqual(texts(r.slot), ["Open page: a.html", "Reply…"]);
+
+  // The page is on the screen: the row it would cost has nothing new to say.
+  r.cell.activeTab = { kind: "viewer", path: "/w/a.html" };
+  r.sync();
+  assert.deepStrictEqual(texts(r.slot), ["Reply…"]);
+  r.setReplies(false);
+  r.sync();
+  assert.strictEqual(r.slot.children.length, 0);
+  r.cell.activeTab = { kind: "viewer", path: "/w/b.html" };
+  r.sync();
+  assert.deepStrictEqual(texts(r.slot), ["Open page: a.html"], "another file is open");
+  r.cell.activeTab = null;
+
+  // The desktop: the page is in the dock beside the terminal, so the button stays.
+  r.state.phone = false;
+  r.sync();
+  assert.deepStrictEqual(texts(r.host).filter((t) => /^Open/.test(t)), ["Open page: a.html", "Open terminal"]);
+  r.box.lastSessions = [{ ...row, page: "" }];
+  r.sync();
+  assert.deepStrictEqual(texts(r.host).filter((t) => /^Open/.test(t)), ["Open terminal"], "a later turn without a page");
+});

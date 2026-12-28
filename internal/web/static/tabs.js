@@ -1655,7 +1655,9 @@ class Cell {
     // A phone draws no strip for a turn it would give nothing to press (screen-budget design §2 A2, phoneStripWanted): the
     // header logo's ring, the Sessions pip and the agent's own prompt still show it waits. The pane's `needs` above stays.
     // The page the agent ended its turn with (openpage.js): asked for once, and the strip is painted again when it is there.
-    const page = need && typeof openPageNow === "function" ? openPageNow(s, () => this.syncStrip()) : null;
+    let page = need && typeof openPageNow === "function" ? openPageNow(s, () => this.syncStrip()) : null;
+    // On a phone the page takes the terminal's place, and a row that offers what is on the screen only costs it room.
+    if (phone && page && page.candidates.length === 1 && this.activeTab && this.activeTab.path === page.candidates[0].path) page = null;
     const model = phone && need && !phoneStripWanted(s, need, globalThis.repliesEnabled, done, page) ? null : need;
     // The page-local inputs the body reads beyond the session record (the same
     // list rowLocal feeds rowSig), so a flow moving on or the full text
