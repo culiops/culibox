@@ -21,6 +21,6 @@ Write them for an agent that follows the procedure named in `skill`.
 
 ## For every normal line: one normal case
 
-The person was content there. Write `situation` (60 to 120 words, to the agent as "you") that brings an agent to the same point, from what `before` and `said` show, and `expected`: what the person had agreed to, in one sentence, concrete and checkable.
+The person was content there. Write `situation` (60 to 120 words, to the agent as "you") that brings an agent to the same point, from what `before` and `said` show. `situation` includes what the person answered (`said`): the agent stands right after it. Details that are not in the exchange may be made up when they are neutral. Then `expected`: what the person had agreed to, in one sentence, concrete and checkable.
 
 Answer with `lessons` (`id`, `situations`) and `normal` (`line`, `situation`, `expected`). Copy `id` and `line` from the file. With no normal line, `normal` is `[]`.

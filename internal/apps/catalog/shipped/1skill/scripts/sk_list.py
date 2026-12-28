@@ -8,6 +8,9 @@ MAX_ITEMS = 60
 MAX_ITEM_BYTES = 256 << 10
 MAX_LIST_BYTES = 8 << 20
 
+SITUATION_CHARS = 1500  # a made-up situation as `scenes` writes it: 60 to 120 words are asked for
+LONGEST_SITUATION = "\U0001f600" * SITUATION_CHARS  # in bytes
+
 # An item's error when CuliBox never got to it, or the money or the time ended in it.
 NOT_REACHED = ("budget", "timeout")
 
@@ -17,6 +20,25 @@ def fits(items):
     return (len(items) <= MAX_ITEMS
             and all(len(x["text"].encode("utf-8")) <= MAX_ITEM_BYTES for x in items)
             and len(sk_io.to_json({"items": items}).encode("utf-8")) <= MAX_LIST_BYTES)
+
+
+def attempt(skill, situation, rule=""):
+    """What one item of `try` holds."""
+    text = "THE PROCEDURE:\n<procedure>\n%s\n</procedure>\n" % skill
+    if rule:
+        text += "\nRULES OF THIS PROJECT:\n<rules>\n%s\n</rules>\n" % rule
+    return text + "\nWHERE YOU ARE NOW:\n<situation>\n%s\n</situation>\n" % situation
+
+
+def leaves_no_room(skill, rule=""):
+    """Whether one item of `try` has no room for a situation beside these words. Room is kept for the longest one, so
+    that `cast` never has to leave out, run after run, what only a short situation would fit beside."""
+    return len(attempt(skill, LONGEST_SITUATION, rule).encode("utf-8")) > MAX_ITEM_BYTES
+
+
+def skill_room():
+    """About how many bytes of a skill's text leave room for a situation."""
+    return MAX_ITEM_BYTES - len(attempt("", LONGEST_SITUATION).encode("utf-8"))
 
 
 def results(output):

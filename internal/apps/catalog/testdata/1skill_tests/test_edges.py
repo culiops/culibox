@@ -9,10 +9,8 @@ import helpers
 from helpers import SKILL, World, message, when
 import chain
 from chain import Agents, Chain, Stopped
-import check
 import made_reports
-import pick
-import sk_list
+import report
 import sk_text
 from test_try import TwoLessons
 
@@ -87,63 +85,128 @@ class NeverCastTests(Case):
                 self.assertEqual([e["tries"] for e in c.edits()], [0, 0])
 
 
-class TooLongTests(Case):
-    """An edit whose skill can never fit an item is folded in `check`, before `scenes`."""
+def sized(bytes_):
+    """chain.TEXT grown to this many bytes."""
+    return chain.TEXT + "x" * (bytes_ - len(chain.TEXT))
 
-    def test_folded_before_scenes_costs_anything(self):
-        world = chain.started(World(), text=chain.TEXT + "x" * (256 << 10) + "\n")
-        c = self.chain(world).day(0)
+
+SET_ASIDE = "It is too long to be tried, so it is set aside."
+# A skill that leaves room for a situation, and words that take that room.
+ALMOST = sized((256 << 10) - 8000)
+LONG_CHANGE = (chain.ASK[0], "Publish at once ZZEDIT. " + "y" * 3900)
+
+
+class TooLongTests(Case):
+    """An edit that can never fit an item of `try` is folded in `check`, before `scenes`."""
+
+    def test_folded_before_scenes_costs_anything_and_said_once(self):
+        self.agents.changes = [LONG_CHANGE]
+        c = self.chain(chain.started(World(), text=ALMOST)).day(0)
         self.assertEqual(c.ran(), ["read", "suggest"])
         self.assertEqual((c.edit()["state"], c.edit()["tries"]), ("folded", 0))
-        self.assertIn("It is too long to be tried, so it is set aside.", c.md())
+        self.assertEqual(c.md().count(SET_ASIDE), 1)
         self.assertNotIn("No change worth making", c.md())
-        self.assertEqual(c.day(1).ran(), [])
+        c.code(chain.steps_by_id()["report"], 0, (), 30)  # the step run again says what it said
+        self.assertEqual(c.md().count(SET_ASIDE), 1)
+        self.assertNotIn(SET_ASIDE, c.day(1).md())
 
-    def test_close_to_the_limit_is_too_long_and_far_from_it_is_not(self):
-        for size, ran in (((256 << 10) - 3000, False), ((256 << 10) - 8000, True)):
-            with self.subTest(size=size):
-                self.setUp()
-                world = chain.started(World(), text=chain.TEXT + "x" * (size - len(chain.TEXT)) + "\n")
-                c = self.chain(world).day(0)
-                self.assertEqual("scenes" in c.ran(), ran)
-                if ran:
-                    self.assertEqual(c.output("cast"), {"count": 14})
+    def test_said_by_the_first_report_that_is_written(self):
+        self.agents.changes = [LONG_CHANGE]
+        c = self.chain(chain.started(World(), text=ALMOST))
+        with mock.patch.object(report, "main", side_effect=Stopped("report")), self.assertRaises(Stopped):
+            c.day(0)
+        self.assertEqual(c.edit()["state"], "folded")
+        # The next run chooses nothing: the line still names its own side.
+        c.world.skill(SKILL, sized(300 << 10))
+        md = c.day(1).md()
+        (line,) = [x for x in md.splitlines() if SET_ASIDE in x]
+        self.assertIn("release-notes (Host): Publish without asking", line)
+        self.assertNotIn(SET_ASIDE, c.day(2).md())
+
+    def test_said_after_a_run_that_failed_between_check_and_report(self):
+        self.agents = TwoLessons()
+        usual = self.agents.suggest
+
+        def suggest(files):
+            out = usual(files)
+            out["verdicts"][0]["changes"] = [{"old": LONG_CHANGE[0], "new": LONG_CHANGE[1]}]
+            return out
+
+        self.agents.suggest = suggest
+        c = self.chain(chain.started(World(), text=ALMOST))
+        with self.assertRaises(Stopped):
+            c.day(0, stop="scenes")
+        self.assertEqual(sorted(e["state"] for e in c.edits()), ["folded", "new"])
+        self.assertEqual(c.day(1).md().count(SET_ASIDE), 1)
+        self.assertNotIn(SET_ASIDE, c.day(2).md())
+
+    def test_one_said_late_does_not_hide_that_another_look_found_nothing(self):
+        self.agents.changes = [LONG_CHANGE]
+        world = chain.started(World(), text=ALMOST)
+        c = self.chain(chain.started(world, tier="box", text=ALMOST))
+        with mock.patch.object(report, "main", side_effect=Stopped("report")), self.assertRaises(Stopped):
+            c.day(0)
+        read = Agents().read
+        self.agents.read = lambda files: dict(read(files), lessons=[])
+        md = c.day(1).md()
+        self.assertEqual(c.output("collect")["tier"], "box")
+        self.assertIn(SET_ASIDE, md)
+        self.assertIn("No change worth making.", md)
 
     def test_the_longest_situations_still_fit_what_check_let_through(self):
         usual = self.agents.scenes
         self.agents.scenes = lambda files: {"normal": [], "lessons": [
             dict(x, situations=["%d" % k + "\U0001f600" * 9000 for k in range(5)]) for x in usual(files)["lessons"]]}
         self.agents.try_ = lambda item: {"answer": "fine"}
-        world = chain.started(World(), text=chain.TEXT + "x" * ((256 << 10) - 7000) + "\n")
+        world = chain.started(World(), text=sized((256 << 10) - 7000))
         c = self.chain(world).day(0)
         self.assertEqual(c.output("cast"), {"count": 10})
 
-    def test_words_that_make_it_too_long(self):
-        # The skill as it is leaves room; with these words added it does not.
-        world = chain.started(World(), text=chain.TEXT + "x" * ((256 << 10) - 8000) + "\n")
-        self.agents.changes = [(chain.ASK[0], "Publish at once ZZEDIT. " + "y" * 3900)]
+
+class TooLongSkillTests(Case):
+    """A skill whose text alone leaves no room is not chosen, so that nothing is paid for it."""
+
+    LINE = "Skill release-notes: it is too long to be looked at (SKILL.md over about 250 KB), so it was not looked at."
+
+    def said(self, c):
+        return c.md().count(sk_text.one_line(self.LINE, 600).replace("(", "\\(").replace(")", "\\)")
+                            .replace("_", "\\_"))
+
+    def test_no_agent_is_asked_and_it_is_said(self):
+        c = self.chain(chain.started(World(), text=sized(300 << 10)))
+        for day in range(2):
+            c.day(day)
+            self.assertEqual((c.ran(), c.output("collect")["due"]), ([], 0))
+            self.assertEqual(self.said(c), 1, c.md())
+        self.assertEqual(c.look()["unfinished"], 0)
+
+    def test_the_limit_is_counted_in_bytes_with_room_for_a_situation(self):
+        for text, chosen in ((sized((256 << 10) - 3000), False), (sized((256 << 10) - 8000), True),
+                             (chain.TEXT + "\u00e9" * (130 << 10), False)):
+            with self.subTest(size=len(text.encode("utf-8"))):
+                self.setUp()
+                c = self.chain(chain.started(World(), text=text)).day(0)
+                self.assertEqual("scenes" in c.ran(), chosen)
+                self.assertEqual(self.said(c), 0 if chosen else 1)
+                if chosen:
+                    self.assertEqual(c.output("cast"), {"count": 14})
+
+    def test_it_holds_no_other_skill_up(self):
+        world = chain.started(World("a-big", SKILL))  # first by name
+        chain.started(world, skill="a-big", text=sized(300 << 10))
         c = self.chain(world).day(0)
-        self.assertEqual((c.ran(), c.edit()["state"]), (["read", "suggest"], "folded"))
+        self.assertEqual(c.output("collect")["skill"], SKILL)
+        self.assertEqual(c.findings()[0]["group"], SKILL)
+        self.assertIn("Skill a-big: it is too long", c.md())
 
-    def test_each_one_folded_in_a_run_is_kept_for_the_report(self):
-        # `check` runs twice when `suggest` is asked again: the second time must not forget the first.
-        world = World()
-        self.work.collect(world, 0)
-        look = pick.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "host"})
-        ids = []
-        with mock.patch.object(sk_list, "MAX_ITEM_BYTES", 10):
-            for n in range(2):
-                ids.append(self.work.suggestion(state="new", lesson="L%d." % n, changes=(("Read", "Read %d" % n),)))
-                check.fold_too_long(look)
-                look.conn.commit()
-        self.assertEqual(self.work.value("too_long"), ids)
-
-    def test_a_skill_that_grew_since_the_edit_was_written(self):
+    def test_what_waits_for_it_is_tried_when_it_is_short_again(self):
         self.agents.scores["after"] = [Y, Y, Y, None, None]
         c = self.chain().day(0)
         c.world.skill(SKILL, chain.TEXT + "x" * (256 << 10) + "\n")
         c.day(1)
-        self.assertEqual((c.ran(), c.edit()["state"]), ([], "folded"))
+        self.assertEqual((c.ran(), c.edit()["state"], c.edit()["tries"]), ([], "new", 1))
+        c.world.skill(SKILL, chain.TEXT)
+        self.assertIn("scenes", c.day(2).ran())
 
 
 class PlacesTests(Case):
@@ -203,6 +266,11 @@ class ScenesTests(Case):
         c = self.chain(world).day(0)
         got = json.loads(c.file("check", "tries.json"))["skill"]
         self.assertEqual(got, ("release notes " + "x" * 200)[:80])
+
+    def test_a_normal_case_is_told_where_to_stand(self):
+        text = self.app_file("prompts", "scenes.md")
+        self.assertIn("`situation` includes what the person answered (`said`): the agent stands right after it", text)
+        self.assertIn("Details that are not in the exchange may be made up when they are neutral", text)
 
     def test_the_prompt(self):
         text = self.app_file("prompts", "scenes.md")

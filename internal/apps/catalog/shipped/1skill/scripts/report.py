@@ -311,7 +311,7 @@ def tried_lines(conn, tier, shown, done):
     for x in done:
         if x["what"] != sk_db.FOLDED:
             continue
-        edit = sk_db.edit_row(conn, tier, x["id"])
+        edit = sk_db.edit_row(conn, x.get("tier", tier), x["id"])
         if x["why"] == LONG:
             why = "It is too long to be tried"
         elif x["why"] in UNCAST:
@@ -357,7 +357,10 @@ def today_line(conn, app_run, look, read, done):
     if read is None:
         return ("The look at %s did not get to its end: not everything was judged. It is taken again on a later run."
                 % where)
-    untried = any(x["what"] == sk_db.FOLDED and x["why"] in (LONG, sk_verdict.UNTESTED) + tuple(UNCAST) for x in done)
+    # One set aside in an earlier run, and said only now, may be another look's.
+    untried = any(x["what"] == sk_db.FOLDED and x["why"] in (LONG, sk_verdict.UNTESTED) + tuple(UNCAST)
+                  and (x.get("skill", look["skill"]), x.get("tier", look["tier"])) == (look["skill"], look["tier"])
+                  for x in done)
     nothing = not (untried or sk_db.get_value(conn, app_run, "cast")
                    or sk_db.open_edits(conn, look["skill"], look["tier"])
                    or len(sk_db.held_places(conn, look["skill"], look["tier"])) >= sk_rules.MAX_OPEN)
@@ -431,8 +434,12 @@ def main(clock=time.time):
 
             done = sk_verdict.judge(conn, app_run, look["tier"], dealt, sk_list.results(compare), showable, now)
             sk_db.set_value(conn, app_run, "judged", done)
-        done = (uncast or []) + (done or []) + [
-            {"id": i, "what": sk_db.FOLDED, "why": LONG} for i in sk_db.get_value(conn, app_run, "too_long", [])]
+        # What `check` set aside is said by the first report that gets written, whichever run set it aside.
+        long = sk_db.get_value(conn, app_run, "long_said")
+        if long is None:
+            long = sk_db.say_too_long(conn)
+            sk_db.set_value(conn, app_run, "long_said", long)
+        done = (uncast or []) + (done or []) + [dict(x, what=sk_db.FOLDED, why=LONG) for x in long]
         read = end_of_look(conn, app_run, look, now)
         sk_db.stop_unused(conn, now)
 

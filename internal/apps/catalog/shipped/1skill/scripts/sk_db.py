@@ -39,6 +39,9 @@ FOLDED, WITHDRAWN, ANSWERED = "folded", "withdrawn", "answered"
 OPEN_STATES = (NEW, OFFERED, NO_EFFECT, WORSE)
 _OPEN = "('new', 'offered', 'no_effect', 'worse')"
 
+# Why `check` folded an edit that can never be tried: until a report has said it, and after.
+TOO_LONG, TOO_LONG_SAID = "too long to be tried", "too long to be tried, and said"
+
 # The person's answers on a finding.
 USED, NOT_USEFUL, GO_ON = "used", "no", "go_on"
 
@@ -387,6 +390,20 @@ def set_tried(conn, tier, edit_id, state, tries, tries_json="", failed_answer=""
     conn.execute("update edit set state = ?, tries = ?, tries_json = ?, "
                  "failed_answer = case ? when '' then failed_answer else ? end where tier = ? and id = ?",
                  (state, tries, tries_json, failed_answer, failed_answer, tier, edit_id))
+
+
+def fold_too_long(conn, tier, edit_id):
+    """Set aside an edit that can never be tried. Its words are not touched."""
+    conn.execute("update edit set state = ?, why = ? where tier = ? and id = ?", (FOLDED, TOO_LONG, tier, edit_id))
+
+
+def say_too_long(conn):
+    """[{"id", "tier", "skill"}] of the edits folded as too long that no report has said yet, marked as said. The mark
+    stands only when the report is written: a step commits at its end."""
+    rows = conn.execute(_EDITS + "where e.state = ? and e.why = ? order by e.rowid", (FOLDED, TOO_LONG)).fetchall()
+    conn.executemany("update edit set why = ? where tier = ? and id = ?",
+                     [(TOO_LONG_SAID, r["tier"], r["id"]) for r in rows])
+    return [{"id": r["id"], "tier": r["tier"], "skill": r["skill"]} for r in rows]
 
 
 def offer(conn, tier, edit_id, now):

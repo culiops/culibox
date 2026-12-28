@@ -35,7 +35,7 @@ def written(value, limit):
 def situations(entry):
     out, seen = [], set()
     for raw in items(field(entry, "situations")):
-        text = written(raw, check.SITUATION_CHARS)
+        text = written(raw, sk_list.SITUATION_CHARS)
         if text and sk_text.fold(text) not in seen and len(out) < sk_rules.SITUATIONS:
             seen.add(sk_text.fold(text))
             out.append(text)
@@ -48,7 +48,7 @@ def normal_cases(look, scenes):
     out = []
     for raw in items(field(scenes, "normal")):
         line = string(raw, "line")
-        text = written(field(raw, "situation"), check.SITUATION_CHARS)
+        text = written(field(raw, "situation"), sk_list.SITUATION_CHARS)
         expected = written(field(raw, "expected"), EXPECTED_CHARS)
         if line in given and text and expected:  # `check` gives no more lines than are used
             given.discard(line)
@@ -84,13 +84,13 @@ def cast(look, scenes):
         size = len(out)
         if not plan:
             for case in normal:
-                case["before"] = add(check.attempt(today, case["text"]))
+                case["before"] = add(sk_list.attempt(today, case["text"]))
         entry = {"id": edit["id"], "sits": [], "normal": []}
         for text in cases:
-            entry["sits"].append({"text": text, "before": add(check.attempt(today, text)),
-                                  "after": add(check.attempt(skill, text, rule))})
+            entry["sits"].append({"text": text, "before": add(sk_list.attempt(today, text)),
+                                  "after": add(sk_list.attempt(skill, text, rule))})
         for case in normal:
-            entry["normal"].append(dict(case, after=add(check.attempt(skill, case["text"], rule))))
+            entry["normal"].append(dict(case, after=add(sk_list.attempt(skill, case["text"], rule))))
         if not today or not sk_list.fits(out):
             del out[size:]
             look.say("%s: the list of this run has no room left, so it was not tried." % edit["id"])

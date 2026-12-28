@@ -10,8 +10,8 @@ marked, and is no reason to drop it.
 CuliBox asks the agent again once in a whole run, so `check` asks only when no edit at all can be used; else the bad
 ones are dropped and said. Run twice on the same answer it writes the same rows.
 
-An edit whose skill leaves no room in one item of `try` for a situation can never be tried: it is folded here,
-before `scenes` costs anything, and its id kept in the state under "too_long" for `report`.
+An edit with which the text leaves no room in one item of `try` for a situation can never be tried: it is folded here,
+before `scenes` costs anything, and the edit keeps why until a report has said it.
 
 out/output.json is {"check": "pass" or "retry", "message", "tries": the edits of this look that are still to be
 tried}. out/tries.json is {"skill" (its name), "lessons": [{"id" (the edit's), "lesson", "expected", "exchanges":
@@ -34,7 +34,6 @@ from pick import Look, counted, field, items, string
 
 VERDICTS = ("edit", "covered", "project", "once", "obsolete")
 FAILED = (sk_db.NO_EFFECT, sk_db.WORSE)
-SITUATION_CHARS = 1500  # a made-up situation as `scenes` writes it: 60 to 120 words are asked for
 
 UNSEEN = "it holds a character that cannot be seen"
 # Why write_edit did not open an edit.
@@ -129,26 +128,13 @@ def changed(edit, today):
     return apply(today, spans_of(changes, today)), ""
 
 
-def attempt(skill, situation, rule=""):
-    """What one item of `try` holds."""
-    text = "THE PROCEDURE:\n<procedure>\n%s\n</procedure>\n" % skill
-    if rule:
-        text += "\nRULES OF THIS PROJECT:\n<rules>\n%s\n</rules>\n" % rule
-    return text + "\nWHERE YOU ARE NOW:\n<situation>\n%s\n</situation>\n" % situation
-
-
 def too_long(edit, today):
-    """Whether the edit can never be tried: with the text as it is, or as it would be, one item of `try` has no room
-    for a situation. Room is kept for the longest one, so that `cast` never has to leave out, run after run, what
-    only a short situation would fit beside."""
-    worst = "\U0001f600" * SITUATION_CHARS
-    texts = [attempt(today, worst)]
+    """Whether the edit can never be tried: with the text as it would be, one item of `try` has no room for a
+    situation. `collect` chooses no skill whose text as it is leaves none."""
     try:
-        skill, rule = changed(edit, today)
-        texts.append(attempt(skill, worst, rule))
+        return sk_list.leaves_no_room(*changed(edit, today))
     except (Refused, ValueError, KeyError, IndexError, TypeError):
-        pass  # `cast` says that
-    return any(len(t.encode("utf-8")) > sk_list.MAX_ITEM_BYTES for t in texts)
+        return False  # `cast` says that
 
 
 def check_skill(changes, text, grown):
@@ -387,10 +373,7 @@ def fold_too_long(look):
     today = sk_db.today_text(look.conn, look.skill)
     long = [e for e in sk_db.untested(look.conn, look.skill, look.tier) if today and too_long(e, today)]
     for e in long:
-        sk_db.set_tried(look.conn, look.tier, e["id"], sk_db.FOLDED, e["tries"])
-    if long:
-        kept = sk_db.get_value(look.conn, look.app_run, "too_long", [])
-        sk_db.set_value(look.conn, look.app_run, "too_long", kept + [e["id"] for e in long])
+        sk_db.fold_too_long(look.conn, look.tier, e["id"])
 
 
 def tries_file(look):

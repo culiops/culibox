@@ -32,6 +32,7 @@ import time
 
 import sk_db
 import sk_io
+import sk_list
 import sk_rules
 
 DATA = "| "
@@ -294,6 +295,19 @@ def is_due(conn, skill, tier, last_look, now):
     return enough and week_since(last_look, now)
 
 
+def too_long_skills(conn, app_run):
+    """The picked skills whose text alone leaves no room for a situation, each said: no suggestion for one could be
+    tried, so nothing is paid for looking at it."""
+    found = set()
+    for row in conn.execute("select name from skill where picked = 1 and sha <> '' and whose <> 'missing' "
+                            "order by name").fetchall():
+        if sk_list.leaves_no_room(sk_db.today_text(conn, row["name"])):
+            found.add(row["name"])
+            sk_db.say(conn, app_run, "Skill %s: it is too long to be looked at (SKILL.md over about %d KB), so it was "
+                                     "not looked at." % (row["name"], sk_list.skill_room() // 1024))
+    return found
+
+
 def choose(conn, app_run, now):
     """The due look that has waited longest, ties by name, the Host first; {"due": 0, …} when there is none. It has
     waited since it was last chosen or last ended, whichever is later, so that a look that never gets to its end
@@ -304,9 +318,9 @@ def choose(conn, app_run, now):
     looks = conn.execute("select l.skill, l.tier, l.last_look, l.last_chosen, l.unfinished from look l join skill s "
                          "on s.name = l.skill where s.picked = 1 and l.stopped = '' and s.sha <> '' "
                          "and s.whose <> 'missing' order by l.skill, l.tier desc").fetchall()
-    due = []
+    due, long = [], too_long_skills(conn, app_run)
     for r in looks:
-        if not is_due(conn, r["skill"], r["tier"], r["last_look"], now):
+        if r["skill"] in long or not is_due(conn, r["skill"], r["tier"], r["last_look"], now):
             continue
         if r["unfinished"] >= sk_rules.MAX_UNFINISHED and not week_since(r["last_chosen"], now):
             line = "%s (%s): could not be finished %d times, so it is tried again only after %d days."
