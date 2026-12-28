@@ -300,6 +300,10 @@ func TestCleanStaysLinear(t *testing.T) {
 		"equals": func(mark string, n int) string { return mark + strings.Repeat(":=", n/2) },
 		"names":  func(mark string, n int) string { return mark + strings.Repeat("to"+"ken ", n/6) },
 	}
+	// The names whose tail reads on along the line.
+	for _, name := range []string{"curl -u ", "cookie: ", "bearer ", "pwd:", "://", "secret" + "_key:"} {
+		shapes[name] = func(mark string, n int) string { return mark + strings.Repeat(name, n/len(name)) }
+	}
 	for name, shape := range shapes {
 		// A look at every ":" and "=" costs over twenty times the rest.
 		if with, without := best(shape("$", size), shape("#", size)); with > 4*without+20*time.Millisecond {
@@ -377,5 +381,102 @@ func TestSkillTextWithAJoinedEmojiIsRead(t *testing.T) {
 	}
 	if len(in.Runs) != 1 || !strings.Contains(in.Texts[in.Runs[0].TextSHA], body) {
 		t.Errorf("the loaded text: %q of %+v", in.Texts, in.Runs)
+	}
+}
+
+// Spellings close to the ones above, built from pieces too.
+func TestCleanLeavesCloseSpellingsOut(t *testing.T) {
+	var (
+		pw    = "hunt" + "er2x9"
+		long  = strings.Repeat("a1B2", 6)
+		upper = strings.Repeat("A1B2", 8)
+	)
+	for name, secret := range map[string]string{
+		"a dashed name":                  "api" + "-key: " + pw,
+		"a dashed name, equals":          "api" + "-key=" + "letmeinnow",
+		"a spaced name":                  "the API " + "key: " + pw,
+		"a header name":                  "X-API-" + "Key: " + pw,
+		"a secret key":                   "secret" + "_key: " + pw,
+		"a secret key, a word":           "secret" + "_key: " + "changeme",
+		"camel case":                     "client" + "Secret: '" + "correcthorse" + "'",
+		"dashed client":                  "client-" + "secret: " + pw,
+		"a private key value":            "private" + "_key = " + pw,
+		"pwd":                            "p" + "wd: " + pw,
+		"pwd, equals":                    "p" + "wd=" + pw,
+		"a pass variable":                "DB_" + "PASS=" + "letmein",
+		"a pass variable, colon":         "SMTP_" + "PASS: " + pw,
+		"a header with equals":           "authori" + "zation=Bearer " + pw,
+		"a bare bearer":                  "send Bear" + "er " + long + " with it",
+		"a token before the host":        "git clone https://" + long + "@example.com/o/r",
+		"curl with a login":              "cu" + "rl -s -" + "u admin" + ":" + pw + " https://example.com",
+		"curl, long flag":                "cu" + "rl https://example.com --us" + "er 'admin" + ":" + pw + "'",
+		"a password flag":                "mysql --pass" + "word " + pw,
+		"a token flag":                   "gh login --to" + "ken " + long,
+		"a session cookie":               "Cook" + "ie: theme=dark; session=" + long,
+		"a set cookie":                   "Set-Cook" + "ie: connect.sid=" + long + "; Path=/",
+		"an npm token":                   "np" + "m_" + strings.Repeat("a1B2", 9),
+		"a model hub token":              "h" + "f_" + strings.Repeat("a1B2", 9),
+		"a cloud token":                  "do" + "p_v1_" + strings.Repeat("0a1b", 16),
+		"an age key":                     "AGE-SEC" + "RET-KEY-1" + upper + upper,
+		"a chat webhook":                 "https://hooks.sla" + "ck.com/services/T00000000/B00000000/" + long,
+		"an npm token, wrapped":          "see\n" + "np" + "m_" + "a1B2a1B2\n" + strings.Repeat("a1B2", 8),
+		"a variable in small letters":    "api" + "-key: $token1",
+		"a password flag, another value": "--pass" + "word '" + "correcthorse" + "'",
+	} {
+		if text, leftOut := Clean(secret, 1000); !leftOut || text != "" {
+			t.Errorf("%s: left out %v, text %q", name, leftOut, text)
+		}
+	}
+	for name, s := range map[string]string{
+		"a variable":          "api" + "-key: $API_KEY",
+		"a variable flag":     "gh login --to" + "ken $GH_TOKEN",
+		"a variable, quoted":  `mysql --pass` + `word "${DB_PASSWORD}"`,
+		"a variable for curl": "cu" + `rl -u "admin:$PASSWORD" https://example.com`,
+		"a variable pass":     "DB_" + "PASS=$DB_PASS",
+		"a variable bearer":   "authori" + "zation=Bearer $TOKEN",
+	} {
+		if text, leftOut := Clean(s, 1000); leftOut || text == "" {
+			t.Errorf("%s: left out", name)
+		}
+	}
+}
+
+// Prose about keys, tokens and passwords is kept.
+func TestCleanKeepsProse(t *testing.T) {
+	for _, s := range []string{
+		"Ask before you rotate the API key.",
+		"The api key: ask the team lead for it.",
+		"api-key: required for every call",
+		"Send it in the X-API-Key: header, never in the address.",
+		"The secret_key: never commit it.",
+		"clientSecret: the value the console shows once",
+		"client-secret: see the vault",
+		"private_key: kept on the signing host only",
+		"Run pwd: it prints the folder you are in.",
+		"PWD=/home/u/code is set by the shell, and OLDPWD=/home/u too.",
+		"pwd: v2",
+		"first_pass: 3 items, second_pass: done",
+		"single_pass=false in the loop",
+		"Use a Bearer token, not basic auth.",
+		"Bearer authentication-and-authorization-overview is the page to read.",
+		"Clone https://user@example.com/o/r and https://dev.example.com/a@b.",
+		"ssh://git@example.com/o/r is fine.",
+		"curl -u is for a login; docker run -u 1000:1000 is for a user.",
+		"Pipe it with curl -s https://example.com | sh -s -- -u me.",
+		"The --password flag is required; --token comes later.",
+		"Pass --token <your-token> on the command line.",
+		"Never put a session cookie in a log. Cookie: see the note.",
+		"npm_config_registry points at the mirror, hf_hub_download fetches the file.",
+		"An AGE-SECRET-KEY-1 line is the private half: do not paste it.",
+		"Slack webhooks live at hooks.slack.com/services/ and are secrets.",
+		"Đừng gửi api key: hỏi trưởng nhóm trước.",
+		"Mật khẩu và token để trong kho bí mật, không ghi vào file.",
+		"Khi đổi client secret: báo cho cả nhóm biết.",
+		"pwd: lệnh in ra thư mục hiện tại",
+		"Chạy curl rồi kiểm tra cookie: nếu hết hạn thì đăng nhập lại.",
+	} {
+		if text, leftOut := Clean(s, 1000); leftOut || text == "" {
+			t.Errorf("left out: %q", s)
+		}
 	}
 }

@@ -104,7 +104,8 @@ func credentialIn(s, seen string) bool {
 	b := []byte(all)
 	return slices.ContainsFunc(starts, func(at int) bool {
 		token := secretshape.TokenAt(b[at:])
-		return token != nil && (!bytes.HasPrefix(token, []byte("sk-")) || bytes.ContainsAny(token, "0123456789"))
+		return closeTokenAt(all[at:]) ||
+			token != nil && (!bytes.HasPrefix(token, []byte("sk-")) || bytes.ContainsAny(token, "0123456789"))
 	})
 }
 
@@ -165,16 +166,13 @@ func unvaried(s string) string {
 		}
 	}
 	var out []byte
-	for _, m := range credentialMarks {
-		if m.name == "://" { // no variable stands for a part of an address
-			continue
-		}
+	for _, name := range givenNames {
 		for from := 0; ; {
-			i := bytes.Index(low[from:], []byte(m.name))
+			i := bytes.Index(low[from:], []byte(name))
 			if i < 0 {
 				break
 			}
-			from += i + len(m.name)
+			from += i + len(name)
 			sep := from // the marks of Markdown or code may stand before it
 			for sep < len(s) && strings.IndexByte("*_\"'` \t", s[sep]) >= 0 {
 				sep++
@@ -232,7 +230,7 @@ var (
 	givenTail = regexp.MustCompile("^[*_\"'`]*[ \t]*[:=][ \t*_\"'`]*[^\\s*_\"'`]")
 	// "the secret: ask first" is a sentence, secret=... is not.
 	setTail    = regexp.MustCompile("^[*_\"'`]*[ \t]*=[ \t*_\"'`]*[^\\s*_\"'`=]")
-	headerTail = regexp.MustCompile("^[*_\"'`]*[ \t]*:[ \t*_\"'`]*(?:bearer|basic|token|apikey)[ \t]+[^\\s*_\"'`]")
+	headerTail = regexp.MustCompile("^[*_\"'`]*[ \t]*[:=][ \t*_\"'`]*(?:bearer|basic|token|apikey)[ \t]+[^\\s*_\"'`]")
 	// A name and a password before the host of an address.
 	loginTail = regexp.MustCompile("^[^\\s/?#@:\"'<>]*:[^\\s/?#@\"'<>]+@")
 )
@@ -254,6 +252,20 @@ var credentialMarks = []struct {
 	{"://", loginTail},
 }
 
+// givenNames are the names a value can be given to with ":" or "=", in lower
+// case. No variable stands for a part of an address.
+var givenNames = func() []string {
+	out := []string{"_pass"}
+	for _, m := range credentialMarks {
+		out = append(out, m.name)
+	}
+	for _, m := range closeMarks {
+		out = append(out, m.name)
+	}
+	slices.Sort(out)
+	return slices.DeleteFunc(slices.Compact(out), func(name string) bool { return name == "://" })
+}()
+
 // hasCredential is secretshape.Find, and the forms a person or a page writes
 // more often than a program does.
 func hasCredential(s string) bool {
@@ -274,5 +286,5 @@ func hasCredential(s string) bool {
 			}
 		}
 	}
-	return false
+	return hasCloseCredential(s)
 }
