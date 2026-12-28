@@ -804,12 +804,16 @@ func paidGrows(old, next manifest.PaidAPI) bool {
 func toolsGrow(old, next *manifest.Manifest) bool {
 	oldSteps := stepsByID(old)
 	for _, st := range next.Steps {
-		was, known := oldSteps[st.ID]
-		if known && st.Kind == "agent" && toolsRank(st.Tools) > toolsRank(was.Tools) {
+		if was, known := oldSteps[st.ID]; known && toolsWider(was, st) {
 			return true
 		}
 	}
 	return false
+}
+
+// toolsWider reports that the agent step st is offered tools that was was not.
+func toolsWider(was, st manifest.Step) bool {
+	return st.Kind == "agent" && toolsRank(st.Tools) > toolsRank(was.Tools)
 }
 
 // toolsRank orders manifest.Step.Tools by power. An unknown word of a stored

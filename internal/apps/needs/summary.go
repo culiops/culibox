@@ -137,6 +137,27 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	return strings.Join(parts, " · ")
 }
 
+// What an agent step's tools let it do, by toolsRank: as the new version has it,
+// and as it was.
+var (
+	toolsNow = [...]string{1: "read files", 2: "read and change files and run commands"}
+	toolsWas = [...]string{0: "no tool", 1: "only read files"}
+)
+
+// AddWidenedTools adds to the summary of a confirm-again each agent step that
+// gets more tools than old, the confirmed manifest, gave it: that alone changes
+// nothing else the summary says. It is shown, and no part of NeedsHash.
+func AddWidenedTools(summary string, old, next *manifest.Manifest) string {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		if was, known := oldSteps[st.ID]; known && toolsWider(was, st) {
+			summary += fmt.Sprintf(" · the agent step %s may now %s (before: %s)",
+				st.ID, toolsNow[toolsRank(st.Tools)], toolsWas[toolsRank(was.Tools)])
+		}
+	}
+	return summary
+}
+
 // agentSteps counts the agent steps, and among them those with each.
 func agentSteps(m *manifest.Manifest) (steps, lists int) {
 	for _, s := range m.Steps {

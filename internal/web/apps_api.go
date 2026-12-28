@@ -2221,14 +2221,18 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 		v.Unmet = append(v.Unmet, unmetProblem(u, at.rev))
 	}
 	stored, hhmm := "", ""
+	var confirmed store.Instance
 	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
 		stored, hhmm, v.Enabled, v.Paused = in.Params, in.ScheduleHHMM, in.Enabled, in.Paused
-		v.Existing = true
+		v.Existing, confirmed = true, in
 	}
 	if cat := e.Svc.Catalog(); cat != nil {
 		if a, ok := cat.Get(rt.app); ok {
 			v.Version = a.Version
 			v.Params = paramsView(a.Manifest, stored)
+			if old, err := apps.ConfirmedManifest(confirmed); err == nil {
+				v.Summary = needs.AddWidenedTools(v.Summary, old, a.Manifest)
+			}
 			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
 			if want := gitHubReads(a.Manifest); len(want) > 0 {
 				v.GitHub = e.gitHubView(rt.project, res, want, at)

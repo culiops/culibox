@@ -464,6 +464,8 @@ func (a *AgentExecutor) converse(ctx context.Context, as AgentStep, folder *step
 		Stdin:   strings.NewReader(prompt),
 		Live:    func(r io.Reader) { c.said = parseHeadlessStream(r) },
 		Timeout: limit,
+		// The items of a list share the step's time.
+		WaitInTimeout: as.Step.Each != "",
 	})
 	// The box is gone once Run returns (docker run --rm, or removed by name).
 	c.res, c.tunnels = res, e.closeNet(ctx, sn)
@@ -477,6 +479,8 @@ func (a *AgentExecutor) converse(ctx context.Context, as AgentStep, folder *step
 		return fail(ClassNeedUnmet, reasonNoBoxLayer)
 	case errors.Is(runErr, stepbox.ErrBusy):
 		return fail(ClassCrash, stepbox.ErrBusy.Error())
+	case errors.Is(runErr, stepbox.ErrNoTime):
+		return fail(ClassTimeout, stepbox.ErrNoTime.Error())
 	}
 	return fail(ClassCrash, "the step could not be started")
 }

@@ -32,6 +32,9 @@ type eachRig struct {
 	asked   []string // item ids in the order a box ran them
 	stdins  []string
 	budgets []string // --max-budget-usd of each box
+	ids     []string // the list's ids, in its order
+	// said is the structured output the last box of an item printed, by id.
+	said map[string]string
 	// play is what the box of one item does; the default answers well for $0.10.
 	play func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error)
 }
@@ -40,7 +43,7 @@ func newEachRig(t *testing.T, ids ...string) *eachRig {
 	t.Helper()
 	a := newAgentRig(t)
 	a.app.Manifest.Steps[0].Files = []string{"prompts.json"} // collect declares the list
-	r := &eachRig{agentRig: a, st: a.step("think")}
+	r := &eachRig{agentRig: a, st: a.step("think"), said: map[string]string{}}
 	r.st.Each, r.st.Tools, r.st.State = "collect/prompts.json", "none", "none"
 	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
 		return answered(s, 0.10), nil
@@ -56,7 +59,11 @@ func newEachRig(t *testing.T, ids ...string) *eachRig {
 		if i := slices.Index(s.Argv, "--max-budget-usd"); i >= 0 {
 			r.budgets = append(r.budgets, s.Argv[i+1])
 		}
-		return r.play(id, f, s)
+		res, err := r.play(id, f, s)
+		// A good answer names its item, so that no item can get another's.
+		res.Stdout = []byte(strings.ReplaceAll(string(res.Stdout), goodOutput, itemOutput(id)))
+		r.said[id] = structuredOutput(res.Stdout)
+		return res, err
 	}
 	r.items(ids...)
 	return r
@@ -64,6 +71,14 @@ func newEachRig(t *testing.T, ids ...string) *eachRig {
 
 // list writes the input step's list file as it is.
 func (r *eachRig) list(content string) {
+	var doc struct {
+		Items []struct{ ID string } `json:"items"`
+	}
+	_ = json.Unmarshal([]byte(content), &doc) // a bad list is the test's point
+	r.ids = nil
+	for _, it := range doc.Items {
+		r.ids = append(r.ids, it.ID)
+	}
 	r.earlier("collect", map[string]string{"prompts.json": content})
 }
 
@@ -85,7 +100,28 @@ func (r *eachRig) step1() AgentStep {
 
 func (r *eachRig) go1() AgentStepResult { return r.runAgent(r.step1()) }
 
+// itemOutput is goodOutput as the box of one item says it.
+func itemOutput(id string) string {
+	return strings.Replace(goodOutput, "three readings", "readings of "+id, 1)
+}
+
+// structuredOutput is the answer in the result line of a stream, "" for none.
+func structuredOutput(stream []byte) string {
+	for line := range bytes.SplitSeq(stream, []byte("\n")) {
+		var res struct {
+			Type   string          `json:"type"`
+			Output json.RawMessage `json:"structured_output"`
+		}
+		if json.Unmarshal(line, &res) == nil && res.Type == "result" {
+			return string(res.Output)
+		}
+	}
+	return ""
+}
+
 // results reads the step's kept output.json as "id:ok" or "id:<error class>".
+// Every id is one of the list's, once, and an answer is what that item's own
+// box said.
 func (r *eachRig) results() []string {
 	r.t.Helper()
 	raw, ok := r.kept("think", "output.json")
@@ -103,7 +139,15 @@ func (r *eachRig) results() []string {
 		r.t.Fatalf("output.json: %v", err)
 	}
 	var out []string
+	seen := map[string]bool{}
 	for _, res := range doc.Results {
+		if seen[res.ID] || !slices.Contains(r.ids, res.ID) {
+			r.t.Fatalf("result %q: twice, or no item of the list %q", res.ID, r.ids)
+		}
+		seen[res.ID] = true
+		if res.Error == "" && string(res.Output) != r.said[res.ID] {
+			r.t.Fatalf("result %s: output %s, its box said %s", res.ID, res.Output, r.said[res.ID])
+		}
 		switch {
 		case res.Error == "" && res.Output != nil:
 			out = append(out, res.ID+":ok")
@@ -206,7 +250,7 @@ func TestEachRunsEveryItemInItsOwnBox(t *testing.T) {
 	res := r.go1()
 	r.want(res, "a:ok", "b:ok", "c:ok")
 	raw, _ := r.kept("think", "output.json")
-	one := func(id string) string { return `{"id":"` + id + `","output":` + goodOutput + `}` }
+	one := func(id string) string { return `{"id":"` + id + `","output":` + itemOutput(id) + `}` }
 	if want := `{"results":[` + one("a") + `,` + one("b") + `,` + one("c") + `]}`; raw != want {
 		t.Fatalf("output.json %s, want %s", raw, want)
 	}
@@ -1162,4 +1206,28 @@ func TestEachInARun(t *testing.T) {
 			t.Fatalf("run %s/%s, step %s (%q)", row.State, row.Class, steps[0].Class, steps[0].Reason)
 		}
 	})
+}
+
+// The wait for an item's box is part of the step's time: an item whose wait used
+// it up is that item's timeout. A plain step's limit is its box's alone.
+func TestEachCountsTheStartWait(t *testing.T) {
+	r := newEachRig(t, "a", "b", "c")
+	r.play = func(id string, f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		if id == "b" {
+			return stepbox.Result{}, fmt.Errorf("stepbox: %w (the memory limit)", stepbox.ErrNoTime)
+		}
+		return answered(s, 0.10), nil
+	}
+	r.want(r.go1(), "a:ok", "b:timeout", "c:ok")
+	for _, s := range r.boxes {
+		if !s.WaitInTimeout {
+			t.Errorf("an item's box: the wait does not count")
+		}
+	}
+
+	plain := newAgentRig(t)
+	plain.runAgent(AgentStep{Instance: plain.instr, App: plain.app, RunID: testRun, Step: plain.step("think"), Attempt: 1})
+	if n := len(plain.box.steps); n != 1 || plain.box.steps[0].WaitInTimeout {
+		t.Errorf("a plain step: %d boxes, %+v", n, plain.box.steps)
+	}
 }

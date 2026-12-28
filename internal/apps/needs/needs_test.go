@@ -726,3 +726,35 @@ func TestToolsGrow(t *testing.T) {
 		}
 	}
 }
+
+// An update that only gives a step more tools adds nothing else to the summary a
+// person confirms again, so the step is named there.
+func TestAddWidenedTools(t *testing.T) {
+	with := func(tools string) *manifest.Manifest {
+		m := fixture(t)
+		for i := range m.Steps {
+			if m.Steps[i].Kind == "agent" {
+				m.Steps[i].Tools = tools
+			}
+		}
+		return m
+	}
+	for _, c := range []struct{ old, next, want string }{
+		{"none", "read", "before · the agent step think may now read files (before: no tool)"},
+		{"none", "", "before · the agent step think may now read and change files and run commands (before: no tool)"},
+		{"read", "", "before · the agent step think may now read and change files and run commands (before: only read files)"},
+		{"read", "none", "before"},
+		{"", "read", "before"},
+		{"none", "none", "before"},
+	} {
+		if got := AddWidenedTools("before", with(c.old), with(c.next)); got != c.want {
+			t.Errorf("tools %q to %q: %q, want %q", c.old, c.next, got, c.want)
+		}
+	}
+	// A step the old manifest did not have is not a widened one.
+	old := with("")
+	old.Steps = slices.DeleteFunc(old.Steps, func(s manifest.Step) bool { return s.Kind == "agent" })
+	if got := AddWidenedTools("before", old, with("")); got != "before" {
+		t.Errorf("a new step: %q", got)
+	}
+}
