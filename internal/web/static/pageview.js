@@ -51,12 +51,13 @@ async function pageImage(url, room, signal) {
 
 class PageView {
   // o = {path, box, onPick(group, name), onLink(address)}: the file, the session whose box holds it ("" for a file of the host), a press
-  // on an option, a press on a link that leads out of the page (as the page wrote it).
+  // on an option, a press on a link that leads out of the page (as the page wrote it). onScroll(y), if given: the reader scrolled.
   constructor(o) {
     this.path = o.path;
     this.box = o.box || "";
     this.onPick = o.onPick;
     this.onLink = o.onLink;
+    this.onScroll = o.onScroll || (() => {});
     this.page = null;        // what pageClean made of the text; null when it could not
     this.picks = null;       // pagepick.js's state, for the marks
     this.pics = new Map();   // an image's src as the page wrote it -> its data: address
@@ -143,7 +144,7 @@ class PageView {
     this.doc = doc;
     doc.addEventListener("click", (e) => this.press(e));
     doc.addEventListener("keydown", (e) => this.key(e));
-    doc.addEventListener("scroll", () => { this.y = this.scroll; }, { passive: true });
+    doc.addEventListener("scroll", () => { this.onScroll(this.scroll); }, { passive: true });
     doc.addEventListener("load", () => { if (this.put !== null && this.put === doc.defaultView.scrollY) this.go(); }, true); // an image arrived
     for (const t of ["dragover", "drop"]) doc.addEventListener(t, (e) => e.preventDefault()); // a file dropped here would open in the frame
     this.drawImages();

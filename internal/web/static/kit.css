@@ -971,4 +971,11 @@
   .pg-act { grid-area: act; max-width: 240px; }
   .pg-act > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   :is(.pg-bar, .pg-left, .pg-frame, .pg-gone)[hidden] { display: none; }
+  /* In a file viewer of a pane (viewer-tab.js) the page fills the scroller and scrolls itself. */
+  .viewer-content:has(> .pg) { overflow: hidden; }
+  .vt-seg { flex: none; display: flex; }
+  .vt-seg .vt-btn + .vt-btn { border-left: 0; }
+  .vt-seg .vt-btn { color: var(--muted); }
+  .vt-seg .vt-btn.on { background: var(--sel); color: var(--fg); border-color: var(--border); box-shadow: none; }
+  :is(.vt-seg, .vt-path)[hidden] { display: none; }
   /* === end shared: an agent's page === */

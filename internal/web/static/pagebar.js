@@ -15,11 +15,13 @@ function pageBarRender() {
 }
 
 class PageBar {
-  // o = {sid: () => the id of the session the page is open in, file: the page's name, state: what an earlier bar held, onChange(state)}.
+  // o = {sid: () => the id of the session the page is open in, file: the page's name, state: what an earlier bar held, onChange(state),
+  // show(sid): puts that session's terminal on the screen, where the page covers it (the phone)}.
   constructor(o) {
     this.sid = o.sid;
     this.file = o.file;
     this.onChange = o.onChange || (() => {});
+    this.show = o.show || null;
     this.state = o.state || pickNew([]);
     this.key = "";      // the options the buttons were made from
     this.shown = null;  // what the button says now: {how, sid, ok, why, label}
@@ -129,6 +131,7 @@ class PageBar {
     pasteAtPrompt(sid, {
       gate: () => { const s = this.live(sid); return s.how === "paste" ? s : Object.assign(s, { ok: false, why: "Not connected" }); },
       text: () => pickMessage(this.state, this.file),
+      show: this.show ? () => this.show(sid) : null,
       after: () => this.used(),
     });
   }
@@ -147,15 +150,16 @@ class PageBar {
 }
 
 class AgentPage {
-  // o = {path, box, sid, left}: `left` is what left() gave for the same file.
+  // o = {path, box, sid, left, show, onScroll}: `left` is what left() gave for the same file; show is PageBar's, onScroll PageView's.
   constructor(o) {
     const file = o.path.slice(o.path.lastIndexOf("/") + 1);
     this.view = new PageView({
       path: o.path, box: o.box,
       onPick: (group, name) => this.bar.press(group, name),
       onLink: (url) => { openAgentLink(url, { source: "page", where: file }); },
+      onScroll: o.onScroll,
     });
-    this.bar = new PageBar({ sid: o.sid, file, state: o.left || null, onChange: (state) => this.view.showPicks(state) });
+    this.bar = new PageBar({ sid: o.sid, file, state: o.left || null, show: o.show, onChange: (state) => this.view.showPicks(state) });
     this.el = document.createElement("div");
     this.el.className = "pg";
     this.el.append(this.view.el, this.bar.el);

@@ -193,6 +193,22 @@ test("what was picked comes back with the bar that takes this one's place", () =
   assert.equal(s.note.value, "n");
 });
 
+test("the phone shows the terminal first, then the same checks and the paste", () => {
+  const r = rig();
+  const seen = [];
+  r.p.ctx.__show = (sid) => { seen.push(sid + ":" + r.pasted.length); };
+  r.p.run("bar__.show = __show");
+  r.pick("Tabs");
+  r.act().click();
+  assert.deepEqual(seen, ["a:0"]);
+  assert.equal(r.pasted.length, 1);
+  // Refused at the gate: the page stays where it is.
+  r.row.activity = "working"; r.row.need = "";
+  r.pick("Tabs");
+  r.act().click();
+  assert.equal(seen.length, 1);
+});
+
 test("source pins: the bar has no way of its own to type into a terminal", () => {
   const code = src("pagebar.js").replace(/^\s*\/\/.*$/gm, "").replace(/\s\/\/ .*$/gm, "");
   assert.doesNotMatch(code, /\.paste\(|sendText|sendKey|insertTextAtPrompt|\\r|setTimeout|await |\.then\(|innerHTML|\bclaude\b/i);

@@ -138,7 +138,7 @@ function viewerPage() {
     clampScroll: (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0),
     extOf: (p) => { const b = String(p).split("/").pop(); const i = b.lastIndexOf("."); return i < 0 ? "" : b.slice(i + 1).toLowerCase(); },
     IMAGE_EXTS: new Set(["png"]),
-    MD_EXTS: new Set(["md"]),
+    MD_EXTS: new Set(["md"]), PAGE_EXTS: new Set(["html"]),
     markLayoutUnsaved() {},
     showToast() {},
     ViewerFind: class { constructor() { this.el = new El("div", doc); this.isOpen = false; } refresh() {} close() {} },

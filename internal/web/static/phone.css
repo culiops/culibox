@@ -414,4 +414,17 @@
   #app-runs-page .apprun-approve > p > .btn { flex: none; margin-left: auto; }
   #app-runs-page .apprun-notice:has(> .btn) { display: flex; align-items: center; gap: 8px; }
   #app-runs-page .apprun-notice > .btn { flex: none; margin-left: auto; }
+  /* An agent's page (kit.css .pg-*; pagebar.js): the bar's three rows are the options, the message, and the note beside Paste. Each question
+     is one row that scrolls sideways, so the page keeps the height. A field under 16px makes iOS zoom in. */
+  .pg-bar, .pg-bar.is-many { grid-template: "opts opts" auto "said said" auto "note act" auto / minmax(0, 1fr) minmax(0, auto); gap: 6px 8px; padding: 8px 10px; }
+  .pg-opts { max-height: 150px; }
+  .pg-q { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .pg-bar:not(.is-many) .pg-qname.is-pick { display: none; }
+  .pg-qname { flex: none; max-width: 60vw; font-size: 14px; }
+  .pg-opt { flex: none; max-width: 80vw; padding: 0 14px; font-size: 16px; }
+  .pg-note { height: var(--tap); font-size: 16px; }
+  .pg-said { max-height: 40px; font-size: 14px; line-height: 20px; }
+  .pg-act { max-width: 56vw; font-size: 16px; }
+  .pg-left { font-size: 13px; line-height: 18px; }
+  html.kbd-open .pg-opts { max-height: 96px; } /* with the keyboard up two questions stay in view, and some of the page */
 }

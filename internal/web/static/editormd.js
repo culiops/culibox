@@ -48,8 +48,6 @@ function editorMdIs(tab) {
 }
 
 // editorPageIs: a file that has a Page view: an HTML file.
-const PAGE_EXTS = new Set(["html", "htm"]);
-
 function editorPageIs(tab) {
   return !tab.inner && PAGE_EXTS.has(extOf(tab.path));
 }

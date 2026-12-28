@@ -152,14 +152,15 @@ function reviewBarPaint(bar, st, sid) {
 // pasteAtPrompt puts a block of text at session `sid`'s prompt: the notes of this bar, and the answer to an agent's page (pagebar.js).
 //   gate()   {ok, why, label: "Paste to <session>"}, read now;
 //   text()   {ok, why, text}, the block;
-//   after()  the block is at the prompt.
+//   after()  the block is at the prompt;
+//   show()   puts the terminal on the screen, if it may be behind something Full mode is not (the phone, where a file covers it).
 // It refuses at once on the state (no point leaving Full mode for a paste that cannot happen), then leaves Full mode when it is on and
 // pastes from where the prompt is on screen. The state is read AGAIN inside pasteAtPromptNow, which is what decides.
 function pasteAtPrompt(sid, o) {
   if (!sid) return false;
   const st = o.gate();
   if (!st.ok) { showToast(st.why, { error: true }); return false; }
-  editorRunLeavingFull(() => { pasteAtPromptNow(sid, o); });
+  editorRunLeavingFull(() => { if (o.show) o.show(); pasteAtPromptNow(sid, o); });
   return true;
 }
 
