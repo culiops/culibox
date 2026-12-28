@@ -37,6 +37,7 @@ func TestArtifactOff(t *testing.T) {
 
 // The whole way: what Build hands a box, and a Host session.
 func TestBuildTurnsArtifactsOffInABox(t *testing.T) {
+	fakeClaudeOnPath(t) // a Host session's program is looked up here, and CI has no Claude Code
 	for _, runtime := range []string{config.RuntimeBox, config.RuntimeHost} {
 		l := boxedLauncher(t, []config.AgentConfig{{Name: "claude", Bin: "claude"}})
 		_, env, err := l.Build(SpawnSpec{Agent: "claude", Runtime: runtime})

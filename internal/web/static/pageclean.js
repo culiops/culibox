@@ -77,7 +77,7 @@ function pageCssOut(text) {
     if (end < 0) end = src.length;
     else { const g = low.indexOf(">", end); next = g < 0 ? src.length : g + 1; }
     const attrs = src.slice(m.index + 6, gt).trimEnd().replace(/\/$/, "").trimEnd();
-    out += src.slice(at, m.index) + "<style" + attrs + ' data-cb-css="' + css.length + '"></style>';
+    out += src.slice(at, m.index) + '<style data-cb-css="' + css.length + '"' + attrs + "></style>"; // first: of two of one name a browser keeps the first
     css.push(src.slice(gt + 1, end));
     at = open.lastIndex = next;
   }
@@ -89,6 +89,19 @@ function pageCssOut(text) {
 // else (a range in a media query) stays. "<!--" at the start, the old way to hide CSS from browsers, would swallow the first rule once escaped.
 function pageCssIn(css) {
   return String(css).replace(/^(\s*)<!--/, "$1").replace(/<(?=\/)/g, "<\\").replace(/<(?=[a-z!?])/gi, "\\3c ");
+}
+
+// pageCssBack puts the CSS back into its <style> tags, each piece once: a page that writes the number of a long one on many tags would
+// make more text of it than the tab can hold. A style of the page's own that was not taken out is empty after the cleaning or was written
+// to look like one of ours: its text goes.
+function pageCssBack(doc, css) {
+  const rest = new Map(css.map((c, i) => [String(i), c]));
+  for (const s of doc.querySelectorAll("style")) {
+    const n = s.getAttribute("data-cb-css");
+    s.removeAttribute("data-cb-css");
+    s.textContent = rest.has(n) ? pageCssIn(rest.get(n)) : "";
+    rest.delete(n);
+  }
 }
 
 // pageCssLeft counts what the CSS asks for from outside the text: {sheets, other}. The policy refuses each; this is for the line that says so.
@@ -170,7 +183,7 @@ function pageUses(doc) {
     }
     for (const a of [...el.attributes]) if (/^(xlink:)?href$/i.test(a.name)) uses.push({ el, a, inside, to: pcNormalize(a.value).slice(1) });
   }
-  const used = new Set(uses.map((u) => u.to));
+  const used = new Set(uses.map((u) => u.to).filter(Boolean)); // without "", the id of every element that has none
   const sizes = new Map(); // id -> characters
   let left = PAGE_USE_COPIES;
   for (const u of uses) {
@@ -262,12 +275,7 @@ function pageClean(text, opts) {
   const found = pageWalk(doc);
   pageUses(doc);
   const style = (css) => { const s = doc.createElement("style"); s.textContent = css; return s; };
-  for (const s of doc.querySelectorAll("style")) {
-    const n = s.getAttribute("data-cb-css");
-    s.removeAttribute("data-cb-css");
-    // A style of the page's own that was not taken out is empty after the cleaning or was written to look like one of ours: its text goes.
-    s.textContent = n !== null && /^\d+$/.test(n) && Number(n) < cut.css.length ? pageCssIn(cut.css[Number(n)]) : "";
-  }
+  pageCssBack(doc, cut.css);
   const csp = doc.createElement("meta");
   csp.setAttribute("http-equiv", "Content-Security-Policy");
   csp.setAttribute("content", PAGE_CSP);
@@ -279,5 +287,5 @@ function pageClean(text, opts) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUses, pageCssOut, pageCssIn, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
+  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUses, pageCssOut, pageCssIn, pageCssBack, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
 }

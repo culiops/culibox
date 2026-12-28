@@ -19,7 +19,7 @@ test("the CSS is taken out whole, whatever it holds", () => {
   assert.deepEqual(P.pageCssOut("a<style>x{content:'<b'}</style>b"), { text: 'a<style data-cb-css="0"></style>b', css: ["x{content:'<b'}"] });
   const two = P.pageCssOut("<STYLE media=\"print\">p{}</STYLE ><style>/* the <header> */q{}</style>");
   assert.deepEqual(two.css, ["p{}", "/* the <header> */q{}"]);
-  assert.equal(two.text, '<style media="print" data-cb-css="0"></style><style data-cb-css="1"></style>');
+  assert.equal(two.text, '<style data-cb-css="0" media="print"></style><style data-cb-css="1"></style>');
 });
 
 test("a <style> that is not a tag is left alone: in a script, a comment, a title, a longer name", () => {
@@ -107,7 +107,7 @@ test("DOMPurify gets the whole document with the settings below, and its safety 
   assert.ok(!("SAFE_FOR_XML" in P.PAGE_PURIFY) && !/SAFE_FOR_XML/.test(src));
   assert.ok(Object.isFrozen(P.PAGE_PURIFY) && Object.isFrozen(P.PAGE_PURIFY.FORBID_TAGS));
   assert.match(src, /opts\.purify\.sanitize\(cut\.text, Object\.assign\(\{\}, PAGE_PURIFY\)\)/);
-  assert.ok(src.indexOf(".sanitize(") < src.indexOf("pageCssIn(cut.css["), "the CSS goes back after the cleaning");
+  assert.ok(src.indexOf(".sanitize(") > 0 && src.indexOf(".sanitize(") < src.indexOf("pageCssBack(doc, cut.css)"), "the CSS goes back after the cleaning");
 });
 
 test("ids that are also names of the document's own (before, title, links) stay: a page's CSS-only tabs hang on them", () => {
@@ -163,7 +163,22 @@ test("<use> has one limit for all it copies, long words and long lines too", () 
   assert.deepEqual(usesLeft(["path", { id: "p", d: "M".repeat(P.PAGE_USE_COPIES * 0.6) }], use("p"), use("p")), [true, false]);
 });
 
+test("CuliBox's own number comes before the page's, for a browser keeps the first of two", () => {
+  assert.equal(P.pageCssOut("<style data-cb-css=0>p{}</style>").text, '<style data-cb-css="0" data-cb-css=0></style>');
+  assert.equal(P.pageCssOut("<style/media=print>p{}</style>").text, '<style data-cb-css="0"/media=print></style>');
+});
+
+test("each piece of CSS goes back once, whatever numbers the page writes", () => {
+  // 100 tags with the number of one 200 KB piece made 20 MB of it (measured): a 2 MiB file could stop CuliBox's own tab.
+  const tag = (n) => ({ n, textContent: "page's own", getAttribute() { return this.n; }, removeAttribute() { this.n = null; } });
+  const tags = ["0", "0", "1", "0", "7", "x", null].map(tag);
+  P.pageCssBack({ querySelectorAll: () => tags }, ["a{}", "b{}"]);
+  assert.deepEqual(tags.map((t) => t.textContent), ["a{}", "", "b{}", "", "", "", ""]);
+  assert.ok(tags.every((t) => t.n === null));
+});
+
 test("a <use> of nothing loses its address and stops nothing", () => {
+  assert.deepEqual(usesLeft(["symbol", { id: "i" }, ["path", { d: "M0 0" }]], use("i"), use(""), use("i")), [true, false, true], "the good ones beside it");
   assert.deepEqual(usesLeft(["div", { id: "" }], use(""), use("gone"), ["g", { id: "a%62" }], use("a%62")), [false, false, false]);
 });
 
@@ -176,5 +191,5 @@ test("a long run of spaces does not hold the page: a tag's, an address's", () =>
     const ms = Number(process.hrtime.bigint() - t0) / 1e6;
     assert.ok(ms < 3000, what + " took " + ms + " ms");
   }
-  assert.deepEqual(P.pageCssOut("<style media=print  /  >p{}</style>").text, '<style media=print data-cb-css="0"></style>');
+  assert.deepEqual(P.pageCssOut("<style media=print  /  >p{}</style>").text, '<style data-cb-css="0" media=print></style>');
 });

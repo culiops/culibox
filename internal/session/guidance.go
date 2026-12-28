@@ -41,9 +41,10 @@ func cloneGuidance(of string, push, autoReturn bool) string {
 
 // pageGuidance is the part of the start note that says how to show the person a page
 // (a mockup, design options): as a file CuliBox opens, not as an address in the box.
-// Measured on 2026-12-28 with "<short name>" for the option's words: 10 of 10 requests
-// ended with a page, 5 of 10 without the note. The words of an option are asked for
-// as the page has them, because the person's pick comes back under data-choice.
+// Measured on 2026-12-28 with Claude Code 2.1.354: 10 of 10 requests ended with a page,
+// 5 of 10 without the note, and all 22 options were named in words their page shows (asked
+// for a "<short name>", most were not). Those words matter: the person's pick comes back
+// under data-choice. Measure again when this text changes.
 const pageGuidance = `To show the user a page, a mockup or design options, write one self-contained .html file in the workspace (inline CSS, no JavaScript, no remote files) and end your turn with its path: CuliBox opens it for them. Mark each option with data-choice="<its name, in the same words the page shows>"; their pick comes back as their next message. Do not start a server to show them something, they cannot reach ports in this box. A server for your own checks is fine.`
 
 // maxGuidanceNames caps how many names of one kind credGuidance lists, so a
