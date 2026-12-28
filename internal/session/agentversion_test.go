@@ -297,7 +297,7 @@ func TestUpdateAgentWithoutAModeAtTheEnd(t *testing.T) {
 	r.atEnd(t, "")
 	r.s.options[config.PermissionModeKey] = "auto"
 	_, note, err := r.m.UpdateAgent(r.s.ID, "")
-	if got := r.l.last().Options[config.PermissionModeKey]; err != nil || got != config.ManualMode || !strings.HasSuffix(note, "as in your last message.") {
+	if got := r.l.last().Options[config.PermissionModeKey]; err != nil || got != config.ManualMode || !strings.HasSuffix(note, "the last one CuliBox saw.") {
 		t.Fatalf("%v, %q, %v", got, note, err)
 	}
 }

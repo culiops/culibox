@@ -3,6 +3,7 @@ package session
 import (
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,7 +218,7 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 	if _, _, reg := m.peekAndReg(id); reg != regStatusIdle {
 		return nil, "", ErrAgentBusy
 	}
-	var before int64
+	before := int64(math.MaxInt64) // not readable now: nothing in it is sure to be new
 	if f, fi, there := l.openTranscript(); there {
 		before = fi.Size()
 		f.Close()
@@ -270,9 +271,9 @@ func (m *Manager) keepMode(s *Session, l located, before int64) (note string) {
 	case known && now == last && sure:
 		return ""
 	case known && now == last:
-		return "Permission mode is " + config.PermissionModeLabel(now) + " now, as in your last message."
+		return "Permission mode is " + config.PermissionModeLabel(now) + " now, the last one CuliBox saw."
 	case known:
-		return "Permission mode is " + config.PermissionModeLabel(now) + " now. Before the restart it was " + config.PermissionModeLabel(last) + "."
+		return "Permission mode is " + config.PermissionModeLabel(now) + " now. The last one CuliBox saw before the restart was " + config.PermissionModeLabel(last) + "."
 	}
 	return "Permission mode is " + config.PermissionModeLabel(now) + " now. CuliBox could not tell which one it was before the restart."
 }
