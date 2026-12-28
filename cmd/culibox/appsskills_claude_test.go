@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -75,7 +76,7 @@ func TestAppsSkillProject(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		want := skillruns.Project{Name: "proj", Folder: c.folder, BoxKeys: keys(c.boxes)}
+		want := skillruns.Project{Name: "proj", Folder: c.folder, InPlace: c.project.CloneOf == "", BoxKeys: keys(c.boxes)}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, want %+v", name, got, want)
 		}
@@ -106,6 +107,50 @@ func TestAppsSkillProject(t *testing.T) {
 	pj.damaged = errors.New("damaged")
 	if _, err := appsSkillProject(d)("proj"); err == nil || errors.Is(err, apps.ErrNoProject) {
 		t.Errorf("an unreadable projects file: %v", err)
+	}
+}
+
+// A project is in place when a box of it works in its folder and no box works on
+// a copy of that folder: a copy's work comes home by a merge, which can bring
+// .agents/skills there, and those are then not read as the person's.
+func TestAppsSkillProjectInPlace(t *testing.T) {
+	d, pj, repo, copyDir := skillDeps(t)
+	link := filepath.Join(d.home, "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(repo, "svc")
+	writeFile(t, filepath.Join(sub, "AGENTS.md"), "a part\n")
+	was := appsFoldPaths
+	t.Cleanup(func() { appsFoldPaths = was })
+	for name, c := range map[string]struct {
+		folder, copied string // proj's default folder, and what another project copies
+		fold, want     bool
+	}{
+		"no other copy":              {repo, "", false, true},
+		"the folder is copied":       {repo, repo, false, false},
+		"copied by another spelling": {repo, link, false, false},
+		"reached by a link":          {link, repo, false, false},
+		"a folder that holds it":     {sub, repo, false, false},
+		"a folder inside it":         {repo, sub, false, true},
+		"a folder beside it":         {repo, repo + "-other", false, true},
+		"another case, Linux":        {repo, strings.ToUpper(repo), false, true},
+		"another case, macOS":        {repo, strings.ToUpper(repo), true, false},
+		"a folder that is not there": {repo + "-gone", repo + "-gone", false, false},
+	} {
+		appsFoldPaths = c.fold
+		pj.set(config.AgentConfig{Name: "proj", DefaultCwd: c.folder})
+		pj.set(config.AgentConfig{Name: "other", CloneOf: c.copied, DefaultCwd: copyDir})
+		got, err := appsSkillProject(d)("proj")
+		if err != nil || got.InPlace != c.want {
+			t.Errorf("%s: InPlace %v, %v; want %v", name, got.InPlace, err, c.want)
+		}
+	}
+	// A project on a copy is never in place, whatever the others do.
+	pj.set(config.AgentConfig{Name: "other"})
+	pj.set(config.AgentConfig{Name: "proj", CloneOf: repo, DefaultCwd: copyDir})
+	if got, err := appsSkillProject(d)("proj"); err != nil || got.InPlace {
+		t.Errorf("a copy: InPlace %v, %v", got.InPlace, err)
 	}
 }
 
