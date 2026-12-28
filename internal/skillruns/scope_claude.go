@@ -285,9 +285,9 @@ var boxNoteName = regexp.MustCompile(`(?i)\.box(-[0-9a-f]{6})?\.`)
 // it: a box writes its own header, and notes of boxes are copied into the
 // Host's folder. A note is the Host's only on proof: a Host run has its
 // session, the Host's own transcript of that session shows the agent writing
-// that file of that folder (saved), and CuliBox's records show no box with a
-// note of its name. The
-// records alone are no proof, as they can be lost. Anything else is box.
+// that file of that folder (saved), CuliBox's records show no box with a note of
+// its name, and no box can write the file itself (boxMayWrite). The records
+// alone are no proof, as they can be lost. Anything else is box.
 func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]bool) []Note {
 	out := []Note{}
 	if r.folder == "" || len(host)+len(boxes) == 0 {
@@ -393,7 +393,9 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 				return samePath(d, dir) || r.claudeMayResolve(d) && r.claudeLeadsTo(d, dir)
 			}
 			if sure && host[session] && slices.ContainsFunc(wrote[[2]string{session, e.Name}], here) &&
-				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
+				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) &&
+				// The folder the links end in counts too: a box's work there can change the note.
+				!r.boxMayWrite(filepath.Join(dir, e.Name)) {
 				tier = TierHost
 			}
 			key := [3]string{e.Name, session, text}

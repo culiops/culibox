@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 // FuzzReadClaude: no transcript panics the reader or gets past a limit.
@@ -26,6 +28,7 @@ func FuzzReadClaude(f *testing.F) {
 		f.Add(b)
 	}
 	f.Add([]byte(skillCall("ship") + loadedText("/home/u/s", "body") + said("a\u202eb") + typed("token\n: x\u200b")))
+	f.Add([]byte(skillCall("ship") + loadedText("/home/u/s", "Press 1\ufe0f\u20e3 first.")))
 	f.Add([]byte(skillCall("ship") + `{"type":"user","timestamp":"0000-01-01T00:00:00+23:00","message":{"role":"user","content":"x"}}`))
 
 	f.Add([]byte(`{"type":"assistant","uuid":"w-1","sessionId":"11111111-aaaa-4aaa-8aaa-111111111111","message":{"id":"m","role":"assistant",` +
@@ -58,7 +61,8 @@ func FuzzReadClaude(f *testing.F) {
 			t.Fatalf("%d runs, %d texts", len(tr.Runs), len(tr.Texts))
 		}
 		for sha, text := range tr.Texts {
-			if len(text) > maxLoadedBytes || sha != shaOf(text) || visible(text) != text || credential(text) {
+			// A skill's text keeps a keycap and a joined emoji (safeReadText).
+			if u := hidden.Unjoined(text); len(text) > maxLoadedBytes || sha != shaOf(text) || visible(u) != u || credential(text) {
 				t.Fatalf("text of %d bytes under %s", len(text), sha)
 			}
 		}

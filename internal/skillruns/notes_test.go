@@ -373,3 +373,38 @@ func TestNoteOfAFolderLinkedThroughACopy(t *testing.T) {
 		})
 	}
 }
+
+// The person's link may take the memory folder into a place where a box's work
+// comes home, and that work can change the note after the Host wrote it.
+func TestNoteOfAMemoryFolderThatEndsWhereABoxWrites(t *testing.T) {
+	inProject := func(w *world) string { return filepath.Join(w.proj, "docs", "memory") }
+	inDotfiles := func(w *world) string {
+		return filepath.Join(w.repo(filepath.Join(w.home, "dotfiles"), "main"), "memory")
+	}
+	for name, c := range map[string]struct {
+		tier Tier
+		end  func(w *world) string // nil: the memory folder is no link
+		box  func(w *world, p *Project)
+	}{
+		"the project copied now":              {TierBox, inProject, func(w *world, p *Project) { p.CopiedFrom = []string{w.proj} }},
+		"a box branch left in the project":    {TierBox, inProject, func(w *world, _ *Project) { w.repo(w.proj, "box/fix") }},
+		"a record of a return to the project": {TierBox, inProject, func(w *world, _ *Project) { w.imported(w.proj) }},
+		"a dotfiles repository a box worked in": {TierBox, inDotfiles,
+			func(w *world, _ *Project) { w.repo(filepath.Join(w.home, "dotfiles"), "box/fix") }},
+		"no link":                              {TierHost, nil, func(*world, *Project) {}},
+		"a dotfiles repository no box touched": {TierHost, inDotfiles, func(*world, *Project) {}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := noted(t)
+			if c.end != nil {
+				end := c.end(w)
+				w.mkdir(end)
+				w.link(end, w.memory())
+			}
+			w.write(w.memoryFile("lesson.md"), note(sidA, "A lesson."))
+			p := w.project()
+			c.box(w, &p)
+			wantTier(t, w.collect(p, "ship"), "lesson.md", c.tier)
+		})
+	}
+}

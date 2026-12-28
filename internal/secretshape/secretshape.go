@@ -120,10 +120,16 @@ func Find(b []byte) (rule string, ok bool) {
 	return "", false
 }
 
-// TokenAt reports whether a token starts at b's first byte, whatever stood
-// before it: for a caller that knows a line began there, after the lines were
-// joined.
-func TokenAt(b []byte) bool { return tokenAt.Match(b[:min(len(b), tokenWindow)]) }
+// TokenAt is the token that starts at b's first byte, nil when none does,
+// whatever stood before it: for a caller that knows a line began there, after
+// the lines were joined. No more than tokenWindow bytes of it are given. It is
+// cheap enough to ask at every line: the rule runs only behind a stem.
+func TokenAt(b []byte) []byte {
+	if !tokenStems.starts(b) {
+		return nil
+	}
+	return tokenAt.Find(b[:min(len(b), tokenWindow)])
+}
 
 // hasToken reports whether a token starts in b at a byte that is not right
 // after a token character. A byte at or above 0x80 before it belongs to a rune
@@ -249,6 +255,19 @@ func newLiterals(ss []string) literals {
 		}
 	}
 	return out
+}
+
+// starts reports that b begins with one of the literals.
+func (ls literals) starts(b []byte) bool {
+	for _, g := range ls {
+		for _, l := range g.lits {
+			// The first byte first, as in each.
+			if len(b) >= len(l.s) && b[0] == l.s[0] && bytes.Equal(b[:len(l.s)], l.s) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // each calls f with every literal found in b and its offset, until f says true.

@@ -98,9 +98,10 @@ func credentialIn(s, seen string) bool {
 		return true
 	}
 	// A wrapped token that began a line now stands right behind the last word of
-	// the line before, where no token is looked for.
+	// the line before, where no token is looked for. A list with one sk-SK or
+	// sk-learn a line reads the same way: a key has a digit in it, such a list not.
 	b := []byte(all)
-	return slices.ContainsFunc(starts, func(at int) bool { return secretshape.TokenAt(b[at:]) })
+	return slices.ContainsFunc(starts, func(at int) bool { return bytes.ContainsAny(secretshape.TokenAt(b[at:]), "0123456789") })
 }
 
 // The one value that is no credential is the name of a variable in capitals,

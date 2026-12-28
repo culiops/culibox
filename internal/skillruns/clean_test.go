@@ -43,6 +43,7 @@ func TestCleanLeavesCredentialsOut(t *testing.T) {
 		"wrapped after a letter":    "see\n" + "xo" + "xb-12345\n" + "67890abc",
 		"wrapped after a digit":     "step 1\n  " + "gh" + "p_a1B2a1B2\n  " + strings.Repeat("a1B2", 8),
 		"wrapped in its prefix":     "see\n" + "gh" + "\np_" + a,
+		"wrapped, a digit far in":   "see\n" + "s" + "k-proj-\n" + strings.Repeat("ab", 12) + "7",
 	} {
 		for _, max := range []int{100, 100000} {
 			if text, leftOut := Clean(secret, max); !leftOut || text != "" {
@@ -70,6 +71,9 @@ func TestCleanKeepsWords(t *testing.T) {
 		"the Authorization header takes a bearer token",
 		"it keeps a\nsk-based index\nof the notes",
 		"then run\nfc-list and\nfc-cache -f",
+		// Read on from a line's start these have the shape of a token, but no digit.
+		"ru-RU\nsk-SK\nsl-SI\nsv-SE\nta-IN",
+		"python\nsk-learn\nsk-image\nsk-video",
 	} {
 		if text, leftOut := Clean(s, 100); leftOut || text != s {
 			t.Errorf("Clean(%q) = %q, %v", s, text, leftOut)
