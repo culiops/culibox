@@ -65,6 +65,13 @@ var inPlaceGuardFiles = []string{"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".
 // InPlaceGuardFiles returns a copy of the guarded file names.
 func InPlaceGuardFiles() []string { return slices.Clone(inPlaceGuardFiles) }
 
+// inPlaceGuardDirs are the folders directly in an in-place workspace that the
+// box cannot write: .git when there is one, .claude always.
+var inPlaceGuardDirs = []string{".git", ".claude"}
+
+// InPlaceGuardDirs returns a copy of the guarded folder names.
+func InPlaceGuardDirs() []string { return slices.Clone(inPlaceGuardDirs) }
+
 const (
 	maxGitFile        = 1 << 20 // config, gitfile, commondir: larger is not a real repo's
 	maxSymlinkFollows = 40      // as the kernel's ELOOP limit
@@ -191,7 +198,7 @@ func inPlaceDerive(wsp workspace, files *[]guardFile) ([]Mount, error) {
 
 	// 2. A symlink at a guarded name is a redirect the box can re-point.
 	info := map[string]fs.FileInfo{}
-	for _, name := range append([]string{".git", ".claude"}, inPlaceGuardFiles...) {
+	for _, name := range append(InPlaceGuardDirs(), inPlaceGuardFiles...) {
 		fi, err := root.Lstat(name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

@@ -34,7 +34,10 @@ package runner
 //
 // "tier" is host or box; "how" is typed, queued, accepted, picked or unknown;
 // "ended" is next_skill, clear, messages or session_end; "whose" is project,
-// person, linked, library, plugin or missing. Where a skill is on the Host
+// person, linked, library, plugin or missing. An entry of "skills" and of
+// "rules" has "box_may_write": true when a box can write the file it is of, or
+// has written there (skillruns.Skill.BoxMayWrite); it is left out otherwise.
+// Such a text may be a box agent's words. Where a skill is on the Host
 // (skillruns.Skill.Place) is not handed over: an app gets no path of the Host.
 
 import (
@@ -89,11 +92,14 @@ type indexSkill struct {
 	Name  string `json:"name"`
 	SHA   string `json:"sha"`
 	Whose string `json:"whose"`
+	// BoxMayWrite is skillruns.Skill's, as of a rules file.
+	BoxMayWrite bool `json:"box_may_write,omitempty"`
 }
 
 type indexRule struct {
-	N    int    `json:"n"`
-	Name string `json:"name"`
+	N           int    `json:"n"`
+	Name        string `json:"name"`
+	BoxMayWrite bool   `json:"box_may_write,omitempty"`
 }
 
 // skillRunsInput collects the records for a step that takes a source with
@@ -171,13 +177,13 @@ func skillRunsFiles(picked []string, got skillruns.Input) (fstest.MapFS, error) 
 		add("texts/"+sha+".md", []byte(text))
 	}
 	for i, s := range got.Skills {
-		index.Skills = append(index.Skills, indexSkill{N: i + 1, Name: s.Name, SHA: s.SHA, Whose: s.Whose})
+		index.Skills = append(index.Skills, indexSkill{N: i + 1, Name: s.Name, SHA: s.SHA, Whose: s.Whose, BoxMayWrite: s.BoxMayWrite})
 		if s.SHA != "" {
 			add("skills/"+strconv.Itoa(i+1)+".md", []byte(s.Text))
 		}
 	}
 	for i, r := range got.Rules {
-		index.Rules = append(index.Rules, indexRule{N: i + 1, Name: r.Name})
+		index.Rules = append(index.Rules, indexRule{N: i + 1, Name: r.Name, BoxMayWrite: r.BoxMayWrite})
 		add("rules/"+strconv.Itoa(i+1)+".md", []byte(r.Text))
 	}
 	var b bytes.Buffer

@@ -3,11 +3,13 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -371,5 +373,71 @@ func TestNewTakesTheCollector(t *testing.T) {
 	}})
 	if r.code.skillRuns == nil {
 		t.Fatal("the code executor has no collector")
+	}
+}
+
+// From the files to the step: the mark of a text a box can write is in the
+// index.json the step gets, and is left out of the others.
+func TestSkillRunsInputMarksWhatABoxCanWrite(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, data := filepath.Join(root, "home"), filepath.Join(root, "data")
+	repo := filepath.Join(home, "repo") // a box's work came home into it
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(data, "keep"), "")
+	write(filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+	write(filepath.Join(repo, ".git", "refs", "heads", "box", "fix"), strings.Repeat("a", 40)+"\n")
+	write(filepath.Join(home, ".claude", "skills", "release-notes", "SKILL.md"), "Write the notes.\n")
+	write(filepath.Join(repo, "skills", "gone-skill", "SKILL.md"), "Do the other thing.\n")
+	link(filepath.Join(repo, "skills", "gone-skill"), filepath.Join(home, ".claude", "skills", "gone-skill"))
+	write(filepath.Join(repo, "AGENTS.md"), "Ask first.\n")
+	write(filepath.Join(repo, "docs", "rules.md"), "Be short.\n")
+	link("docs/rules.md", filepath.Join(repo, "CLAUDE.md"))
+
+	r := newRunRig(t)
+	r.readsSkillRuns(skillruns.Input{}, nil)
+	r.setProject(func(p *needs.Project) { p.SkillFolder = repo })
+	r.confirm()
+	r.runner.code.skillRuns = func(ctx context.Context, project string, skills []string) (skillruns.Input, string, error) {
+		in, err := skillruns.Collector{Home: home, DataDir: data}.Collect(ctx, skillruns.Project{Name: project, Folder: repo}, skills)
+		return in, repo, err
+	}
+	saw := r.seeSkillRuns()
+	wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
+
+	var index struct {
+		Skills []map[string]any `json:"skills"`
+		Rules  []map[string]any `json:"rules"`
+	}
+	if err := json.Unmarshal([]byte(saw["collect"]["index.json"]), &index); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, e := range append(index.Skills, index.Rules...) {
+		mark, there := e["box_may_write"]
+		if !there {
+			mark = "left out"
+		}
+		got[e["name"].(string)] = mark
+	}
+	want := map[string]any{"release-notes": "left out", "gone-skill": true, "AGENTS.md": "left out", "CLAUDE.md": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("box_may_write %v, want %v\n%s", got, want, saw["collect"]["index.json"])
 	}
 }

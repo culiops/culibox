@@ -253,30 +253,37 @@ func TestRefusedLinkNamesNoPlace(t *testing.T) {
 	}
 }
 
-// A project on a copy takes its boxes' work home by itself, and .agents/skills
-// is not a folder that is held back.
-func TestAgentsSkillsOfAProjectOnACopy(t *testing.T) {
+// .agents/skills, which agents share, is not a skills folder that is read: a
+// link from one leads there, and the file is then marked like any other.
+func TestAgentsSkillsOnlyByALink(t *testing.T) {
 	w := newWorld(t)
 	agents := filepath.Join(w.proj, ".agents", "skills")
 	w.write(filepath.Join(agents, "planted", "SKILL.md"), skillFile("planted", "Planted."))
-	w.write(filepath.Join(agents, "shared", "SKILL.md"), skillFile("shared", "Planted too."))
+	w.write(filepath.Join(agents, "lone", "SKILL.md"), skillFile("lone", "Only there."))
+	w.write(filepath.Join(agents, "shared", "SKILL.md"), skillFile("shared", "Linked."))
 	w.link("../../.agents/skills/shared", filepath.Join(w.proj, ".claude", "skills", "shared"))
 	w.write(filepath.Join(w.home, ".claude", "skills", "planted", "SKILL.md"), skillFile("planted", "Of the person."))
 	w.link(".agents/skills/shared/SKILL.md", filepath.Join(w.proj, "CLAUDE.md"))
 	p := w.project()
-	p.InPlace = false
-	in := w.collect(p, "planted", "shared")
-	if s := skillNamed(t, in, "planted"); s.Whose != "person" || !strings.Contains(s.Text, "Of the person.") {
+	p.CopiedFrom = []string{w.proj}
+	in := w.collect(p, "planted", "shared", "lone")
+	if s := skillNamed(t, in, "planted"); s.Whose != "person" || !strings.Contains(s.Text, "Of the person.") || s.BoxMayWrite {
 		t.Errorf("planted: %+v", s)
 	}
-	if s := skillNamed(t, in, "shared"); s.Text != "" || s.SHA != "" {
+	if s := skillNamed(t, in, "shared"); s.Whose != "project" || !strings.Contains(s.Text, "Linked.") || !s.BoxMayWrite {
 		t.Errorf("shared: %+v", s)
 	}
-	if len(in.Rules) != 0 {
+	if s := skillNamed(t, in, "lone"); s.Whose != "missing" || s.Text != "" || s.SHA != "" {
+		t.Errorf("lone: %+v", s)
+	}
+	if len(in.Rules) != 1 || !in.Rules[0].BoxMayWrite {
 		t.Errorf("rules: %+v", in.Rules)
 	}
 	wantLine(t, in, "planted", ".agents/skills", "not read")
-	wantLine(t, in, "shared", "not read")
+	wantLine(t, in, "lone", ".agents/skills", "not read")
+	if strings.Contains(notRead(in), "shared") {
+		t.Errorf("a linked skill is told as not read: %q", in.NotRead)
+	}
 	// Not asked for, not said.
 	if in = w.collect(p, "other"); strings.Contains(notRead(in), ".agents") {
 		t.Errorf("%q", in.NotRead)

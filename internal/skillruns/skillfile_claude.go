@@ -29,25 +29,6 @@ type skillAt struct {
 	why   string // why it is not to be read; "" when it is, or there is none
 }
 
-// claudeAgentsSkills is the skills folder of a project's folder that other
-// agents share.
-var claudeAgentsSkills = filepath.Join(".agents", "skills")
-
-// heldBack reports a file in .agents/skills of a project on a copy. A box's
-// work comes home into that folder unasked, as it does not into .claude.
-func (r *reading) heldBack(real string) bool {
-	if r.folder == "" || r.inPlace {
-		return false
-	}
-	dir := filepath.Join(r.folder, claudeAgentsSkills)
-	return under(real, dir) || under(real, resolved(dir))
-}
-
-// notHeld says that a skill asked for was found where it is not read.
-func (r *reading) notHeld(name string) {
-	r.gaps.say("Skill %s: its SKILL.md in .agents/skills is not read: the project works on a copy", shownSkill(name))
-}
-
 // shownSkill is a skill's name as a line of NotRead may hold it.
 func shownSkill(name string) string {
 	if !safeSkill(name) || credential(name) {
@@ -66,13 +47,20 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 		return r.claudePluginSkill(plugin, skill, loadedFrom)
 	}
 	var places []string
+	// The folder .agents/skills, which agents share, is not looked in: only a
+	// link from a skills folder leads there. Said when the name has a file there
+	// that is not the one read, so that the skill does not only look gone.
+	shared := ""
 	if r.folder != "" {
 		places = append(places, filepath.Join(r.spelled, ".claude", "skills", name))
-		agents := filepath.Join(r.spelled, claudeAgentsSkills, name)
-		if r.inPlace {
-			places = append(places, agents)
-		} else if _, err := os.Lstat(filepath.Join(agents, claudeSkillFile)); !absent(err) {
-			r.notHeld(name)
+		file := filepath.Join(r.spelled, ".agents", "skills", name, claudeSkillFile)
+		if _, err := os.Lstat(file); !absent(err) {
+			shared = file
+		}
+	}
+	passed := func(read string) {
+		if shared != "" && !samePath(read, resolved(shared)) {
+			r.gaps.say("Skill %s: its SKILL.md in .agents/skills is not read: no skills folder that is read links to it", shownSkill(name))
 		}
 	}
 	for _, skills := range r.claudePersonSkills(filepath.Clean(r.c.Home), filepath.Clean(r.c.DataDir)) {
@@ -91,13 +79,11 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 		case absent(err):
 			continue
 		case err != nil:
+			passed("")
 			return skillAt{whose: WhoseMissing, why: "could not be read"}
 		}
+		passed(real)
 		at := skillAt{whose: r.claudeWhose(filepath.Dir(real)), dir: dir}
-		if r.heldBack(real) {
-			r.notHeld(name)
-			return at
-		}
 		// A link that is refused may lead anywhere: its place is not named.
 		linked := at.whose == WhoseLinked
 		if at.why = r.claudeRefused(real, linked); at.why == "" {
@@ -105,6 +91,7 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 		}
 		return at
 	}
+	passed("")
 	return skillAt{whose: WhoseMissing}
 }
 
@@ -159,7 +146,7 @@ func (r *reading) claudeWhose(realDir string) string {
 func (r *reading) claudeRefused(real string, away bool) string {
 	own := r.folder != "" && under(real, r.folder)
 	if !samePath(filepath.Base(real), claudeSkillFile) || r.fence.holds(real) || !own && r.fence.leads(real) ||
-		away && r.fence.unsure || r.heldBack(real) {
+		away && r.fence.unsure {
 		return "is a link to a place that is not read"
 	}
 	return ""
@@ -262,7 +249,7 @@ func (r *reading) claudeRules() []Rule {
 		case err != nil:
 			r.gaps.say("The project's %s could not be read", name)
 			continue
-		case !under(real, r.folder) || r.fence.holds(real) || r.heldBack(real) || !strings.EqualFold(filepath.Ext(real), ".md"):
+		case !under(real, r.folder) || r.fence.holds(real) || !strings.EqualFold(filepath.Ext(real), ".md"):
 			r.gaps.say("The project's %s is not read: it links to a place that is not read", name)
 			continue
 		case slices.ContainsFunc(read, func(o string) bool { return samePath(o, real) }):
@@ -284,7 +271,7 @@ func (r *reading) claudeRules() []Rule {
 			name = base
 		}
 		if text != "" {
-			out = append(out, Rule{Name: name, Text: text})
+			out = append(out, Rule{Name: name, Text: text, BoxMayWrite: r.boxMayWrite(real)})
 		}
 	}
 	return out

@@ -50,7 +50,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) project() Project {
-	return Project{Name: "proj", Folder: w.proj, InPlace: true, BoxKeys: []string{keyA}}
+	return Project{Name: "proj", Folder: w.proj, BoxKeys: []string{keyA}}
 }
 
 func (w *world) mkdir(dir string) {

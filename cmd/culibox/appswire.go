@@ -22,7 +22,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -45,7 +44,6 @@ import (
 	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/skillruns"
-	"github.com/culiops/culibox/internal/vmshares"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -149,36 +147,6 @@ func appsSkillFolder(p config.AgentConfig) string {
 	return filepath.Clean(dir)
 }
 
-// appsFoldPaths: macOS's disk ignores case. A var so a test sets it.
-var appsFoldPaths = runtime.GOOS == "darwin"
-
-// appsInPlace is skillruns.Project.InPlace: a box of p works in folder itself,
-// and no box works on a copy of it. A copy's work comes home into the repository
-// it was made from by a merge, which can bring .agents/skills to folder, so a
-// folder another project copies, or one inside such a repository, is not in
-// place either.
-func appsInPlace(p config.AgentConfig, folder string, all []config.AgentConfig) bool {
-	if p.CloneOf != "" {
-		return false
-	}
-	// As config compares a copy's folders, with links followed when they can be.
-	spelled := func(dir string) string {
-		dir = vmshares.Resolve(filepath.Clean(dir))
-		if appsFoldPaths {
-			return strings.ToLower(dir)
-		}
-		return dir
-	}
-	at := spelled(folder)
-	return !slices.ContainsFunc(all, func(o config.AgentConfig) bool {
-		if o.CloneOf == "" {
-			return false
-		}
-		of := spelled(o.CloneOf)
-		return at == of || strings.HasPrefix(at, strings.TrimSuffix(of, "/")+"/")
-	})
-}
-
 // appsSkillProject is what skillruns is told of a project, read from the config
 // now: the one for the step's input and the picker's list alike.
 func appsSkillProject(d appsDeps) func(name string) (skillruns.Project, error) {
@@ -199,7 +167,13 @@ func appsSkillProject(d appsDeps) func(name string) (skillruns.Project, error) {
 			return skillruns.Project{}, apps.ErrNoProject
 		}
 		out := skillruns.Project{Name: name, Folder: appsSkillFolder(p)}
-		out.InPlace = appsInPlace(p, out.Folder, d.projects.All())
+		// What a box's work comes home into, of whatever project: by it the
+		// texts a box can write are marked.
+		for _, o := range d.projects.All() {
+			if o.CloneOf != "" {
+				out.CopiedFrom = append(out.CopiedFrom, o.CloneOf)
+			}
+		}
 		if keyFor != nil {
 			var accounts []string
 			if d.accounts != nil {

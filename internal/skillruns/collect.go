@@ -41,12 +41,17 @@ type Skill struct {
 	SHA   string `json:"sha"`
 	Whose string `json:"whose"` // project|person|linked|library|plugin|missing
 	Place string `json:"place"`
+	// BoxMayWrite says a box can write the file Text is of, or has written
+	// there: see boxMayWrite.
+	BoxMayWrite bool `json:"box_may_write,omitempty"`
 }
 
 // Rule is a rules file of the project's folder.
 type Rule struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
+	// BoxMayWrite is as Skill's.
+	BoxMayWrite bool `json:"box_may_write,omitempty"`
 }
 
 // Input is everything one step of an app is given about a project's skills.
@@ -119,6 +124,7 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 		at := r.claudeSkill(name, newest[name])
 		s := Skill{Name: name, Text: r.claudeText(name, at), Whose: at.whose, Place: at.place}
 		if s.Text != "" {
+			s.BoxMayWrite = r.boxMayWrite(at.real)
 			var forms map[string]string
 			s.SHA, forms = r.skillForms(name, s.Text, at.dir, in.Runs)
 			for _, run := range in.Runs {

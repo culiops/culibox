@@ -25,10 +25,9 @@ type Project struct {
 	// (clone_of), else its default folder; "" for none. Never the copy: a box
 	// writes there, so it could plant a skill, a rules file or words.
 	Folder string
-	// InPlace says the project has no copy: a box of it works in Folder itself.
-	// For a project on a copy a box's work comes home into Folder by itself, so
-	// less of Folder is read. false, the zero value, is the safe answer.
-	InPlace bool
+	// CopiedFrom is the clone_of of every project of the config now: a box's work
+	// comes home into each by a merge. It only marks texts (Skill.BoxMayWrite).
+	CopiedFrom []string
 	// BoxKeys name the conversations folders of the project's boxes (see
 	// ConversationKeys). A box's transcripts are found by these alone.
 	BoxKeys []string
@@ -171,8 +170,10 @@ type reading struct {
 	// reserve is what each later stage is kept.
 	until, deadline time.Time
 	reserve         time.Duration
-	// inPlace is Project.InPlace.
-	inPlace bool
+	// boxed are the folders boxed in place and copied those of
+	// Project.CopiedFrom; branches keeps what boxBranches found, by folder.
+	boxed, copied []boxFolder
+	branches      map[string][2]bool
 	// home and data are the machine's home and CuliBox's data folder; folder is
 	// the project's, "" when there is none to read. All three with their links
 	// resolved; spelled is folder as the project names it.
@@ -192,8 +193,8 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	// The transcripts, then the notes, then the skills and the rules.
 	r.reserve = r.limits.Time / 15
 	r.deadline = r.until.Add(-2 * r.reserve)
-	r.inPlace = p.InPlace
 	r.fence = newFence(r.data, r.gone)
+	r.boxed, r.copied, r.branches = boxFolders(r.fence.boxed), boxFolders(p.CopiedFrom), map[string][2]bool{}
 	if filepath.IsAbs(p.Folder) {
 		r.folder, r.spelled = resolved(p.Folder), filepath.Clean(p.Folder)
 		if r.fence.holds(r.folder) {
