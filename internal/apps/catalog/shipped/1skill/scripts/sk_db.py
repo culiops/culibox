@@ -4,19 +4,19 @@ A look is a skill on one side (tier "host" or "box"). The two sides never meet: 
 in its key, and the foreign keys carry it, so a box line cannot be joined to a Host lesson, nor a box edit.
 
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
-  it is stopped. A skill no longer picked stays, with picked 0.
+  a box can write its file, or has. A skill no longer picked stays, with picked 0.
 text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
   for one only a run named.
-rule: the project's rules files of today.
-look: when a look last ended.
+rule: the project's rules files of today, each with the same mark as a skill.
+look: when a look was last chosen and last ended, and whether it is stopped.
 run, line, note: what happened and what was said. covered = 1 once a look that ended has read it.
 lesson, evidence, edit: what `pick`, `check` and `report` make of it.
 app_run: what one run of the app decided, by name; only the current run's rows are kept.
 
 What grows, and why it stays small: line and note hold what a person said and go after 90 days unless an open
-suggestion uses them; run is one short row for a use of a watched skill (some hundreds a month); text is one row
-for a version of a skill or a sha a run named, with the bodies of the newest 10; lesson, evidence and edit are a
-few rows a look, and evidence goes with its line or note. Records a box invents are capped at 5,000 lines and
+suggestion uses them; run is one short row for a use of a watched skill (some hundreds a month); a text row stays
+while it has a body (the newest 10 versions that were today's) or a stored run names it; lesson, evidence and edit
+are a few rows a look, and evidence goes with its line or note. Records a box invents are capped at 5,000 lines and
 5,000 runs for one skill and side."""
 import hashlib
 import json
@@ -37,9 +37,17 @@ _OPEN = "('new', 'offered', 'no_effect', 'worse')"
 # The person's answers on a finding.
 USED, NOT_USEFUL, GO_ON = "used", "no", "go_on"
 
+# Why an open suggestion was closed by `collect`.
 SKILL_CHANGED = "the skill changed since"
+IN_SKILL = "its words are in the skill now"  # the person took it without saying so: not an unused one
 
 _TIER = "tier text not null check(tier in ('host', 'box'))"
+
+# A suggestion made, or written again, while a box can write the skill or a rules file says so for good: the
+# report must not depend on the mark still being there. The database does it, so no step can forget to.
+_MARK_BOX_TEXT = """update edit set box_text = 1 where tier = new.tier and id = new.id and (
+    exists(select 1 from rule where box_may_write = 1) or exists(select 1 from lesson l
+        join skill s on s.name = l.skill where l.tier = new.tier and l.id = new.lesson and s.box_may_write = 1))"""
 
 _TABLES = """
 create table if not exists meta(key text primary key, value text not null);
@@ -47,17 +55,22 @@ create table if not exists app_run(run_id text not null, key text not null, valu
     primary key(run_id, key));
 create table if not exists skill(
     name text primary key, sha text not null default '', whose text not null default '',
-    picked integer not null default 0, stopped text not null default '', went_on text not null default '');
+    picked integer not null default 0, box_may_write integer not null default 0);
 create table if not exists text(sha text not null, skill text not null, first_seen text not null,
     body text not null default '', primary key(skill, sha));
-create table if not exists rule(n integer primary key, name text not null, body text not null);
+create table if not exists rule(n integer primary key, name text not null, body text not null,
+    box_may_write integer not null default 0);
 create table if not exists look(skill text not null, {tier}, last_look text not null default '',
+    last_chosen text not null default '', stopped text not null default '', went_on text not null default '',
     primary key(skill, tier));
 create table if not exists run(
     {tier}, id text not null, skill text not null, session text not null default '',
     start text not null default '', text_sha text not null default '', messages integer not null default 0,
-    interrupts integer not null default 0, refused integer not null default 0, covered integer not null default 0,
+    interrupts integer not null default 0, refused integer not null default 0,
+    left_out integer not null default 0, unread integer not null default 0, covered integer not null default 0,
     primary key(tier, id));
+create index if not exists run_of_look on run(skill, tier, covered);
+create index if not exists run_of_text on run(skill, text_sha);
 create table if not exists line(
     {tier}, id text not null, run text not null, how text not null, before text not null, text text not null,
     at text not null, mark text not null default '', covered integer not null default 0,
@@ -67,9 +80,11 @@ create table if not exists note(
     {tier}, id text not null, name text not null, sha text not null, skill text not null, session text not null,
     text text not null, first_seen text not null, covered integer not null default 0,
     primary key(tier, id), unique(tier, skill, name, sha));
+create index if not exists note_of_look on note(skill, tier, covered);
 create table if not exists lesson(
     {tier}, id text not null, skill text not null, lesson text not null, expected text not null,
     first_seen text not null, primary key(tier, id));
+create index if not exists lesson_of_look on lesson(skill, tier);
 create table if not exists evidence(
     {tier}, lesson text not null, line text, note text, quote text not null, how text not null,
     session text not null,
@@ -88,8 +103,12 @@ create table if not exists edit(
     tries_json text not null default '', failed_answer text not null default '',
     marks_json text not null default '', conflict text not null default '', offered_at text not null default '',
     answer text not null default '', answered_at text not null default '', why text not null default '',
+    box_text integer not null default 0 check(box_text in (0, 1)),
     primary key(tier, id), foreign key(tier, lesson) references lesson(tier, id));
-""".format(tier=_TIER)
+create index if not exists edit_of_lesson on edit(tier, lesson);
+create trigger if not exists edit_made after insert on edit begin {mark_box_text}; end;
+create trigger if not exists edit_remade after update of changes_json on edit begin {mark_box_text}; end;
+""".format(tier=_TIER, mark_box_text=_MARK_BOX_TEXT)
 
 
 def connect(path):
@@ -174,6 +193,13 @@ def rules(conn):
     return conn.execute("select name, body from rule order by n").fetchall()
 
 
+def box_may_write(conn, skill):
+    """Whether today's text of the skill, or ANY rules file, is one a box can write or has written. A suggestion
+    made then carries the line about it: edit.box_text, which the database sets."""
+    return bool(conn.execute("select exists(select 1 from rule where box_may_write = 1) or "
+                             "exists(select 1 from skill where name = ? and box_may_write = 1)", (skill,)).fetchone()[0])
+
+
 # One side of one skill. A box's records are never in an answer for "host", nor the other way round.
 
 def new_runs(conn, skill, tier):
@@ -232,65 +258,67 @@ def untested(conn, skill, tier):
 
 
 def offer(conn, tier, edit_id, now):
-    """Mark an edit as shown to the person. The first time is what counts for stopping a skill."""
+    """Mark an edit as shown to the person. The first time is what counts for stopping a look."""
     conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end "
                  "where tier = ? and id = ?", (now, tier, edit_id))
 
 
 def apply_answers(conn, answers):
-    """Used it / Not useful answer a suggestion, once; Later changes nothing. answers is sk_io.read_feedback()."""
+    """Used it / Not useful answer a suggestion, a later one replaces an earlier one; Later changes nothing.
+    answers is sk_io.read_feedback()."""
     for finding, (answer, at) in answers.items():
         if answer in (USED, NOT_USEFUL):
-            conn.execute("update edit set state = 'answered', answer = ?, answered_at = ? "
-                         "where id = ? and answer = ''", (answer, at, finding))
+            conn.execute("update edit set state = 'answered', answer = ?, answered_at = ?, why = '' "
+                         "where id = ? and (answer = '' or answered_at < ?)", (answer, at, finding, at))
 
 
-# Stopping a skill whose suggestions are not used.
+# Stopping a look whose suggestions are not used.
 
-def stopped_id(name, stopped):
-    """The id of the finding that says a skill is stopped. Each stop has its own, so that an old "go on", which
-    stays in the answers, does not end a later one."""
-    return new_id("stopped-", name, stopped)
+def stopped_id(name, tier, stopped):
+    """The id of the finding that says a skill's look on one side is stopped. Each stop has its own, so that an old
+    "go on", which stays in the answers, does not end a later one."""
+    return new_id("stopped-%s-" % tier, name, tier, stopped)
 
 
 def stopped_skills(conn):
-    """[(skill, its finding's id)] of the picked skills that are stopped."""
-    rows = conn.execute("select name, stopped from skill where picked = 1 and stopped <> '' order by name")
-    return [(r["name"], stopped_id(r["name"], r["stopped"])) for r in rows]
+    """[(skill, tier, its finding's id)] of the stopped looks of the picked skills, one for each side."""
+    rows = conn.execute("select l.skill, l.tier, l.stopped from look l join skill s on s.name = l.skill "
+                        "where s.picked = 1 and l.stopped <> '' order by l.skill, l.tier")
+    return [(r["skill"], r["tier"], stopped_id(r["skill"], r["tier"], r["stopped"])) for r in rows]
 
 
 def go_on(conn, answers):
-    """Start again each stopped skill whose finding was answered "go on". The count starts at that answer."""
-    for r in conn.execute("select name, stopped from skill where stopped <> ''").fetchall():
-        answer, at = answers.get(stopped_id(r["name"], r["stopped"]), ("", ""))
+    """Start again each stopped look whose finding was answered "go on". The count starts at that answer."""
+    for r in conn.execute("select skill, tier, stopped from look where stopped <> ''").fetchall():
+        answer, at = answers.get(stopped_id(r["skill"], r["tier"], r["stopped"]), ("", ""))
         if answer == GO_ON:
-            conn.execute("update skill set stopped = '', went_on = ? where name = ?", (at, r["name"]))
+            conn.execute("update look set stopped = '', went_on = ? where skill = ? and tier = ?",
+                         (at, r["skill"], r["tier"]))
 
 
 def stop_unused(conn, now):
-    """Stop each skill with STOP_AFTER offered suggestions and none used since the last "used" or "go on"."""
-    for r in conn.execute("select name, went_on from skill where stopped = ''").fetchall():
-        used = conn.execute("select max(e.answered_at) from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
-                            "where l.skill = ? and e.answer = 'used'", (r["name"],)).fetchone()[0]
-        offered = conn.execute(
-            "select count(*) from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
-            "where l.skill = ? and e.offered_at > ? and e.answer <> 'used'",
-            (r["name"], max(r["went_on"], used or ""))).fetchone()[0]
+    """Stop each look with STOP_AFTER offered suggestions and none used since its last "used" or "go on"."""
+    edits = "from edit e join lesson l on l.tier = e.tier and l.id = e.lesson where l.skill = ? and e.tier = ? "
+    for r in conn.execute("select skill, tier, went_on from look where stopped = ''").fetchall():
+        key = (r["skill"], r["tier"])
+        used = conn.execute("select max(e.answered_at) " + edits + "and e.answer = 'used'", key).fetchone()[0]
+        offered = conn.execute("select count(*) " + edits + "and e.offered_at > ? and e.answer <> 'used' "
+                               "and e.why <> ?", key + (max(r["went_on"], used or ""), IN_SKILL)).fetchone()[0]
         if offered >= sk_rules.STOP_AFTER:
-            conn.execute("update skill set stopped = ? where name = ?", (now, r["name"]))
+            conn.execute("update look set stopped = ? where skill = ? and tier = ?", (now,) + key)
 
 
 # The end of a look.
 
 def end_look(conn, app_run, now):
-    """The look of this run ended: what it was given counts as read, what did not fit too, and its 7 days start.
-    Does nothing for a run with nothing due. `report` calls it."""
+    """The look of this run ended: what `read` was given counts as read, and its 7 days start. What did not fit stays
+    new, and so does its run. Does nothing for a run with nothing due. `report` calls it."""
     look = chosen(conn, app_run)
     if not look or not look["due"]:
         return
-    key = (look["skill"], look["tier"])
-    conn.execute("update line set covered = 1 where (tier, run) in (select tier, id from run "
-                 "where skill = ? and tier = ?)", key)
-    conn.execute("update run set covered = 1 where skill = ? and tier = ?", key)
-    conn.execute("update note set covered = 1 where skill = ? and tier = ?", key)
+    tier, key = look["tier"], (look["skill"], look["tier"])
+    for table, ids in (("line", given(conn, app_run)["lines"]), ("note", given(conn, app_run)["notes"])):
+        conn.executemany("update %s set covered = 1 where tier = ? and id = ?" % table, [(tier, i) for i in ids])
+    conn.execute("update run set covered = 1 where skill = ? and tier = ? and not exists(select 1 from line l "
+                 "where l.tier = run.tier and l.run = run.id and l.covered = 0)", key)
     conn.execute("update look set last_look = ? where skill = ? and tier = ?", (now,) + key)

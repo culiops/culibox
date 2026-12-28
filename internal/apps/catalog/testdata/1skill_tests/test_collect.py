@@ -17,16 +17,16 @@ import sk_rules
 COLUMNS = {
     "app_run": "run_id key value",
     "edit": "tier id lesson changes_json base_sha state tries rewrites tries_json failed_answer marks_json conflict "
-            "offered_at answer answered_at why",
+            "offered_at answer answered_at why box_text",
     "evidence": "tier lesson line note quote how session",
     "lesson": "tier id skill lesson expected first_seen",
     "line": "tier id run how before text at mark covered",
-    "look": "skill tier last_look",
+    "look": "skill tier last_look last_chosen stopped went_on",
     "meta": "key value",
     "note": "tier id name sha skill session text first_seen covered",
-    "rule": "n name body",
-    "run": "tier id skill session start text_sha messages interrupts refused covered",
-    "skill": "name sha whose picked stopped went_on",
+    "rule": "n name body box_may_write",
+    "run": "tier id skill session start text_sha messages interrupts refused left_out unread covered",
+    "skill": "name sha whose picked box_may_write",
     "text": "sha skill first_seen body",
 }
 TIERED = ("edit", "evidence", "lesson", "line", "look", "note", "run")
@@ -148,6 +148,17 @@ class StoreTests(Case):
         self.assertEqual(ids, ["r0000000000000001.m%d" % n for n in (1, 2, 3)])
         self.assertEqual(conn.execute("select messages from run").fetchone()[0], 3)
 
+    def test_a_version_goes_with_the_last_run_that_named_it(self):
+        """A box names any sha it likes."""
+        self.world.run(tier="box", day=0, text_sha="invented", messages=[])
+        self.day(1)
+        self.assertEqual(count(self.work.db(), "text", "sha = 'invented'"), 1)
+        for _ in range(2):
+            self.world.run(tier="box", day=1, messages=[])
+        with mock.patch.object(sk_rules, "MAX_RUNS", 2):
+            self.day(2)
+        self.assertEqual(count(self.work.db(), "text", "sha = 'invented'"), 0)
+
     def test_a_time_still_to_come_is_today(self):
         """A box writes any time it likes: it must not stay the newest for ever."""
         self.world.run(tier="box", day=500)
@@ -191,12 +202,15 @@ class StoreTests(Case):
         self.assertEqual(list(sk_db.rules(conn)), [])
 
     def test_only_the_newest_versions_keep_their_text(self):
+        self.world.run()  # names the first version
         for day in range(sk_rules.TEXT_BODIES + 3):
             self.world.skill(SKILL, helpers.SKILL_TEXT + "version %d\n" % day)
             self.day(day)
         conn = self.work.db()
-        self.assertEqual(count(conn, "text"), sk_rules.TEXT_BODIES + 3)
+        # The newest bodies, and without its body a version a run names. The other old ones are gone.
         self.assertEqual(count(conn, "text", "body <> ''"), sk_rules.TEXT_BODIES)
+        self.assertEqual([r[0] for r in conn.execute("select sha from text where body = ''")],
+                         [helpers.sha(helpers.SKILL_TEXT)])
         self.assertIn("version %d" % day, sk_db.today_text(conn, SKILL))
 
 
@@ -264,6 +278,33 @@ class DueTests(Case):
                 self.assertEqual([s for s in said if SKILL in s], [
                     "Skill release-notes: its text was not read today, so it was not looked at."])
 
+    def test_what_was_left_out_of_the_runs_is_said_for_the_look(self):
+        for tier, left, unread in (("host", 2, 1), ("host", 1, 0), ("box", 40, 40)):
+            run = self.world.run(tier=tier)
+            run["left_out"], run["unread"] = left, unread
+        for day, due in ((0, 0), (1, 1)):
+            if due:
+                self.runs(3)
+            self.assertEqual(self.day(day)["due"], due)
+            said = [s for s in sk_db.remarks(self.work.db(), "%016x" % (day + 1)) if "left out" in s]
+            self.assertEqual(said, ["release-notes (host): in the runs of this look, 3 texts were left out and "
+                                    "1 record could not be read."] if due else [])
+        self.assertEqual(sorted(tuple(r) for r in self.work.db().execute(
+            "select left_out, unread from run where tier = 'host' and left_out > 0")), [(1, 0), (2, 1)])
+        # The next look does not say it again.
+        self.work.end_look(1)
+        self.runs(5, day=8)
+        self.assertEqual(self.day(8)["due"], 1)
+        self.assertEqual(sk_db.remarks(self.work.db(), "%016x" % 9), [])
+
+    def test_a_skill_not_read_gets_one_line(self):
+        culibox = "Skill release-notes: its SKILL.md is left out: it holds a credential"
+        self.world.skill(SKILL, read=False)
+        self.world.not_read = [culibox, "1 conversation file could not be read"]
+        self.day(0)
+        self.assertEqual(sk_db.remarks(self.work.db(), "%016x" % 1),
+                         [culibox + ", so it was not looked at.", "1 conversation file could not be read"])
+
     def test_what_was_not_read_is_said(self):
         self.world.not_read = ["1 conversation file could not be read"]
         self.day(0)
@@ -307,6 +348,78 @@ class DueTests(Case):
         self.day(0, app_run="a" * 16)
         self.runs(1)
         self.assertEqual(self.day(0, app_run="a" * 16)["due"], 0)
+
+    def turns(self, failing, healthy, days=22):
+        """Both sides get 5 new runs a week. The look of `failing` never gets to its end. Returns the days on which
+        `healthy` was looked at, and on which `failing` was."""
+        got = {failing: [], healthy: []}
+        for day in range(days):
+            if day % 7 == 0:
+                for skill, tier in (failing, healthy):
+                    self.runs(5, skill, tier, day)
+            out = self.day(day)
+            look = (out["skill"], out["tier"])
+            got[look].append(day)
+            if look == healthy:
+                self.work.end_look(day)
+        return got[healthy], got[failing]
+
+    def test_a_look_that_never_ends_does_not_starve_the_others(self):
+        self.world = World("alpha", "beta")
+        healthy, failing = self.turns(("alpha", "host"), ("beta", "host"))
+        self.assertEqual(healthy, [1, 8, 15])
+        self.assertEqual(failing, [d for d in range(22) if d not in healthy])
+
+    def test_a_box_look_that_fails_does_not_stop_the_host_looks(self):
+        self.world = World("alpha", "beta")
+        self.assertEqual(self.turns(("alpha", "box"), ("beta", "host"))[0], [1, 8, 15])
+
+    def test_a_clock_that_was_ahead_silences_nothing(self):
+        self.runs(5, day=100)
+        self.day(100)
+        self.work.end_look(100)
+        self.runs(5, day=10)
+        self.assertEqual(self.day(10)["due"], 1)
+        self.assertEqual(tuple(self.work.db().execute("select last_look, last_chosen from look").fetchone()),
+                         ("", when(10)))
+        self.work.end_look(10)
+        self.runs(5, day=16)
+        self.assertEqual(self.day(16)["due"], 0)
+        self.assertEqual(self.day(17)["due"], 1)
+
+    def test_a_choice_in_the_future_does_not_send_a_look_to_the_back(self):
+        self.world = World("alpha", "beta")
+        for name in ("alpha", "beta"):
+            self.runs(5, name)
+        conn = self.work.db()
+        conn.execute("insert into look(skill, tier, last_chosen) values ('alpha', 'host', ?)", (when(100),))
+        conn.execute("insert into look(skill, tier, last_look) values ('beta', 'host', ?)", (when(-9),))
+        conn.execute("insert into look(skill, tier, last_chosen) values ('gone', 'box', ?)", (when(100),))
+        conn.commit()
+        self.assertEqual(self.day(0)["skill"], "alpha")
+        self.assertEqual([r[0] for r in self.work.db().execute(
+            "select last_chosen from look where skill <> 'beta' order by skill")], [when(0), ""])
+
+    def test_seven_days_less_the_length_of_a_run(self):
+        week = 7 * 24 * 60
+        self.runs(5)
+        self.day(0)
+        self.work.end_look(0, minute=0)
+        self.runs(5, day=1)
+        for day, minute, due in ((6, 0, 0), (6, 20 * 60, 0), (6, 21 * 60 - 1, 0), (6, 21 * 60, 1)):
+            with self.subTest(minutes_short=week - day * 24 * 60 - minute):
+                out = self.day(day, minute=minute, app_run="%08x%08x" % (day, minute))
+                self.assertEqual(out["due"], due)
+
+    def test_a_run_that_ended_on_the_next_date_waits_no_eighth_day(self):
+        """A daily run at 23:00 UTC ends on the next date: a week later, at 23:00, it is due again."""
+        late = 17 * 60  # 06:00 and 17 hours
+        self.runs(5)
+        self.day(0, minute=late)
+        self.work.end_look(0, minute=late + 105)
+        self.runs(5, day=1)
+        self.assertEqual(self.day(6, minute=late)["due"], 0)
+        self.assertEqual(self.day(7, minute=late)["due"], 1)
 
     def test_a_skill_no_longer_picked(self):
         self.world.skill("deploy")
@@ -378,6 +491,75 @@ class CloseTests(Case):
                          ("answered", "used", when(0, 40), ""))
 
 
+class AppliedTests(Case):
+    """A suggestion the person put into the skill without saying so is not one they ignored."""
+    BASE = "---\nname: release-notes\n---\n\nRead the changes.\nAsk before you publish anything.\nPublish on Friday.\n"
+    IN = ("withdrawn", "its words are in the skill now")
+    CHANGED = ("withdrawn", "the skill changed since")
+    OPEN = ("offered", "")
+
+    def after(self, changes, text):
+        """What becomes of an offered suggestion made from BASE when the skill's body reads text."""
+        with helpers.Work() as work:
+            world = World()
+            world.skill(SKILL, self.BASE)
+            world.run()
+            work.collect(world, 0)
+            edit = work.suggestion(changes=changes)
+            world.skill(SKILL, text)
+            work.collect(world, 1)
+            row = work.edit(edit)
+            return row["state"], row["why"]
+
+    def check(self, changes, old, new, want):
+        self.assertIn(old, self.BASE)
+        self.assertEqual(self.after(changes, self.BASE.replace(old, new)), want)
+
+    def test_replaced_shortened_extended(self):
+        swap = (("Read the changes.", "Read every change."),)
+        self.check(swap, "Read the changes.", "Read every change.", self.IN)
+        self.check(swap, "Read the changes.", "Skim.", self.CHANGED)
+        shorter = (("Ask before you publish anything.", "Ask before you publish"),)
+        self.check(shorter, "publish anything.", "publish", self.IN)
+        self.check(shorter, "Friday", "Monday", self.OPEN)
+        longer = (("Read the changes.", "Read the changes.\nSort them."),)
+        self.check(longer, "Read the changes.", "Read the changes.\nSort them.", self.IN)
+        self.check(longer, "Friday", "Monday", self.OPEN)
+
+    def test_added_and_removed(self):
+        adds = (("", "Keep it short."),)
+        self.check(adds, "Friday.", "Friday.\nKeep it short.", self.IN)
+        self.check(adds, "Read the changes.", "Skim.", self.OPEN)
+        removes = (("Publish on Friday.", ""),)
+        self.check(removes, "Friday", "Friday", self.OPEN)
+        self.check(removes, "Publish on Friday.\n", "", self.IN)
+
+    def test_new_words_that_were_there_before(self):
+        again = (("Ask before you publish anything.", "Read the changes."),)
+        self.check(again, "Friday", "Monday", self.OPEN)
+        # The old words are gone, and the new ones are only where they always were.
+        self.check(again, "Ask before you publish anything.", "Just publish.", self.CHANGED)
+        self.check(again, "Ask before you publish anything.", "Read the changes.", self.IN)
+
+    def test_several_changes(self):
+        two = (("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday."))
+        both = self.BASE.replace("Read the changes.", "Read every change.").replace("on Friday", "on Monday")
+        self.assertEqual(self.after(two, both), self.IN)
+        self.check(two, "Read the changes.", "Read every change.", self.OPEN)  # one still to do
+        self.assertEqual(self.after(two, both.replace("Publish on Monday.", "Do not publish.")), self.CHANGED)
+
+    def test_it_does_not_count_as_unused(self):
+        self.world.skill(SKILL, self.BASE)
+        self.world.run()
+        self.day(0)
+        for i in range(sk_rules.STOP_AFTER):
+            self.work.suggestion(lesson="lesson %d" % i, changes=(("", "Keep it short."),), day=1)
+        self.world.skill(SKILL, self.BASE + "Keep it short.\n")
+        self.day(2)
+        self.assertEqual(count(self.work.db(), "edit", "why = 'its words are in the skill now'"), sk_rules.STOP_AFTER)
+        self.assertEqual(sk_db.stopped_skills(self.work.db()), [])
+
+
 class AnswerTests(Case):
     def setUp(self):
         super().setUp()
@@ -389,12 +571,18 @@ class AnswerTests(Case):
         self.day(1, answers=[(used, "used", when(0, 1)), (no, "no", when(0, 2)), (later, "later", when(0, 3))])
         got = [(self.work.edit(e)["state"], self.work.edit(e)["answer"]) for e in (used, no, later)]
         self.assertEqual(got, [("answered", "used"), ("answered", "no"), ("offered", "")])
-        # The answers stay in every later run's snapshot: the first one stands.
-        self.day(2, answers=[(used, "no", when(1))])
-        self.assertEqual(self.work.edit(used)["answer"], "used")
 
-    def offered(self, n, start=0, day=1):
-        return [self.work.suggestion(lesson="lesson %d" % i, day=day) for i in range(start, start + n)]
+    def test_a_later_answer_replaces_an_earlier_one(self):
+        a, b = self.work.suggestion(lesson="a"), self.work.suggestion(lesson="b")
+        self.day(1, answers=[(a, "used", when(0, 1)), (b, "no", when(0, 2))])
+        self.day(2, answers=[(a, "no", when(1, 1)), (b, "used", when(1, 2))])
+        got = [(self.work.edit(e)["answer"], self.work.edit(e)["answered_at"]) for e in (a, b)]
+        self.assertEqual(got, [("no", when(1, 1)), ("used", when(1, 2))])
+        self.day(3, answers=[(a, "used", when(0, 1)), (b, "no", when(0, 2))])  # older than what is kept
+        self.assertEqual([self.work.edit(e)["answer"] for e in (a, b)], ["no", "used"])
+
+    def offered(self, n, start=0, day=1, tier="host"):
+        return [self.work.suggestion(lesson="lesson %d" % i, day=day, tier=tier) for i in range(start, start + n)]
 
     def stopped(self):
         return sk_db.stopped_skills(self.work.db())
@@ -406,9 +594,9 @@ class AnswerTests(Case):
         self.offered(1, start=20)
         self.runs(5, day=3)
         self.assertEqual(self.day(9)["due"], 0)
-        [(name, finding)] = self.stopped()
-        self.assertEqual(name, SKILL)
-        self.assertRegex(finding, r"^stopped-[0-9a-f]{16}$")
+        [(name, tier, finding)] = self.stopped()
+        self.assertEqual((name, tier), (SKILL, "host"))
+        self.assertRegex(finding, r"^stopped-host-[0-9a-f]{16}$")
         self.assertEqual(self.day(10, answers=[(finding, "later", when(9, 30))])["due"], 0)
         self.assertEqual(self.day(11, answers=[(finding, "go_on", when(10, 30))])["due"], 1)
         self.assertEqual(self.stopped(), [])
@@ -417,8 +605,8 @@ class AnswerTests(Case):
         self.assertEqual(self.stopped(), [])
         self.offered(sk_rules.STOP_AFTER, start=40, day=12)
         self.day(13, answers=[(finding, "go_on", when(10, 30))])
-        self.assertEqual([name for name, _ in self.stopped()], [SKILL])
-        self.assertNotEqual(self.stopped()[0][1], finding)
+        self.assertEqual([x[:2] for x in self.stopped()], [(SKILL, "host")])
+        self.assertNotEqual(self.stopped()[0][2], finding)
 
     def test_one_used_starts_the_count_again(self):
         edits = self.offered(sk_rules.STOP_AFTER)
@@ -426,7 +614,29 @@ class AnswerTests(Case):
         self.assertEqual(self.stopped(), [])
         self.offered(sk_rules.STOP_AFTER, start=20, day=3)
         self.day(4)
-        self.assertEqual([name for name, _ in self.stopped()], [SKILL])
+        self.assertEqual([x[:2] for x in self.stopped()], [(SKILL, "host")])
+
+    def test_each_side_stops_and_goes_on_by_itself(self):
+        self.offered(sk_rules.STOP_AFTER, tier="box")
+        host = self.offered(sk_rules.STOP_AFTER - 1)
+        for tier in ("host", "box"):
+            self.runs(5, tier=tier, day=2)
+        out = self.day(9)
+        self.assertEqual((out["due"], out["tier"]), (1, "host"))
+        [(_, tier, box)] = self.stopped()
+        self.assertEqual(tier, "box")
+        self.assertRegex(box, r"^stopped-box-[0-9a-f]{16}$")
+        # One used on the Host says nothing about the boxes.
+        self.day(10, answers=[(host[0], "used", when(9))])
+        self.assertEqual([x[1] for x in self.stopped()], ["box"])
+        self.offered(sk_rules.STOP_AFTER, start=20, day=11)
+        self.day(11)
+        both = self.stopped()
+        self.assertEqual([x[1] for x in both], ["box", "host"])
+        self.assertEqual(self.day(12)["due"], 0)
+        out = self.day(13, answers=[(box, "go_on", when(12))])
+        self.assertEqual((out["due"], out["tier"]), (1, "box"))
+        self.assertEqual(self.stopped(), [both[1]])
 
     def test_offer_is_what_counts(self):
         edit = self.work.suggestion(state="new")
@@ -461,6 +671,31 @@ class KeepTests(Case):
         self.assertEqual(count(conn, "run"), 1)  # counts stay
         self.assertEqual(count(conn, "lesson"), 3)
         self.assertEqual(count(conn, "evidence"), 2)
+
+    def lines(self):
+        return [r[0] for r in self.work.db().execute("select at from line order by at")]
+
+    def test_the_same_words_said_long_ago_make_no_second_line(self):
+        self.world.run(messages=[message("again", at=when(-100)), message("again", at=when(0))])
+        for day in (0, 1, 2):
+            self.day(day)
+        self.assertEqual(self.lines(), [when(0)])
+
+    def test_the_same_words_stay_one_line_when_the_first_grows_old(self):
+        self.world.run(messages=[message("again", at=when(0)), message("again", at=when(50))])
+        for day in (51, 91, 92, 93):
+            self.day(day)
+        self.assertEqual(self.lines(), [when(50)])
+
+    def test_the_same_words_said_again_are_stored_beside_a_kept_old_line(self):
+        run = self.world.run(messages=[message("again", at=when(0)), message("again", at=when(50))])
+        self.day(51)
+        first = self.work.db().execute("select id from line order by at").fetchone()[0]
+        self.work.suggestion(line=first)
+        run["messages"].append(message("again", at=when(95)))
+        self.day(95)
+        self.day(96)
+        self.assertEqual(self.lines(), [when(0), when(50), when(95)])
 
     def test_old_lines_still_on_disk_do_not_come_back(self):
         self.world.run(texts=("said once",))
@@ -569,15 +804,38 @@ class WordsTests(Case):
         self.assertLess(len(shown), 200)
         self.assertEqual(sorted(shown), ["%03d" % i for i in range(200 - len(shown), 200)])  # the newest
         left = 200 - len(shown)
-        line = "%d older messages and 0 older notes did not fit and were left out." % left
+        line = "%d older messages and 0 older notes did not fit: left for a later look." % left
         self.assertIn(line, self.work.read("words-1.txt"))
         self.assertIn("release-notes (host): " + line, sk_db.remarks(self.work.db(), "%016x" % 21))
-        # They count as read once the look ends: else they would come back for ever.
+        # The end of the look covers what was given, and no more.
         self.work.end_look(20)
         conn = self.work.db()
         self.assertEqual((count(conn, "line", "covered = 0"), count(conn, "note", "covered = 0"),
-                          count(conn, "run", "covered = 0")), (0, 0, 0))
-        self.assertEqual(self.day(40)["due"], 0)
+                          count(conn, "run", "covered = 0")), (left, 0, left))
+        out = self.day(40)
+        self.assertEqual((out["due"], out["fresh"]), (1, left))
+        self.assertEqual(sorted(re.findall(r"^\| (\d{3}) word", self.work.words(), re.M)),
+                         ["%03d" % i for i in range(left)])
+        self.work.end_look(40)
+        self.assertEqual(count(self.work.db(), "line", "covered = 0") + count(self.work.db(), "run", "covered = 0"), 0)
+        self.assertEqual(self.day(60)["due"], 0)
+
+    def test_long_notes_cannot_keep_the_messages_from_being_read(self):
+        for i in range(40):
+            self.world.run(session="s%d" % i, texts=("MESSAGE %02d" % i,))
+            self.world.note("%02d %s" % (i, "n" * 8000), "s%d" % i)
+        seen, looks = set(), 0
+        for day in range(0, 70, 7):
+            if not self.day(day)["due"]:
+                break
+            looks += 1
+            given = sk_db.given(self.work.db(), "%016x" % (day + 1))
+            ids = set(given["lines"] + given["notes"])
+            self.assertTrue(ids, "a look that gives nothing would be due for ever")
+            self.assertFalse(ids & seen, "given twice")
+            seen |= ids
+            self.work.end_look(day)
+        self.assertEqual((looks, len(seen)), (2, 80))
 
     def test_an_end_covers_its_own_side_only(self):
         self.both_sides()
@@ -615,6 +873,105 @@ class WordsTests(Case):
         self.assertLess(len(known), 30)
         self.assertIn("release-notes (host): %d older lessons did not fit and were left out." % (30 - len(known)),
                       sk_db.remarks(self.work.db(), "%016x" % 33))
+
+
+class BoxWriteTests(Case):
+    """A file a box can write may hold words from a box: a suggestion made from it says so."""
+
+    def marked(self, skill=SKILL):
+        return sk_db.box_may_write(self.work.db(), skill)
+
+    def test_the_skill_or_any_rules_file(self):
+        self.world.skill("deploy", box_may_write=True)
+        self.world.rule("ONE.md", "a\n")
+        self.world.rule("TWO.md", "b\n", box_may_write=False)
+        self.day(0)
+        self.assertEqual((self.marked(), self.marked("deploy")), (False, True))
+        self.world.rule("THREE.md", "c\n", box_may_write=True)
+        self.day(1)
+        self.assertEqual(self.marked(), True)
+        self.world.rules = []
+        self.world.skill(SKILL, box_may_write=True)
+        self.day(2)
+        self.assertEqual(self.marked(), True)
+        self.world.skill(SKILL)
+        self.day(3)
+        self.assertEqual(self.marked(), False)  # today's input, not yesterday's
+
+    def test_only_false_and_nothing_mean_no(self):
+        for day, (value, want) in enumerate(((False, False), (True, True), (0, True), ("", True), ("false", True),
+                                             (None, True), ([], True))):
+            with self.subTest(value=value):
+                self.world.skill(SKILL, box_may_write=value)
+                self.day(day)
+                self.assertEqual(self.marked(), want)
+                self.world.skill(SKILL)
+                self.world.rules = []
+                self.world.rule("ONE.md", "a\n", box_may_write=value)
+                self.day(day, app_run="%016x" % (100 + day))
+                self.assertEqual(self.marked(), want)
+                self.world.rules = []
+
+    def box_text(self, edit):
+        return self.work.edit(edit)["box_text"]
+
+    def test_a_suggestion_keeps_the_mark_it_was_made_under(self):
+        self.world.skill("deploy")
+        self.world.run()
+        self.day(0)
+        before = self.work.suggestion(lesson="made before")
+        other = self.work.suggestion(skill="deploy", lesson="of another skill")
+        self.world.skill(SKILL, box_may_write=True)
+        self.day(1)
+        during = self.work.suggestion(lesson="made while marked")
+        other_later = self.work.suggestion(skill="deploy", lesson="of another skill, later")
+        conn = self.work.db()
+        sk_db.offer(conn, "host", before, when(1))  # showing it is not making it
+        conn.commit()
+        self.assertEqual([self.box_text(e) for e in (before, other, during, other_later)], [0, 0, 1, 0])
+        self.world.skill(SKILL)
+        self.day(2)
+        self.assertEqual(self.box_text(during), 1)
+
+    def test_a_rewrite_takes_the_mark_and_loses_none(self):
+        self.world.run()
+        self.day(0)
+        clean = self.work.suggestion(lesson="clean")
+        self.world.rule("ONE.md", "a\n", box_may_write=True)
+        self.day(1)
+        marked = self.work.suggestion(lesson="marked")
+        conn = self.work.db()
+        conn.execute("update edit set changes_json = '[]', state = 'new' where id = ?", (clean,))
+        conn.commit()
+        self.assertEqual(self.box_text(clean), 1)
+        self.world.rules = []
+        self.day(2)
+        conn = self.work.db()
+        conn.execute("update edit set changes_json = '[]' where id = ?", (marked,))
+        conn.commit()
+        self.assertEqual(self.box_text(marked), 1)
+
+
+class IndexTests(Case):
+    def test_the_queries_of_one_side_do_not_read_every_row(self):
+        conn = self.work.db()
+        asked = []
+        conn.set_trace_callback(asked.append)
+        sk_db.new_runs(conn, SKILL, "host")
+        sk_db.new_notes(conn, SKILL, "host")
+        sk_db.new_lines(conn, SKILL, "host")
+        sk_db.lessons(conn, SKILL, "host")
+        sk_db.open_edits(conn, SKILL, "host")
+        sk_db.open_edits(conn, SKILL)
+        conn.set_trace_callback(None)
+        self.assertEqual(len(asked), 6)
+        plans = []
+        for sql in asked:
+            plans.append([r[3] for r in conn.execute("explain query plan " + sql)])
+            self.assertEqual([p for p in plans[-1] if p.startswith("SCAN")], [], sql)
+        # A skill's runs and notes are found by skill and side, not by skill alone.
+        for plan, index in ((plans[0], "run_of_look"), (plans[1], "note_of_look")):
+            self.assertIn("INDEX %s (skill=? AND tier=?" % index, " ".join(plan))
 
 
 class InputTests(unittest.TestCase):

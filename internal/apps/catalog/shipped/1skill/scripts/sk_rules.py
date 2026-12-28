@@ -5,6 +5,11 @@ how much of a run CuliBox records (20 messages, 700 characters of the agent befo
 # days since the last look ended.
 NEW_RUNS = 5
 LOOK_DAYS = 7
+# The days are counted in seconds, less three hours: a look ends some time after the daily run started (the agent
+# steps alone may take 105 minutes), and in the week the clocks go forward the next run comes an hour sooner, so the
+# run a week later would be early and the look would wait an eighth day. Three hours covers both, and is far from
+# making 6 days enough.
+LOOK_SLACK = 3 * 3600
 # A test that ended without enough scores is tried again until this many such tests; an edit that changed nothing
 # or made things worse is written again this many times.
 MAX_TRIES = 3
@@ -14,14 +19,14 @@ MAX_OPEN = 3       # open suggestions per skill
 MAX_CHANGES = 4    # replacements per lesson
 SITUATIONS = 5     # made-up situations an edit is tried on
 NORMAL = 2         # and normal ones, which must not get worse
-STOP_AFTER = 10    # suggestions offered with none used: the skill is not looked at until the person says go on
+STOP_AFTER = 10    # suggestions offered with none used: that side is not looked at until the person says go on
 
 KEEP_DAYS = 90     # what a person said is kept this long, longer only while an open suggestion uses it
 # Far above what a person says in 90 days: only invented records reach these, and they cannot grow the state
 # without end. Per skill and side.
 MAX_LINES = 5000
 MAX_RUNS = 5000
-TEXT_BODIES = 10   # versions of a skill whose text is kept; older ones keep their sha and date
+TEXT_BODIES = 10   # versions of a skill whose text is kept
 
 # What `read` is given: an agent reads about 25,000 tokens a call.
 WORDS_FILES = 6

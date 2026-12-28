@@ -48,6 +48,9 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+UNSET = object()  # no "box_may_write" in the index, as for what no box can write
+
+
 def message(text, how="typed", before="Done?", at=""):
     return {"at": at, "how": how, "before": before, "text": text}
 
@@ -61,10 +64,12 @@ class World:
         for name in skills or (SKILL,):
             self.skill(name)
 
-    def skill(self, name, text=SKILL_TEXT, whose="project", read=True):
-        """A picked skill as it is today; read=False or whose="missing": its file was not read."""
+    def skill(self, name, text=SKILL_TEXT, whose="project", read=True, box_may_write=UNSET):
+        """A picked skill as it is today; read=False or whose="missing": its file was not read. box_may_write is the
+        mark of a file a box can write, or has written."""
         read = read and whose != "missing"
-        self.skills[name] = {"text": text if read else "", "sha": sha(text) if read else "", "whose": whose}
+        self.skills[name] = {"text": text if read else "", "sha": sha(text) if read else "", "whose": whose,
+                             "box_may_write": box_may_write}
 
     def run(self, skill=SKILL, tier="host", day=0, texts=("Make it shorter.",), messages=None, session=None,
             run_id=None, text_sha=None):
@@ -84,21 +89,26 @@ class World:
         self.notes.insert(0, {"name": name, "session": session, "text": text, "tier": tier})  # newest first
         return self.notes[0]
 
-    def rule(self, name, text):
-        self.rules.append((name, text))
+    def rule(self, name, text, box_may_write=UNSET):
+        self.rules.append((name, text, box_may_write))
 
     def files(self):
         """The input as {path under in/_skill_runs: text}."""
         skills, files = [], {}
+
+        def marked(entry, value):
+            return entry if value is UNSET else dict(entry, box_may_write=value)
+
         for n, (name, s) in enumerate(self.skills.items(), 1):
-            skills.append({"n": n, "name": name, "sha": s["sha"], "whose": s["whose"]})
+            skills.append(marked({"n": n, "name": name, "sha": s["sha"], "whose": s["whose"]}, s["box_may_write"]))
             if s["sha"]:
                 files["skills/%d.md" % n] = s["text"]
-        for n, (_, text) in enumerate(self.rules, 1):
+        for n, (_, text, _) in enumerate(self.rules, 1):
             files["rules/%d.md" % n] = text
         files["index.json"] = json.dumps({
             "version": 1, "picked": list(self.skills), "runs": self.runs, "texts": [], "notes": self.notes,
-            "skills": skills, "rules": [{"n": n, "name": name} for n, (name, _) in enumerate(self.rules, 1)],
+            "skills": skills,
+            "rules": [marked({"n": n, "name": name}, mark) for n, (name, _, mark) in enumerate(self.rules, 1)],
             "not_read": self.not_read})
         return files
 
@@ -152,22 +162,23 @@ class Work:
         _write(os.path.join("in", "_feedback", "feedback.json"), json.dumps({"version": 1, "answers": [
             {"finding_id": f, "group": "g", "answer": a, "at": at, "run_id": "0" * 16} for f, a, at in answers]}))
 
-    def collect(self, world, day=0, app_run=None, answers=()):
-        """Run `collect` on that day, in the app run app_run (one a day unless said); returns its output.json."""
+    def collect(self, world, day=0, app_run=None, answers=(), minute=0):
+        """Run `collect` on that day (at 06:00 and `minute` more), in the app run app_run (one a day unless said);
+        returns its output.json."""
         self.put_input(world.files(), answers)
         with mock.patch.dict(os.environ, {"APP_RUN_ID": app_run or "%016x" % (day + 1)}):
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                code = collect.main(clock=clock(day))
+                code = collect.main(clock=clock(day, minute))
         self.said = out.getvalue() + err.getvalue()
         if code:
             raise AssertionError("collect exited with %s: %s" % (code, self.said))
         return json.loads(self.read("output.json"))
 
-    def end_look(self, day=0, app_run=None):
+    def end_look(self, day=0, app_run=None, minute=20):
         """What `report` does when a run got to its end."""
         conn = self.db()
-        sk_db.end_look(conn, app_run or "%016x" % (day + 1), when(day, 20))
+        sk_db.end_look(conn, app_run or "%016x" % (day + 1), when(day, minute))
         conn.commit()
 
     def read(self, name):
@@ -188,9 +199,12 @@ class Work:
         conn.execute("insert or ignore into lesson(tier, id, skill, lesson, expected, first_seen) "
                      "values (?,?,?,?,?,?)", (tier, lesson_id, skill, lesson, "The agent does not ask.", when(day)))
         edit_id = sk_db.new_id("e", tier, lesson_id, json.dumps(changes))
+        conn.execute("insert or ignore into look(skill, tier) values (?, ?)", (skill, tier))  # a real edit has one
+        base = conn.execute("select sha from skill where name = ?", (skill,)).fetchone()
         conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, state, tries, rewrites, offered_at) "
                      "values (?,?,?,?,?,?,?,?,?)",
-                     (tier, edit_id, lesson_id, json.dumps([{"old": o, "new": n} for o, n in changes]), "base", state,
+                     (tier, edit_id, lesson_id, json.dumps([{"old": o, "new": n} for o, n in changes]),
+                      base[0] if base else "", state,
                       tries, rewrites, when(day) if offered and state != "new" else ""))
         if line or note:
             conn.execute("insert into evidence(tier, lesson, line, note, quote, how, session) values (?,?,?,?,?,?,?)",
