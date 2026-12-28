@@ -163,7 +163,10 @@ test("forced Full mode has one Show terminal, the agent strip's: the tab row's t
   const css = stripComments(read("desktop.css"));
   // Both buttons did the same thing (close the dock to show the terminal). The strip is shown whenever the dock is in Full mode,
   // forced or not, so hiding the tab row's costs nothing; its actions area goes too, or its padding would be an empty gap.
-  assert.match(rulesFor(css, '#drawer[data-forced="1"] #dock-acts').join(" "), /display:\s*none/);
+  assert.match(rulesFor(css, '#drawer[data-forced="1"] #drawer-max').join(" "), /display:\s*none/);
+  // The view's own buttons share that area (Page | Source | Changes): the area goes only when the toggle is all it holds.
+  assert.equal(rulesFor(css, '#drawer[data-forced="1"] #dock-acts').length, 0);
+  assert.match(rulesFor(css, '#drawer[data-forced="1"] #dock-acts:not(:has(> :not(#drawer-max)))').join(" "), /display:\s*none/);
   assert.match(rulesFor(css, '#drawer[data-max="1"] .dk-agent').join(" "), /display:\s*flex/, "the strip that stays");
   assert.ok(!/#drawer-max\[aria-pressed/.test(css));
   assert.ok(!/#drawer\[data-forced="1"\] \.dk-agent/.test(css), "and nothing hides the strip's button");
