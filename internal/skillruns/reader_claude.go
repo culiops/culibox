@@ -90,11 +90,14 @@ type claudeStart struct {
 	// a run's id does not depend on what is wanted.
 	n       int
 	started bool // a command that is a run already
+	typed   bool // the person typed it as a command
 }
 
 type claudeReader struct {
 	tier Tier
 	want func(skill string) bool
+	// only, when set, says which lines are read at all.
+	only func(line []byte) bool
 	out  Transcript
 	seen map[string]struct{} // record ids
 	asks map[string]bool     // question dialogs without an answer yet
@@ -119,18 +122,42 @@ type claudeReader struct {
 // it; want says which skills are kept. A line that cannot be read is counted,
 // never an error: an error means r failed.
 func ReadClaude(r io.Reader, tier Tier, want func(skill string) bool) (Transcript, error) {
-	c := &claudeReader{
+	return newClaudeReader(tier, want).read(r)
+}
+
+// readClaudeStarts is ReadClaude for a list of what ran: only the lines that
+// can start a run are decoded, which is many times faster. Its runs have no
+// messages, counts or times of their end.
+func readClaudeStarts(r io.Reader, tier Tier) (Transcript, error) {
+	c := newClaudeReader(tier, func(string) bool { return true })
+	c.only = claudeMayStart
+	return c.read(r)
+}
+
+// claudeMayStart reports a line that may hold a Skill call, a command or the
+// text a skill loaded.
+func claudeMayStart(line []byte) bool {
+	return bytes.Contains(line, []byte(`"`+claudeSkillTool+`"`)) || bytes.Contains(line, []byte("command-name")) ||
+		bytes.Contains(line, []byte(claudeBaseDir))
+}
+
+func newClaudeReader(tier Tier, want func(skill string) bool) *claudeReader {
+	return &claudeReader{
 		tier: tier, want: want,
 		out:  Transcript{Runs: []Run{}, Texts: map[string]string{}},
 		seen: map[string]struct{}{},
 		asks: map[string]bool{},
 	}
+}
+
+func (c *claudeReader) read(r io.Reader) (Transcript, error) {
 	lines := boxread.NewLineReader(r, boxread.MaxLineBytes)
 	for {
 		line, _, over, err := lines.Next()
 		switch {
 		case over:
 			c.unread()
+		case c.only != nil && !c.only(line):
 		case len(bytes.TrimSpace(line)) > 0:
 			c.record(line)
 		}
@@ -430,7 +457,8 @@ func (c *claudeReader) start(s claudeStart) {
 	case !c.want(s.name):
 		return
 	}
-	r := &Run{Skill: s.name, Agent: claudeAgent, Session: s.session, Tier: c.tier, Start: s.at, Messages: []Message{}, UUID: s.uuid}
+	r := &Run{Skill: s.name, Agent: claudeAgent, Session: s.session, Tier: c.tier, Start: s.at, Messages: []Message{}, UUID: s.uuid,
+		Command: s.typed}
 	if !claudeSession.MatchString(s.session) {
 		r.Session = noSession
 		if s.session != "" {
@@ -460,7 +488,7 @@ func (c *claudeReader) end(why string, at time.Time) {
 func (c *claudeReader) slash(cmd claudeStart) {
 	c.loadID = ""
 	c.starts++
-	cmd.n = c.starts
+	cmd.n, cmd.typed = c.starts, true
 	if cmd.name == "clear" {
 		c.clear(cmd.at)
 		return
@@ -478,11 +506,24 @@ func (c *claudeReader) clear(at time.Time) {
 	c.agentID, c.agentText, c.agentOver, c.beforeMade = "", nil, false, false
 }
 
+// claudeForm is a skill's text as a run of it is compared: what follows
+// ARGUMENTS belongs to that run and is cut, and the folder the skill was loaded
+// from, which is written where the text used it, is put back as the
+// placeholder. Arguments put into the middle of the text cannot be undone.
+func claudeForm(body, dir string) string {
+	body, _, _ = strings.Cut(body, claudeArguments)
+	body = strings.TrimSpace(body)
+	// "/" or a name alone is no folder that could be cut out of a text. Not for
+	// a text over the limit: the placeholder can make it many times longer.
+	if folder := strings.TrimRight(dir, "/"); strings.HasPrefix(folder, "/") && len(body) <= maxLoadedBytes {
+		body = strings.ReplaceAll(body, folder, claudeSkillDir)
+	}
+	return body
+}
+
 // loaded takes the text a skill loads: the result of the Skill call, or what
 // follows the command that named it. The first line is a folder of the machine
-// and what follows ARGUMENTS belongs to this run: neither is the skill's text.
-// The folder is also written where the text used it, so it is put back as the
-// placeholder. Arguments put into the middle of the text cannot be undone.
+// and no part of the skill's text.
 func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	if len(blocks) == 0 || blocks[0].Type != "text" {
 		return
@@ -513,13 +554,7 @@ func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	} else {
 		c.open.BaseDir = strings.Clone(dir)
 	}
-	body, _, _ = strings.Cut(body, claudeArguments)
-	body = strings.TrimSpace(body)
-	// "/" or a name alone is no folder that could be cut out of a text. Not for
-	// a text over the limit: the placeholder can make it many times longer.
-	if folder := strings.TrimRight(dir, "/"); strings.HasPrefix(folder, "/") && len(body) <= maxLoadedBytes {
-		body = strings.ReplaceAll(body, folder, claudeSkillDir)
-	}
+	body = claudeForm(body, dir)
 	switch {
 	case body == "":
 		return

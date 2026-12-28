@@ -34,6 +34,9 @@ func FuzzReadClaude(f *testing.F) {
 		if _, err := json.Marshal(tr); err != nil {
 			t.Fatalf("records that cannot be written: %v", err)
 		}
+		if _, err := readClaudeStarts(bytes.NewReader(data), TierBox); err != nil {
+			t.Fatal(err)
+		}
 		if len(tr.Runs) > maxRuns || len(tr.Texts) > maxTexts {
 			t.Fatalf("%d runs, %d texts", len(tr.Runs), len(tr.Texts))
 		}

@@ -126,6 +126,9 @@ type Run struct {
 	// machine the agent ran on, so it is never written out.
 	BaseDir string `json:"-"`
 	UUID    string `json:"-"` // of the record that started the run
+	// Command says the person typed the run's start as a command. Without a
+	// loaded text it cannot be told from a command that is no skill.
+	Command bool `json:"-"`
 }
 
 // Transcript is what one file holds about the skills that are wanted.
