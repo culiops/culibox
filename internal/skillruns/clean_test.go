@@ -56,6 +56,28 @@ func TestCleanLeavesCredentialsOut(t *testing.T) {
 	}
 }
 
+// Only behind sk- does a wrapped token need a digit, as the lists that read like
+// one start so: of any other kind it is found without.
+func TestCleanLeavesWrappedTokensWithoutADigitOut(t *testing.T) {
+	letters := strings.Repeat("abCd", 10)
+	for name, c := range map[string][2]string{
+		"sk live":   {"s" + "k_live_", letters},
+		"sk test":   {"s" + "k_test_", letters},
+		"github":    {"gh" + "p_", letters},
+		"a PAT":     {"git" + "hub_pat_", letters},
+		"slack":     {"xo" + "xb-", letters},
+		"gitlab":    {"gl" + "pat-", letters},
+		"google":    {"AI" + "za", letters},
+		"firecrawl": {"f" + "c-", strings.Repeat("abcdef", 5)},
+		"tavily":    {"tv" + "ly-", letters},
+	} {
+		// Wrapped behind its prefix, after a line that ends in a letter.
+		if text, leftOut := Clean("see\n"+c[0]+"\n"+c[1], 1000); !leftOut || text != "" {
+			t.Errorf("%s: left out %v, text %q", name, leftOut, text)
+		}
+	}
+}
+
 func TestCleanKeepsWords(t *testing.T) {
 	for _, s := range []string{
 		"the token is in the vault",
