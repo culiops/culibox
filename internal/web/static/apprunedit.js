@@ -7,8 +7,9 @@
 // The words may have been written by an agent in a box. Each is a text node (apprunMk), never markup. The warn is the one safety line: it
 // stands directly above Copy and leads what Copy puts on the clipboard.
 //
-// Classic script: every top-level name starts with apprunEdit. Read bare at call time: apprun.js's apprunMk and apprunBtn, app.js's copyText.
-function apprunEditBlock(edit) {
+// Classic script: every top-level name starts with apprunEdit. Read bare at call time: apprun.js's apprunMk and apprunBtn, and
+// app.js's copyText.
+function apprunEditBlock(edit, key) {
   const box = apprunMk("div", "apprun-edit");
   const adds = edit.changes.every((c) => !c.old);
   box.append(apprunMk("p", "apprun-edit-target t-sm muted", (adds ? "Add to " : "In ") + edit.target));
@@ -29,16 +30,18 @@ function apprunEditBlock(edit) {
     box.append(lines);
   }
   if (edit.warn) box.append(apprunMk("p", "apprun-edit-warn apprun-warn t-sm", edit.warn));
-  const copy = apprunBtn("Copy", "btn btn-sm apprun-edit-copy", () => apprunEditCopy(copy, apprunEditText(edit)));
+  const copy = apprunBtn("Copy", "btn btn-sm apprun-edit-copy", () => apprunEditCopy(copy, apprunEditText(edit)), key);
   box.append(copy);
   return box;
 }
 
 // apprunEditText: what Copy gives, plain enough to paste to an agent as it is.
 function apprunEditText(edit) {
-  const parts = edit.changes.map((c) => c.old
-    ? "In " + edit.target + ", replace:\n" + c.old + "\n\nwith:\n" + c.new
-    : "Add to " + edit.target + ":\n" + c.new);
+  const parts = edit.changes.map((c) => {
+    if (!c.old) return "Add to " + edit.target + ":\n" + c.new;
+    if (!c.new) return "In " + edit.target + ", remove:\n" + c.old;
+    return "In " + edit.target + ", replace:\n" + c.old + "\n\nwith:\n" + c.new;
+  });
   if (edit.warn) parts.unshift(edit.warn);
   return parts.join("\n\n");
 }

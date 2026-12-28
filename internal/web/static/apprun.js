@@ -899,7 +899,7 @@ function apprunFindingRow(f, row) {
   if (row.group) meta.append(apprunMk("span", "apprun-finding-group", row.group));
   if (row.answer) meta.append(apprunMk("span", "apprun-finding-mark", "Marked: " + row.answer.label));
   if (meta.children.length > 0) box.append(meta);
-  if (row.edit) box.append(apprunEditBlock(row.edit)); // before the answers: the person judges the words, then answers
+  if (row.edit) box.append(apprunEditBlock(row.edit, "edit:" + row.id)); // before the answers: the person judges the words, then answers
   const btns = apprunMk("div", "apprun-finding-btns");
   const busy = f.busy.has(row.id);
   for (const o of row.options) {

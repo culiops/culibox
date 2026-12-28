@@ -27,6 +27,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 // FileName is the list's file in the data folder.
@@ -88,35 +90,6 @@ func trimmed(it Item) Item {
 	return it
 }
 
-// hasHidden reports a character in s that the person cannot see, or that
-// changes how the text around it reads: a control, format character (bidi, zero
-// width, tag), line or paragraph separator, variation selector, blank filler or
-// any other character that is drawn as nothing. The controls in except pass, and
-// so does one U+FE0E or U+FE0F right after an emoji, which is part of it. This
-// is what the Library's View marks (librarypage.js libpHidden), and a little more.
-func hasHidden(s, except string) bool {
-	emoji := false
-	for _, r := range s {
-		if r < utf8.RuneSelf {
-			if (r < ' ' || r == 0x7f) && !strings.ContainsRune(except, r) {
-				return true
-			}
-			emoji = false
-			continue
-		}
-		if emoji && (r == 0xfe0e || r == 0xfe0f) {
-			emoji = false
-			continue
-		}
-		if r == 0x2800 || unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp,
-			unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
-			return true
-		}
-		emoji = unicode.Is(pictographic, r)
-	}
-	return false
-}
-
 // damaged reports U+FFFD: what a decoder leaves for bytes it could not read, or
 // for half of a character.
 func damaged(s string) bool { return strings.ContainsRune(s, utf8.RuneError) }
@@ -137,11 +110,11 @@ func Check(it Item) error {
 		return bad("Give it a name.")
 	case utf8.RuneCountInString(it.Name) > maxName:
 		return bad("The name is longer than 80 characters.")
-	case hasHidden(it.Name, ""):
+	case hidden.In(it.Name, ""):
 		return bad("The name has a control or invisible character.")
 	case !strings.ContainsFunc(it.Name, visible):
 		return bad("The name has no visible character.")
-	case !utf8.ValidString(it.Project) || damaged(it.Project) || hasHidden(it.Project, ""):
+	case !utf8.ValidString(it.Project) || damaged(it.Project) || hidden.In(it.Project, ""):
 		return bad("The project name has a control or invisible character.")
 	}
 	switch it.Kind {
@@ -162,7 +135,7 @@ func checkPrompt(t string) error {
 		return bad("The prompt is empty.")
 	case len(t) > maxPrompt:
 		return bad("The prompt is longer than 8 KiB.")
-	case hasHidden(t, "\n\t"):
+	case hidden.In(t, "\n\t"):
 		return bad("The prompt has a control or invisible character.")
 	}
 	return nil
@@ -178,7 +151,7 @@ func checkCommand(t string) error {
 		return bad("The command is longer than 2 KiB.")
 	case strings.ContainsAny(t, "\r\n"):
 		return bad("A command is one line.")
-	case hasHidden(t, ""):
+	case hidden.In(t, ""):
 		return bad("The command has a control or invisible character.")
 	case strings.ContainsFunc(t, otherSpace):
 		return bad("The command has a special space, which a shell does not read as a space.")

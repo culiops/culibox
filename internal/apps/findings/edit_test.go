@@ -85,6 +85,8 @@ func TestEditLimits(t *testing.T) {
 		"line of 200":     anEdit(set("lines", lines(1, s(200)))),
 		"warn of 200":     anEdit(set("warn", s(200))),
 		"warn empty":      anEdit(set("warn", "")),
+		"old only space":  anEdit(oneChange(" \n\t", "b")), // a change of white space is a change
+		"new only space":  anEdit(oneChange("a", "\n")),
 		"no warn":         anEdit(func(m map[string]any) { delete(m, "warn") }),
 		"4 changes, long": anEdit(set("changes", []any{map[string]any{"old": s(4000), "new": s(4000)}, map[string]any{"new": s(4000)}, map[string]any{"new": "b"}, map[string]any{"new": "b"}})),
 	} {
@@ -111,6 +113,13 @@ func TestEditLimits(t *testing.T) {
 		"a change null":       anEdit(set("changes", []any{nil})),
 		"a change a string":   anEdit(set("changes", []any{"x"})),
 		"old and new empty":   anEdit(oneChange("", "")),
+		"old and new blank":   anEdit(oneChange(" \n\t", "\n")),
+		"old blank, no new":   anEdit(oneChange("  ", "")),
+		"new blank, no old":   anEdit(oneChange("", "\u00a0")),
+		"blank target":        anEdit(set("target", " \u00a0\u3000")),
+		"blank warn":          anEdit(set("warn", "  ")),
+		"blank line":          anEdit(set("lines", []any{"x", "   "})),
+		"empty line":          anEdit(set("lines", []any{""})),
 		"one empty among two": anEdit(set("changes", []any{map[string]any{"new": "b"}, map[string]any{}})),
 		"old of 4001":         anEdit(oneChange(s(4001), "b")),
 		"new of 4001":         anEdit(oneChange("a", s(4001))),
@@ -165,12 +174,20 @@ func TestEditRefusesHiddenCharacters(t *testing.T) {
 		"warn":   func(c string) string { return anEdit(func(m map[string]any) { m["warn"] = "a" + c }) },
 	}
 	hidden := map[string]string{"U+202E": "\u202e", "U+200B": "\u200b", "U+E0041": "\U000e0041", "NUL": "\x00", "CR": "\r",
-		"ESC": "\x1b", "DEL": "\x7f", "U+0085": "\u0085", "U+2028": "\u2028", "U+2029": "\u2029", "U+FEFF": "\ufeff"}
+		"ESC": "\x1b", "DEL": "\x7f", "U+0085": "\u0085", "U+2028": "\u2028", "U+2029": "\u2029", "U+FEFF": "\ufeff",
+		// Drawn as nothing without being a control or format character: variation selectors, blank fillers, reserved ignorables.
+		"U+FE00": "\ufe00", "U+FE0F after a letter": "\ufe0f", "U+E0100": "\U000e0100", "U+E01EF": "\U000e01ef", "U+E0000": "\U000e0000",
+		"U+3164": "\u3164", "U+115F": "\u115f", "U+FFA0": "\uffa0", "U+034F": "\u034f", "U+2065": "\u2065", "U+17B4": "\u17b4",
+		"U+180B": "\u180b", "U+2800": "\u2800", "a second U+FE0F": "\u26a0\ufe0f\ufe0f"}
 	for field, doc := range fields {
 		for name, c := range hidden {
 			if list, err := Parse(strings.NewReader(editDoc(doc(c)))); err != ErrBad || list != nil {
 				t.Errorf("%s with %s: %+v %v", field, name, list, err)
 			}
+		}
+		// U+FE0F right after a pictograph is part of the emoji.
+		if _, err := Parse(strings.NewReader(editDoc(doc(" \u26a0\ufe0f ok")))); err != nil {
+			t.Errorf("%s with a warning sign: %v", field, err)
 		}
 		// Line breaks and tabs are part of the words of a change, and of nothing else.
 		for name, c := range map[string]string{"a line break": "\n", "a tab": "\t"} {
@@ -179,6 +196,14 @@ func TestEditRefusesHiddenCharacters(t *testing.T) {
 				t.Errorf("%s with %s: %v", field, name, err)
 			}
 		}
+	}
+}
+
+// Only the edit's words are pasted to an agent: a title and a button's label are read as they always were.
+func TestTitleAndLabelKeepTheirRule(t *testing.T) {
+	doc := `{"findings":[{"id":"a","group":"g","title":"a\ufe0f\u3164\u2800  ","options":[{"id":"ok","label":"  \ufe0f"}]}]}`
+	if list, err := Parse(strings.NewReader(doc)); err != nil || len(list) != 1 {
+		t.Fatalf("%+v %v", list, err)
 	}
 }
 

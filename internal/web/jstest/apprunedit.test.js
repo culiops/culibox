@@ -103,6 +103,12 @@ test("Copy gives the words with where they go, the warn first", () => {
   assert.deepStrictEqual(q.copied, ["Add to CLAUDE.md:\nAsk once."]);
 });
 
+test("a removal with nothing added is copied as a removal, not as a replacement by nothing", () => {
+  const p = page();
+  copyBtn(p.block({ target: "review-notes", changes: [{ old: "Ask every time.", new: "" }, { old: "a", new: "b" }], warn: "Removes a line." })).onclick();
+  assert.deepStrictEqual(p.copied, ["Removes a line.\n\nIn review-notes, remove:\nAsk every time.\n\nIn review-notes, replace:\na\n\nwith:\nb"]);
+});
+
 test("Copy says whether it worked, keeps the keyboard and comes back", () => {
   for (const [ok, said] of [[true, "Copied"], [false, "Could not copy"]]) {
     const p = page(ok);

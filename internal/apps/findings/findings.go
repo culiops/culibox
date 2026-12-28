@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 // MaxBytes is the largest report.json that is read for its findings (4 MiB).
@@ -241,36 +243,42 @@ func validFinding(f Finding) bool {
 
 // validEdit: the limits of an edit. Its words may be hostile, and the person pastes them to an agent: nothing in them may be hidden.
 func validEdit(e *Edit) bool {
-	if !plainText(e.Target, maxEditTarget) || len(e.Changes) < 1 || !shown(e.Warn, maxEditLine, false) {
+	if blank(e.Target) || !allSeen(e.Target, maxEditTarget, "") || len(e.Changes) < 1 {
+		return false
+	}
+	if e.Warn != "" && blank(e.Warn) || !allSeen(e.Warn, maxEditLine, "") { // an empty warn is no warn
 		return false
 	}
 	for _, c := range e.Changes {
-		if c.Old == "" && c.New == "" || !shown(c.Old, maxEditText, true) || !shown(c.New, maxEditText, true) {
+		if blank(c.Old) && blank(c.New) || !allSeen(c.Old, maxEditText, "\n\t") || !allSeen(c.New, maxEditText, "\n\t") {
 			return false
 		}
 	}
 	for _, l := range e.Lines {
-		if !shown(l, maxEditLine, false) {
+		if blank(l) || !allSeen(l, maxEditLine, "") {
 			return false
 		}
 	}
 	return true
 }
 
-// plainText: a text that must be there and is one line, of 1..max runes, all of them shown.
-func plainText(s string, max int) bool { return s != "" && shown(s, max, false) }
+// blank: nothing but white space.
+func blank(s string) bool { return strings.TrimSpace(s) == "" }
 
-// shown: valid UTF-8, at most max runes, with no control (Cc), format (Cf: zero-width, bidi, tag characters, the byte order mark) or
-// line and paragraph separator (Zl, Zp) character, which could hide, reorder or break up what the person reads. With breaks, line breaks
-// and tabs are part of the text (a carriage return is not).
-func shown(s string, max int, breaks bool) bool {
-	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > max {
+// allSeen: valid UTF-8, at most max runes, and no character the person cannot see (hidden.In, stricter than plainText), but for the
+// controls in except.
+func allSeen(s string, max int, except string) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= max && !hidden.In(s, except)
+}
+
+// plainText: valid UTF-8, 1..max runes, with no control (Cc), format (Cf: zero-width, bidi, tag characters, the byte order mark) or
+// line and paragraph separator (Zl, Zp) character, which could hide, reorder or break up what a title or a button says.
+func plainText(s string, max int) bool {
+	n := utf8.RuneCountInString(s)
+	if !utf8.ValidString(s) || n < 1 || n > max {
 		return false
 	}
 	for _, r := range s {
-		if breaks && (r == '\n' || r == '\t') {
-			continue
-		}
 		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
 			return false
 		}

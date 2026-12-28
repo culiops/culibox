@@ -1575,6 +1575,18 @@ test("findings: an edit stands between the finding's words and its answers, set 
   assert.deepStrictEqual(copied, ["Removes a line.\n\nIn set-aside-notes, replace:\na\n\nwith:\nb"]);
 });
 
+test("findings: a repaint keeps the keyboard on the Copy of the same finding", async () => {
+  const f = FINDINGS();
+  for (const i of [0, 1]) f.findings[i].edit = { target: "review-notes", changes: [{ old: "a", new: "b" }] };
+  const t = await openDetail({ findings: f });
+  const copy = () => btn(rowOf(t, "A NAT gateway moved 3 GB"), "Copy");
+  const before = copy();
+  before.focus();
+  t.run("apprunPaint()");
+  assert.ok(copy() !== before, "the row was drawn again");
+  assert.ok(t.box.document.activeElement === copy(), "the new Copy of that row has the focus");
+});
+
 // ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------
 
 test("findings: one that needs the person has a chip that says so, until it is answered", async () => {

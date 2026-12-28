@@ -1,4 +1,4 @@
-package savedprompts
+package hidden
 
 import "unicode"
 
