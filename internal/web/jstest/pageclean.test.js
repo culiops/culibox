@@ -192,6 +192,11 @@ test("a question is read once, however many options name it", () => {
   assert.equal(reads, 2, "once for each question");
 });
 
+test("the browser does not move the page when an image arrives above the place it is read at", () => {
+  // Chromium's scroll anchoring moves it, which PageView takes for the reader's own scroll: every rewrite of the file moved the page down.
+  assert.match(fs.readFileSync(path.join(__dirname, "../static/pageclean.js"), "utf8"), /const PAGE_OWN_CSS = "html\{overflow-anchor:none!important\}/);
+});
+
 test("a <use> of nothing loses its address and stops nothing", () => {
   assert.deepEqual(usesLeft(["symbol", { id: "i" }, ["path", { d: "M0 0" }]], use("i"), use(""), use("i")), [true, false, true], "the good ones beside it");
   assert.deepEqual(usesLeft(["div", { id: "" }], use(""), use("gone"), ["g", { id: "a%62" }], use("a%62")), [false, false, false]);

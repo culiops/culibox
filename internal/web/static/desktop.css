@@ -1047,10 +1047,12 @@
   .dk-acts:empty { display: none; }
   /* Full / Exit full: the kit's small button, its icon and word on one line. Exit full wears the accent border. Forced
      Full mode has no tab-row toggle: its Show terminal is the agent strip's, shown whenever the dock is in Full mode, and two
-     buttons for one action are one too many. The actions area goes with the button, so its padding is no empty gap. */
+     buttons for one action are one too many. The view's own buttons (Page | Source | Changes) stay; with none of them the
+     area goes too, so its padding is no empty gap. */
   #drawer-max { flex: none; }
   #drawer[data-max="1"] #drawer-max { border-color: var(--accent); }
-  #drawer[data-forced="1"] #dock-acts { display: none; }
+  #drawer[data-forced="1"] #drawer-max { display: none; }
+  #drawer[data-forced="1"] #dock-acts:not(:has(> :not(#drawer-max))) { display: none; }
   .dk-tab {
     position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; max-width: 220px; padding: 0 6px 0 10px;
     border-right: 1px solid var(--line); color: var(--muted); font: var(--w-medium) var(--t-sm)/var(--lh-sm) var(--font-ui);
