@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/culiops/culibox/internal/launcher"
@@ -303,9 +302,9 @@ func (s *Session) signedInAgain(in launcher.SignIn) bool {
 	return false
 }
 
-// endForSignIn is how long UseSavedToken waits for the agent to be gone, once the
+// endForSwitch is how long endLive waits for the agent to be gone, once the
 // backend was told to end it (which waits for the process itself).
-const endForSignIn = 5 * time.Second
+const endForSwitch = 5 * time.Second
 
 // UseSavedToken sets this machine's refused sign-in aside for the token saved on
 // the default account, then ends the agent of session id and starts it again on
@@ -317,29 +316,11 @@ const endForSignIn = 5 * time.Second
 // did since the refusal, nothing is set aside and the session starts on the new
 // sign-in. signedIn is Info.SignedIn; actor is Restart's.
 func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string, err error) {
-	m.mu.Lock()
-	s, backend := m.sessions[id], m.backend
-	m.mu.Unlock()
-	if s == nil {
-		return nil, "", ErrNoSession
+	s, release, err := m.switchLive(id)
+	if err != nil {
+		return nil, "", err
 	}
-	s.mu.Lock()
-	live, busy := s.status == statusLive, s.switching
-	if live {
-		s.switching = true
-	}
-	s.mu.Unlock()
-	switch {
-	case !live:
-		return nil, "", ErrNotLive
-	case busy: // pressed twice, or on two pages
-		return nil, "", ErrRestarting
-	}
-	defer func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.switching = false
-	}()
+	defer release()
 	sw := m.signInSwitcher()
 	refused := func() bool {
 		p, ok, _ := m.peekAndReg(id)
@@ -371,22 +352,12 @@ func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string,
 		}
 	}
 
-	// The row stays while the agent ends, as when it exits by itself: Restart
-	// starts from it, and is still there to try again with when the start fails.
-	if backend != nil {
-		_ = backend.Kill(id)
-	} else {
-		_ = s.signal(syscall.SIGTERM)
-	}
-	select {
-	case <-s.done:
-	case <-time.After(endForSignIn):
-		return nil, "", ErrNotEnded
-	}
-	if ns, err = m.Restart(id, actor); err != nil {
+	if err = m.endLive(s, ErrNotEnded); err != nil {
 		return nil, "", err
 	}
-	m.carryShellsTo(id, ns.ID, actor) // they were beside a session that did not end for the person
+	if ns, err = m.restartSwitched(s, actor); err != nil {
+		return nil, "", err
+	}
 	switch {
 	case ns.hostSignIn == hostSignInToken:
 		return ns, signedInToken, nil

@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -69,6 +71,9 @@ func ArgsMode(args []string) string {
 // permissionModeRank is what the agent may do without asking, least to most
 // (PERM_MODE_RANK in spawnform.js).
 var permissionModeRank = map[string]int{"plan": 0, ManualMode: 1, "acceptEdits": 2, "auto": 3, BypassMode: 4}
+
+// PermissionModes are the modes CuliBox knows, in no order.
+func PermissionModes() []string { return slices.Collect(maps.Keys(permissionModeRank)) }
 
 // PermissionModeWider reports whether an agent in the mode now may do more
 // without asking than in was. "" (the agent's own default) and a mode CuliBox

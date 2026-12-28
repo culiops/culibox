@@ -213,7 +213,7 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 		return nil, carried{}, ErrRestarting
 	}
 	s.restarting = true
-	name, sid, nameAuto := s.name, s.lastConversationLocked(), !s.nameGiven
+	name, sid, nameAuto, endMode := s.name, s.lastConversationLocked(), !s.nameGiven, s.endMode
 	parent := s.ParentID
 	if parentOverride != "" {
 		parent = parentOverride
@@ -238,6 +238,12 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 		for k, v := range s.options {
 			opts[k] = v
 		}
+	}
+	if endMode != "" && pick == nil { // a picked row shows the recorded mode, and starts in that
+		if opts == nil {
+			opts = map[string]any{}
+		}
+		opts[config.PermissionModeKey] = endMode
 	}
 	// The persisted CloneOf is the original spawn's clone choice: empty means it
 	// ran in place, so the restart must not be re-resolved into the profile's

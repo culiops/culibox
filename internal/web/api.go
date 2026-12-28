@@ -58,6 +58,9 @@ type SessionService interface {
 	// UseSavedToken restarts a live Host session whose sign-in was refused on the
 	// default account's saved token (see session.Manager.UseSavedToken).
 	UseSavedToken(id, actor string) (session.Info, error)
+	// UpdateAgent restarts an idle Host session on the installed version of its
+	// agent (see session.Manager.UpdateAgent).
+	UpdateAgent(id, actor string) (session.Info, error)
 	// ReopenStopped queues every stopped session for a restart and returns how
 	// many; ReopenState is the progress of that run (see session.Manager).
 	ReopenStopped(actor string) (int, error)
@@ -1015,6 +1018,8 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	// retention) with a new one from the same spec; 201 + the new session.
 	// POST /api/sessions/{id}/use-saved-token — the same for a live Host session
 	// whose sign-in was refused: it goes on with its conversation on the saved token.
+	// POST /api/sessions/{id}/update-agent — the same for an idle live Host session
+	// whose agent is older than the installed one.
 	asRestart := func(sid string, run func(id, actor string) (session.Info, error)) {
 		if !checkMutationGuard(w, r) {
 			return
@@ -1027,6 +1032,7 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "no such session")
 		case errors.Is(err, session.ErrNotExited), errors.Is(err, session.ErrRestarting),
 			errors.Is(err, session.ErrNotLive), errors.Is(err, session.ErrLoginNotRefused), errors.Is(err, session.ErrNotEnded),
+			errors.Is(err, session.ErrNoAgentUpdate), errors.Is(err, session.ErrAgentBusy), errors.Is(err, session.ErrAgentNotEnded),
 			errors.Is(err, launcher.ErrOtherSignIn):
 			writeErr(w, http.StatusConflict, err.Error())
 		case errors.Is(err, launcher.ErrLoginUnknown), errors.Is(err, session.ErrSavedTokenSlow):
@@ -1051,6 +1057,10 @@ func (a *API) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if sid, ok := strings.CutSuffix(id, "/use-saved-token"); ok {
 		asRestart(sid, a.Sessions.UseSavedToken)
+		return
+	}
+	if sid, ok := strings.CutSuffix(id, "/update-agent"); ok {
+		asRestart(sid, a.Sessions.UpdateAgent)
 		return
 	}
 	// POST /api/sessions/{id}/bring-home — "Bring work home now": start the

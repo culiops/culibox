@@ -150,7 +150,7 @@ func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 	}
 	it := pastItem{entry: e, known: r.known, noCwd: noCwd, text: r.text, PastRow: PastRow{
 		Place: string(e.Place), ID: e.AgentSessionID, Project: e.Project, Tier: "box", Cwd: e.Cwd,
-		Title:   cmp.Or(pastOneLine(e.Name), r.text.Title, r.text.First),
+		Title: cmp.Or(r.text.Title, r.text.First, pastOneLine(e.Name)), Name: pastOneLine(e.Name),
 		Account: l.accountName(e.Account), Branch: r.text.Branch,
 	}}
 	now := time.Now()
@@ -183,7 +183,7 @@ func (l *pastLook) judge(r pastRead) (pastItem, bool) {
 	if rest, ok := strings.CutPrefix(e.Cwd, l.home); ok && l.home != "" {
 		short = "~" + rest
 	}
-	it.words = strings.ToLower(strings.Join([]string{it.Title, r.text.First, r.text.Head, e.Project, e.Cwd, short, r.text.Branch}, "\n"))
+	it.words = strings.ToLower(strings.Join([]string{it.Name, it.Title, r.text.First, r.text.Head, e.Project, e.Cwd, short, r.text.Branch}, "\n"))
 	l.decide(&it, r.found)
 	return it, true
 }

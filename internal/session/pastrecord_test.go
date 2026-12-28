@@ -323,7 +323,7 @@ func TestOldSessionNoFacts(t *testing.T) {
 				}
 				m, s := r.restarted(t, "claude-1", old)
 				e := r.entry(t, s, "aaaa-1")
-				if e.Launch != nil || e.Project != "claude" || e.Cwd != r.cwd || e.Name != "" || (len(e.Options) == 0) != (runtime == config.RuntimeBox) {
+				if e.Launch != nil || e.Project != "claude" || e.Cwd != r.cwd || e.Name != "typed long ago" || (len(e.Options) == 0) != (runtime == config.RuntimeBox) {
 					t.Fatalf("recorded %+v", e)
 				}
 				m.noteClaudeSessionID(s, s.ID, "aaaa-2")

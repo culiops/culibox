@@ -64,6 +64,7 @@ type mockSvc struct {
 	restartID        string
 	restartActor     string
 	savedTokenID     string
+	updateAgentID    string
 	getAgent         string // Get's Info.Agent
 	restartInfo      session.Info
 	restartErr       error
@@ -230,6 +231,10 @@ func (m *mockSvc) Answer(id, choice, sha string) error {
 }
 func (m *mockSvc) Restart(id, actor string) (session.Info, error) {
 	m.restartID, m.restartActor = id, actor
+	return m.restartInfo, m.restartErr
+}
+func (m *mockSvc) UpdateAgent(id, actor string) (session.Info, error) {
+	m.updateAgentID, m.restartActor = id, actor
 	return m.restartInfo, m.restartErr
 }
 func (m *mockSvc) UseSavedToken(id, actor string) (session.Info, error) {
@@ -1982,6 +1987,30 @@ func TestWriteSpawnErrSpawnEnvAuditIs503(t *testing.T) {
 	}
 	if body["error"] == session.ErrSpawnAudit.Error() {
 		t.Fatalf("the spawn_env refusal shows the Host own-login text: %q", body["error"])
+	}
+}
+
+func TestUpdateAgent(t *testing.T) {
+	svc := &mockSvc{restartInfo: session.Info{ID: "claude-9"}}
+	rec := httptest.NewRecorder()
+	(&API{Sessions: svc}).handleSession(rec, postReq("/api/sessions/claude-3/update-agent", ""))
+	if rec.Code != http.StatusCreated || svc.updateAgentID != "claude-3" || svc.restartID != "" || !strings.Contains(rec.Body.String(), `"claude-9"`) {
+		t.Fatalf("code %d, asked for %q, body %s", rec.Code, svc.updateAgentID, rec.Body)
+	}
+	for _, err := range []error{session.ErrNoAgentUpdate, session.ErrAgentBusy, session.ErrAgentNotEnded, session.ErrNotLive, session.ErrRestarting} {
+		rec := httptest.NewRecorder()
+		(&API{Sessions: &mockSvc{restartErr: err}}).handleSession(rec, postReq("/api/sessions/claude-3/update-agent", ""))
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), err.Error()) {
+			t.Errorf("%v: %d %s", err, rec.Code, rec.Body)
+		}
+	}
+	svc = &mockSvc{}
+	req := postReq("/api/sessions/claude-3/update-agent", "")
+	req.Header.Set("Origin", "https://elsewhere.example")
+	rec = httptest.NewRecorder()
+	(&API{Sessions: svc}).handleSession(rec, req)
+	if rec.Code != http.StatusForbidden || svc.updateAgentID != "" {
+		t.Fatalf("another origin: %d", rec.Code)
 	}
 }
 

@@ -263,6 +263,18 @@ test("menuItems adds the control actions per session state", () => {
   assert.strictEqual(menuItems({ claude: true }).find((i) => i.id === "duplicate").label, "Duplicate…");
 });
 
+test("a newer agent is offered by its version, on every surface, and not for an ended session", () => {
+  const { sheetActions } = require("../static/sheet.js");
+  const s = { claude: true, status: "live", activity: "waiting", need: "turn", cwd: "/x", agent_update: "2.1.358" };
+  const label = "Restart on 2.1.358 (keeps the conversation)";
+  for (const items of [menuItems(s), paletteActionItems(s), sheetActions(s)]) {
+    assert.deepStrictEqual(items.filter((i) => i.id === "update-agent").map((i) => i.label), [label]);
+    assert.ok(!items.some((i) => i.id === "restart"));
+  }
+  assert.ok(!menuItems(s, { nested: true }).some((i) => i.id === "update-agent"));
+  for (const o of [{ agent_update: undefined }, { exited: true, status: "exited" }]) assert.ok(!menuItems(Object.assign({}, s, o)).some((i) => i.id === "update-agent"));
+});
+
 test("paletteActionItems: the focused session's commands, labels without the ellipsis", () => {
   const items = paletteActionItems({ claude: true, status: "live", activity: "working", replyable: false, cwd: "/x" });
   assert.deepStrictEqual(items.map((i) => i.id), ["interrupt", "rename", "replies-on", "duplicate", "newpane"]);
