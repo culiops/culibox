@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -39,18 +38,18 @@ func FuzzReadClaude(f *testing.F) {
 			t.Fatalf("%d runs, %d texts", len(tr.Runs), len(tr.Texts))
 		}
 		for sha, text := range tr.Texts {
-			if len(text) > maxLoadedBytes || sha != shaOf(text) {
+			if len(text) > maxLoadedBytes || sha != shaOf(text) || visible(text) != text || credential(text) {
 				t.Fatalf("text of %d bytes under %s", len(text), sha)
 			}
 		}
 		for _, r := range tr.Runs {
-			if !safeSkill(r.Skill) || r.Session != "" && !safeID(r.Session) || len(r.ID) > maxNameBytes+8 || len(r.BaseDir) > maxFolderBytes {
+			if !safeSkill(r.Skill) || r.Session != noSession && !claudeSession.MatchString(r.Session) || len(r.ID) > maxNameBytes+8 || len(r.BaseDir) > maxFolderBytes {
 				t.Fatalf("names: %q %q %q, dir of %d", r.Skill, r.Session, r.ID, len(r.BaseDir))
 			}
 			if r.Tier != TierBox || len(r.Messages) > maxRunMessages {
 				t.Fatalf("tier %q, %d messages", r.Tier, len(r.Messages))
 			}
-			if _, ok := tr.Texts[r.TextSHA]; !ok && r.TextSHA != "" {
+			if _, ok := tr.Texts[r.TextSHA]; !ok && r.TextSHA != "" && r.LeftOut == 0 {
 				t.Fatalf("no text %q", r.TextSHA)
 			}
 			if !slices.Contains([]string{EndedNextSkill, EndedClear, EndedMessages, EndedSessionEnd}, r.Ended) {
@@ -64,7 +63,7 @@ func FuzzReadClaude(f *testing.F) {
 					text string
 					max  int
 				}{{m.Before, maxBeforeRunes}, {m.Text, maxTextRunes}} {
-					if utf8.RuneCountInString(s.text) > s.max || !utf8.ValidString(s.text) || strings.IndexFunc(s.text, unseen) >= 0 {
+					if utf8.RuneCountInString(s.text) > s.max || !utf8.ValidString(s.text) || visible(s.text) != s.text {
 						t.Fatalf("not clean: %d runes of %d, %q", utf8.RuneCountInString(s.text), s.max, s.text)
 					}
 				}

@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/culiops/culibox/internal/boxread"
 )
@@ -23,6 +23,7 @@ const (
 	claudeAskTool   = "AskUserQuestion"
 	claudeBaseDir   = "Base directory for this skill: " // starts the text a skill loads
 	claudeArguments = "\nARGUMENTS:"                    // what follows is this run's, not the skill's
+	claudeSkillDir  = "${CLAUDE_SKILL_DIR}"             // how a skill's file names its folder
 	claudeStopped   = "[Request interrupted by user"
 )
 
@@ -57,6 +58,7 @@ type claudeLine struct {
 		Type        string          `json:"type"`
 		CommandMode string          `json:"commandMode"`
 		Origin      *claudeOrigin   `json:"origin"`
+		IsMeta      bool            `json:"isMeta"`
 		Prompt      json.RawMessage `json:"prompt"`
 	} `json:"attachment"`
 	ToolUseResult json.RawMessage `json:"toolUseResult"` // read only for a question dialog
@@ -78,13 +80,16 @@ type claudeBlock struct {
 	Content   json.RawMessage `json:"content"`
 }
 
-// claudeCommand is a command the person typed whose loaded text has not come
-// yet. It is a skill when that text follows, or when it is wanted by name:
+// claudeStart is where a skill or a command was started. A command the person
+// typed is a skill when the loaded text follows, or when it is wanted by name:
 // /model and /compact look the same and are no skills.
-type claudeCommand struct {
-	name, session string
-	at            time.Time
-	started       bool
+type claudeStart struct {
+	name, session, uuid string
+	at                  time.Time
+	// n counts every Skill call and command of the file, wanted or not, so that
+	// a run's id does not depend on what is wanted.
+	n       int
+	started bool // a command that is a run already
 }
 
 type claudeReader struct {
@@ -96,10 +101,10 @@ type claudeReader struct {
 	last time.Time           // of the latest record
 
 	open    *Run // the run under way, when its skill is wanted
-	started int  // runs started, wanted or not: the number in a run's id
+	starts  int  // Skill calls and commands so far
 	said    int  // messages of the person in the open run
 	loadID  string
-	command claudeCommand
+	command claudeStart // the latest command, until its loaded text or a turn
 
 	agentID   string // the agent's latest message with words
 	agentText []byte
@@ -162,6 +167,9 @@ func (c *claudeReader) record(line []byte) {
 	if l.IsSidechain || c.again(l.UUID) {
 		return
 	}
+	if !safeID(l.UUID) {
+		l.UUID = "" // records carry it
+	}
 	at := claudeTime(l.Timestamp)
 	if !at.IsZero() {
 		c.last = at
@@ -176,8 +184,11 @@ func (c *claudeReader) record(line []byte) {
 	case "system":
 		var s string
 		if l.Subtype == "local_command" && json.Unmarshal(l.Content, &s) == nil {
-			if name, ok := claudeCommandName(s); ok && name == "clear" {
-				c.clear(at)
+			if name, ok := claudeCommandName(s); ok {
+				c.starts++
+				if name == "clear" {
+					c.clear(at)
+				}
 			}
 		}
 	}
@@ -212,7 +223,7 @@ func (c *claudeReader) user(l *claudeLine, at time.Time) {
 		c.loaded(l, blocks)
 		return
 	}
-	c.command = claudeCommand{} // its text comes first, or not at all
+	c.command = claudeStart{} // its text comes first, or not at all
 
 	var texts []string
 	results := 0
@@ -234,17 +245,22 @@ func (c *claudeReader) user(l *claudeLine, at time.Time) {
 			texts = append(texts, b.Text)
 		}
 	}
-	// Not the person's: a program's, the harness's, another agent's.
-	if l.PromptSource == "sdk" || l.PromptSource == "system" || l.Origin != nil && l.Origin.Kind != "human" {
+	if !claudeFromPerson(l.PromptSource, l.Origin) {
 		return
 	}
 	if len(texts) > 0 {
 		if name, ok := claudeCommandName(texts[0]); ok {
-			c.slash(name, l.SessionID, at)
+			c.slash(claudeStart{name: name, session: l.SessionID, uuid: l.UUID, at: at})
 			return
 		}
 	}
-	c.message(claudeHow(l.PromptSource), texts, at)
+	c.message(claudeHow(l.PromptSource), texts, at, l.UUID)
+}
+
+// claudeFromPerson reports a record of the person's: not a program's, the
+// harness's or another agent's.
+func claudeFromPerson(promptSource string, origin *claudeOrigin) bool {
+	return promptSource != "sdk" && promptSource != "system" && (origin == nil || origin.Kind == "human")
 }
 
 func claudeHow(promptSource string) string {
@@ -269,13 +285,20 @@ func claudeCommandName(text string) (string, bool) {
 		return "", false
 	}
 	name, _, ok := strings.Cut(rest, "</command-name>")
-	return strings.TrimPrefix(strings.TrimSpace(name), "/"), ok
+	// A copy: the name can be held after the record, which may be long.
+	return strings.Clone(strings.TrimPrefix(strings.TrimSpace(name), "/")), ok
 }
 
 // queued takes a message the person sent while the agent was at work.
 func (c *claudeReader) queued(l *claudeLine, at time.Time) {
 	a := l.Attachment
-	if a == nil || a.Type != "queued_command" || a.CommandMode != "prompt" || a.Origin == nil || a.Origin.Kind != "human" || l.IsMeta {
+	if a == nil || a.Type != "queued_command" || a.CommandMode != "prompt" {
+		return
+	}
+	// The record and what it carries both have to be the person's. An
+	// attachment without an origin is not known to be.
+	if l.IsMeta || a.IsMeta || l.IsCompactSummary || !claudeFromPerson(l.PromptSource, l.Origin) ||
+		a.Origin == nil || !claudeFromPerson("", a.Origin) {
 		return
 	}
 	blocks, ok := claudeBlocks(a.Prompt)
@@ -289,12 +312,12 @@ func (c *claudeReader) queued(l *claudeLine, at time.Time) {
 			texts = append(texts, b.Text)
 		}
 	}
-	c.message(HowQueued, texts, at)
+	c.message(HowQueued, texts, at, l.UUID)
 }
 
 // message adds what the person wrote. A part that starts with < was put there
 // by the harness or an editor.
-func (c *claudeReader) message(how string, parts []string, at time.Time) {
+func (c *claudeReader) message(how string, parts []string, at time.Time, uuid string) {
 	var own []string
 	for _, p := range parts {
 		if !strings.HasPrefix(p, "<") {
@@ -314,7 +337,7 @@ func (c *claudeReader) message(how string, parts []string, at time.Time) {
 	// Words of the agent's after this one begin anew, so that no text is
 	// cleaned more often than it was read.
 	c.agentID = ""
-	c.add(Message{At: at, How: how, Before: c.before, Text: strings.Join(own, "\n")}, c.beforeIsOut)
+	c.add(Message{At: at, How: how, Before: c.before, Text: strings.Join(own, "\n"), UUID: uuid}, c.beforeIsOut)
 }
 
 // add cleans one message of the person's and ends the run at its last one.
@@ -324,9 +347,11 @@ func (c *claudeReader) add(m Message, beforeOut bool) {
 	if r == nil {
 		return
 	}
-	var out bool
-	if m.Text, out = Clean(m.Text, maxTextRunes); !out && m.Text == "" {
-		return
+	out := len(m.Text) > maxMessageBytes
+	if !out {
+		if m.Text, out = Clean(m.Text, maxTextRunes); !out && m.Text == "" {
+			return
+		}
 	}
 	if out || beforeOut {
 		r.LeftOut++
@@ -344,7 +369,7 @@ func (c *claudeReader) assistant(l *claudeLine, at time.Time) {
 	if l.Message == nil || l.Message.Role != "assistant" {
 		return
 	}
-	c.command = claudeCommand{}
+	c.command = claudeStart{}
 	blocks, ok := claudeBlocks(l.Message.Content)
 	if !ok {
 		c.unread()
@@ -361,7 +386,8 @@ func (c *claudeReader) assistant(l *claudeLine, at time.Time) {
 			if json.Unmarshal(b.Input, &in) != nil {
 				in.Skill = ""
 			}
-			c.start(strings.TrimPrefix(in.Skill, "/"), l.SessionID, at)
+			c.starts++
+			c.start(claudeStart{name: strings.TrimPrefix(in.Skill, "/"), session: l.SessionID, uuid: l.UUID, at: at, n: c.starts})
 			c.loadID = b.ID
 		case b.Type == "tool_use" && b.Name == claudeAskTool:
 			if !safeID(b.ID) || len(c.asks) >= maxAsks {
@@ -394,25 +420,24 @@ func (c *claudeReader) heard(id, text string) {
 
 // start ends the run under way and begins the next one, when its skill is
 // wanted.
-func (c *claudeReader) start(skill, session string, at time.Time) {
-	c.end(EndedNextSkill, at)
-	c.started++
+func (c *claudeReader) start(s claudeStart) {
+	c.end(EndedNextSkill, s.at)
 	c.loadID = ""
 	switch {
-	case !safeSkill(skill):
+	case !safeSkill(s.name):
 		c.out.Unread++
 		return
-	case !c.want(skill):
-		return
-	case len(c.out.Runs) >= maxRuns:
-		c.out.Unread++
+	case !c.want(s.name):
 		return
 	}
-	r := &Run{Skill: skill, Agent: claudeAgent, Session: session, Tier: c.tier, Start: at, Messages: []Message{}}
-	if session != "" && !safeID(session) {
-		r.Session, r.Unread = "", 1
+	r := &Run{Skill: s.name, Agent: claudeAgent, Session: s.session, Tier: c.tier, Start: s.at, Messages: []Message{}, UUID: s.uuid}
+	if !claudeSession.MatchString(s.session) {
+		r.Session = noSession
+		if s.session != "" {
+			r.Unread = 1
+		}
 	}
-	r.ID = r.Session + "." + strconv.Itoa(c.started)
+	r.ID = r.Session + "." + strconv.Itoa(s.n)
 	c.open, c.said = r, 0
 }
 
@@ -423,18 +448,25 @@ func (c *claudeReader) end(why string, at time.Time) {
 	c.open.Ended, c.open.End = why, at
 	c.out.Runs = append(c.out.Runs, *c.open)
 	c.open = nil
+	// The newest are kept: they are the ones not looked at yet.
+	if len(c.out.Runs) > maxRuns {
+		c.out.Unread += 1 + c.out.Runs[0].Unread
+		c.out.Runs[0] = Run{} // the array under the slice would still hold it
+		c.out.Runs = c.out.Runs[1:]
+	}
 }
 
 // slash takes a command the person typed.
-func (c *claudeReader) slash(name, session string, at time.Time) {
+func (c *claudeReader) slash(cmd claudeStart) {
 	c.loadID = ""
-	if name == "clear" {
-		c.clear(at)
+	c.starts++
+	cmd.n = c.starts
+	if cmd.name == "clear" {
+		c.clear(cmd.at)
 		return
 	}
-	cmd := claudeCommand{name: name, session: session, at: at}
-	if safeSkill(name) && c.want(name) {
-		c.start(name, session, at)
+	if safeSkill(cmd.name) && c.want(cmd.name) {
+		c.start(cmd)
 		cmd.started = true
 	}
 	c.command = cmd
@@ -442,13 +474,15 @@ func (c *claudeReader) slash(name, session string, at time.Time) {
 
 func (c *claudeReader) clear(at time.Time) {
 	c.end(EndedClear, at)
-	c.command, c.loadID = claudeCommand{}, ""
+	c.command, c.loadID = claudeStart{}, ""
 	c.agentID, c.agentText, c.agentOver, c.beforeMade = "", nil, false, false
 }
 
 // loaded takes the text a skill loads: the result of the Skill call, or what
 // follows the command that named it. The first line is a folder of the machine
 // and what follows ARGUMENTS belongs to this run: neither is the skill's text.
+// The folder is also written where the text used it, so it is put back as the
+// placeholder. Arguments put into the middle of the text cannot be undone.
 func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	if len(blocks) == 0 || blocks[0].Type != "text" {
 		return
@@ -464,23 +498,28 @@ func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 		}
 	case c.command.name != "":
 		if !c.command.started {
-			c.start(c.command.name, c.command.session, c.command.at)
+			c.start(c.command)
 		}
 	default:
 		return
 	}
-	c.loadID, c.command = "", claudeCommand{}
+	c.loadID, c.command = "", claudeStart{}
 	if c.open == nil {
 		return
 	}
 	dir, body, _ := strings.Cut(rest, "\n")
-	if len(dir) > maxFolderBytes || strings.IndexFunc(dir, func(r rune) bool { return unicode.IsControl(r) || unseen(r) }) >= 0 {
+	if len(dir) > maxFolderBytes || visible(dir) != dir || strings.ContainsRune(dir, '\t') {
 		c.unread()
 	} else {
 		c.open.BaseDir = strings.Clone(dir)
 	}
 	body, _, _ = strings.Cut(body, claudeArguments)
 	body = strings.TrimSpace(body)
+	// "/" or a name alone is no folder that could be cut out of a text. Not for
+	// a text over the limit: the placeholder can make it many times longer.
+	if folder := strings.TrimRight(dir, "/"); strings.HasPrefix(folder, "/") && len(body) <= maxLoadedBytes {
+		body = strings.ReplaceAll(body, folder, claudeSkillDir)
+	}
 	switch {
 	case body == "":
 		return
@@ -490,11 +529,15 @@ func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	}
 	sum := sha256.Sum256([]byte(body))
 	sha := hex.EncodeToString(sum[:])
-	if _, ok := c.out.Texts[sha]; !ok {
-		if len(c.out.Texts) >= maxTexts {
-			c.unread()
-			return
-		}
+	_, known := c.out.Texts[sha]
+	switch {
+	case known:
+	case !safeText(body):
+		c.open.LeftOut++ // the sha stays: it says which version ran, and no more
+	case len(c.out.Texts) >= maxTexts:
+		c.unread()
+		return
+	default:
 		c.out.Texts[sha] = strings.Clone(body)
 	}
 	c.open.TextSHA = sha
@@ -530,8 +573,11 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 			c.unread()
 		}
 		for _, p := range pairs {
-			question, out := cleanTail(p[0], maxBeforeRunes)
-			c.add(Message{At: at, How: HowPicked, Before: question, Text: p[1]}, out)
+			question, out := "", len(p[0]) > maxMessageBytes
+			if !out {
+				question, out = cleanTail(p[0], maxBeforeRunes)
+			}
+			c.add(Message{At: at, How: HowPicked, Before: question, Text: p[1], UUID: l.UUID}, out)
 		}
 	}
 }
@@ -596,7 +642,11 @@ func claudeTime(s string) time.Time {
 	return t
 }
 
-// safeID reports whether s looks like the id of a session, a record or a call.
+// claudeSession is a session's id. Anything else in its place could be words or
+// a credential, and a run's id is written out.
+var claudeSession = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+
+// safeID reports whether s looks like the id of a record or a call.
 func safeID(s string) bool { return safeName(s, "_-") }
 
 // safeSkill reports whether s can be a skill's name. It may carry its plugin's

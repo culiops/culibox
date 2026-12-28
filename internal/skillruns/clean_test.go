@@ -28,6 +28,16 @@ func TestCleanLeavesCredentialsOut(t *testing.T) {
 		"across the cut":            strings.Repeat("z ", 45) + "xo" + "xb-" + a,
 		"beyond the cut":            strings.Repeat("z ", 4000) + "xo" + "xb-" + a,
 		"a private key":             "-----BEGIN " + "PRIVATE KEY-----",
+		"a bold name":               "**Pass" + "word**: " + "hunter2",
+		"a bold name and colon":     "**Pass" + "word:** " + "hunter2",
+		"a name in code marks":      "`pass" + "word`: " + "hunter2",
+		"a short name":              "pass" + "wd=" + "hunter2",
+		"a secret":                  "APP_SEC" + "RET = " + "hunter2",
+		"a header":                  "Authori" + "zation: Bearer " + "hunter2",
+		"a header in JSON":          `"Authori` + `zation": "Basic ` + `aHVudGVyMg=="`,
+		"an address with a login":   "clone https://user:" + "hunter2" + "@example.com/x",
+		"an address, password only": "redis://:" + "hunter2" + "@localhost:6379",
+		"a token wrapped, indented": "xo" + "xb-12345 \n    " + "67890abc",
 	} {
 		for _, max := range []int{100, 100000} {
 			if text, leftOut := Clean(secret, max); !leftOut || text != "" {
@@ -46,6 +56,13 @@ func TestCleanKeepsWords(t *testing.T) {
 		"raise max_tokens: the answer is cut",
 		"a risk-free-tier-of-the-service",
 		"two lines\n\tand a tab",
+		"the secret is to ask first",
+		"Keep it secret: nobody is told",
+		"if secret == nil {",
+		"the password is in the vault",
+		"**Tokens**: 1200 used",
+		"see https://example.com:8080/a@b and ssh://git@example.com/x",
+		"the Authorization header takes a bearer token",
 	} {
 		if text, leftOut := Clean(s, 100); leftOut || text != s {
 			t.Errorf("Clean(%q) = %q, %v", s, text, leftOut)
@@ -84,5 +101,25 @@ func TestCleanCutsOnARune(t *testing.T) {
 	}
 	if text, _ := Clean("short", 0); text != "" {
 		t.Errorf("max 0: %q", text)
+	}
+}
+
+// An emoji keeps the mark that makes it one; anywhere else it cannot be seen.
+func TestCleanKeepsAnEmojisMark(t *testing.T) {
+	for in, want := range map[string]string{
+		"\u26a0\ufe0f ok \u2714\ufe0e":      "\u26a0\ufe0f ok \u2714\ufe0e",
+		"a\ufe0fb 1\ufe0f":                  "ab 1",
+		"\u26a0\ufe0f\ufe0f\ufe0f":          "\u26a0\ufe0f",
+		"\u26a0\u200b\ufe0f":                "\u26a0\ufe0f",
+		"a\u2800\ufe0fb":                    "ab",
+		"\u26a0\U000E0100 and \u26a0\ufe01": "\u26a0 and \u26a0",
+	} {
+		if got, _ := Clean(in, 100); got != want {
+			t.Errorf("Clean(%+q) = %+q, want %+q", in, got, want)
+		}
+	}
+	// A cut between an emoji and its mark leaves the mark out.
+	if got, _ := cleanTail("\u26a0\ufe0f done", 6); got != " done" {
+		t.Errorf("tail: %+q", got)
 	}
 }

@@ -1,24 +1,24 @@
-{"type":"assistant","uuid":"a1","sessionId":"s1","timestamp":"2026-01-05T10:00:00.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"ship"}}]}}
-{"type":"user","uuid":"u01","sessionId":"s1","timestamp":"2026-01-05T10:01:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 01"}}
-{"type":"user","uuid":"u02","sessionId":"s1","timestamp":"2026-01-05T10:02:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 02"}}
-{"type":"user","uuid":"u03","sessionId":"s1","timestamp":"2026-01-05T10:03:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 03"}}
-{"type":"user","uuid":"u04","sessionId":"s1","timestamp":"2026-01-05T10:04:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 04"}}
-{"type":"user","uuid":"u05","sessionId":"s1","timestamp":"2026-01-05T10:05:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 05"}}
-{"type":"user","uuid":"u06","sessionId":"s1","timestamp":"2026-01-05T10:06:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 06"}}
-{"type":"user","uuid":"u07","sessionId":"s1","timestamp":"2026-01-05T10:07:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 07"}}
-{"type":"user","uuid":"u08","sessionId":"s1","timestamp":"2026-01-05T10:08:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 08"}}
-{"type":"user","uuid":"u09","sessionId":"s1","timestamp":"2026-01-05T10:09:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 09"}}
-{"type":"user","uuid":"u10","sessionId":"s1","timestamp":"2026-01-05T10:10:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 10"}}
-{"type":"user","uuid":"u11","sessionId":"s1","timestamp":"2026-01-05T10:11:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 11"}}
-{"type":"user","uuid":"u12","sessionId":"s1","timestamp":"2026-01-05T10:12:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 12"}}
-{"type":"user","uuid":"u13","sessionId":"s1","timestamp":"2026-01-05T10:13:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 13"}}
-{"type":"user","uuid":"u14","sessionId":"s1","timestamp":"2026-01-05T10:14:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 14"}}
-{"type":"user","uuid":"u15","sessionId":"s1","timestamp":"2026-01-05T10:15:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 15"}}
-{"type":"user","uuid":"u16","sessionId":"s1","timestamp":"2026-01-05T10:16:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 16"}}
-{"type":"user","uuid":"u17","sessionId":"s1","timestamp":"2026-01-05T10:17:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 17"}}
-{"type":"user","uuid":"u18","sessionId":"s1","timestamp":"2026-01-05T10:18:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 18"}}
-{"type":"user","uuid":"u19","sessionId":"s1","timestamp":"2026-01-05T10:19:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 19"}}
-{"type":"user","uuid":"u20","sessionId":"s1","timestamp":"2026-01-05T10:20:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 20"}}
-{"type":"user","uuid":"u21","sessionId":"s1","timestamp":"2026-01-05T10:21:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 21"}}
-{"type":"user","uuid":"u22","sessionId":"s1","timestamp":"2026-01-05T10:22:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 22"}}
-{"type":"user","uuid":"u30","sessionId":"s1","timestamp":"2026-01-05T10:30:00.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}
+{"type":"assistant","uuid":"a1","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:00:00.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"ship"}}]}}
+{"type":"user","uuid":"u01","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:01:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 01"}}
+{"type":"user","uuid":"u02","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:02:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 02"}}
+{"type":"user","uuid":"u03","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:03:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 03"}}
+{"type":"user","uuid":"u04","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:04:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 04"}}
+{"type":"user","uuid":"u05","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:05:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 05"}}
+{"type":"user","uuid":"u06","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:06:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 06"}}
+{"type":"user","uuid":"u07","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:07:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 07"}}
+{"type":"user","uuid":"u08","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:08:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 08"}}
+{"type":"user","uuid":"u09","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:09:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 09"}}
+{"type":"user","uuid":"u10","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:10:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 10"}}
+{"type":"user","uuid":"u11","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:11:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 11"}}
+{"type":"user","uuid":"u12","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:12:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 12"}}
+{"type":"user","uuid":"u13","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:13:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 13"}}
+{"type":"user","uuid":"u14","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:14:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 14"}}
+{"type":"user","uuid":"u15","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:15:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 15"}}
+{"type":"user","uuid":"u16","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:16:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 16"}}
+{"type":"user","uuid":"u17","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:17:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 17"}}
+{"type":"user","uuid":"u18","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:18:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 18"}}
+{"type":"user","uuid":"u19","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:19:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 19"}}
+{"type":"user","uuid":"u20","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:20:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 20"}}
+{"type":"user","uuid":"u21","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:21:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 21"}}
+{"type":"user","uuid":"u22","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:22:00.000Z","promptSource":"typed","message":{"role":"user","content":"message 22"}}
+{"type":"user","uuid":"u30","sessionId":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","timestamp":"2026-01-05T10:30:00.000Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}

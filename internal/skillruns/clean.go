@@ -18,73 +18,144 @@ func Clean(s string, max int) (text string, leftOut bool) {
 	n := 0
 	for i := range s {
 		if n == max {
-			return s[:i], leftOut
+			s = s[:i]
+			break
 		}
 		n++
 	}
-	return s, leftOut
+	// A copy: a part of a string holds all of it in memory.
+	return strings.Clone(s), leftOut
 }
 
 // cleanTail is Clean, keeping the last max characters.
 func cleanTail(s string, max int) (text string, leftOut bool) {
 	s, leftOut = tidy(s)
-	skip := utf8.RuneCountInString(s) - max
-	for i := range s {
-		if skip <= 0 {
-			return s[i:], leftOut
+	if skip := utf8.RuneCountInString(s) - max; skip > 0 {
+		for i := range s {
+			if skip == 0 {
+				// An emoji's mark is nothing without the emoji.
+				s = strings.TrimLeft(s[i:], "\ufe0e\ufe0f")
+				break
+			}
+			skip--
 		}
-		skip--
+		if skip > 0 { // max < 0 keeps nothing
+			s = ""
+		}
 	}
-	return "", leftOut
+	return strings.Clone(s), leftOut
 }
 
-// tidy is Clean without the cut. The credential is looked for in the text as it
-// came, without the characters that cannot be seen (which can split one) and
-// with its lines joined (a wrapped token, a value under its name).
+// tidy is Clean without the cut.
 func tidy(s string) (string, bool) {
 	s = strings.ToValidUTF8(s, "")
-	seen := strings.Map(func(r rune) rune {
-		if unseen(r) {
-			return -1
-		}
-		return r
-	}, s)
-	if hasCredential(s) || hasCredential(seen) || hasCredential(strings.ReplaceAll(seen, "\n", "")) {
+	seen := visible(s)
+	if credentialIn(s, seen) {
 		return "", true
 	}
 	return strings.TrimSpace(mask.Display(seen)), false
 }
 
+// safeText reports whether s can be kept as it is: all of it can be seen, and
+// there is no credential in it to leave out or to mask.
+func safeText(s string) bool {
+	return visible(s) == s && !credential(s) && mask.Display(s) == s
+}
+
+func credential(s string) bool { return credentialIn(s, visible(s)) }
+
+// credentialIn looks for a credential in s as it came, in seen (s without what
+// cannot be seen, which can split one) and with the lines of seen joined (a
+// wrapped token, a value under its name).
+func credentialIn(s, seen string) bool {
+	if hasCredential(s) || seen != s && hasCredential(seen) {
+		return true
+	}
+	if !strings.Contains(seen, "\n") {
+		return false
+	}
+	var joined strings.Builder
+	for line := range strings.SplitSeq(seen, "\n") {
+		joined.WriteString(strings.Trim(line, " \t")) // a wrapped line may be indented
+	}
+	return hasCredential(joined.String())
+}
+
+// visible is s without what cannot be seen. The mark that makes an emoji of a
+// pictograph stays right after one.
+func visible(s string) string {
+	var prev rune
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\ufe0e' || r == '\ufe0f':
+			if !unicode.Is(unicode.So, prev) {
+				return -1
+			}
+		case unseen(r):
+			return -1
+		}
+		prev = r
+		return r
+	}, s)
+}
+
 // unseen reports a character that draws nothing or changes the direction of
 // what follows it. A new line and a tab are part of the words.
 func unseen(r rune) bool {
-	if r == '\n' || r == '\t' {
+	if r >= ' ' && r < 0x7f || r == '\n' || r == '\t' { // most of any text
 		return false
 	}
-	return unicode.IsControl(r) ||
+	return r == '\u2800' || unicode.IsControl(r) || // U+2800: the empty Braille pattern
 		unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
 }
 
-// tokenTail is what follows the word token when a value is given to it, as in
-// secretshape's rule for the other names of a credential.
-var tokenTail = regexp.MustCompile(`^["']?[ \t]*[:=][ \t]*["']?[^\s"']`)
+// What follows the name of a credential when a value is given to it. Marks of
+// Markdown or code may stand around the name and the value.
+var (
+	givenTail = regexp.MustCompile("^[*_\"'`]*[ \t]*[:=][ \t*_\"'`]*[^\\s*_\"'`]")
+	// "the secret: ask first" is a sentence, secret=... is not.
+	setTail    = regexp.MustCompile("^[*_\"'`]*[ \t]*=[ \t*_\"'`]*[^\\s*_\"'`=]")
+	headerTail = regexp.MustCompile("^[*_\"'`]*[ \t]*:[ \t*_\"'`]*(?:bearer|basic|token|apikey)[ \t]+[^\\s*_\"'`]")
+	// A name and a password before the host of an address.
+	loginTail = regexp.MustCompile("^[^\\s/?#@:\"'<>]*:[^\\s/?#@\"'<>]+@")
+)
 
-// hasCredential is secretshape.Find, and "token: value", which a person writes
-// more often than a program's name for it.
+// credentialMarks are looked for in lower case, each with what has to follow.
+var credentialMarks = []struct {
+	name string
+	tail *regexp.Regexp
+}{
+	{"token", givenTail},
+	{"password", givenTail},
+	{"passwd", givenTail},
+	{"api_key", givenTail},
+	{"apikey", givenTail},
+	{"access_key", givenTail},
+	{"accesskey", givenTail},
+	{"secret", setTail},
+	{"authorization", headerTail},
+	{"://", loginTail},
+}
+
+// hasCredential is secretshape.Find, and the forms a person or a page writes
+// more often than a program does.
 func hasCredential(s string) bool {
 	if _, ok := secretshape.Find([]byte(s)); ok {
 		return true
 	}
 	// Looked for by hand: a regexp that ignores case reads every byte slowly.
-	rest := strings.ToLower(s)
-	for {
-		i := strings.Index(rest, "token")
-		if i < 0 {
-			return false
-		}
-		rest = rest[i+len("token"):]
-		if tokenTail.MatchString(rest) {
-			return true
+	low := strings.ToLower(s)
+	for _, m := range credentialMarks {
+		for rest := low; ; {
+			i := strings.Index(rest, m.name)
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(m.name):]
+			if m.tail.MatchString(rest) {
+				return true
+			}
 		}
 	}
+	return false
 }
