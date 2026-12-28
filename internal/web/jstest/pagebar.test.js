@@ -121,6 +121,17 @@ test("a session that works or asks, a closed socket, no terminal: nothing is typ
   }
 });
 
+test("an answer that was pasted is gone from what was kept of the bar too", () => {
+  // Leaving a forced Full mode closes the dock and keeps the bar's state before the paste. Brought back as it was, a second press types it twice.
+  const r = rig();
+  r.pick("Tabs");
+  r.write("smaller");
+  const kept = r.p.run("bar__.state");
+  r.act().click();
+  assert.equal(r.pasted.length, 1);
+  assert.deepEqual(plain(kept), { groups: plain(kept.groups).map((g) => ({ ...g, on: [] })), note: "", gone: false });
+});
+
 test("the state is read at the press: a session that began to work since the last paint is refused", () => {
   const r = rig();
   r.pick("Tabs");

@@ -223,6 +223,7 @@ function pageCount(doc, css) {
 function pageWalk(doc) {
   const links = [], images = [], options = [];
   const groups = new Map(); // the question's element (null: the page's own group) -> its index in options
+  const asked = new Map(); // an element with data-question -> the question's name
   let count = 0;
   for (const el of doc.querySelectorAll("*")) {
     const tag = el.localName.toLowerCase();
@@ -239,8 +240,10 @@ function pageWalk(doc) {
     const name = pageName(el.getAttribute("data-choice"));
     if (!name || count >= PAGE_OPTIONS_MAX) continue;
     const at = el.closest("[data-question]");
-    const key = at && pageName(at.getAttribute("data-question")) ? at : null;
-    if (!groups.has(key)) { groups.set(key, options.length); options.push({ q: key ? pageName(key.getAttribute("data-question")) : "", multi: false, names: [] }); }
+    if (at && !asked.has(at)) asked.set(at, pageName(at.getAttribute("data-question"))); // once: it can be as long as the file
+    const q = at ? asked.get(at) : "";
+    const key = q ? at : null;
+    if (!groups.has(key)) { groups.set(key, options.length); options.push({ q, multi: false, names: [] }); }
     const g = groups.get(key);
     if (el.closest("[data-multiselect]")) options[g].multi = true;
     if (!options[g].names.includes(name)) { options[g].names.push(name); count++; }
@@ -287,5 +290,5 @@ function pageClean(text, opts) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageUses, pageCssOut, pageCssIn, pageCssBack, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
+  module.exports = { PAGE_FRAME_SANDBOX, PAGE_CSP, PAGE_PURIFY, PAGE_NAME_MAX, PAGE_OPTIONS_MAX, PAGE_USE_COPIES, pageWalk, pageUses, pageCssOut, pageCssIn, pageCssBack, pageCssLeft, pageName, pageLeftOutLine, pageAttr, pageClean };
 }

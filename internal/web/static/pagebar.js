@@ -137,7 +137,8 @@ class PageBar {
 
   // used: the answer is at the prompt. The bar starts again, or a second press would type it twice.
   used() {
-    this.state = pickNew(this.state.groups);
+    // In place: leaving a forced Full mode kept this state for when the dock comes back, before the paste.
+    Object.assign(this.state, pickNew(this.state.groups));
     this.note.value = "";
     this.changed();
   }

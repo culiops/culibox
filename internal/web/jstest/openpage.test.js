@@ -87,6 +87,18 @@ test("a whole path is asked for below the session's own folder, and one elsewher
   assert.deepEqual(await at("a.html", {}, { cwd: "" }), [], "no folder known");
 });
 
+test("a file the resolver found outside the session's folders is not offered; the page the agent wrote is asked for next", async () => {
+  // The resolver looks in the repository's other checkouts too, which is right for a link in the terminal and not for this button.
+  const files = { "options.html": ["/other/tree/options.html"], "b.html": ["/other/b.html", "/w/b.html"], "c.html": ["/wide/c.html"] };
+  const r = rig({ files });
+  assert.equal(await r.box.openPageFor({ ...ROW, page: "options.html" }), null);
+  const next = await r.box.openPageFor({ ...ROW, page: "options.html", page_written: "/w/b.html" });
+  assert.deepEqual([next.label, plain(next.candidates.map((c) => c.path))], ["Open page: b.html", ["/w/b.html"]]);
+  assert.equal(await r.box.openPageFor({ ...ROW, page: "c.html" }), null);
+  const tree = rig({ files, agentCwd: "/other/tree" });
+  assert.equal((await tree.box.openPageFor({ ...ROW, page: "options.html" })).label, "Open page: options.html", "where the agent works now is one of its folders");
+});
+
 test("the button opens the page in the dock of its own session; on the phone in the viewer", async () => {
   for (const dock of [true, false]) {
     const r = rig({ dock });

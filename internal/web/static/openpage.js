@@ -2,22 +2,31 @@
 
 // Open page (spec "Agent pages", section 4.2): the button in the "Your turn" strip of a boxed session that shows the .html file its agent
 // ended the turn with. The server gives the name (row.page), which is the agent's own words. What the name is, if it is anything, is
-// answered by the resolver the terminal's links use (POST /api/fs/resolve): the same folders, the same limits. When the message names a
-// file that is not there, the page the agent wrote in the turn (row.page_written) is asked for next. Nothing found: no button.
+// answered by the resolver the terminal's links use (POST /api/fs/resolve), with its limits; only a file below the session's own folders
+// counts, not one of the repository's other checkouts. When the message names a file that is not there, the page the agent wrote in the
+// turn (row.page_written) is asked for next. Nothing found: no button.
 
 const OPEN_PAGE_KEEP = 200; // answers kept, the oldest go
 
 const openPageKept = new Map(); // key -> {ask: Promise, page: what openPageFor answers, once it is known}
 
-// openPagePlace: the folder and the name in it that the resolver is asked for, for the file `page`; null for a file that is not below a folder of the session.
-// A session's own words for the folders: where the agent works now, where it started, and that with its links followed.
-function openPagePlace(row, page) {
+// openPageDirs: a session's own folders: where the agent works now, where it started, and that with its links followed.
+function openPageDirs(row) {
   const term = typeof terminalTabFor === "function" ? terminalTabFor(row.id) : null;
-  const dirs = [term && term.agentCwd, row.cwd, row.cwd_resolved]
+  return [term && term.agentCwd, row.cwd, row.cwd_resolved]
     .filter((d) => typeof d === "string" && d.startsWith("/")).map((d) => normalizePath(d));
+}
+
+function openPageBelow(file, dir) {
+  return file.startsWith(dir === "/" ? dir : dir + "/");
+}
+
+// openPagePlace: the folder and the name in it that the resolver is asked for, for the file `page`; null for a file that is not below a folder of the session.
+function openPagePlace(row, page) {
+  const dirs = openPageDirs(row);
   if (!dirs.length || !page || page.startsWith("~")) return null;
   const file = normalizePath(page.startsWith("/") ? page : dirs[0] + "/" + page);
-  const base = dirs.find((d) => file.startsWith(d === "/" ? d : d + "/"));
+  const base = dirs.find((d) => openPageBelow(file, d));
   return base ? { base, token: file.slice(base === "/" ? 1 : base.length + 1) } : null;
 }
 
@@ -36,8 +45,10 @@ function openPageAsk(row) {
       for (const at of places) {
         const got = await fsResolve(at.base, [at.token], false);
         const res = got && Array.isArray(got.results) ? got.results[0] : null;
-        if (!res || !Array.isArray(res.candidates) || !res.candidates.length) continue;
-        e.page = Object.assign({}, res, at, { label: "Open page: " + at.token.slice(at.token.lastIndexOf("/") + 1) });
+        const dirs = openPageDirs(row);
+        const candidates = (res && Array.isArray(res.candidates) ? res.candidates : []).filter((c) => dirs.some((d) => openPageBelow(c.path, d)));
+        if (!candidates.length) continue;
+        e.page = Object.assign({}, res, at, { candidates, label: "Open page: " + at.token.slice(at.token.lastIndexOf("/") + 1) });
         break;
       }
     } catch (_) {

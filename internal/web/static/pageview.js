@@ -6,7 +6,7 @@
 // pageclean.js's work.
 //
 // Safari hands none of the frame's events to CuliBox (WebKit bug 218086). There the bar's buttons (pagebar.js) carry the answer, links do
-// nothing, and marking and the place still work, for they need no event.
+// nothing, a shortcut stays with the browser, and marking and the place still work, for they need no event.
 //
 // Images beside the page are read here, by the file route, and put in as data: addresses. Never as an object URL: a workspace SVG
 // opened from one would run its script as CuliBox.

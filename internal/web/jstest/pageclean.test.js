@@ -177,6 +177,21 @@ test("each piece of CSS goes back once, whatever numbers the page writes", () =>
   assert.ok(tags.every((t) => t.n === null));
 });
 
+test("a question is read once, however many options name it", () => {
+  // Read for each option, a 1 MB question over 61,000 options of one name held the tab for half an hour and more (measured, multiplied out).
+  let reads = 0;
+  const el = (attrs, up) => ({
+    localName: "div", attributes: [], hasAttribute: (k) => k in attrs, setAttribute() {},
+    getAttribute(k) { if (k === "data-question") reads++; return k in attrs ? attrs[k] : null; },
+    closest(sel) { return sel === "[data-question]" ? (up || null) : null; },
+  });
+  const q = el({ "data-question": "Layout" }), blank = el({ "data-question": " " });
+  const all = [q, ...Array.from({ length: 500 }, () => el({ "data-choice": "A" }, q)), el({ "data-choice": "B" }, q), blank, el({ "data-choice": "C" }, blank), el({ "data-choice": "D" })];
+  const got = P.pageWalk({ querySelectorAll: () => all });
+  assert.deepEqual(got.options, [{ q: "Layout", multi: false, names: ["A", "B"] }, { q: "", multi: false, names: ["C", "D"] }]);
+  assert.equal(reads, 2, "once for each question");
+});
+
 test("a <use> of nothing loses its address and stops nothing", () => {
   assert.deepEqual(usesLeft(["symbol", { id: "i" }, ["path", { d: "M0 0" }]], use("i"), use(""), use("i")), [true, false, true], "the good ones beside it");
   assert.deepEqual(usesLeft(["div", { id: "" }], use(""), use("gone"), ["g", { id: "a%62" }], use("a%62")), [false, false, false]);

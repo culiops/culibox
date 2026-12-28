@@ -115,8 +115,9 @@ reached. Settings > Alerts says the same.
 
 In a page an agent made ([Pages from the agent](FEATURES.md)), Safari does not tell CuliBox
 about a click inside the page, and on an iPhone or iPad no browser does. Pick an option with the
-buttons under the page; an option pressed in the page, and a link in it, do nothing there. The
-place you had scrolled to is not kept either. This is what WebKit does with a page that
+buttons under the page; an option pressed in the page, and a link in it, do nothing there. A
+keyboard shortcut pressed while the page has the keyboard stays with the browser, and on a phone
+the page can start at its top again when you come back to it. This is what WebKit does with a page that
 may run no script (measured on Playwright's WebKit 26.4 on Linux, at desktop and iPhone size; not
 yet tried in Safari itself).
 
