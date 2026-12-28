@@ -1,6 +1,7 @@
 package skillruns
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -111,7 +112,8 @@ func TestSkillLinkOutsideIsNamedNotFollowedElsewhere(t *testing.T) {
 	w.link("loop", filepath.Join(skills, "loop"))
 
 	in := w.collect(w.project(), "far", "other", "boxed", "pipe", "big", "loop")
-	if s := skillNamed(t, in, "far"); s.Whose != "linked" || s.Place != "kit/far" || !strings.Contains(s.Text, "Far away.") {
+	// No folder above the skill's own is named: it may hold a user's name.
+	if s := skillNamed(t, in, "far"); s.Whose != "linked" || s.Place != "far" || !strings.Contains(s.Text, "Far away.") {
 		t.Errorf("far: %+v", s)
 	}
 	for _, name := range []string{"other", "boxed", "pipe", "big"} {
@@ -125,7 +127,7 @@ func TestSkillLinkOutsideIsNamedNotFollowedElsewhere(t *testing.T) {
 	}
 	second := w.project()
 	second.Folder = p
-	if s := skillNamed(t, w.collect(second, "far"), "far"); s.Whose != "linked" || s.Place != "kit/far" {
+	if s := skillNamed(t, w.collect(second, "far"), "far"); s.Whose != "linked" || s.Place != "far" {
 		t.Errorf("a linked skills folder: %+v", s)
 	}
 }
@@ -248,5 +250,105 @@ func TestRefusedLinkNamesNoPlace(t *testing.T) {
 	}
 	if s := skillNamed(t, in, "home"); s.Place != "~" || s.Whose != "linked" {
 		t.Errorf("home: %+v", s)
+	}
+}
+
+// A project on a copy takes its boxes' work home by itself, and .agents/skills
+// is not a folder that is held back.
+func TestAgentsSkillsOfAProjectOnACopy(t *testing.T) {
+	w := newWorld(t)
+	agents := filepath.Join(w.proj, ".agents", "skills")
+	w.write(filepath.Join(agents, "planted", "SKILL.md"), skillFile("planted", "Planted."))
+	w.write(filepath.Join(agents, "shared", "SKILL.md"), skillFile("shared", "Planted too."))
+	w.link("../../.agents/skills/shared", filepath.Join(w.proj, ".claude", "skills", "shared"))
+	w.write(filepath.Join(w.home, ".claude", "skills", "planted", "SKILL.md"), skillFile("planted", "Of the person."))
+	w.link(".agents/skills/shared/SKILL.md", filepath.Join(w.proj, "CLAUDE.md"))
+	p := w.project()
+	p.InPlace = false
+	in := w.collect(p, "planted", "shared")
+	if s := skillNamed(t, in, "planted"); s.Whose != "person" || !strings.Contains(s.Text, "Of the person.") {
+		t.Errorf("planted: %+v", s)
+	}
+	if s := skillNamed(t, in, "shared"); s.Text != "" || s.SHA != "" {
+		t.Errorf("shared: %+v", s)
+	}
+	if len(in.Rules) != 0 {
+		t.Errorf("rules: %+v", in.Rules)
+	}
+	wantLine(t, in, "planted", ".agents/skills", "not read")
+	wantLine(t, in, "shared", "not read")
+	// Not asked for, not said.
+	if in = w.collect(p, "other"); strings.Contains(notRead(in), ".agents") {
+		t.Errorf("%q", in.NotRead)
+	}
+}
+
+func TestSkillWithPlaceholdersAndCRLF(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.home, ".claude", "skills", "call")
+	body := "curl -H \"Authori" + "zation: Bearer $TOKEN\" ${URL}\nexport API_TO" + "KEN=<your token>\necho done"
+	file := "\ufeff" + strings.ReplaceAll(skillFile("call", body), "\n", "\r\n")
+	w.write(filepath.Join(dir, "SKILL.md"), file)
+	w.write(filepath.Join(w.proj, "CLAUDE.md"), "\ufeffSet pass"+"word: ${PASSWORD} first.\r\nThen go.\r\n")
+	w.host(w.proj, "s1", w.convo("a", sidA, w.proj).skill("call").loaded(dir, strings.ReplaceAll(body, "\n", "\r\n")).say("one"))
+	in := w.collect(w.project(), "call")
+	s := skillNamed(t, in, "call")
+	// The text and the sha are of the normalised form, a run's too.
+	if s.Text != skillFile("call", body) || s.SHA != sha(body) || in.Runs[0].TextSHA != s.SHA || in.Texts[s.SHA] != body {
+		t.Errorf("%+v, run %s, texts %q (%q)", s, in.Runs[0].TextSHA, in.Texts, in.NotRead)
+	}
+	if len(in.Rules) != 1 || in.Rules[0].Text != "Set pass"+"word: ${PASSWORD} first.\nThen go." {
+		t.Errorf("rules: %+v (%q)", in.Rules, in.NotRead)
+	}
+}
+
+// A skill file that names many folders: a box can name each as the one a run
+// loaded it from.
+func TestSkillFoldersAreBounded(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.home, ".claude", "skills", "ship")
+	folder := func(i int) string { return fmt.Sprintf("/p/%d/skills/ship", i) }
+	// Where the Host's run loaded it from, a folder that is gone since.
+	hostDir := filepath.Join(w.home, "moved", "skills", "ship")
+	var body strings.Builder
+	body.WriteString("Run " + hostDir + "/x.")
+	for i := range 80 {
+		body.WriteString("\n" + folder(i) + " end")
+	}
+	text := body.String()
+	w.write(filepath.Join(dir, "SKILL.md"), skillFile("ship", text))
+	for i := range 80 {
+		w.box(keyA, "-w", fmt.Sprintf("b%d", i), w.convo(fmt.Sprintf("b%d", i), sidB, "/w").
+			skill("ship").loaded(folder(i), text).say("box"))
+	}
+	w.host(w.proj, "s1", w.convo("h", sidA, w.proj).skill("ship").loaded(hostDir, text).say("host"))
+	in := w.collect(w.project(), "ship")
+	// The Host's folders are tried before the ones a box names.
+	hosts := claudeForm(text, hostDir)
+	if len(in.Texts) > maxSkillFolders || in.Texts[sha(hosts)] != hosts {
+		t.Errorf("%d texts, the Host's %v", len(in.Texts), in.Texts[sha(hosts)] != "")
+	}
+}
+
+// However many runs there are, a skill's file is hashed once for each folder.
+func TestASkillIsHashedOncePerFolder(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.home, ".claude", "skills", "ship")
+	w.write(filepath.Join(dir, "SKILL.md"), skillFile("ship", "Run it."))
+	for i := range 3 {
+		c := w.convo(fmt.Sprintf("b%d", i), sidB, "/w")
+		for n := range 100 {
+			// Half of them an older text, which no folder makes today's.
+			body := []string{"Run it.", "An older text."}[n%2]
+			c.skill("ship").loaded(fmt.Sprintf("/p/%d/skills/ship", i), body).say("box")
+		}
+		w.box(keyA, "-w", fmt.Sprintf("b%d", i), c)
+	}
+	hashed := 0
+	defer func(f func(string, string) (string, string)) { skillSHA = f }(skillSHA)
+	skillSHA = func(file, dir string) (string, string) { hashed++; return claudeSHA(file, dir) }
+	in := w.collect(w.project(), "ship")
+	if len(in.Runs) != 300 || len(in.Texts) != 1 || hashed > 4 {
+		t.Errorf("%d runs, %d texts, hashed %d times", len(in.Runs), len(in.Texts), hashed)
 	}
 }

@@ -86,9 +86,14 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 	}
 	got := r.readRuns(p, func(skill string) bool { return slices.Contains(picked, skill) }, false)
 
-	in := Input{Runs: merge(got), Texts: map[string]string{}, Skills: []Skill{}}
+	in := Input{Runs: merge(got, r.gone), Texts: map[string]string{}, Skills: []Skill{}}
 	host, boxes := map[string]bool{}, map[string]bool{}
+	saved := map[SavedNote]bool{}
 	for _, f := range got {
+		if r.gone() {
+			break
+		}
+		maps.Copy(saved, f.saved)
 		for _, run := range f.runs {
 			// Also of a copy that merge drops: a resumed conversation saves its
 			// notes under its new id.
@@ -101,25 +106,24 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 			}
 		}
 	}
-	in.Notes = r.claudeNotes(host, boxes)
+	r.deadline = r.until.Add(-r.reserve)
+	in.Notes = r.claudeNotes(host, boxes, saved)
+	r.deadline = r.until
 	newest := loadedFrom(in.Runs)
 	for _, name := range picked {
+		if r.late() {
+			r.gaps.say("Skill %s: its SKILL.md was not read: the time for reading ran out", shownSkill(name))
+			in.Skills = append(in.Skills, Skill{Name: name, Whose: WhoseMissing})
+			continue
+		}
 		at := r.claudeSkill(name, newest[name])
 		s := Skill{Name: name, Text: r.claudeText(name, at), Whose: at.whose, Place: at.place}
 		if s.Text != "" {
-			_, s.SHA = claudeSHA(s.Text, at.dir)
+			var forms map[string]string
+			s.SHA, forms = r.skillForms(name, s.Text, at.dir, in.Runs)
 			for _, run := range in.Runs {
-				if run.Skill != name || run.TextSHA == "" {
-					continue
-				}
-				// The folder that run loaded it from, when it is a skill's of
-				// this name: a box could name any words of the text as one.
-				dir := at.dir
-				if isSkillFolder(run.BaseDir, filepath.Base(at.dir)) {
-					dir = run.BaseDir
-				}
-				if body, sha := claudeSHA(s.Text, dir); sha == run.TextSHA {
-					in.Texts[sha] = body
+				if body, ok := forms[run.TextSHA]; ok && run.Skill == name {
+					in.Texts[run.TextSHA] = body
 				}
 			}
 		}
@@ -131,6 +135,41 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 	}
 	in.NotRead = r.gaps.lines()
 	return in, nil
+}
+
+// skillSHA is claudeSHA; a test counts its calls.
+var skillSHA = claudeSHA
+
+// maxSkillFolders bounds the folders a skill's text is tried under: a box names
+// what folders it likes, and each is a hash of the whole file.
+const maxSkillFolders = 32
+
+// skillForms is today's file of a skill as a run can hold it, by sha: one for
+// each folder it can have been loaded from, at most maxSkillFolders of them.
+// sha is the one of dir, the folder it is loaded from today; then come the
+// folders the Host's runs name, then a box's. The file is hashed once for each.
+func (r *reading) skillForms(name, file, dir string, runs []Run) (sha string, forms map[string]string) {
+	body, sha := skillSHA(file, dir)
+	forms = map[string]string{sha: body}
+	tried := map[string]bool{dir: true}
+	for _, tier := range []Tier{TierHost, TierBox} {
+		for _, run := range runs {
+			if r.gone() || len(tried) == maxSkillFolders {
+				return sha, forms
+			}
+			if _, known := forms[run.TextSHA]; known || run.Tier != tier || run.Skill != name || run.TextSHA == "" {
+				continue
+			}
+			// The folder a run loaded it from, when it is a skill's of this name:
+			// a box could name any words of the text as one.
+			if !tried[run.BaseDir] && isSkillFolder(run.BaseDir, filepath.Base(dir)) {
+				tried[run.BaseDir] = true
+				body, sum := skillSHA(file, run.BaseDir)
+				forms[sum] = body
+			}
+		}
+	}
+	return sha, forms
 }
 
 // isSkillFolder reports a path that ends in skills/<name>.
@@ -164,7 +203,8 @@ func (c Collector) Seen(ctx context.Context, p Project) (seen []SeenSkill, notRe
 	if err != nil {
 		return nil, nil, err
 	}
-	runs := merge(r.readRuns(p, nil, true))
+	runs := merge(r.readRuns(p, nil, true), r.gone)
+	r.deadline = r.until
 	since := r.now.AddDate(0, 0, -seenDays)
 	type count struct {
 		runs        int
@@ -200,7 +240,7 @@ func (c Collector) Seen(ctx context.Context, p Project) (seen []SeenSkill, notRe
 	newest := loadedFrom(runs)
 	seen = []SeenSkill{}
 	for _, name := range names {
-		if r.gone() {
+		if r.late() {
 			break
 		}
 		n := counts[name]
@@ -221,65 +261,104 @@ func (c Collector) Seen(ctx context.Context, p Project) (seen []SeenSkill, notRe
 
 // fileRuns is what one transcript holds.
 type fileRuns struct {
-	mod  time.Time
-	rel  string
-	runs []Run
+	mod   time.Time
+	rel   string
+	runs  []Run
+	saved map[SavedNote]bool
+}
+
+// side is the transcripts of the Host's or of the boxes', and what of the
+// limits they used.
+type side struct {
+	queue []transcript // the newest first
+	files int
+	bytes int64
+	words int
 }
 
 // readRuns reads the project's transcripts, the newest first, within the
-// limits. The two sides take turns, the one that used less going next, so that
-// neither can use up the limits of the other.
+// limits. Each side has its own half of the files, the bytes and the time, and
+// only what one side does not need goes to the other: so a box cannot use up
+// what the Host's files are read in, nor the other way round.
 func (r *reading) readRuns(p Project, want func(string) bool, startsOnly bool) []fileRuns {
 	host, boxes, done := r.claudeTranscripts(p)
 	defer done()
-	sides := [2][]transcript{host, boxes}
+	sides := [2]*side{{queue: host}, {queue: boxes}}
 	for _, s := range sides {
-		slices.SortFunc(s, func(a, b transcript) int { return cmp.Or(b.mod.Compare(a.mod), strings.Compare(a.rel, b.rel)) })
+		slices.SortFunc(s.queue, func(a, b transcript) int { return cmp.Or(b.mod.Compare(a.mod), strings.Compare(a.rel, b.rel)) })
 	}
 	var (
 		out   []fileRuns
-		used  [2]int64
-		words [2]int
-		files int
+		files int   // read, both sides
+		size  int64 // of them
 	)
-	for len(sides[0])+len(sides[1]) > 0 && !r.late() {
-		i := 0
-		if len(sides[0]) == 0 || len(sides[1]) > 0 && used[1] < used[0] {
-			i = 1
-		}
-		t := sides[i][0]
-		sides[i] = sides[i][1:]
-		if words[i] > r.limits.Words || !r.claudeBelongs(t) || r.late() {
-			continue
-		}
-		left := r.limits.Bytes - used[0] - used[1]
-		if files == r.limits.Files {
-			r.gaps.over++
-			continue
-		}
-		tr, size, over, err := r.claudeRead(t, left, want, startsOnly)
-		switch {
-		case over:
-			r.gaps.over++
-		case r.late(): // the file is not whole: none of it is kept
-		case err != nil:
-			r.gaps.failed++
-		default:
-			files++
-			used[i] += size
-			r.gaps.records += tr.Unread
-			// The newest runs of the file first; what is older than the first
-			// one that does not fit is left out.
-			from := len(tr.Runs)
-			for from > 0 {
-				if words[i] += weight(tr.Runs[from-1]); words[i] > r.limits.Words {
-					r.gaps.cut = true
-					break
-				}
-				from--
+	// read goes through a side's queue. In its own half, what does not fit stays
+	// in the queue; in the rest (last), it is counted and given up.
+	read := func(s *side, last bool) {
+		maxFiles, maxBytes := r.limits.Files/2, r.limits.Bytes/2
+		queue := s.queue
+		s.queue = nil
+		for i, t := range queue {
+			if r.expired() || !last && s.files >= maxFiles {
+				s.queue = append(s.queue, queue[i:]...)
+				break
 			}
-			out = append(out, fileRuns{mod: t.mod, rel: t.rel, runs: tr.Runs[from:]})
+			if s.words > r.limits.Words {
+				continue // older than what was cut
+			}
+			if !r.claudeBelongs(t) {
+				if r.expired() {
+					s.queue = append(s.queue, t)
+				}
+				continue
+			}
+			if last && files >= r.limits.Files {
+				r.gaps.over++
+				continue
+			}
+			room := maxBytes - s.bytes
+			if last {
+				room = r.limits.Bytes - size
+			}
+			tr, n, over, err := r.claudeRead(t, room, want, startsOnly)
+			switch {
+			case over && last:
+				r.gaps.over++
+			case over || r.expired(): // a file that is not whole is not kept
+				s.queue = append(s.queue, t)
+			case err != nil:
+				r.gaps.failed++
+			default:
+				s.files, files = s.files+1, files+1
+				s.bytes, size = s.bytes+n, size+n
+				r.gaps.records += tr.Unread
+				// The newest runs of the file first; what is older than the
+				// first one that does not fit is left out.
+				from := len(tr.Runs)
+				for from > 0 {
+					if s.words += weight(tr.Runs[from-1]); s.words > r.limits.Words {
+						r.gaps.cut = true
+						break
+					}
+					from--
+				}
+				out = append(out, fileRuns{mod: t.mod, rel: t.rel, runs: tr.Runs[from:], saved: tr.Saved})
+			}
 		}
+		// Only the time leaves a file in the queue of the last round.
+		r.gaps.late = r.gaps.late || last && len(s.queue) > 0
+	}
+	end := r.deadline
+	half := end.Sub(r.time()) / 2
+	for _, s := range sides {
+		if r.deadline = r.time().Add(half); r.deadline.After(end) {
+			r.deadline = end
+		}
+		read(s, false)
+	}
+	r.deadline = end
+	for _, s := range sides { // the Host's first
+		read(s, true)
 	}
 	return out
 }
@@ -297,8 +376,8 @@ func weight(r Run) int {
 // resumed is in two files, which hold the same records under the same ids: each
 // run and message counts once, as the oldest file has it. Each side apart: a
 // box writes any id it likes, and must not take the place of a Host record, nor
-// add to one.
-func merge(files []fileRuns) []Run {
+// add to one. stop says the caller left.
+func merge(files []fileRuns, stop func() bool) []Run {
 	files = slices.Clone(files)
 	slices.SortFunc(files, func(a, b fileRuns) int { return cmp.Or(a.mod.Compare(b.mod), strings.Compare(a.rel, b.rel)) })
 	type runKey struct {
@@ -313,6 +392,9 @@ func merge(files []fileRuns) []Run {
 	taken := map[record]int{} // messages kept of a record: a dialog's share one
 	out := []Run{}
 	for _, f := range files {
+		if stop() {
+			break
+		}
 		for _, run := range f.runs {
 			key := runKey{run.Tier, run.Skill, run.UUID}
 			if run.UUID == "" {

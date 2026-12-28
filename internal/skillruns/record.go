@@ -144,4 +144,10 @@ type Transcript struct {
 	// Unread counts what could not be read and is in no run of Runs, the runs
 	// over the limit included.
 	Unread int `json:"unread"`
+	// Saved is, for a transcript of the Host's, the memory notes its agent wrote
+	// whole: the proof that such a note is not a box's. It is in no record.
+	Saved map[SavedNote]bool `json:"-"`
 }
+
+// SavedNote is a memory note's file name and the session that wrote it.
+type SavedNote struct{ Session, Name string }

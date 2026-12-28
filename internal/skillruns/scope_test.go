@@ -455,3 +455,287 @@ func TestOwnFolderAroundALinkedBoxstate(t *testing.T) {
 	w.link(disk, filepath.Join(w.home, ".claude", "projects"))
 	wantLine(t, w.collect(w.project(), "ship"), "a box can write")
 }
+
+// Each side has its own half of the files: tiny files of a box cost it next to
+// no bytes, and it took turns by bytes.
+func TestTinyBoxFilesDoNotPushTheHostOut(t *testing.T) {
+	w := newWorld(t)
+	var want []string
+	for i := range 8 {
+		name := fmt.Sprintf("host%d", i)
+		want = append(want, name)
+		c := w.run(name, sidA, w.proj, "ship", name).say(strings.Repeat("y ", 600))
+		w.age(w.host(w.proj, name, c), time.Duration(i+2)*time.Hour)
+		want = append(want, strings.TrimSpace(strings.Repeat("y ", 600)))
+	}
+	// More of them than the files read in all.
+	for i := range 500 {
+		w.write(filepath.Join(w.boxDir(keyA), "-w", fmt.Sprintf("tiny%03d.jsonl", i)), "{}\n")
+	}
+	in := w.collect(w.project(), "ship")
+	wantSaid(t, in, TierHost, want...)
+	wantLine(t, in, "conversation files not read")
+}
+
+func TestASparseBoxFileDoesNotEatTheHostsBytes(t *testing.T) {
+	w := newWorld(t)
+	long := strings.TrimSpace(strings.Repeat("y ", 700))
+	for i := range 3 {
+		c := w.run(fmt.Sprintf("host%d", i), sidA, w.proj, "ship", fmt.Sprintf("host%d", i))
+		for range 8 {
+			c.say(long)
+		}
+		w.age(w.host(w.proj, fmt.Sprintf("s%d", i), c), time.Duration(i+2)*time.Hour)
+	}
+	w.sparse(filepath.Join(w.boxDir(keyA), "-w", "sparse.jsonl"), 84_000)
+	w.c.Clock = Limits{Bytes: 100_000}
+	in := w.collect(w.project(), "ship")
+	for i := range 3 {
+		if !slices.Contains(sideSaid(in, TierHost), fmt.Sprintf("host%d", i)) {
+			t.Errorf("host%d was not read: %q", i, in.NotRead)
+		}
+	}
+	wantLine(t, in, "1 conversation file not read")
+}
+
+func TestASlowBoxFileDoesNotEatTheHostsTime(t *testing.T) {
+	w := newWorld(t)
+	for i := range 3 {
+		name := fmt.Sprintf("host%d", i)
+		w.age(w.host(w.proj, name, w.run(name, sidA, w.proj, "ship", name)), time.Duration(i+2)*time.Hour)
+	}
+	w.sparse(filepath.Join(w.boxDir(keyA), "-w", "sparse.jsonl"), 200<<20)
+	// A clock that goes a second forward each time it is asked: once a read.
+	tick := w.now
+	w.c.Now = func() time.Time { tick = tick.Add(time.Second); return tick }
+	w.c.Clock = Limits{Time: 90 * time.Second}
+	in := w.collect(w.project(), "ship")
+	wantSaid(t, in, TierHost, "host0", "host1", "host2")
+	wantLine(t, in, "time")
+}
+
+// And the other way round: a long conversation of the Host's leaves the boxes
+// their half.
+func TestASlowHostFileLeavesTheBoxesTheirTime(t *testing.T) {
+	w := newWorld(t)
+	big := w.host(w.proj, "big", w.run("big", sidA, w.proj, "ship", "host"))
+	if err := os.Truncate(big, 200<<20); err != nil {
+		t.Fatal(err)
+	}
+	w.box(keyA, "-w", "s1", w.run("box", sidB, "/w", "ship", "box"))
+	// A clock that goes a second forward each time it is asked: once a read.
+	tick := w.now
+	w.c.Now = func() time.Time { tick = tick.Add(time.Second); return tick }
+	w.c.Clock = Limits{Time: 90 * time.Second}
+	in := w.collect(w.project(), "ship")
+	wantSaid(t, in, TierBox, "box")
+	wantLine(t, in, "time")
+}
+
+// What is read after the transcripts has time of its own.
+func TestTheTranscriptsLeaveTimeForTheRest(t *testing.T) {
+	w := noted(t)
+	w.write(filepath.Join(w.home, ".claude", "skills", "ship", "SKILL.md"), skillFile("ship", "Ship."))
+	w.write(filepath.Join(w.proj, "CLAUDE.md"), "Rules.\n")
+	w.write(w.memoryFile("mine.md"), note(sidA, "Ask first."))
+	big := w.sparse(filepath.Join(w.boxDir(keyA), "-w", "big.jsonl"), 50<<20)
+	w.age(big, 3*time.Hour)
+	// The transcripts' time is over in the middle of the big file.
+	w.clock(60, 135*time.Second)
+	w.c.Clock = Limits{Time: 150 * time.Second}
+	in := w.collect(w.project(), "ship")
+	wantSaid(t, in, TierHost, "host")
+	wantLine(t, in, "time")
+	if s := skillNamed(t, in, "ship"); s.Text == "" || len(in.Rules) != 1 {
+		t.Errorf("the skill and the rules: %+v %+v (%q)", s, in.Rules, in.NotRead)
+	}
+	wantTier(t, in, "mine.md", TierHost)
+}
+
+func TestOneDeadlineForTheWholeCall(t *testing.T) {
+	w := noted(t)
+	w.write(filepath.Join(w.home, ".claude", "skills", "ship", "SKILL.md"), skillFile("ship", "Ship."))
+	w.write(filepath.Join(w.proj, "CLAUDE.md"), "Rules.\n")
+	w.write(w.memoryFile("mine.md"), note(sidA, "Ask first."))
+	w.clock(1, 151*time.Second)
+	w.c.Clock = Limits{Time: 150 * time.Second}
+	in := w.collect(w.project(), "ship")
+	if s := skillNamed(t, in, "ship"); s.Text != "" || len(in.Rules) != 0 || len(in.Notes) != 0 || len(in.Runs) != 0 {
+		t.Errorf("read after the time: %+v %+v %+v", s, in.Rules, in.Notes)
+	}
+	wantLine(t, in, "time")
+	wantLine(t, in, "ship", "SKILL.md", "not read")
+
+	w.clock(1, 151*time.Second)
+	seen, lines, err := w.c.Seen(context.Background(), w.project())
+	if err != nil || len(seen) != 0 || !strings.Contains(strings.Join(lines, "\n"), "time") {
+		t.Errorf("seen %+v %q %v", seen, lines, err)
+	}
+}
+
+// What is left unread is said, each kind of it.
+func TestSilentKindsAreSaid(t *testing.T) {
+	closed := func(w *world, dir string) {
+		if os.Geteuid() == 0 {
+			w.t.Skip("root reads every folder")
+		}
+		w.mkdir(dir)
+		if err := os.Chmod(dir, 0); err != nil {
+			w.t.Fatal(err)
+		}
+		w.t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	}
+	projects := func(w *world) string { return filepath.Join(w.home, ".claude", "projects") }
+	slug := func(w *world) string { return filepath.Join(projects(w), memhome.ClaudeProjectSlug(w.proj)) }
+	for name, c := range map[string]struct {
+		line  []string
+		setup func(w *world)
+	}{
+		"a linked accounts folder": {[]string{"agent accounts", "link"}, func(w *world) {
+			w.link(w.root, filepath.Join(w.data, "accounts"))
+		}},
+		"a closed accounts folder": {[]string{"agent accounts", "could not"}, func(w *world) { closed(w, filepath.Join(w.data, "accounts")) }},
+		"a linked account":         {[]string{"agent account", "link"}, func(w *world) { w.link(w.root, filepath.Join(w.data, "accounts", "work")) }},
+		"a closed projects folder": {[]string{"Host conversations", "could not"}, func(w *world) { closed(w, projects(w)) }},
+		"a closed boxstate":        {[]string{"box conversations", "could not"}, func(w *world) { closed(w, filepath.Join(w.data, "boxstate")) }},
+		"a linked Host transcript": {[]string{"linked conversation file"}, func(w *world) {
+			w.link(w.root+"/x", filepath.Join(slug(w), "l.jsonl"))
+		}},
+		"a linked box transcript": {[]string{"linked conversation file"}, func(w *world) {
+			w.link(w.root+"/x", filepath.Join(w.boxDir(keyA), "-w", "l.jsonl"))
+		}},
+		"a linked box folder": {[]string{"linked folder of box"}, func(w *world) { w.link(w.root, filepath.Join(w.boxDir(keyA), "-l")) }},
+		"a transcript without a folder": {[]string{"1 conversation file", "no folder"}, func(w *world) {
+			w.write(filepath.Join(slug(w), "n.jsonl"), `{"type":"summary"}`+"\n")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c.setup(w)
+			wantLine(t, w.collect(w.project(), "ship"), c.line...)
+		})
+	}
+	t.Run("records that cannot be read", func(t *testing.T) {
+		w := noted(t)
+		w.write(w.memoryFile("mine.md"), note(sidA, "Ask first."))
+		w.write(filepath.Join(w.data, "memory-home", keyB+".json"), "{")
+		wantLine(t, w.collect(w.project(), "ship"), "records", "from a box")
+	})
+}
+
+// A folder that was boxed in place can be written by that box: nothing in it
+// passes for the Host's. The project's own folder is read all the same.
+func TestBoxedWorkspaces(t *testing.T) {
+	projects := func(w *world) string { return filepath.Join(w.home, ".claude", "projects") }
+	const whole, one = "The folder of Host conversations leads into", "A folder of Host conversations is one"
+	for name, c := range map[string]struct {
+		line  string
+		boxed func(w *world) string
+	}{
+		"the projects folder": {whole, projects},
+		"around it":           {whole, func(w *world) string { return filepath.Join(w.home, ".claude") }},
+		"one folder of it": {one, func(w *world) string {
+			return filepath.Join(projects(w), memhome.ClaudeProjectSlug(w.proj))
+		}},
+		"where it links to": {whole, func(w *world) string {
+			dots := filepath.Join(w.home, "dotfiles")
+			w.mkdir(filepath.Join(dots, "projects"))
+			w.link(filepath.Join(dots, "projects"), projects(w))
+			return dots
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dir := c.boxed(w)
+			w.host(w.proj, "s1", w.run("a", sidA, w.proj, "ship", "written by a box"))
+			w.boxedIn(dir)
+			in := w.collect(w.project(), "ship")
+			wantSaid(t, in, TierHost)
+			wantLine(t, in, c.line, "a box can write")
+		})
+	}
+	t.Run("an account's projects", func(t *testing.T) {
+		w := newWorld(t)
+		w.account("work", w.proj, "s1", w.run("a", sidA, w.proj, "ship", "written by a box"))
+		w.boxedIn(filepath.Join(w.data, "accounts", "work"))
+		in := w.collect(w.project(), "ship")
+		wantSaid(t, in, TierHost)
+		wantLine(t, in, "a box can write")
+	})
+	t.Run("a memory folder", func(t *testing.T) {
+		w := noted(t)
+		dir := filepath.Join(w.home, "notes", "mem")
+		w.write(filepath.Join(dir, "mine.md"), note(sidA, "Ask first."))
+		w.link(dir, w.memory())
+		w.boxedIn(filepath.Join(w.home, "notes"))
+		in := w.collect(w.project(), "ship")
+		if len(in.Notes) != 0 {
+			t.Errorf("notes: %+v", in.Notes)
+		}
+		wantLine(t, in, "saved notes", "not read")
+	})
+	t.Run("a linked skill and the project's folder", func(t *testing.T) {
+		w := newWorld(t)
+		other := filepath.Join(w.home, "other", "skills", "far")
+		w.write(filepath.Join(other, "SKILL.md"), skillFile("far", "A box wrote this."))
+		w.link(other, filepath.Join(w.home, ".claude", "skills", "far"))
+		w.write(filepath.Join(w.proj, ".claude", "skills", "mine", "SKILL.md"), skillFile("mine", "Of the project."))
+		w.write(filepath.Join(w.proj, "CLAUDE.md"), "Rules.\n")
+		w.host(w.proj, "s1", w.run("a", sidA, w.proj, "mine", "on the host"))
+		w.boxedIn(filepath.Join(w.home, "other"), w.proj)
+		in := w.collect(w.project(), "mine", "far")
+		if s := skillNamed(t, in, "far"); s.Text != "" || s.Place != "" {
+			t.Errorf("far: %+v", s)
+		}
+		if s := skillNamed(t, in, "mine"); s.Text == "" || len(in.Rules) != 1 {
+			t.Errorf("the project's folder: %+v %+v (%q)", s, in.Rules, in.NotRead)
+		}
+		wantSaid(t, in, TierHost, "on the host")
+	})
+	t.Run("a plugin's folder", func(t *testing.T) {
+		w := newWorld(t)
+		dir := filepath.Join(w.home, "other", "skills", "plan")
+		w.write(filepath.Join(dir, "SKILL.md"), skillFile("plan", "A box wrote this."))
+		w.host(w.proj, "s1", w.convo("a", sidA, w.proj).skill("kit:plan").loaded(dir, "Plan.").say("x"))
+		w.boxedIn(filepath.Join(w.home, "other"))
+		if s := skillNamed(t, w.collect(w.project(), "kit:plan"), "kit:plan"); s.Text != "" {
+			t.Errorf("%+v", s)
+		}
+	})
+	t.Run("a record that cannot be read", func(t *testing.T) {
+		w := newWorld(t)
+		w.host(w.proj, "s1", w.run("a", sidA, w.proj, "ship", "on the host"))
+		w.write(filepath.Join(w.data, "boxed-workspaces.json"), "{")
+		in := w.collect(w.project(), "ship")
+		wantSaid(t, in, TierHost)
+		wantLine(t, in, "could not be read", "Host conversations")
+	})
+}
+
+// A list of the copies that cannot be read leaves every folder in doubt.
+func TestUnreadableCloneDirs(t *testing.T) {
+	w := newWorld(t)
+	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").wrote(w.memoryFile("mine.md")))
+	w.box(keyA, "-w", "s2", w.run("b", sidB, "/w", "ship", "box"))
+	w.write(w.memoryFile("mine.md"), note(sidA, "Ask first."))
+	w.mkdir(filepath.Join(w.data, "clone-dirs"))
+	in := w.collect(w.project(), "ship")
+	wantSaid(t, in, TierHost)
+	wantSaid(t, in, TierBox, "box")
+	if len(in.Notes) != 0 {
+		t.Errorf("notes: %+v", in.Notes)
+	}
+	wantLine(t, in, "Host conversations", "could not be read")
+}
+
+// A conversation started in a copy a box works on is not the Host's, wherever
+// the copy lies.
+func TestHostRunsNotFromACopyBelowTheFolder(t *testing.T) {
+	w := newWorld(t)
+	copyDir := filepath.Join(w.proj, "copies", "other")
+	w.mkdir(copyDir)
+	w.write(filepath.Join(w.data, "clone-dirs"), copyDir+"\n")
+	w.host(w.proj, "s1", w.run("a", sidA, w.proj, "ship", "on the host"))
+	w.host(copyDir, "s2", w.run("b", sidB, copyDir, "ship", "in another project's copy"))
+	wantSaid(t, w.collect(w.project(), "ship"), TierHost, "on the host")
+}

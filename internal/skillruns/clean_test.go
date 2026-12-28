@@ -123,3 +123,47 @@ func TestCleanKeepsAnEmojisMark(t *testing.T) {
 		t.Errorf("tail: %+q", got)
 	}
 }
+
+// A value that only stands for one is no credential.
+func TestCleanKeepsPlaceholders(t *testing.T) {
+	for _, s := range []string{
+		"Authori" + "zation: Bearer $TOKEN",
+		"curl -H \"Authori" + "zation: Bearer ${API_TOKEN}\" x",
+		"Authori" + "zation: Bearer <your-token>",
+		"pass" + "word: <your password>",
+		"pass" + "word=$PASSWORD",
+		"api_" + "key: {{ api_key }}",
+		"access_to" + "ken = \"${TOKEN}\"",
+		"client_sec" + "ret: ...",
+		"to" + "ken: ***",
+		"**Pass" + "word:** xxx",
+		"APP_SEC" + "RET=xxxxxxxx",
+		"export API_TO" + "KEN=$API_TOKEN\necho done",
+		"clone https://user:$TOKEN@example.com/x",
+		"clone https://$USER:${PASS}@example.com/x",
+		"set to" + "ken: `$TOKEN`, then go.",
+	} {
+		if text, leftOut := Clean(s, 200); leftOut || text != s {
+			t.Errorf("Clean(%q) = %q, %v", s, text, leftOut)
+		}
+		if !safeText(s) {
+			t.Errorf("safeText(%q) is false", s)
+		}
+	}
+	// A real value beside a placeholder, or one that only starts like one.
+	for name, s := range map[string]string{
+		"after a placeholder":    "pass" + "word: $OLD\npass" + "word: " + "hunter2",
+		"starts like a variable": "pass" + "word: " + "$Uper$ecret1",
+		"starts with a mark":     "pass" + "word: " + "xxxhunter2",
+		"a variable and more":    "pass" + "word: " + "$X-hunter2",
+		"a default in braces":    "pass" + "word: " + "${PW:-hunter2}",
+		"a value in brackets":    "pass" + "word: " + "<hunter2!>x",
+		"dots and more":          "to" + "ken: " + "...hunter2",
+		"a login, one real":      "https://$USER:" + "hunter2" + "@example.com",
+		"a real bearer":          "Authori" + "zation: Bearer " + "abc123def456",
+	} {
+		if text, leftOut := Clean(s, 200); !leftOut {
+			t.Errorf("%s: kept %q", name, text)
+		}
+	}
+}

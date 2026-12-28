@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 )
@@ -26,6 +27,10 @@ func FuzzReadClaude(f *testing.F) {
 	f.Add([]byte(skillCall("ship") + loadedText("/home/u/s", "body") + said("a\u202eb") + typed("token\n: x\u200b")))
 	f.Add([]byte(skillCall("ship") + `{"type":"user","timestamp":"0000-01-01T00:00:00+23:00","message":{"role":"user","content":"x"}}`))
 
+	f.Add([]byte(`{"type":"assistant","uuid":"w-1","sessionId":"11111111-aaaa-4aaa-8aaa-111111111111","message":{"id":"m","role":"assistant",` +
+		`"content":[{"type":"tool_use","id":"call-1","name":"Write","input":{"file_path":"/home/u/memory/n.md"}}]}}` + "\n" +
+		`{"type":"user","uuid":"w-2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-1"}]}}` + "\n"))
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		tr, err := ReadClaude(bytes.NewReader(data), TierBox, func(string) bool { return true })
 		if err != nil {
@@ -36,6 +41,16 @@ func FuzzReadClaude(f *testing.F) {
 		}
 		if _, err := readClaudeStarts(bytes.NewReader(data), TierBox); err != nil {
 			t.Fatal(err)
+		}
+		// Only a Host transcript proves a note, by a bare file name.
+		host, err := ReadClaude(bytes.NewReader(data), TierHost, func(string) bool { return true })
+		if err != nil || len(tr.Saved) != 0 || len(host.Saved) > maxSaved {
+			t.Fatalf("saved: %v, %d of a box, %d of the Host", err, len(tr.Saved), len(host.Saved))
+		}
+		for n := range host.Saved {
+			if !claudeSession.MatchString(n.Session) || !strings.HasSuffix(n.Name, ".md") || strings.Contains(n.Name, "/") || len(n.Name) > maxNoteName {
+				t.Fatalf("saved %q of %q", n.Name, n.Session)
+			}
 		}
 		if len(tr.Runs) > maxRuns || len(tr.Texts) > maxTexts {
 			t.Fatalf("%d runs, %d texts", len(tr.Runs), len(tr.Texts))

@@ -29,6 +29,33 @@ type skillAt struct {
 	why   string // why it is not to be read; "" when it is, or there is none
 }
 
+// claudeAgentsSkills is the skills folder of a project's folder that other
+// agents share.
+var claudeAgentsSkills = filepath.Join(".agents", "skills")
+
+// heldBack reports a file in .agents/skills of a project on a copy. A box's
+// work comes home into that folder unasked, as it does not into .claude.
+func (r *reading) heldBack(real string) bool {
+	if r.folder == "" || r.inPlace {
+		return false
+	}
+	dir := filepath.Join(r.folder, claudeAgentsSkills)
+	return under(real, dir) || under(real, resolved(dir))
+}
+
+// notHeld says that a skill asked for was found where it is not read.
+func (r *reading) notHeld(name string) {
+	r.gaps.say("Skill %s: its SKILL.md in .agents/skills is not read: the project works on a copy", shownSkill(name))
+}
+
+// shownSkill is a skill's name as a line of NotRead may hold it.
+func shownSkill(name string) string {
+	if !safeSkill(name) || credential(name) {
+		return "(a name that is not shown)"
+	}
+	return name
+}
+
 // claudeSkill finds the skill name. loadedFrom is the folder the newest Host
 // run loaded it from, "" when that is not known.
 func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
@@ -40,7 +67,13 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 	}
 	var places []string
 	if r.folder != "" {
-		places = append(places, filepath.Join(r.spelled, ".claude", "skills", name), filepath.Join(r.spelled, ".agents", "skills", name))
+		places = append(places, filepath.Join(r.spelled, ".claude", "skills", name))
+		agents := filepath.Join(r.spelled, claudeAgentsSkills, name)
+		if r.inPlace {
+			places = append(places, agents)
+		} else if _, err := os.Lstat(filepath.Join(agents, claudeSkillFile)); !absent(err) {
+			r.notHeld(name)
+		}
 	}
 	for _, skills := range r.claudePersonSkills(filepath.Clean(r.c.Home), filepath.Clean(r.c.DataDir)) {
 		places = append(places, filepath.Join(skills, name))
@@ -61,9 +94,14 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 			return skillAt{whose: WhoseMissing, why: "could not be read"}
 		}
 		at := skillAt{whose: r.claudeWhose(filepath.Dir(real)), dir: dir}
+		if r.heldBack(real) {
+			r.notHeld(name)
+			return at
+		}
 		// A link that is refused may lead anywhere: its place is not named.
-		if at.why = r.claudeRefused(real, at.whose == WhoseLinked); at.why == "" {
-			at.real, at.place = real, r.place(filepath.Dir(real))
+		linked := at.whose == WhoseLinked
+		if at.why = r.claudeRefused(real, linked); at.why == "" {
+			at.real, at.place = real, r.place(filepath.Dir(real), linked)
 		}
 		return at
 	}
@@ -116,9 +154,12 @@ func (r *reading) claudeWhose(realDir string) string {
 
 // claudeRefused says why the SKILL.md really at real is not read, "" when it
 // is. A link may name any file of the machine, so only a file of a skill's name
-// is read, and none of a folder a box can write.
+// is read, and none of a folder a box can write; the project's own folder is
+// read though it was boxed in place.
 func (r *reading) claudeRefused(real string, away bool) string {
-	if !samePath(filepath.Base(real), claudeSkillFile) || r.fence.holds(real) || away && r.fence.unsure {
+	own := r.folder != "" && under(real, r.folder)
+	if !samePath(filepath.Base(real), claudeSkillFile) || r.fence.holds(real) || !own && r.fence.leads(real) ||
+		away && r.fence.unsure || r.heldBack(real) {
 		return "is a link to a place that is not read"
 	}
 	return ""
@@ -126,8 +167,9 @@ func (r *reading) claudeRefused(real string, away bool) string {
 
 // place is how a folder of a skill is told: from the home with ~/, else, and
 // when that is too long, its last two names. Never a path of CuliBox's data or
-// of the machine; "" for one that cannot be shown.
-func (r *reading) place(dir string) string {
+// of the machine; "" for one that cannot be shown. A linked skill outside the
+// home is told by its own folder's name alone: one above may be a user's name.
+func (r *reading) place(dir string, linked bool) string {
 	out := filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir)
 	switch {
 	case samePath(dir, r.home):
@@ -136,6 +178,8 @@ func (r *reading) place(dir string) string {
 		if home := "~" + filepath.ToSlash(dir[len(r.home):]); utf8.RuneCountInString(home) <= maxPlaceRunes {
 			out = home
 		}
+	case linked:
+		out = filepath.Base(dir)
 	}
 	if utf8.RuneCountInString(out) > maxPlaceRunes || !safeText(out) || strings.ContainsAny(out, "\n\t") {
 		return ""
@@ -149,21 +193,18 @@ func (r *reading) claudeText(name string, at skillAt) string {
 	why := at.why
 	if at.real != "" {
 		b, ok := r.readReal(at.real, maxLoadedBytes)
+		text := claudeNormal(string(b))
 		switch {
 		case !ok:
 			why = "could not be read"
-		case !safeText(string(b)):
+		case !safeText(text):
 			why = "is left out: it holds a credential or a character that cannot be seen"
 		default:
-			return string(b)
+			return text
 		}
 	}
 	if why != "" {
-		shown := name
-		if !safeSkill(name) || credential(name) {
-			shown = "(a name that is not shown)"
-		}
-		r.gaps.say("Skill %s: its SKILL.md %s", shown, why)
+		r.gaps.say("Skill %s: its SKILL.md %s", shownSkill(name), why)
 	}
 	return ""
 }
@@ -209,6 +250,9 @@ func (r *reading) claudeRules() []Rule {
 	}
 	var read []string
 	for _, name := range claudeRulesNames {
+		if r.late() {
+			break
+		}
 		file := filepath.Join(r.folder, name)
 		if _, err := os.Lstat(file); absent(err) {
 			continue
@@ -218,7 +262,7 @@ func (r *reading) claudeRules() []Rule {
 		case err != nil:
 			r.gaps.say("The project's %s could not be read", name)
 			continue
-		case !under(real, r.folder) || r.fence.holds(real) || !strings.EqualFold(filepath.Ext(real), ".md"):
+		case !under(real, r.folder) || r.fence.holds(real) || r.heldBack(real) || !strings.EqualFold(filepath.Ext(real), ".md"):
 			r.gaps.say("The project's %s is not read: it links to a place that is not read", name)
 			continue
 		case slices.ContainsFunc(read, func(o string) bool { return samePath(o, real) }):

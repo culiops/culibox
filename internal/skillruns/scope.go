@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/culiops/culibox/internal/boxedws"
 	"github.com/culiops/culibox/internal/boxread"
 )
 
@@ -24,6 +25,10 @@ type Project struct {
 	// (clone_of), else its default folder; "" for none. Never the copy: a box
 	// writes there, so it could plant a skill, a rules file or words.
 	Folder string
+	// InPlace says the project has no copy: a box of it works in Folder itself.
+	// For a project on a copy a box's work comes home into Folder by itself, so
+	// less of Folder is read. false, the zero value, is the safe answer.
+	InPlace bool
 	// BoxKeys name the conversations folders of the project's boxes (see
 	// ConversationKeys). A box's transcripts are found by these alone.
 	BoxKeys []string
@@ -63,7 +68,7 @@ type Limits struct {
 	Age   time.Duration // a transcript changed longer ago than this is left out
 	Files int           // transcripts read
 	Bytes int64         // of the transcripts read
-	Time  time.Duration // for reading transcripts
+	Time  time.Duration // for the whole reading
 	Words int           // bytes of the runs kept from one side, Host or box
 }
 
@@ -108,6 +113,7 @@ const (
 type gaps struct {
 	late, cut, more        bool
 	over, failed, records  int
+	noFolder               int // transcripts that name no folder
 	noteSecret, noteFailed int
 	unlisted               int      // skills over the list's limit
 	whole                  []string // lines of their own, each once
@@ -134,6 +140,8 @@ func (g *gaps) lines() []string {
 	count(g.over, "conversation file", "conversation files", " not read: over the limit of files or size")
 	count(g.failed, "conversation file", "conversation files", " could not be read")
 	count(g.records, "record", "records", " of the conversation files could not be read")
+	count(g.noFolder, "conversation file names no folder in its first lines", "conversation files name no folder in their first lines",
+		": not read")
 	count(g.noteSecret, "saved note", "saved notes", " left out: a credential")
 	count(g.noteFailed, "saved note", "saved notes", " could not be read")
 	count(g.unlisted, "more skill ran and is not listed", "more skills ran and are not listed", "")
@@ -158,7 +166,13 @@ type reading struct {
 	ctx    context.Context
 	limits Limits
 	now    time.Time
-	until  time.Time
+	// The one time limit, until, is used up in stages, so that what is read after
+	// the transcripts has time left: deadline is the end of the stage under way.
+	// reserve is what each later stage is kept.
+	until, deadline time.Time
+	reserve         time.Duration
+	// inPlace is Project.InPlace.
+	inPlace bool
 	// home and data are the machine's home and CuliBox's data folder; folder is
 	// the project's, "" when there is none to read. All three with their links
 	// resolved; spelled is folder as the project names it.
@@ -175,7 +189,11 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	r := &reading{c: c, ctx: ctx, limits: c.Clock.withDefaults(), home: resolved(c.Home), data: resolved(c.DataDir)}
 	r.now = r.time()
 	r.until = r.now.Add(r.limits.Time)
-	r.fence = newFence(r.data)
+	// The transcripts, then the notes, then the skills and the rules.
+	r.reserve = r.limits.Time / 15
+	r.deadline = r.until.Add(-2 * r.reserve)
+	r.inPlace = p.InPlace
+	r.fence = newFence(r.data, r.gone)
 	if filepath.IsAbs(p.Folder) {
 		r.folder, r.spelled = resolved(p.Folder), filepath.Clean(p.Folder)
 		if r.fence.holds(r.folder) {
@@ -183,18 +201,46 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 			r.gaps.say("The project's folder is one a box can write: nothing is read from it")
 		}
 	}
-	if root, err := os.OpenRoot(r.data); err == nil {
-		defer root.Close()
-		ents, more, _ := boxread.ReadDirIn(root, "accounts", maxDirEntries)
-		r.gaps.more = r.gaps.more || more
-		for _, e := range ents {
-			if e.Mode.IsDir() {
-				r.accounts = append(r.accounts, e.Name)
-			}
-		}
-		slices.Sort(r.accounts)
-	}
+	r.listAccounts()
 	return r, nil
+}
+
+// listAccounts finds the agent accounts' folders. Links are not followed: one
+// may lead into a folder a box can write.
+func (r *reading) listAccounts() {
+	const unread = "The folder of agent accounts could not be read"
+	root, err := os.OpenRoot(r.data)
+	if err != nil {
+		if !absent(err) {
+			r.gaps.say("CuliBox's data folder could not be read")
+		}
+		return
+	}
+	defer root.Close()
+	switch fi, err := root.Lstat("accounts"); {
+	case absent(err):
+		return
+	case err != nil:
+		r.gaps.say(unread)
+		return
+	case fi.Mode()&fs.ModeSymlink != 0:
+		r.gaps.say("The folder of agent accounts is a link: it is not read")
+		return
+	}
+	ents, more, ok := boxread.ReadDirIn(root, "accounts", maxDirEntries)
+	if !ok {
+		r.gaps.say(unread)
+	}
+	r.gaps.more = r.gaps.more || more
+	for _, e := range ents {
+		switch {
+		case e.Mode&fs.ModeSymlink != 0:
+			r.gaps.say("A linked agent account folder is not read")
+		case e.Mode.IsDir():
+			r.accounts = append(r.accounts, e.Name)
+		}
+	}
+	slices.Sort(r.accounts)
 }
 
 func (r *reading) time() time.Time {
@@ -206,16 +252,19 @@ func (r *reading) time() time.Time {
 
 var errLate = errors.New("skillruns: the time for reading ran out")
 
-// late reports that the time, or the caller, ran out.
+// expired reports that the time of the stage under way, or the caller, ran out.
+func (r *reading) expired() bool { return r.ctx.Err() != nil || !r.time().Before(r.deadline) }
+
+// late is expired, asked where something is then given up: that is said.
 func (r *reading) late() bool {
-	if !r.gaps.late && !r.gone() && !r.time().Before(r.until) {
-		r.gaps.late = true
+	if !r.expired() {
+		return false
 	}
-	return r.gaps.late
+	r.gaps.late = true
+	return true
 }
 
-// gone reports that the caller left: what is read after the transcripts stops
-// for that alone, not for their time.
+// gone is late for the caller alone, for work that reads nothing.
 func (r *reading) gone() bool {
 	if r.ctx.Err() == nil {
 		return false
@@ -231,33 +280,50 @@ type timedReader struct {
 }
 
 func (t timedReader) Read(p []byte) (int, error) {
-	if t.of.late() {
+	if t.of.expired() {
 		return 0, errLate
 	}
 	return t.r.Read(p)
 }
 
-// fence is the folders a box can write: boxstate and every copy a box works on.
+// fence is the folders a box can write.
 type fence struct {
+	// dirs are boxstate and every copy a box works on. Nothing in them is read
+	// as the Host's, a project's folder included.
 	dirs []string
-	// unsure says the list of the copies could not be read.
+	// boxed are the folders that were ever boxed in place: their boxes can
+	// write them too. A project's own folder is read all the same.
+	boxed []string
+	// unsure says one of the two lists could not be read.
 	unsure bool
 }
 
 // maxCloneDirs bounds the read of the list of copies.
 const maxCloneDirs = 1 << 20
 
-func newFence(data string) fence {
+func newFence(data string, stop func() bool) fence {
 	f := fence{dirs: []string{filepath.Join(data, "boxstate"), resolved(filepath.Join(data, "boxstate"))}}
+	if fi, err := os.Stat(data); err != nil || !fi.IsDir() {
+		return f
+	}
+	// The daemon's record of every folder it boxed in place (internal/boxedws).
+	if reg, _, err := boxedws.Open(data, nil); err != nil {
+		f.unsure = true
+	} else {
+		f.boxed = reg.List()
+	}
 	// The daemon's list of every folder it made a copy in (cmd/culibox). It
 	// outlives the profile that made the copy.
-	list := filepath.Join(data, "clone-dirs")
-	if _, err := os.Lstat(list); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(data, "clone-dirs")); errors.Is(err, fs.ErrNotExist) {
 		return f
 	}
 	b, _, ok := boxread.ReadFile(data, "clone-dirs", maxCloneDirs)
-	f.unsure = !ok
+	f.unsure = f.unsure || !ok
 	for line := range strings.SplitSeq(string(b), "\n") {
+		if stop() {
+			f.unsure = true
+			break
+		}
 		if line = strings.TrimSpace(line); filepath.IsAbs(line) {
 			f.dirs = append(f.dirs, filepath.Clean(line), resolved(line))
 		}
@@ -265,9 +331,14 @@ func newFence(data string) fence {
 	return f
 }
 
-// holds reports that path, its links resolved, is one a box can write.
+// holds reports that path, its links resolved, is in boxstate or a copy.
 func (f fence) holds(path string) bool {
 	return slices.ContainsFunc(f.dirs, func(d string) bool { return under(path, d) })
+}
+
+// leads is holds, the folders boxed in place counted too.
+func (f fence) leads(path string) bool {
+	return f.holds(path) || slices.ContainsFunc(f.boxed, func(d string) bool { return under(path, d) })
 }
 
 // resolved is p with its links resolved, or p as it is when that fails.

@@ -50,7 +50,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) project() Project {
-	return Project{Name: "proj", Folder: w.proj, BoxKeys: []string{keyA}}
+	return Project{Name: "proj", Folder: w.proj, InPlace: true, BoxKeys: []string{keyA}}
 }
 
 func (w *world) mkdir(dir string) {
@@ -159,6 +159,56 @@ func (c *convo) skill(name string) *convo {
 func (c *convo) loaded(dir, body string) *convo {
 	return c.record("user", map[string]any{"isMeta": true, "sourceToolUseID": c.call, "message": map[string]any{"role": "user",
 		"content": []any{map[string]any{"type": "text", "text": claudeBaseDir + dir + "\n\n" + body}}}})
+}
+
+// tool is a call of a tool on a file, and what came back.
+func (c *convo) tool(name, path string, refused bool) *convo {
+	call := fmt.Sprintf("tool-%s-%d", c.tag, c.n+1)
+	c.record("assistant", map[string]any{"message": map[string]any{"id": "m" + call, "role": "assistant",
+		"content": []any{map[string]any{"type": "tool_use", "id": call, "name": name,
+			"input": map[string]any{"file_path": path, "content": "made up"}}}}})
+	result := map[string]any{"type": "tool_result", "tool_use_id": call, "content": "made up"}
+	if refused {
+		result["is_error"] = true
+	}
+	return c.record("user", map[string]any{"message": map[string]any{"role": "user", "content": []any{result}}})
+}
+
+// wrote is a Write of the agent's that was done.
+func (c *convo) wrote(paths ...string) *convo {
+	for _, p := range paths {
+		c.tool("Write", p, false)
+	}
+	return c
+}
+
+// boxedIn records folders as ones that were boxed in place.
+func (w *world) boxedIn(dirs ...string) {
+	b, err := json.Marshal(map[string]any{"version": 1, "workspaces": dirs})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.write(filepath.Join(w.data, "boxed-workspaces.json"), string(b))
+}
+
+// clock is one that stands still for calls askings and is jump later after.
+func (w *world) clock(calls int, jump time.Duration) {
+	start := time.Now()
+	w.c.Now = func() time.Time {
+		if calls--; calls >= 0 {
+			return start
+		}
+		return start.Add(jump)
+	}
+}
+
+// sparse makes path a file of size bytes that takes no room on the disk.
+func (w *world) sparse(path string, size int64) string {
+	w.write(path, "")
+	if err := os.Truncate(path, size); err != nil {
+		w.t.Fatal(err)
+	}
+	return path
 }
 
 func (c *convo) command(name string) *convo {

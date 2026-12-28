@@ -68,6 +68,7 @@ func credential(s string) bool { return credentialIn(s, visible(s)) }
 // cannot be seen, which can split one) and with the lines of seen joined (a
 // wrapped token, a value under its name).
 func credentialIn(s, seen string) bool {
+	s, seen = unplaced(s), unplaced(seen) // before lines are joined: a next line is not part of a value
 	if hasCredential(s) || seen != s && hasCredential(seen) {
 		return true
 	}
@@ -79,6 +80,35 @@ func credentialIn(s, seen string) bool {
 		joined.WriteString(strings.Trim(line, " \t")) // a wrapped line may be indented
 	}
 	return hasCredential(joined.String())
+}
+
+// placeholderAt is a separator with a value behind it that only stands for one:
+// $VAR, ${VAR}, <x>, {{x}}, ..., *** or xxx, and nothing more. A variable's name
+// is all capitals or none, as they are written: $Pa55 is taken for a password.
+var placeholderAt = regexp.MustCompile("^[:=][ \t\r\n*_\"'`]*(?:(?i:bearer|basic|token|apikey)[ \t]+[*_\"'`]*)?" +
+	`(?:\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)|\$\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|<[A-Za-z][A-Za-z0-9 _.-]{0,39}>|` +
+	`\{\{[ A-Za-z0-9_.-]{1,60}\}\}|\.{3,}|…|\*{3,}|[xX]{3,})` +
+	"[*_\"'`]*(?:$|[\\s,;)\\]}@|\\\\]|\\.(?:\\s|$))")
+
+// unplaced is s without the separators that give a placeholder, so that no
+// rule reads one as a value given to a name.
+func unplaced(s string) string {
+	if !strings.ContainsAny(s, "$<{*…") && !strings.Contains(s, "...") && !strings.Contains(s, "xxx") && !strings.Contains(s, "XXX") {
+		return s
+	}
+	var out []byte
+	for i := 0; i < len(s); i++ {
+		if (s[i] == ':' || s[i] == '=') && placeholderAt.MatchString(s[i:]) {
+			if out == nil {
+				out = []byte(s)
+			}
+			out[i] = ' '
+		}
+	}
+	if out == nil {
+		return s
+	}
+	return string(out)
 }
 
 // visible is s without what cannot be seen. The mark that makes an emoji of a

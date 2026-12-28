@@ -73,7 +73,7 @@ func TestSeenNamesALinkedSkillsPlace(t *testing.T) {
 	w.link(far, filepath.Join(w.home, ".claude", "skills", "far"))
 	w.host(w.proj, "s1", w.run("a", sidA, w.proj, "far", "one"))
 	got, _, err := w.c.Seen(context.Background(), w.project())
-	want := []SeenSkill{{Name: "far", Whose: "linked", Place: "kit/far", Runs: 1}}
+	want := []SeenSkill{{Name: "far", Whose: "linked", Place: "far", Runs: 1}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("seen %+v (%v), want %+v", got, err, want)
 	}

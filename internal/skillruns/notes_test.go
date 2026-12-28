@@ -33,12 +33,15 @@ func (w *world) record(key string, notes map[string]string) {
 	w.write(filepath.Join(w.data, "memory-home", key+".json"), string(b))
 }
 
+func (w *world) memoryFile(name string) string { return filepath.Join(w.memory(), name) }
+
 // noted is a world with a Host run and a box run, and a project on a clone.
 func noted(t *testing.T) *world {
 	w := newWorld(t)
 	w.write(filepath.Join(w.data, "clone-dirs"), filepath.Join(w.home, "copies", "proj")+"\n")
 	w.record(keyA, nil)
-	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host"))
+	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").
+		wrote(w.memoryFile("mine.md"), w.memoryFile("lesson.md"), w.memoryFile("acct.md")))
 	w.box(keyA, "-w", sidB, w.run("b", sidB, "/w", "ship", "box"))
 	return w
 }
@@ -122,6 +125,8 @@ func TestNoteBroughtHomeIsBox(t *testing.T) {
 			w.mkdir(filepath.Join(w.data, "accounts", "work"))
 			path := w.write(filepath.Join(w.memory(), name), note(sidA, "From a box."))
 			defer os.Remove(path)
+			// A Host session wrote over it since: the record still names it.
+			w.host(w.proj, "rewrote", w.convo("r", sidA, w.proj).wrote(path))
 			wantTier(t, w.collect(w.project(), "ship"), name, TierBox)
 		})
 	}
@@ -215,4 +220,63 @@ func TestNoPathInTheInput(t *testing.T) {
 	if len(in.Skills) != 4 || len(in.Rules) != 1 || len(in.Notes) != 1 || len(in.Texts) != 1 {
 		t.Errorf("the input is not full: %s", b)
 	}
+}
+
+// The records can be wrong without a sign of it: a note is the Host's only when
+// the Host's own transcript shows the agent writing it.
+func TestNoteNeedsTheHostsWrite(t *testing.T) {
+	for name, c := range map[string]struct {
+		tier  Tier
+		write func(w *world, c *convo, path string)
+	}{
+		"written":         {TierHost, func(w *world, c *convo, path string) { c.wrote(path) }},
+		"never written":   {TierBox, func(w *world, c *convo, path string) {}},
+		"only edited":     {TierBox, func(w *world, c *convo, path string) { c.tool("Edit", path, false) }},
+		"a refused write": {TierBox, func(w *world, c *convo, path string) { c.tool("Write", path, true) }},
+		"another folder":  {TierBox, func(w *world, c *convo, path string) { c.wrote(filepath.Join(w.proj, "docs", "lesson.md")) }},
+		"below memory":    {TierBox, func(w *world, c *convo, path string) { c.wrote(filepath.Join(w.memory(), "sub", "lesson.md")) }},
+		"out of memory":   {TierBox, func(w *world, c *convo, path string) { c.wrote(w.memory() + "/../lesson.md") }},
+		"a relative path": {TierBox, func(w *world, c *convo, path string) { c.wrote("memory/lesson.md") }},
+		"another name":    {TierBox, func(w *world, c *convo, path string) { c.wrote(w.memoryFile("other.md")) }},
+		"another session": {TierBox, func(w *world, c *convo, path string) {
+			w.host(w.proj, sidC, w.run("c", sidC, w.proj, "ship", "too").wrote(path))
+		}},
+		"a subagent's write": {TierBox, func(w *world, c *convo, path string) {
+			sub := w.convo("s", sidA, w.proj).wrote(path)
+			c.b.WriteString(strings.ReplaceAll(sub.String(), `"type":`, `"isSidechain":true,"type":`))
+		}},
+		"a box's transcript": {TierBox, func(w *world, c *convo, path string) {
+			w.box(keyA, "-w", sidA, w.convo("x", sidA, "/w").wrote(path))
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			host := w.run("h", sidA, w.proj, "ship", "host")
+			w.write(w.memoryFile("lesson.md"), note(sidA, "A lesson."))
+			c.write(w, host, w.memoryFile("lesson.md"))
+			w.host(w.proj, sidA, host)
+			wantTier(t, w.collect(w.project(), "ship"), "lesson.md", c.tier)
+		})
+	}
+}
+
+// A box can make its record too long to be read; the next start of its box then
+// begins an empty one, and the box can remove its own copy of a note.
+func TestNoteOfARecordStartedAgain(t *testing.T) {
+	w := noted(t)
+	w.write(w.memoryFile("brought.md"), note(sidA, "From a box."))
+	record := filepath.Join(w.data, "memory-home", keyA+".json")
+	w.write(record, `{"notes":{"brought.md":{"host":"brought.md","sha256":"`+strings.Repeat("0", 4<<20)+`"}}}`)
+	wantTier(t, w.collect(w.project(), "ship"), "brought.md", TierBox)
+	w.record(keyA, nil)
+	wantTier(t, w.collect(w.project(), "ship"), "brought.md", TierBox)
+}
+
+// A second CuliBox on the same home keeps its records in another data folder.
+func TestNoteOfAnotherDataFolder(t *testing.T) {
+	w := newWorld(t)
+	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host"))
+	// Brought home by the other one, under the name the box gave it.
+	w.write(w.memoryFile("brought.md"), note(sidA, "From a box."))
+	wantTier(t, w.collect(w.project(), "ship"), "brought.md", TierBox)
 }

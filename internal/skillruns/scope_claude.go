@@ -55,25 +55,40 @@ func (r *reading) claudeTranscripts(p Project) (host, boxes []transcript, done f
 			root.Close()
 		}
 	}
-	if r.folder != "" {
+	switch {
+	case r.folder == "":
+	case r.fence.unsure:
+		r.gaps.say(claudeUnsure)
+	default:
 		if own := r.claudeOwnProjects(); own != "" {
 			if root := open(own); root != nil {
-				host = r.hostTranscripts(host, root, ".")
+				host = r.hostTranscripts(host, root, own, ".")
+			} else {
+				r.gaps.say("The folder of Host conversations could not be read")
 			}
 		}
 		if data := open(r.data); data != nil {
 			for _, a := range r.accounts {
-				host = r.hostTranscripts(host, data, path.Join("accounts", a, "claude", "projects"))
+				host = r.hostTranscripts(host, data, r.data, path.Join("accounts", a, "claude", "projects"))
 			}
 		}
 	}
+	if len(p.BoxKeys) == 0 {
+		return host, nil, done
+	}
 	// boxstate itself may be a link, to another disk: its parent is the Host's
 	// alone. Nothing below it is followed.
-	if root := open(filepath.Join(r.data, "boxstate")); root != nil {
+	state := filepath.Join(r.data, "boxstate")
+	if root := open(state); root != nil {
 		boxes = r.boxTranscripts(root, p.BoxKeys)
+	} else if _, err := os.Stat(state); !absent(err) {
+		r.gaps.say("The folder of box conversations could not be read")
 	}
 	return host, boxes, done
 }
+
+// claudeUnsure is said when it cannot be known what a box can write.
+const claudeUnsure = "The list of folders a box can write could not be read: Host conversations and saved notes are not read"
 
 // claudeOwnProjects is the person's own projects folder, "" when there is none
 // to read. It alone may be a link, as people keep it on another disk; never one
@@ -87,7 +102,7 @@ func (r *reading) claudeOwnProjects() string {
 	case err != nil:
 		r.gaps.say("The folder of Host conversations could not be read")
 		return ""
-	case r.fence.holds(real) || under(resolved(filepath.Join(r.data, "boxstate")), real):
+	case r.fence.leads(real) || under(resolved(filepath.Join(r.data, "boxstate")), real):
 		r.gaps.say("The folder of Host conversations leads into a place a box can write: it is not read")
 		return ""
 	}
@@ -96,8 +111,8 @@ func (r *reading) claudeOwnProjects() string {
 
 // hostTranscripts adds the files of the folders under base that Claude Code may
 // have named after the project's folder or one below it. The name proves
-// nothing: see claudeBelongs. No link is followed.
-func (r *reading) hostTranscripts(out []transcript, root *os.Root, base string) []transcript {
+// nothing: see claudeBelongs. No link is followed; dir is where root really is.
+func (r *reading) hostTranscripts(out []transcript, root *os.Root, dir, base string) []transcript {
 	slugs := []string{memhome.ClaudeProjectSlug(r.folder), memhome.ClaudeProjectSlug(r.spelled)}
 	for _, e := range r.list(root, base) {
 		named := slices.ContainsFunc(slugs, func(s string) bool {
@@ -107,7 +122,10 @@ func (r *reading) hostTranscripts(out []transcript, root *os.Root, base string) 
 		case !named:
 		case e.Mode&fs.ModeSymlink != 0:
 			r.gaps.say("A linked folder of Host conversations is not read")
-		case e.Mode.IsDir():
+		case !e.Mode.IsDir():
+		case r.fence.leads(filepath.Join(dir, filepath.FromSlash(base), e.Name)):
+			r.gaps.say("A folder of Host conversations is one a box can write: it is not read")
+		default:
 			out, _ = r.files(out, TierHost, root, path.Join(base, e.Name))
 		}
 	}
@@ -130,7 +148,10 @@ func (r *reading) boxTranscripts(state *os.Root, keys []string) []transcript {
 				r.gaps.more = true
 				return out
 			}
-			if e.Mode.IsDir() {
+			switch {
+			case e.Mode&fs.ModeSymlink != 0:
+				r.gaps.say("A linked folder of box conversations is not read")
+			case e.Mode.IsDir():
 				var n int
 				out, n = r.files(out, TierBox, state, path.Join(claudeBoxes, key, e.Name))
 				looked += n
@@ -148,7 +169,7 @@ func (r *reading) list(root *os.Root, rel string) []boxread.Entry {
 	ents, more, ok := boxread.ReadDirIn(root, rel, maxDirEntries)
 	r.gaps.more = r.gaps.more || more
 	if !ok {
-		if _, err := root.Lstat(rel); err == nil {
+		if _, err := root.Lstat(rel); !absent(err) {
 			r.gaps.say("A folder of conversations could not be read")
 		}
 	}
@@ -161,7 +182,10 @@ func (r *reading) files(out []transcript, tier Tier, root *os.Root, dir string) 
 	ents := r.list(root, dir)
 	for _, e := range ents {
 		switch {
-		case !e.Mode.IsRegular() || !strings.HasSuffix(e.Name, ".jsonl") || r.now.Sub(e.ModTime) > r.limits.Age:
+		case !strings.HasSuffix(e.Name, ".jsonl"):
+		case e.Mode&fs.ModeSymlink != 0:
+			r.gaps.say("A linked conversation file is not read")
+		case !e.Mode.IsRegular() || r.now.Sub(e.ModTime) > r.limits.Age:
 		case len(out) == maxListed:
 			r.gaps.more = true
 			return out, len(ents)
@@ -178,7 +202,7 @@ const claudeHeadLines = 200
 // claudeBelongs reports a transcript of the project. A box's was found by the
 // project's own key, and what it says about its folder is never read. A Host
 // one is the project's when the first folder it names is the project's or one
-// below it.
+// below it, and no copy a box works on.
 func (r *reading) claudeBelongs(t transcript) bool {
 	if t.tier != TierHost {
 		return true
@@ -201,12 +225,20 @@ func (r *reading) claudeBelongs(t transcript) bool {
 				// As spelled too: a folder below may be gone, and cannot be
 				// resolved then.
 				cwd := filepath.Clean(head.Cwd)
-				return under(cwd, r.folder) || under(cwd, r.spelled) || under(resolved(cwd), r.folder)
+				real := resolved(cwd)
+				// Another project's copy may lie below this one's folder.
+				if r.fence.holds(cwd) || r.fence.holds(real) {
+					return false
+				}
+				return under(cwd, r.folder) || under(cwd, r.spelled) || under(real, r.folder)
 			}
 		}
 		if err != nil {
 			break
 		}
+	}
+	if !r.expired() {
+		r.gaps.noFolder++
 	}
 	return false
 }
@@ -251,14 +283,20 @@ var boxNoteName = regexp.MustCompile(`(?i)\.box(-[0-9a-f]{6})?\.`)
 // claudeNotes is the feedback notes of the project's memory folders that were
 // written by a session of the runs. Which side a note is of cannot be read from
 // it: a box writes its own header, and notes of boxes are copied into the
-// Host's folder. A note is the Host's only when CuliBox's records show that no
-// box has a note of its name and a Host run has its session; any doubt is box.
-func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
+// Host's folder. A note is the Host's only on proof: a Host run has its
+// session, the Host's own transcript of that session shows the agent writing
+// it (saved), and CuliBox's records show no box with a note of its name. The
+// records alone are no proof, as they can be lost. Anything else is box.
+func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]bool) []Note {
 	out := []Note{}
 	if r.folder == "" || len(host)+len(boxes) == 0 {
 		return out
 	}
-	names, sure := clone.BoxNoteNames(r.data)
+	if r.fence.unsure {
+		r.gaps.say(claudeUnsure)
+		return out
+	}
+	names, sure := clone.BoxNoteNames(r.data, r.late)
 	boxName := map[string]bool{}
 	for n := range names {
 		boxName[strings.ToLower(n)] = true
@@ -266,6 +304,9 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 	def := filepath.Join(r.home, ".claude")
 	var dirs []string
 	for _, a := range append([]string{""}, r.accounts...) {
+		if r.late() {
+			break
+		}
 		acct := ""
 		if a != "" {
 			acct = filepath.Join(r.data, "accounts", a, "claude")
@@ -285,9 +326,12 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 	var notes []found
 	at := map[[3]string]int{}
 	for _, dir := range dirs {
+		if r.late() {
+			break
+		}
 		// The person may link a memory folder; one that leads into a folder a
 		// box can write is not read.
-		if r.fence.holds(dir) {
+		if r.fence.leads(dir) {
 			r.gaps.say("A folder of saved notes is one a box can write: it is not read")
 			continue
 		}
@@ -297,8 +341,6 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 			continue
 		}
 		defer root.Close()
-		// The notes are few and small: they are read when the time for the
-		// transcripts ran out too.
 		ents, more, ok := boxread.ReadDirIn(root, ".", maxDirEntries)
 		if !ok {
 			r.gaps.say("A folder of saved notes could not be read")
@@ -312,7 +354,7 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 			ents, r.gaps.more = ents[:maxNoteFiles], true
 		}
 		for _, e := range ents {
-			if r.gone() {
+			if r.late() {
 				break
 			}
 			content, ok := []byte(nil), e.Mode.IsRegular() && e.Size <= memhome.NoteMax
@@ -339,7 +381,8 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 				continue
 			}
 			tier := TierBox
-			if sure && host[session] && !boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
+			if sure && host[session] && saved[SavedNote{session, e.Name}] &&
+				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
 				tier = TierHost
 			}
 			key := [3]string{e.Name, session, text}
@@ -359,6 +402,9 @@ func (r *reading) claudeNotes(host, boxes map[string]bool) []Note {
 	}
 	for _, n := range notes {
 		out = append(out, n.Note)
+	}
+	if !sure && len(out) > 0 {
+		r.gaps.say("The records of the boxes' notes could not be read whole: saved notes count as from a box")
 	}
 	return out
 }

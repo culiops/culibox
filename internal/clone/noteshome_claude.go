@@ -420,7 +420,7 @@ const boxNamesMax = 10000
 // box now (a record that was started again knows nothing of it). Each also as a
 // merge of an account's memory folder into the person's would name it. sure is
 // false when some name may be missing: then any note may be a box's.
-func BoxNoteNames(dataDir string) (names map[string]bool, sure bool) {
+func BoxNoteNames(dataDir string, stop func() bool) (names map[string]bool, sure bool) {
 	names = map[string]bool{}
 	root, err := os.OpenRoot(dataDir)
 	if err != nil {
@@ -448,6 +448,9 @@ func BoxNoteNames(dataDir string) (names map[string]bool, sure bool) {
 		}
 	}
 	for _, e := range ents {
+		if stop() {
+			return names, false
+		}
 		key, isRecord := strings.CutSuffix(e.Name, ".json")
 		if !isRecord || strings.HasPrefix(key, ".tmp-") { // a record being written
 			continue

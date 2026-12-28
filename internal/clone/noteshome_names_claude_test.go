@@ -21,7 +21,7 @@ func TestBoxNoteNames(t *testing.T) {
 	}
 	names := func(wantSure bool, want ...string) {
 		t.Helper()
-		got, sure := BoxNoteNames(data)
+		got, sure := BoxNoteNames(data, func() bool { return false })
 		var have []string
 		for n := range got {
 			have = append(have, n)
@@ -51,6 +51,10 @@ func TestBoxNoteNames(t *testing.T) {
 	// Each name also as a merge of an account's memory folder would give it.
 	all := []string{"a.md", "a.work.md", "a.box.md", "a.box.work.md", "b.md", "b.work.md", "c.md", "c.work.md"}
 	names(true, all...)
+	// A caller that does not wait gets no sure answer.
+	if _, sure := BoxNoteNames(data, func() bool { return true }); sure {
+		t.Errorf("sure of names it did not read")
+	}
 
 	write("memory-home/0c0c0c0c0c0c.json", `{`)
 	names(false, all...)
@@ -73,7 +77,7 @@ func TestBoxNoteNames(t *testing.T) {
 	}
 	names(false, all...)
 
-	if got, sure := BoxNoteNames(""); sure || len(got) != 0 {
+	if got, sure := BoxNoteNames("", func() bool { return false }); sure || len(got) != 0 {
 		t.Errorf("no data folder: %v %v", got, sure)
 	}
 }

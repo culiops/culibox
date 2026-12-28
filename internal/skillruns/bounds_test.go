@@ -36,7 +36,7 @@ func TestPlaceIsBounded(t *testing.T) {
 	skills := filepath.Join(w.home, ".claude", "skills")
 	for name, dir := range map[string]string{
 		"deep": filepath.Join(w.home, long("a"), long("b"), "kit", "deep"),
-		"wide": filepath.Join(w.root, "srv", long("c"), long("d")),
+		"wide": filepath.Join(w.root, "srv", long("c"), strings.Repeat("d", 220)),
 	} {
 		w.write(filepath.Join(dir, "SKILL.md"), skillFile(name, "Far."))
 		w.link(dir, filepath.Join(skills, name))

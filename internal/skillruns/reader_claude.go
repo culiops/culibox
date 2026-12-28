@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ const (
 	claudeAgent     = "claude"
 	claudeSkillTool = "Skill"
 	claudeAskTool   = "AskUserQuestion"
+	claudeWriteTool = "Write"
+	claudeMemoryDir = "memory"                          // the folder a memory note is saved in
 	claudeBaseDir   = "Base directory for this skill: " // starts the text a skill loads
 	claudeArguments = "\nARGUMENTS:"                    // what follows is this run's, not the skill's
 	claudeSkillDir  = "${CLAUDE_SKILL_DIR}"             // how a skill's file names its folder
@@ -103,6 +106,8 @@ type claudeReader struct {
 	asks map[string]bool     // question dialogs without an answer yet
 	last time.Time           // of the latest record
 
+	saving map[string]SavedNote // memory notes being written, by the call's id
+
 	open    *Run // the run under way, when its skill is wanted
 	starts  int  // Skill calls and commands so far
 	said    int  // messages of the person in the open run
@@ -147,6 +152,8 @@ func newClaudeReader(tier Tier, want func(skill string) bool) *claudeReader {
 		out:  Transcript{Runs: []Run{}, Texts: map[string]string{}},
 		seen: map[string]struct{}{},
 		asks: map[string]bool{},
+
+		saving: map[string]SavedNote{},
 	}
 }
 
@@ -422,7 +429,33 @@ func (c *claudeReader) assistant(l *claudeLine, at time.Time) {
 				continue
 			}
 			c.asks[b.ID] = true
+		case b.Type == "tool_use" && b.Name == claudeWriteTool && c.tier == TierHost && c.only == nil:
+			c.saves(l.SessionID, b)
 		}
+	}
+}
+
+// maxSaving bounds the writes of notes that wait for their result, maxSaved
+// the notes kept of one transcript: real ones hold a few.
+const (
+	maxSaving = 64
+	maxSaved  = 2000
+)
+
+// saves takes note of a Write of a memory note: a file directly in a folder
+// named memory. Not an Edit: that may be of a note a box wrote.
+func (c *claudeReader) saves(session string, b claudeBlock) {
+	var in struct {
+		FilePath string `json:"file_path"`
+	}
+	if !safeID(b.ID) || len(c.saving) >= maxSaving || !claudeSession.MatchString(session) ||
+		json.Unmarshal(b.Input, &in) != nil || !path.IsAbs(in.FilePath) {
+		return
+	}
+	file := path.Clean(in.FilePath)
+	name := path.Base(file)
+	if path.Base(path.Dir(file)) == claudeMemoryDir && strings.HasSuffix(name, ".md") && len(name) <= maxNoteName {
+		c.saving[b.ID] = SavedNote{Session: session, Name: strings.Clone(name)}
 	}
 }
 
@@ -509,9 +542,10 @@ func (c *claudeReader) clear(at time.Time) {
 // claudeForm is a skill's text as a run of it is compared: what follows
 // ARGUMENTS belongs to that run and is cut, and the folder the skill was loaded
 // from, which is written where the text used it, is put back as the
-// placeholder. Arguments put into the middle of the text cannot be undone.
+// placeholder. Arguments put into the middle of the text cannot be undone. A
+// text and its sha are of the normalised form, see claudeNormal.
 func claudeForm(body, dir string) string {
-	body, _, _ = strings.Cut(body, claudeArguments)
+	body, _, _ = strings.Cut(claudeNormal(body), claudeArguments)
 	body = strings.TrimSpace(body)
 	// "/" or a name alone is no folder that could be cut out of a text. Not for
 	// a text over the limit: the placeholder can make it many times longer.
@@ -519,6 +553,13 @@ func claudeForm(body, dir string) string {
 		body = strings.ReplaceAll(body, folder, claudeSkillDir)
 	}
 	return body
+}
+
+// claudeNormal is a skill's file or loaded text without what an editor or a
+// checkout may put in: a byte-order mark and CRLF line ends. Both sides are
+// compared, hashed and handed on in this form.
+func claudeNormal(s string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(s, "\ufeff"), "\r\n", "\n")
 }
 
 // loaded takes the text a skill loads: the result of the Skill call, or what
@@ -578,9 +619,19 @@ func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	c.open.TextSHA = sha
 }
 
-// result looks at what came back from a call for two things only: the person
-// did not allow it, or it is a dialog the person answered.
+// result looks at what came back from a call for three things only: a note was
+// written, the person did not allow the call, or it is a dialog the person
+// answered.
 func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.Time) {
+	if note, ok := c.saving[b.ToolUseID]; ok {
+		delete(c.saving, b.ToolUseID)
+		if !b.IsError && len(c.out.Saved) < maxSaved {
+			if c.out.Saved == nil {
+				c.out.Saved = map[SavedNote]bool{}
+			}
+			c.out.Saved[note] = true
+		}
+	}
 	asked := c.asks[b.ToolUseID]
 	delete(c.asks, b.ToolUseID)
 	switch {
