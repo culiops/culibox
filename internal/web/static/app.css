@@ -3235,6 +3235,23 @@
     #app-enable-modal .appen-term legend { padding: 0; margin: 0 0 4px; }
     #app-enable-modal .appen-term label { align-items: center; padding: 2px 0; cursor: pointer; }
     #app-enable-modal .appen-term label input { margin: 0; }
+    /* The picker of skills (appsskills.js): the list scrolls in itself, so the line under it stays beside it however long it is, and the wheel
+       at either end of it moves nothing behind. A row is one label: the name and its runs, and whose it is under them. */
+    #app-enable-modal .appsk { min-width: 0; padding: 0; border: 0; }
+    #app-enable-modal .appsk legend { padding: 0; margin: 0 0 6px; }
+    #app-enable-modal .appsk > :is(p, input, button) { margin: 0 0 6px; }
+    #app-enable-modal .appsk > :last-child { margin-bottom: 0; }
+    #app-enable-modal .appsk-filter { width: 100%; }
+    #app-enable-modal .appsk-head { text-align: right; }
+    #app-enable-modal .appsk-list { max-height: min(320px, 40vh); margin: 0 0 6px; padding: 0; list-style: none; overflow-y: auto;
+      overscroll-behavior: contain; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-enable-modal .appsk-item + .appsk-item { border-top: 1px solid var(--line); }
+    #app-enable-modal .appsk-row { flex-wrap: wrap; align-content: center; padding: 6px 10px; cursor: pointer; }
+    #app-enable-modal .appsk-text { display: grid; flex: 1; min-width: 0; }
+    #app-enable-modal .appsk-top { display: flex; align-items: baseline; gap: 8px; }
+    #app-enable-modal .appsk-name { flex: 1; min-width: 0; }
+    #app-enable-modal .appsk-runs { flex: none; }
+    #app-enable-modal .dbd.pad { overscroll-behavior: contain; }
     /* The part of an app that reads GitHub (appsgithub.js): a line with its press at its end, under the text where there is no room beside it. */
     #app-enable-modal .appgh { display: grid; gap: 12px; min-width: 0; }
     #app-enable-modal .appgh-top { gap: 6px; }

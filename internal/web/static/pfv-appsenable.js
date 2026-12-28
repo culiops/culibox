@@ -17,7 +17,7 @@
 // A modal of its own (not a panel in the card): the cards are drawn again on every poll and POST, which would take the keyboard out of a
 // field or box mid-choice; and askDialog closes on its OK, so it cannot hold a summary that changes under a tick.
 //
-// Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*), appsgithub.js and appsmodel.js are read bare; so are, at call
+// Classic script: every top-level name starts with pfappen/PFAPPEN_. appsenable.js (appsEn*), appsskills.js, appsgithub.js and appsmodel.js are read bare; so are, at call
 // time, pfv-apps.js's pfappRegisterHook, pfappAgain, pfappLate and pfappCatalog, profilepage.js's pfvOnPage and pfvLeaveGuard, pfv-new.js's pfvNew,
 // shell.js's openSettings and app.js's api, profiles and awscEntries.
 
@@ -97,8 +97,27 @@ async function pfappenPreview() {
   if (!took) return;
   // A tick the answer dropped (appsEnTake, A4): ask again with what is ticked now.
   if (appsEnStale(st)) return pfappenPreview();
+  // The list of skills is read once for a dialog, when the answer first asks for it.
+  const skills = err === null && !st.skills ? appsEnParamFields(st, st.shown.reply).find((f) => f.type === "skills") : null;
+  if (skills) {
+    st.skills = appsSkillsNew(skills.value);
+    pfappenSkills(st);
+  }
   pfappenPaint();
   appsGhCheck(st);
+}
+
+// pfappenSkills: read the skills that ran in the project (also Try again). The ticks are the dialog's settings, so they stay whatever comes.
+async function pfappenSkills(st) {
+  const list = st.skills;
+  appsSkillsAgain(list);
+  pfappenPaint();
+  try {
+    appsSkillsTake(list, await api(pfappenPath(st.project, st.app, "skills"), { credentials: "same-origin" }));
+  } catch (e) {
+    appsSkillsFail(list, pfappenErr(e, "Your past runs could not be read"));
+  }
+  if (pfappenSt === st) pfappenPaint();
 }
 
 // pfappenRetry: Try again after a failed preview: its words go, and it is read again.
@@ -265,6 +284,18 @@ function pfappenAck(st, a) {
 }
 
 function pfappenParam(st, f) {
+  if (f.type === "skills") {
+    const picked = appsSkillsPicked(f.value);
+    return appsSkillsNode(st.skills, {
+      label: f.label, picked,
+      onTick: (name, on) => {
+        st.err = "";
+        appsEnParam(st, f.name, appsSkillsTick(st.skills, picked, name, on));
+        pfappenPaint();
+      },
+      onRetry: () => pfappenSkills(st),
+    });
+  }
   if (f.type === "bool") {
     const row = pfappenMk("label", "check appen-param");
     const cb = pfappenMk("input", "check-box");
@@ -343,7 +374,12 @@ function pfappenFrame(o) {
   if (!host) return;
   const at = document.activeElement;
   const key = at && at.dataset && typeof host.contains === "function" && host.contains(at) ? at.dataset.k || "" : "";
+  // The list of skills scrolls in itself, and a new one would start at the top.
+  const list = host.querySelector(".appsk-list");
+  const top = list ? list.scrollTop : 0;
   host.replaceChildren(...o.kids);
+  const drawn = top ? host.querySelector(".appsk-list") : null;
+  if (drawn) drawn.scrollTop = top;
   if (key) {
     // A button that is gone after its press: the keyboard stays in the dialog, on no button (a held Enter would press it).
     const again = pfappenFind(host, key) || host;
@@ -412,7 +448,8 @@ function pfappenPaint() {
   if (v.sso) kids.push(pfappenMk("p", "appen-sso muted t-sm", v.sso));
   if (v.note && v.summary.length) kids.push(pfappenMk("p", "appen-note muted t-sm", v.note));
   // After a failed preview the error and Try again say it; the reason stays on the button's title.
-  if (!v.ready.ok && !v.wait && !v.retry && v.ready.why) {
+  // With nothing picked the picker says so itself, under its list.
+  if (!v.ready.ok && !v.wait && !v.retry && v.ready.why && v.ready.why !== APPS_SKILLS_PICK) {
     const why = pfappenMk("p", "appen-why muted t-sm", v.ready.why);
     why.setAttribute("role", "status");
     kids.push(why);

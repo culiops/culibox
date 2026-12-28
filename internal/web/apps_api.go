@@ -77,12 +77,15 @@ const (
 	// AppsSkippedStepText is a step whose `when` was false (slice E m1).
 	AppsSkippedStepText = "did not run: its condition was false"
 
-	appsBodyMax      = 16 << 10
-	appsFindingsMax  = findings.MaxBytes // report.json read for the open-finding count
-	appsRunsDefault  = 50
-	appsRunsMax      = 200
-	appsFindingsRuns = 20  // ended runs looked at for the newest report.json
-	appsMintsMax     = 500 // credential rows read for one run
+	appsBodyMax = 16 << 10
+	// appsChoicesBodyMax is for enable and reconfirm, which post the settings:
+	// manifest.MaxSkillNames names of 100 characters are over appsBodyMax.
+	appsChoicesBodyMax = 64 << 10
+	appsFindingsMax    = findings.MaxBytes // report.json read for the open-finding count
+	appsRunsDefault    = 50
+	appsRunsMax        = 200
+	appsFindingsRuns   = 20  // ended runs looked at for the newest report.json
+	appsMintsMax       = 500 // credential rows read for one run
 	// appsOutputMax is the most of a step's output.json served: the runner
 	// keeps no more (runner.MaxOutputJSON, pinned by TestAppsStepOutput).
 	appsOutputMax   = 1 << 20
@@ -135,6 +138,9 @@ type AppsEngine struct {
 	Location *time.Location
 	// Now is the clock; nil = time.Now.
 	Now func() time.Time
+	// Skills are the skills that ran in a project, with what could not be read
+	// (apps_skills.go). Nil: the list is not available.
+	Skills func(ctx context.Context, project string) ([]AppSkill, []string, error)
 	// OpenSession starts the interactive session of Open session (F6) over
 	// the fresh copy of a run's conversation the request carries. Nil: the
 	// button is not offered and the endpoint answers "not available".
@@ -160,6 +166,10 @@ type AppsEngine struct {
 	// too-large file or a read error, and never a run that is running.
 	absentMu sync.Mutex
 	absent   map[string]map[string]uint8
+
+	// skillsOut is, per project, the reading of its skills that is out now.
+	skillsMu  sync.Mutex
+	skillsOut map[string]*appsSkillsRead
 }
 
 const (
@@ -322,7 +332,7 @@ var appsPostOps = map[string]string{
 }
 
 // appsGetOps are the GETs below an app.
-var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true}
+var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true, "skills": true}
 
 // handleAppsCatalog serves GET /api/apps: the apps this CuliBox has.
 func (s *Server) handleAppsCatalog(w http.ResponseWriter, r *http.Request) {
@@ -447,6 +457,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		e.runs(w, r, rt)
 	case rt.op == "export":
 		e.export(w, rt)
+	case rt.op == "skills":
+		e.skills(w, r, rt)
 	case rt.op == "delete-facts":
 		e.deleteFacts(w, rt)
 	default:
@@ -605,7 +617,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		return
 	case "reconfirm":
 		var req appsConfirmReq
-		if !decodeAppsBody(w, r, &req) {
+		if !decodeAppsBodyOf(w, r, &req, appsChoicesBodyMax) {
 			return
 		}
 		if err := svc.ReconfirmShown(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.shown(), appsActor); err != nil {

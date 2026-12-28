@@ -588,7 +588,7 @@ test("the words say project, never profile", () => {
 
 test("appsenable.js defines its names as page globals in a context with no require and no module", () => {
   const ctx = vm.createContext({});
-  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8")).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8")).runInContext(ctx);
   for (const n of ["appsEnNew", "appsEnAsk", "appsEnTake", "appsEnFail", "appsEnReady", "appsEnConfirmBody", "appsEnView", "appsEnTick", "appsEnPick", "appsEnParam", "appsEnParamValues", "appsEnFit", "appsEnSeed", "appsEnStale", "appsEnTerm", "appsEnResult"]) {
     assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
   }

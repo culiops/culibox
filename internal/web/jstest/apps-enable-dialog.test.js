@@ -60,7 +60,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, els, dlg, dom, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -718,6 +718,6 @@ test("no innerHTML, and the words say project, never profile", () => {
 
 test("pfv-appsenable.js defines its names as page globals in a context with no require and no module", () => {
   const ctx = vm.createContext({});
-  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f)).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f)).runInContext(ctx);
   for (const n of ["pfappenOpen", "pfappenLibraryOffer"]) assert.strictEqual(new vm.Script("typeof " + n).runInContext(ctx), "function", n);
 });

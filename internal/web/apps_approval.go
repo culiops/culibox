@@ -223,7 +223,7 @@ func termWord(w http.ResponseWriter, s *string) (permission.Term, bool) {
 // whatever happens to the trial: that is told beside the card.
 func (e *AppsEngine) enable(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	var req appsEnableReq
-	if !decodeAppsBody(w, r, &req) {
+	if !decodeAppsBodyOf(w, r, &req, appsChoicesBodyMax) {
 		return
 	}
 	term, ok := termWord(w, req.Term)

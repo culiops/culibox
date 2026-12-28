@@ -115,6 +115,9 @@ const NEW_GLOBALS = {
   "unattended.js": { unattViews: "object", unattRead: "function", unattOpen: "function", unattLoadCreds: "function", unattRowNode: "function", unattSetupsNode: "function" },
   // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
   "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
+  // appsenable.js reads the picks bare, pfv-appsenable.js asks for the list and draws it.
+  "appsskills.js": { appsSkillsPicked: "function", appsSkillsNew: "function", appsSkillsAgain: "function", appsSkillsTake: "function",
+    appsSkillsFail: "function", appsSkillsTick: "function", appsSkillsNode: "function", APPS_SKILLS_PICK: "string" },
   // F3: pfv-appsenable.js reads the dialog's model bare; librarypage.js calls pfappenLibraryOffer bare; pfv-apps.js's hooks open pfappenOpen.
   "appsenable.js": { appsEnNew: "function", appsEnAsk: "function", appsEnTake: "function", appsEnFail: "function", appsEnReady: "function",
     appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
