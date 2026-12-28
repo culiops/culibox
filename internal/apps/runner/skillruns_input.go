@@ -35,8 +35,9 @@ package runner
 // "tier" is host or box; "how" is typed, queued, accepted, picked or unknown;
 // "ended" is next_skill, clear, messages or session_end; "whose" is project,
 // person, linked, library, plugin or missing. An entry of "skills" and of
-// "rules" has "box_may_write": true when a box can write the file it is of, or
-// has written there (skillruns.Skill.BoxMayWrite); it is left out otherwise.
+// "rules" has "box_may_write": true when a box can write the file it is of, has
+// written there, or could have chosen it by a link on the way to it
+// (skillruns.Skill.BoxMayWrite); it is left out otherwise.
 // Such a text may be a box agent's words. Where a skill is on the Host
 // (skillruns.Skill.Place) is not handed over: an app gets no path of the Host.
 

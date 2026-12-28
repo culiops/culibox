@@ -42,7 +42,7 @@ type Skill struct {
 	Whose string `json:"whose"` // project|person|linked|library|plugin|missing
 	Place string `json:"place"`
 	// BoxMayWrite says a box can write the file Text is of, or has written
-	// there: see boxMayWrite.
+	// there, or could have chosen it by a link on the way: see boxMarks.
 	BoxMayWrite bool `json:"box_may_write,omitempty"`
 }
 
@@ -124,7 +124,7 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 		at := r.claudeSkill(name, newest[name])
 		s := Skill{Name: name, Text: r.claudeText(name, at), Whose: at.whose, Place: at.place}
 		if s.Text != "" {
-			s.BoxMayWrite = r.boxMayWrite(at.real)
+			s.BoxMayWrite = r.boxMarks(filepath.Join(at.dir, claudeSkillFile), at.real)
 			var forms map[string]string
 			s.SHA, forms = r.skillForms(name, s.Text, at.dir, in.Runs)
 			for _, run := range in.Runs {

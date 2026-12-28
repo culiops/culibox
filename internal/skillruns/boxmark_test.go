@@ -1,6 +1,8 @@
 package skillruns
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -277,5 +279,133 @@ func TestMarkFolderSpelledAnotherWay(t *testing.T) {
 				wantMarks(t, w.marks(p, "far"), map[string]bool{"far": true})
 			})
 		}
+	}
+}
+
+// A box that can write a link on the way chooses what is read, though not one
+// byte of the file it leads to.
+func TestMarkALinkABoxCanTurn(t *testing.T) {
+	w := newWorld(t)
+	away := filepath.Join(w.home, "repos", "kit", "skills")
+	for _, name := range []string{"x", "z"} {
+		w.skill(filepath.Join(away, name), name)
+	}
+	// .claude links to .agents, and .agents, which the box writes, leads away.
+	w.link(filepath.Join(away, "x"), filepath.Join(w.proj, ".agents", "skills", "x"))
+	w.link("../../.agents/skills/x", filepath.Join(w.proj, ".claude", "skills", "x"))
+	// This one only .claude names.
+	w.link(filepath.Join(away, "z"), filepath.Join(w.proj, ".claude", "skills", "z"))
+	p := w.project()
+	wantMarks(t, w.marks(p, "x", "z"), map[string]bool{"x": false, "z": false})
+	w.boxedIn(w.proj)
+	wantMarks(t, w.marks(p, "x", "z"), map[string]bool{"x": true, "z": false})
+}
+
+// Rules files go the same way: the link at the top is held back by the merge,
+// the one below it is not.
+func TestMarkARulesFileByItsLinks(t *testing.T) {
+	w := newWorld(t)
+	w.write(filepath.Join(w.proj, ".claude", "rules.md"), "Be short.\n")
+	w.link("../.claude/rules.md", filepath.Join(w.proj, "docs", "r.md"))
+	w.link("docs/r.md", filepath.Join(w.proj, "CLAUDE.md"))
+	p := w.project()
+	wantMarks(t, w.marks(p, "none"), map[string]bool{"CLAUDE.md": false})
+	p.CopiedFrom = []string{w.proj}
+	wantMarks(t, w.marks(p, "none"), map[string]bool{"CLAUDE.md": true})
+}
+
+// The folder a project names can be reached through a link a box can write.
+func TestMarkAFolderNamedThroughABoxesLink(t *testing.T) {
+	w := newWorld(t)
+	w.write(filepath.Join(w.proj, "AGENTS.md"), "Ask first.\n")
+	other := filepath.Join(w.home, "other")
+	w.link(w.proj, filepath.Join(other, "alias"))
+	p := w.project()
+	p.Folder, p.CopiedFrom = filepath.Join(other, "alias"), []string{w.proj}
+	wantMarks(t, w.marks(p, "none"), map[string]bool{"AGENTS.md": false})
+	p.CopiedFrom = append(p.CopiedFrom, other)
+	wantMarks(t, w.marks(p, "none"), map[string]bool{"AGENTS.md": true})
+}
+
+// A person's own skills folder that is a link, and a link in it, where no box
+// works; then where one does, or has.
+func TestMarkThePersonsLinks(t *testing.T) {
+	for name, c := range map[string]struct {
+		make func(w *world, dots string, p *Project)
+		want bool
+	}{
+		"no box ever":             {func(w *world, dots string, p *Project) { w.repo(dots, "main") }, false},
+		"the folder had box work": {func(w *world, dots string, p *Project) { w.repo(dots, "box/fix") }, true},
+		"the folder is copied":    {func(w *world, dots string, p *Project) { p.CopiedFrom = []string{dots} }, true},
+		"the folder is boxed":     {func(w *world, dots string, p *Project) { w.boxedIn(dots) }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dots, kit := filepath.Join(w.home, "dots"), filepath.Join(w.home, "repos", "kit", "far")
+			w.skill(kit, "far")
+			w.repo(filepath.Dir(kit), "main")
+			w.link(kit, filepath.Join(dots, "skills", "far"))
+			w.link(filepath.Join(dots, "skills"), filepath.Join(w.home, ".claude", "skills"))
+			p := w.project()
+			c.make(w, dots, &p)
+			wantMarks(t, w.marks(p, "far"), map[string]bool{"far": c.want})
+		})
+	}
+}
+
+// A link that lies in a copy a box works on.
+func TestMarkALinkInACopy(t *testing.T) {
+	w := newWorld(t)
+	copyDir, kit := filepath.Join(w.home, "copies", "other"), filepath.Join(w.home, "repos", "kit", "far")
+	w.skill(kit, "far")
+	w.link(kit, filepath.Join(copyDir, "far"))
+	w.link(filepath.Join(copyDir, "far"), filepath.Join(w.home, ".claude", "skills", "far"))
+	w.write(filepath.Join(w.data, "clone-dirs"), copyDir+"\n")
+	wantMarks(t, w.marks(w.project(), "far"), map[string]bool{"far": true})
+}
+
+// chain makes path a link to target through n links in all.
+func (w *world) chain(path, target string, n int) {
+	w.t.Helper()
+	for i := n - 1; i > 0; i-- {
+		hop := filepath.Join(w.home, "hops", fmt.Sprint(i))
+		w.link(target, hop)
+		target = hop
+	}
+	w.link(target, path)
+}
+
+// A chain too long to judge is marked, and one that loops is not read.
+func TestMarkALongChainAndALoop(t *testing.T) {
+	for n, want := range map[int]bool{maxLinks: false, maxLinks + 1: true} {
+		w := newWorld(t)
+		kit := filepath.Join(w.home, "repos", "far")
+		w.skill(kit, "far")
+		w.chain(filepath.Join(w.home, ".claude", "skills", "far"), kit, n)
+		wantMarks(t, w.marks(w.project(), "far"), map[string]bool{"far": want})
+	}
+	w := newWorld(t)
+	w.link("loop", filepath.Join(w.home, ".claude", "skills", "loop"))
+	w.link("AGENTS.md", filepath.Join(w.proj, "AGENTS.md"))
+	in := w.collect(w.project(), "loop")
+	if s := skillNamed(t, in, "loop"); s.Text != "" || s.SHA != "" || len(in.Rules) != 0 {
+		t.Errorf("a loop was read: %+v, rules %+v", s, in.Rules)
+	}
+}
+
+// A way that no longer ends where the file was read from was changed in between.
+func TestMarkAWayThatMoved(t *testing.T) {
+	w := newWorld(t)
+	file := w.write(filepath.Join(w.home, "a", "SKILL.md"), "x")
+	other := w.write(filepath.Join(w.home, "b", "SKILL.md"), "y")
+	r, err := w.c.newReading(context.Background(), w.project())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.boxMayTurn(file, file) {
+		t.Error("a plain file with no link is marked")
+	}
+	if !r.boxMayTurn(file, other) || !r.boxMayTurn(filepath.Join(w.home, "gone"), file) {
+		t.Error("a way that moved, or is gone, is not marked")
 	}
 }

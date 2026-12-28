@@ -29,6 +29,10 @@ var (
 // maxGitLine is the longest .git or commondir file read.
 const maxGitLine = 8 << 10
 
+// maxLinks is the most links judged on the way to one file: the kernel's own
+// limit. A longer way is marked.
+const maxLinks = 40
+
 // boxFolder is a folder a box works or worked in, to be compared both by its
 // name, as a disk that folds names sees it, and as the folder on this disk.
 type boxFolder struct {
@@ -53,6 +57,7 @@ func boxFolders(paths []string) []boxFolder {
 // worked, and is not what a box is kept from there. Those folders are the ones
 // boxed in place, the repositories a project copies (Project.CopiedFrom), and
 // every repository with a box/ branch, into which a box's work has come home.
+// The same is asked of every link followed on the way to the file (boxMayTurn).
 // What cannot be told is marked. A repository whose box/ branches were deleted
 // by hand, and whose project is gone, cannot be told from one no box touched.
 func (r *reading) boxMayWrite(real string) bool {
@@ -81,6 +86,53 @@ func (r *reading) boxMayWrite(real string) bool {
 			return false
 		}
 	}
+}
+
+// boxMarks is the mark of the file read at real, which was asked for as path:
+// a box can write that file, or has written there, or could have chosen it by a
+// link on the way.
+func (r *reading) boxMarks(path, real string) bool {
+	return r.boxMayWrite(real) || r.boxMayTurn(path, real)
+}
+
+// boxMayTurn reports that a box could have chosen what path leads to: a link
+// followed on the way lies at a place a box can write or has written, by the
+// rule for a file (boxMayWrite) or in a copy it works on. Also when the way
+// cannot be told: too many links, or it no longer ends at real.
+func (r *reading) boxMayTurn(path, real string) bool {
+	at, rest, links := "/", strings.Split(path, "/"), 0
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..": // of where the links led, as the kernel takes it
+			at = filepath.Dir(at)
+			continue
+		}
+		next := filepath.Join(at, name)
+		fi, err := os.Lstat(next)
+		switch {
+		case err != nil:
+			return true
+		case fi.Mode()&fs.ModeSymlink == 0:
+			at = next
+			continue
+		}
+		if links++; links > maxLinks || r.fence.holds(next) || r.boxMayWrite(next) {
+			return true
+		}
+		to, err := os.Readlink(next)
+		if err != nil {
+			return true
+		}
+		if filepath.IsAbs(to) {
+			at = "/"
+		}
+		rest = append(strings.Split(to, "/"), rest...)
+	}
+	return !samePath(at, real)
 }
 
 // keptFromBox reports a path, told from a folder a box works in, that a box is

@@ -271,7 +271,7 @@ func (r *reading) claudeRules() []Rule {
 			name = base
 		}
 		if text != "" {
-			out = append(out, Rule{Name: name, Text: text, BoxMayWrite: r.boxMayWrite(real)})
+			out = append(out, Rule{Name: name, Text: text, BoxMayWrite: r.boxMarks(filepath.Join(r.spelled, filepath.Base(file)), real)})
 		}
 	}
 	return out
