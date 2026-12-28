@@ -149,7 +149,16 @@ function reviewBarPaint(bar, st, sid) {
 
 // --- Paste ------------------------------------------------------------------------------------------------------------------
 
-// pasteAtPrompt puts a block of text at session `sid`'s prompt: the notes of this bar, and the answer to an agent's page (pagebar.js).
+// pasteAgentGate: may a block that is not notes be pasted to session `sid` now? It is pasteAtPrompt's gate for the answer to an agent's page
+// (pagebar.js) and for the request for one (linkgate.js).
+function pasteAgentGate(sid) {
+  const row = reviewBarRow(sid), term = terminalTabFor(sid);
+  const why = agentPromptGate(row, term).why || (reviewBarOpen(term) ? "" : "Not connected");
+  return { ok: !why, why, label: "Paste to " + (row ? row.name : "session") };
+}
+
+// pasteAtPrompt puts a block of text at session `sid`'s prompt: the notes of this bar, the answer to an agent's page (pagebar.js) and the
+// request for one (linkgate.js).
 //   gate()   {ok, why, label: "Paste to <session>"}, read now;
 //   text()   {ok, why, text}, the block;
 //   after()  the block is at the prompt;

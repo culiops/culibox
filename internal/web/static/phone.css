@@ -85,7 +85,7 @@
      right-aligned (screen-budget design §2 A3): the actions go back into the label's row, and the row is as tall as the
      44px button plus 4px above and below (53px; the ask strip's 8px padding would make it 61px and leave the terminal 63%). The last message, the quick replies and the field are in the Reply… sheet. */
   #term-ask .needstrip.is-turn { align-items: center; padding-block: 4px; }
-  #term-ask .needstrip.is-turn .nacts { grid-column: 2; justify-content: flex-end; }
+  #term-ask .needstrip.is-turn .nacts { grid-column: 2; justify-content: flex-end; min-width: 0; }
 
   /* --- the Terminal screen's header, tabs and key bars (app.css draws them in the old surface-2 / sharp-corner look) --- */
   /* The header: the page's --bg, a back arrow with no tile, the kind logo (the row's, #tt-kind), the name, the row's own chips

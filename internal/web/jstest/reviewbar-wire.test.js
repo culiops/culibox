@@ -70,8 +70,8 @@ test("the click path leaves Full mode through the one shared flow (editorRunLeav
   assert.equal(calls.length, 2, "its definition and the one call inside pasteAtPrompt's callback");
   assert.match(fn(src, "pasteAtPrompt"), /pasteAtPromptNow\(sid, o\)/);
   const users = fs.readdirSync(STATIC).filter((n) => /\.js$/.test(n) && /pasteAtPrompt(Now)?\(/.test(stripComments(read(n))));
-  assert.deepEqual(users, ["pagebar.js", "reviewbar.js"], "the notes, and the answer to an agent's page");
-  assert.doesNotMatch(stripComments(read("pagebar.js")), /pasteAtPromptNow/);
+  assert.deepEqual(users, ["linkgate.js", "pagebar.js", "reviewbar.js"], "the notes, the answer to an agent's page, and the request for one");
+  for (const f of ["linkgate.js", "pagebar.js"]) assert.doesNotMatch(stripComments(read(f)), /pasteAtPromptNow/);
   const sel = stripComments(read("editorselbar.js"));
   assert.match(fn(sel, "editorInsertLeavingFull"), /editorRunLeavingFull\(/, "the selection bar's Insert and the bar's Paste share it");
 });

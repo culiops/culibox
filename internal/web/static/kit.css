@@ -833,6 +833,9 @@
   .needstrip .nacts .btn:where(:not(.pri):not(.btn-yes)) { background: var(--raise); border: 1px solid var(--line); }
   .needstrip .nacts .btn:where(:not(.pri):not(.btn-yes)):hover { background: var(--background3); }
   .needstrip .nacts .btn.off:where(:not(.pri):not(.btn-yes)) { background: var(--raise); }
+  /* Open page: <name>. The name is the agent's and may be long: it gives way, the buttons beside it do not. */
+  .needstrip .nacts:has(> .ns-page) > .btn:not(.ns-page) { flex: none; }
+  .needstrip .nacts .ns-page { display: block; min-width: 0; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .needstrip .askfull, .needstrip .askmsg, .needstrip .rep, .needstrip .peek-why, .needstrip .maskhint { grid-column: 1 / -1; margin: 0; min-width: 0; }
   /* An expanded ask: line 1 stays the command; what the agent said before it is the next line (F51). */
   .needstrip .askmsg { color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }

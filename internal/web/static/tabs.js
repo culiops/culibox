@@ -1654,7 +1654,9 @@ class Cell {
     this.el.classList.toggle("needs", !!need);
     // A phone draws no strip for a turn it would give nothing to press (screen-budget design §2 A2, phoneStripWanted): the
     // header logo's ring, the Sessions pip and the agent's own prompt still show it waits. The pane's `needs` above stays.
-    const model = phone && need && !phoneStripWanted(s, need, globalThis.repliesEnabled, done) ? null : need;
+    // The page the agent ended its turn with (openpage.js): asked for once, and the strip is painted again when it is there.
+    const page = need && typeof openPageNow === "function" ? openPageNow(s, () => this.syncStrip()) : null;
+    const model = phone && need && !phoneStripWanted(s, need, globalThis.repliesEnabled, done, page) ? null : need;
     // The page-local inputs the body reads beyond the session record (the same
     // list rowLocal feeds rowSig), so a flow moving on or the full text
     // arriving repaints it. The active tab kind is deliberately absent. The
@@ -1663,7 +1665,7 @@ class Cell {
     // replies-off line, F50), so a strip built before /api/meta answers must be
     // drawn again when it says off.
     const local = model || done ? [cardExpanded.has(s.id), cardPeekCache.has(s.id), pendingAnswers.has(s.id),
-      pendingSends.has(s.id), ssoLocalSig(s.id), done, globalThis.repliesEnabled === false].join("|") : "";
+      pendingSends.has(s.id), ssoLocalSig(s.id), done, globalThis.repliesEnabled === false, page ? page.base + "/" + page.token : ""].join("|") : "";
     // The phone's strip is another build (no composer, a turn is one row): "p" keeps a strip built before a crossing
     // from being taken for the new layout's.
     const lay = phone ? "p" : "d";
@@ -1693,7 +1695,8 @@ class Cell {
     this._holdSig = holdSig;
     this.dropStrip();
     if (model || done) {
-      this._strip = phone ? buildNeedStrip(s, model, () => positionDrawer(), { phone: true })
+      const how = Object.assign({}, phone ? { phone: true } : null, page ? { page } : null);
+      this._strip = Object.keys(how).length ? buildNeedStrip(s, model, () => positionDrawer(), how)
         : buildNeedStrip(s, model, () => positionDrawer());
       mountNeedStrip(this, this._strip);
     }
@@ -1928,7 +1931,7 @@ function buildNeedStrip(s, model, onSize, opts) {
     const label = document.createElement("span");
     label.className = "ns-label";
     label.textContent = stripLabel(model.label);
-    strip.append(label, renderNeedsBody(s, phone ? { strip: true, phone: true } : { strip: true }));
+    strip.append(label, renderNeedsBody(s, Object.assign({ strip: true }, phone ? { phone: true } : null, opts && opts.page ? { page: opts.page } : null)));
     if (phone && !rich && !c.ask) strip.classList.add("is-turn");
   } else {
     strip.classList.add("is-done");
@@ -1947,9 +1950,9 @@ function buildNeedStrip(s, model, onSize, opts) {
 // phoneStripWanted: whether the phone keeps a strip for session `s` whose need model is `model` (screen-budget design §2
 // A2, §5b). False exactly for a turn (not an ask) whose strip would carry nothing to press: not a sign-in, login or unlock form
 // (.rich), no kept sign-in line (`ssoDone`, ssoDoneShown), and no `Reply…` (replies on, `repliesOn === true`, and a
-// claude session; replies not heard yet count as off). Pure: no DOM. A null model is not a turn: true.
-function phoneStripWanted(s, model, repliesOn, ssoDone) {
-  if (!model || !s || ssoDone) return true;
+// claude session; replies not heard yet count as off), and no page to open (`page`, openPageNow). Pure: no DOM. A null model is not a turn: true.
+function phoneStripWanted(s, model, repliesOn, ssoDone, page) {
+  if (!model || !s || ssoDone || page) return true;
   const c = cardContent(s);
   if (c.ask || c.sso || c.unlock || c.login) return true;
   return repliesOn === true && !!s.claude;

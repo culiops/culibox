@@ -97,10 +97,9 @@ class PageBar {
     const row = sid ? reviewBarRow(sid) : null;
     const m = pickMessage(this.state, this.file);
     if (!row || row.exited || row.activity === "done" || row.activity === "crashed" || row.agent_prompt !== true) return { how: "copy", sid, label: "Copy", ok: m.ok, why: m.why, text: m.text };
-    const term = terminalTabFor(sid);
-    const gate = agentPromptGate(row, term);
-    const why = m.why || gate.why || (reviewBarOpen(term) ? "" : "Not connected");
-    return { how: "paste", sid, label: "Paste to " + row.name, ok: !why, why, text: m.text };
+    const gate = pasteAgentGate(sid);
+    const why = m.why || gate.why;
+    return { how: "paste", sid, label: gate.label, ok: !why, why, text: m.text };
   }
 
   // refresh writes what the bar shows; nothing is written that it already says.
@@ -156,7 +155,7 @@ class AgentPage {
     this.view = new PageView({
       path: o.path, box: o.box,
       onPick: (group, name) => this.bar.press(group, name),
-      onLink: (url) => { openAgentLink(url, { source: "page", where: file }); },
+      onLink: (url) => { openAgentLink(url, { source: "page", where: file, sid: o.sid(), show: o.show ? () => o.show(o.sid()) : null }); },
       onScroll: o.onScroll,
     });
     this.bar = new PageBar({ sid: o.sid, file, state: o.left || null, show: o.show, onChange: (state) => this.view.showPicks(state) });
