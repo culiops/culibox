@@ -208,7 +208,7 @@ function page(over, o) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprunedit.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); for (const t of due) t.fn(); };
   return { box, els, doc, body: els["apprun-body"], fireTimers, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
@@ -244,7 +244,7 @@ test("the real pfv-apps.js takes both hooks (runs is a hook name it knows)", () 
   const box = { document: { addEventListener() {} }, console, Set, Map, Object, Array, String, JSON, Promise, Date, Math, Error };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "pfv-apps.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "pfv-apps.js", "apprunmodel.js", "mdsafe.js", "apprunedit.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   assert.strictEqual(new vm.Script('typeof pfappHooks.runDetail + " " + typeof pfappHooks.runs').runInContext(ctx), "function function");
 });
 
@@ -1558,6 +1558,21 @@ test("findings: a running run that ends is asked for its findings once it has en
   await tick();
   assert.ok(sectionOf(t), "drawn once the run has ended");
   assert.strictEqual(t.box.gets.filter(([p]) => p.endsWith("/findings")).length, 1);
+});
+
+test("findings: an edit stands between the finding's words and its answers, set aside or not; a finding without one is drawn as before", async () => {
+  const f = FINDINGS();
+  const edit = (target) => ({ target, changes: [{ old: "a", new: "b" }], warn: "Removes a line." });
+  f.findings[0].edit = edit("review-notes");
+  f.findings[2].edit = edit("set-aside-notes");
+  const copied = [];
+  const t = await openDetail({ findings: f, copyText: (text, done) => { copied.push(text); done(true); }, setTimeout: () => 0 });
+  const parts = (title) => rowOf(t, title).children.map((n) => n.className);
+  assert.deepStrictEqual(parts("Two instances are untagged"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-edit", "apprun-finding-btns"]);
+  assert.deepStrictEqual(parts("A NAT gateway moved 3 GB"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-finding-btns"]);
+  assert.deepStrictEqual(parts("A tiny thing"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-edit", "apprun-finding-btns"]);
+  btn(rowOf(t, "A tiny thing"), "Copy").click();
+  assert.deepStrictEqual(copied, ["Removes a line.\n\nIn set-aside-notes, replace:\na\n\nwith:\nb"]);
 });
 
 // ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------

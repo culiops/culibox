@@ -20,8 +20,9 @@
 // as text in a <pre>. The recreate command of a failed step lives only in the log (Outcome.Err): a step shows its reason, nothing to copy.
 //
 // Classic script: every top-level name starts with apprun/APPRUN_ (apprunmodel.js's are appRun/APP_RUN_). Read bare at call time:
-// apprunmodel.js, appsmodel.js, mdsafe.js's mdRenderFragment, the vendored marked and DOMPurify, app.js's api and sysNoteSignedOut,
-// shell.js's openDialog, pagehost.js's currentPage and pfv-apps.js's pfappRegisterHook, pfappOpenFromLibrary and pfappReload.
+// apprunmodel.js, apprunedit.js's apprunEditBlock, appsmodel.js, mdsafe.js's mdRenderFragment, the vendored marked and DOMPurify,
+// app.js's api and sysNoteSignedOut, shell.js's openDialog, pagehost.js's currentPage and pfv-apps.js's pfappRegisterHook,
+// pfappOpenFromLibrary and pfappReload.
 
 const APPRUN_ID = "app-runs-page";
 const APPRUN_TOO_LARGE = "This report is too large to show here.";
@@ -898,6 +899,7 @@ function apprunFindingRow(f, row) {
   if (row.group) meta.append(apprunMk("span", "apprun-finding-group", row.group));
   if (row.answer) meta.append(apprunMk("span", "apprun-finding-mark", "Marked: " + row.answer.label));
   if (meta.children.length > 0) box.append(meta);
+  if (row.edit) box.append(apprunEditBlock(row.edit)); // before the answers: the person judges the words, then answers
   const btns = apprunMk("div", "apprun-finding-btns");
   const busy = f.busy.has(row.id);
   for (const o of row.options) {

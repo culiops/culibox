@@ -3401,6 +3401,19 @@
     #app-runs-page .apprun-finding-title { font-weight: 500; }
     #app-runs-page .apprun-finding-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
     #app-runs-page .apprun-finding-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+    /* The words a finding would change (apprunedit.js): what goes, then what comes, each named in a word and tinted as a diff is (the
+       viewer's .vd-del / .vd-add). The words wrap and are never cut or scrolled in a box of their own: all that Copy takes is on screen. */
+    #app-runs-page .apprun-edit { display: grid; gap: 6px; min-width: 0; margin: 4px 0; }
+    #app-runs-page .apprun-edit-change { display: grid; gap: 2px; min-width: 0; }
+    /* Wide apart: a removal with nothing added, then an addition, must not read as one replacement. */
+    #app-runs-page .apprun-edit-change + .apprun-edit-change { margin-top: 10px; }
+    #app-runs-page :is(.apprun-edit-del, .apprun-edit-add) { min-width: 0; padding: 4px 10px 6px 12px; border-radius: var(--r-ctl); }
+    #app-runs-page .apprun-edit-del { background: color-mix(in srgb, var(--red) 9%, var(--bg)); box-shadow: inset 3px 0 0 var(--red); }
+    #app-runs-page .apprun-edit-add { background: color-mix(in srgb, var(--ok) 9%, var(--bg)); box-shadow: inset 3px 0 0 var(--ok); }
+    #app-runs-page .apprun-edit-label { font-size: var(--t-xs); font-weight: var(--w-semibold); color: var(--muted); }
+    #app-runs-page .apprun-edit-text { margin: 0; font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-edit-lines { display: grid; gap: 2px; }
+    #app-runs-page .apprun-edit-copy { justify-self: start; }
     /* The kit's .btn is --raise, and so was the row: the row is now a ringed panel (as .apprun-panel) so the buttons stand out. The current
        answer (aria-pressed) gets an accent ring and accent text on the kit's pressed fill: the kit's own pressed ring is faint, and this
        id rule outranks it. Not a filled primary: the page keeps the kit's one primary look. */

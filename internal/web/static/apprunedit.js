@@ -1,0 +1,53 @@
+"use strict";
+
+// The exact words a finding of an app's report would change (apps contract: a finding's "edit"), drawn in its row on the run page: each
+// change as what goes and what comes, the report's lines about it, and Copy. CuliBox writes nothing to the target: the person pastes the
+// words where they belong.
+//
+// The words may have been written by an agent in a box. Each is a text node (apprunMk), never markup. The warn is the one safety line: it
+// stands directly above Copy and leads what Copy puts on the clipboard.
+//
+// Classic script: every top-level name starts with apprunEdit. Read bare at call time: apprun.js's apprunMk and apprunBtn, app.js's copyText.
+function apprunEditBlock(edit) {
+  const box = apprunMk("div", "apprun-edit");
+  const adds = edit.changes.every((c) => !c.old);
+  box.append(apprunMk("p", "apprun-edit-target t-sm muted", (adds ? "Add to " : "In ") + edit.target));
+  const half = (cls, label, text) => {
+    const part = apprunMk("div", cls);
+    part.append(apprunMk("span", "apprun-edit-label", label), apprunMk("pre", "apprun-edit-text", text));
+    return part;
+  };
+  for (const c of edit.changes) {
+    const change = apprunMk("div", "apprun-edit-change");
+    if (c.old) change.append(half("apprun-edit-del", "Remove", c.old));
+    if (c.new) change.append(half("apprun-edit-add", "Add", c.new));
+    box.append(change);
+  }
+  if (edit.lines && edit.lines.length > 0) {
+    const lines = apprunMk("div", "apprun-edit-lines");
+    for (const l of edit.lines) lines.append(apprunMk("p", "apprun-edit-line t-sm", l));
+    box.append(lines);
+  }
+  if (edit.warn) box.append(apprunMk("p", "apprun-edit-warn apprun-warn t-sm", edit.warn));
+  const copy = apprunBtn("Copy", "btn btn-sm apprun-edit-copy", () => apprunEditCopy(copy, apprunEditText(edit)));
+  box.append(copy);
+  return box;
+}
+
+// apprunEditText: what Copy gives, plain enough to paste to an agent as it is.
+function apprunEditText(edit) {
+  const parts = edit.changes.map((c) => c.old
+    ? "In " + edit.target + ", replace:\n" + c.old + "\n\nwith:\n" + c.new
+    : "Add to " + edit.target + ":\n" + c.new);
+  if (edit.warn) parts.unshift(edit.warn);
+  return parts.join("\n\n");
+}
+
+// apprunEditCopy: the button says what happened. Over plain HTTP copyText takes the focus for a moment; it goes back to the button.
+function apprunEditCopy(btn, text) {
+  copyText(text, (ok) => {
+    btn.textContent = ok ? "Copied" : "Could not copy";
+    btn.focus();
+    setTimeout(() => { btn.textContent = "Copy"; }, 1500);
+  });
+}

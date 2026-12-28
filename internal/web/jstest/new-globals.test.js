@@ -128,6 +128,8 @@ const NEW_GLOBALS = {
     appRunHistory: "function", appRunRow: "function", appRunDuration: "function", appRunNodes: "function", appRunMeasures: "function", appRunHead: "function",
     appRunCanApprove: "function", appRunOutputText: "function" },
   "apprun.js": { apprunOpen: "function" },
+  // apprun.js draws a finding's edit through it.
+  "apprunedit.js": { apprunEditBlock: "function" },
   // F5: pfv-appsdelete.js reads the dialog's model bare; pfv-apps.js's delete hook opens pfappdelOpen.
   "appsdelete.js": { appsDelNew: "function", appsDelAsk: "function", appsDelTake: "function", appsDelFail: "function", appsDelReady: "function",
     appsDelView: "function", appsDelExported: "function", appsDelSkip: "function", appsDelConfirmBody: "function", appsDelRefused: "function",
