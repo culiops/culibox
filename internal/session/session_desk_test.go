@@ -666,8 +666,8 @@ func TestSpawnDeskOnHostIsToldItIsNotContained(t *testing.T) {
 	// A boxed Desk spawn's note is the Library's line alone: no host line, and
 	// nothing else is bound to add to it.
 	got = run(config.RuntimeBox, dp)
-	if i := slices.Index(got, "--append-system-prompt"); i < 0 || i+1 >= len(got) || got[i+1] != libraryAsk || slices.Contains(got, deskHostGuidance) {
-		t.Fatalf("boxed Desk ExtraArgs = %q, want the note to be exactly %q", got, libraryAsk)
+	if i := slices.Index(got, "--append-system-prompt"); i < 0 || i+1 >= len(got) || got[i+1] != pageGuidance+" "+libraryAsk || slices.Contains(got, deskHostGuidance) {
+		t.Fatalf("boxed Desk ExtraArgs = %q, want the note to be exactly %q", got, pageGuidance+" "+libraryAsk)
 	}
 	if got := run(config.RuntimeHost, other); slices.Contains(got, "--append-system-prompt") {
 		t.Fatalf("host elsewhere ExtraArgs = %q", got)

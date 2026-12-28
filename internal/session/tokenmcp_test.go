@@ -70,12 +70,12 @@ func spawnTok(t *testing.T, m *Manager) *Session {
 // tokNote is the credential note a boxed claude bound to these token entries
 // (and nothing else) gets as the last flag: once, after the MCP flags.
 func tokNote(entries ...config.StaticToken) []string {
-	return []string{"--append-system-prompt", credGuidance(config.Bindings{Tokens: entries}) + " " + libraryAsk}
+	return []string{"--append-system-prompt", credGuidance(config.Bindings{Tokens: entries}) + " " + pageGuidance + " " + libraryAsk}
 }
 
 // libNote is the note a boxed claude with no credentials and no Library entries
-// gets as the last flag: only the Library's second sentence.
-var libNote = []string{"--append-system-prompt", libraryAsk}
+// gets as the last flag: how to show a page, and the Library's second sentence.
+var libNote = []string{"--append-system-prompt", pageGuidance + " " + libraryAsk}
 
 func argAfter(argv []string, flag string) string {
 	if i := slices.Index(argv, flag); i >= 0 && i+1 < len(argv) {

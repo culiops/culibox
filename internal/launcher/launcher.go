@@ -1192,6 +1192,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 	if _, ok := env["TERM"]; !ok { // explicit agent.env TERM wins; else default
 		env["TERM"] = "xterm-256color"
 	}
+	artifactOff(cfg.Bin, boxed, env)
 	if !boxed { // every env layer is written: a host process never sees a box-only name
 		stripBoxOnlyEnv(env)
 	}

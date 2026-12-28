@@ -214,7 +214,7 @@ func TestHostNoteOnlyWhenCredsReady(t *testing.T) {
 	t.Run("box: the note is as before, with no Host line", func(t *testing.T) {
 		m, boxes, _ := mcpManager(t, "claude", account.DefaultResolved(""), grafanaEntry())
 		spawnTok(t, m)
-		if got, want := argAfter(boxes.lastArgv, "--append-system-prompt"), credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaEntry()}})+" "+libraryAsk; got != want {
+		if got, want := argAfter(boxes.lastArgv, "--append-system-prompt"), credGuidance(config.Bindings{Tokens: []config.StaticToken{grafanaEntry()}})+" "+pageGuidance+" "+libraryAsk; got != want {
 			t.Fatalf("note = %q\nwant   %q", got, want)
 		}
 		if slices.ContainsFunc(boxes.lastArgv, func(a string) bool { return strings.Contains(a, "runs on the host") }) {
@@ -538,5 +538,28 @@ func TestToolsGuidanceNoNamesNoPart(t *testing.T) {
 		if got := toolsGuidance(folders); got != "" {
 			t.Errorf("%s: %q", name, got)
 		}
+	}
+}
+
+// Every boxed agent is told once how to show a page, whatever else its note holds: with
+// Library entries and without. A shell takes no note, and a Host session is not in a box.
+func TestStartNoteSaysHowToShowAPage(t *testing.T) {
+	const want = `To show the user a page, a mockup or design options, write one self-contained .html file in the workspace (inline CSS, no JavaScript, no remote files) and end your turn with its path: CuliBox opens it for them. Mark each option with data-choice="<its name, in the same words the page shows>"; their pick comes back as their next message. Do not start a server to show them something, they cannot reach ports in this box. A server for your own checks is fine.`
+	bound := libManager(t, "claude", account.DefaultResolved(""), libBundles(), []config.LibraryPick{pick("skill", "tf-review")}, grafanaTok(t))
+	bound.addSkill(t, "tf-review")
+	bound.spawn(t, "hello")
+	plain := libManager(t, "claude", account.DefaultResolved(""), libBundles(), nil)
+	plain.spawn(t, "hello")
+	for name, argv := range map[string][]string{"with Library entries": bound.boxes.lastArgv, "without": plain.boxes.lastArgv} {
+		if note := noteOf(t, argv); strings.Count(note, want) != 1 {
+			t.Errorf("%s: the note has it %d times: %q", name, strings.Count(note, want), note)
+		}
+	}
+	h := newHostFlagHarness(t, true, nil, "mcp-grafana")
+	if _, args := spawnHostFlags(t, h); strings.Contains(strings.Join(args, "\n"), "data-choice") {
+		t.Errorf("a Host session is told about pages in a box: %q", args)
+	}
+	if strings.Contains(deskHostGuidance+hostCredLine, "data-choice") {
+		t.Error("a Host note names data-choice")
 	}
 }
