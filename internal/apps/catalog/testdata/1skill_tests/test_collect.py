@@ -542,6 +542,7 @@ class AppliedTests(Case):
     GONE_WORDS = ("withdrawn", "the words it wanted to change are gone")
     PART = ("withdrawn", "part of it is in the skill now")
     RULES = ("withdrawn", "its words are in the project's rules now")
+    THERE = ("withdrawn", "its words are there, but whether it was taken cannot be told")
     OPEN = ("offered", "")
 
     def after(self, changes, text):
@@ -604,6 +605,30 @@ class AppliedTests(Case):
                    "Friday.", "Friday.\nKeep it short.", self.PART)
         longer = (("Read the changes.", "Read the changes.\nSort them."), ("Publish on Friday.", "Wait."))
         self.check(longer, "Read the changes.", "Read the changes.\nSort them.", self.PART)
+
+    def test_a_gone_sentence_alone_is_not_part_of_it(self):
+        """A removal whose sentence is gone may only have been reworded: nothing says a part was taken."""
+        two = (("Publish on Friday.", ""), ("Read the changes.", "Read every change."))
+        self.check(two, "Publish on Friday.", "Publish when it is Friday.", self.GONE_WORDS)
+        swap = (("Publish on Friday.", ""), ("Read the changes.", "Read every change."))
+        self.check(swap, "Publish on Friday.", "Read the changes.", self.GONE_WORDS)
+
+    def test_an_addition_whose_old_text_is_no_longer_kept(self):
+        """Without the text it was made from, words that are there now may always have been there."""
+        longer = (("Read the changes.", "Read the changes.\nSort them."),)
+        with helpers.Work() as work:
+            world = World()
+            world.skill(SKILL, self.BASE)
+            world.run()
+            work.collect(world, 0)
+            edit = work.suggestion(changes=longer)
+            conn = work.db()
+            conn.execute("update edit set base_sha = 'gone' where id = ?", (edit,))
+            conn.commit()
+            world.skill(SKILL, self.BASE.replace("Read the changes.", "Read the changes.\nSort them."))
+            work.collect(world, 1)
+            self.assertEqual((work.edit(edit)["state"], work.edit(edit)["why"]), self.THERE)
+        self.assertIn(self.THERE[1], sk_db.NOT_UNUSED)
 
     def test_old_words_that_are_there_twice(self):
         swap = (("Publish on Friday.", "Publish on Monday."),)
@@ -795,7 +820,7 @@ class KeepTests(Case):
 
     def test_what_is_deleted_unread_is_said(self):
         for read, want in ((False, ["2 messages and 1 note were deleted before any look had read them: they were "
-                                    "older than 90 days, or more than is kept."]), (True, [])):
+                                    "older than 90 days."]), (True, [])):
             with self.subTest(read=read), helpers.Work() as work:
                 world = World()
                 world.run(session="s1", texts=("one", "two"))
@@ -808,13 +833,21 @@ class KeepTests(Case):
                 said = sk_db.remarks(work.db(), "%016x" % (sk_rules.KEEP_DAYS + 2))
                 self.assertEqual([s for s in said if "deleted" in s], want)
 
-    def test_what_is_over_the_cap_is_said(self):
+    def test_what_is_over_the_cap_is_said_once(self):
+        """The records stay on disk, so the same lines are stored and deleted again every day."""
+        said = ("1 message was deleted before any look had read it: more than 3 are kept for one skill and side.")
         for i in range(4):
             self.world.run(day=i, texts=("number %d" % i,))
         with mock.patch.object(sk_rules, "MAX_LINES", 3):
             self.day(4)
-        self.assertEqual(self.deleted(4), ["1 message was deleted before any look had read it: it was older than "
-                                           "90 days, or more than is kept."])
+            self.assertEqual(self.deleted(4), [said])
+            self.day(5)
+            self.assertEqual(self.deleted(5), [])
+            self.world.run(day=6, texts=("number 4",))
+            self.day(6)
+            self.assertEqual(self.deleted(6), [said])
+            self.day(7)
+            self.assertEqual(self.deleted(7), [])
 
     def lines(self):
         return [r[0] for r in self.work.db().execute("select at from line order by at")]

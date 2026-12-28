@@ -3,6 +3,7 @@
 A look is a skill on one side (tier "host" or "box"). The two sides never meet: every table of a look has the tier
 in its key, and the foreign keys carry it, so a box line cannot be joined to a Host lesson, nor a box edit.
 
+meta: the schema version, and for each skill and side the time of the newest line dropped over the cap.
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
   a box can write its file, or has. A skill no longer picked stays, with picked 0.
 text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
@@ -45,7 +46,9 @@ IN_SKILL = "its words are in the skill now"
 IN_RULES = "its words are in the project's rules now"
 PART_IN_SKILL = "part of it is in the skill now"
 WORDS_GONE = "the words it wanted to change are gone"  # taken or not cannot be told
-NOT_UNUSED = (IN_SKILL, IN_RULES, PART_IN_SKILL, WORDS_GONE)
+# The text it was made from is no longer kept: what it adds may always have been there.
+WORDS_THERE = "its words are there, but whether it was taken cannot be told"
+NOT_UNUSED = (IN_SKILL, IN_RULES, PART_IN_SKILL, WORDS_GONE, WORDS_THERE)
 
 _TIER = "tier text not null check(tier in ('host', 'box'))"
 
@@ -277,6 +280,9 @@ def _closed(row):
 def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite=""):
     """The one way an edit is written: no step inserts or updates its words itself, and never `or replace`. changes
     is [{"old", "new"}]; rewrite is the id of the edit these words replace.
+
+    This function does not count rewrites: MAX_REWRITES is enforced by rework(), so only an edit of rework() may be
+    passed as rewrite.
 
     Returns (the edit's id, why it was not opened): "" when it is open now, else "no" or "used" (the person answered
     it), "folded", "rewritten" (these are words that failed and were replaced), or for a rewrite "there" (another

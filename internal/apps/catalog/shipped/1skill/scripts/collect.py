@@ -153,15 +153,18 @@ def change_state(old, new, body, base):
     """One replacement against today's text. base is the text the suggestion was made from, None when not kept.
 
     "done": it is in the text. "lost": the old words are gone, and whether the person took it cannot be told (a
-    removal, or no base to say that the new words came since). "gone": the old words are gone and the new ones did
-    not come. "twice": the old words are there more than once. "open": still to do, the old words there once."""
+    removal, or no base to say that the new words came since). "there": the new words are in the text and nothing is
+    gone, with no base to say that they came since. "gone": the old words are gone and the new ones did not come.
+    "twice": the old words are there more than once. "open": still to do, the old words there once."""
     if new:
         # New words that were there before, away from the old ones, say nothing.
         done = body.count(new) > (base or "").replace(old, "").count(new)
         if old:  # and the old ones are gone, or are only inside the new
             done = done and old not in (body.replace(new, "") if old in new else body)
         if done:
-            return "lost" if base is None and old and old not in body else "done"
+            if base is not None:
+                return "done"
+            return "lost" if old and old not in body else "there"
     elif old not in body:
         return "lost"
     if old and old not in body:
@@ -173,11 +176,13 @@ def why_closed(changes, body, base):
     """Why today's text ends a suggestion, "" when it stays open. So every old text of an open one is in today's text
     exactly once."""
     states = [change_state(c["old"], c["new"], body, base) for c in changes]
-    applied = sum(x in ("done", "lost") for x in states)
+    applied = sum(x in ("done", "lost", "there") for x in states)
+    # What may only be so, when nothing shows that the person took a part of it.
+    unsure = sk_db.WORDS_GONE if "lost" in states else sk_db.WORDS_THERE
     if states and applied == len(states):
-        return sk_db.IN_SKILL if all(x == "done" for x in states) else sk_db.WORDS_GONE
+        return sk_db.IN_SKILL if all(x == "done" for x in states) else unsure
     if applied and ("open" in states or "twice" in states):
-        return sk_db.PART_IN_SKILL
+        return sk_db.PART_IN_SKILL if "done" in states else unsure
     if "gone" in states:
         return sk_db.WORDS_GONE if base is None else sk_db.SKILL_CHANGED
     return sk_db.SKILL_CHANGED if "twice" in states else ""
@@ -211,11 +216,31 @@ _USED = ("exists(select 1 from evidence v join edit e on e.tier = v.tier and e.l
          "where v.tier = {table}.tier and v.{table} = {table}.id and e.state in ('new', 'offered', 'no_effect', 'worse'))")
 
 
-def drop_lines(conn, where, args):
-    """Delete the lines; returns how many of them no look had read."""
-    unread = conn.execute("select count(*) from line where covered = 0 and " + where, args).fetchone()[0]
-    conn.execute("delete from line where " + where, args)
-    return unread
+def drop_over_cap(conn, app_run):
+    """Delete the lines over MAX_LINES of one skill and side. A record still on the disk brings them back the next
+    day, so each side keeps the time of the newest line it dropped: only what is newer is said."""
+    rows = conn.execute(
+        "select line.rowid, r.skill, line.tier, line.at, line.covered from line join run r on r.tier = line.tier "
+        "and r.id = line.run where line.rowid in (select rowid from (select l.rowid as rowid, row_number() over "
+        "(partition by r.skill, l.tier order by l.at desc, l.rowid desc) as n from line l join run r "
+        "on r.tier = l.tier and r.id = l.run) where n > ?) and not " + _USED.format(table="line"),
+        (sk_rules.MAX_LINES,)).fetchall()
+    sides = collections.defaultdict(list)
+    for r in rows:
+        sides[(r["skill"], r["tier"])].append(r)
+    unread = 0
+    for (skill, tier), dropped in sides.items():
+        key = "over_cap %s %s" % (tier, skill)
+        row = conn.execute("select value from meta where key = ?", (key,)).fetchone()
+        said = row[0] if row else ""
+        unread += sum(not r["covered"] and r["at"] > said for r in dropped)
+        conn.execute("insert or replace into meta(key, value) values (?, ?)",
+                     (key, max([said] + [r["at"] for r in dropped])))
+    conn.executemany("delete from line where rowid = ?", [(r["rowid"],) for r in rows])
+    if unread:
+        was, them = ("was", "it") if unread == 1 else ("were", "them")
+        sk_db.say(conn, app_run, "%s %s deleted before any look had read %s: more than %d are kept for one skill "
+                  "and side." % (plural(unread, "message"), was, them, sk_rules.MAX_LINES))
 
 
 def say_dropped(conn, app_run, lines, notes):
@@ -224,12 +249,14 @@ def say_dropped(conn, app_run, lines, notes):
         return
     what = " and ".join(plural(count, word) for count, word in ((lines, "message"), (notes, "note")) if count)
     was, them, they = ("was", "it", "it was") if n == 1 else ("were", "them", "they were")
-    sk_db.say(conn, app_run, "%s %s deleted before any look had read %s: %s older than %d days, or more than is "
-              "kept." % (what, was, them, they, sk_rules.KEEP_DAYS))
+    sk_db.say(conn, app_run, "%s %s deleted before any look had read %s: %s older than %d days."
+              % (what, was, them, they, sk_rules.KEEP_DAYS))
 
 
 def prune(conn, app_run, today_notes, cutoff):
-    lines = drop_lines(conn, "at < ? and not " + _USED.format(table="line"), (cutoff,))
+    old = "at < ? and not " + _USED.format(table="line")
+    lines = conn.execute("select count(*) from line where covered = 0 and " + old, (cutoff,)).fetchone()[0]
+    conn.execute("delete from line where " + old, (cutoff,))
     notes = 0
     for row in conn.execute("select tier, id, covered from note where first_seen < ? and not " +
                             _USED.format(table="note"), (cutoff,)).fetchall():
@@ -237,12 +264,8 @@ def prune(conn, app_run, today_notes, cutoff):
         if (row["tier"], row["id"]) not in today_notes:
             conn.execute("delete from note where tier = ? and id = ?", (row["tier"], row["id"]))
             notes += not row["covered"]
-    lines += drop_lines(
-        conn, "rowid in (select rowid from (select l.rowid as rowid, row_number() over "
-        "(partition by r.skill, l.tier order by l.at desc, l.rowid desc) as n from line l "
-        "join run r on r.tier = l.tier and r.id = l.run) where n > ?) and not " + _USED.format(table="line"),
-        (sk_rules.MAX_LINES,))
     say_dropped(conn, app_run, lines, notes)
+    drop_over_cap(conn, app_run)
     conn.execute(
         "delete from run where rowid in (select rowid from (select rowid, row_number() over "
         "(partition by skill, tier order by start desc, rowid desc) as n from run) where n > ?) "
