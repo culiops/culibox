@@ -214,8 +214,14 @@ func (m *Manager) recordRestored() {
 	m.withPast(func(st *pastsessions.Store) {
 		for _, s := range restored {
 			for _, sid := range []string{s.givenID, s.claudeSID()} {
-				if e, ok := m.pastEntry(s, sid); ok {
-					addPast(st, s, e)
+				e, ok := m.pastEntry(s, sid)
+				if !ok {
+					continue
+				}
+				addPast(st, s, e)
+				// The entry can be from when the name was not known to be given.
+				if old, known := st.Get(e.Place, sid); known && old.Name == "" && e.Name != "" && (old.Reported || !e.Reported) {
+					st.SetName(e.Place, sid, e.Name)
 				}
 			}
 		}

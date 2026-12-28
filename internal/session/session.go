@@ -981,6 +981,9 @@ type Info struct {
 	// SignedIn is only in the answer to UseSavedToken: "token", or why the new
 	// session is not on it: "new_login", "own_login" (see refusedlogin.go).
 	SignedIn string `json:"signed_in,omitempty"`
+	// AgentUpdate is the installed version of the session's agent, when that is later
+	// than the one it runs and UpdateAgent can move it there. Filled by List only.
+	AgentUpdate string `json:"agent_update,omitempty"`
 	// Attention is how the session asks for the operator, one word for the
 	// desktop sidebar's groups: "block" (blocked on you), "done" (finished its
 	// turn), "background" (finished its turn, a background task still running)
@@ -1220,9 +1223,14 @@ type Session struct {
 	// publication and never mutated.
 	hostSignIn string
 	// refused is that sign-in while the session shows that it was refused, else
-	// nil (noteRefusedSignIn). switching: a UseSavedToken of it runs. Guarded by mu.
+	// nil (noteRefusedSignIn). switching: a change that ends it and starts it again runs (switchLive). Guarded by mu.
 	refused   *refusedSignIn
 	switching bool
+	// agentVersion is what the agent of a Host session says it runs. Guarded by mu.
+	agentVersion string
+	// endMode is the permission mode a Restart starts in, in place of the one in
+	// options; "" for that one (keepMode). Guarded by mu.
+	endMode string
 	// HostBroker is Info.HostBroker: a host session holding (or, restored after
 	// a restart whose HostFor failed, owning) its own broker socket and dir.
 	// HostDir is that dir ("" when unknown); never on the wire. Both immutable
@@ -2207,6 +2215,8 @@ func (s *Session) signal(sig syscall.Signal) error {
 
 // Manager is the in-memory session registry.
 type Manager struct {
+	versions installedVersions // of the agents on this machine; has its own lock
+
 	mu       sync.Mutex
 	autoRet  *autoReturner // schedules idle returns of clone sessions; nil in bare test Managers
 	sessions map[string]*Session
@@ -2622,6 +2632,7 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 	m := &Manager{
 		sessions:    map[string]*Session{},
 		launcher:    l,
+		versions:    installedVersions{program: hostProgramOf(l), ask: launcher.AgentVersion},
 		backend:     backend,
 		counters:    map[string]int{},
 		idMark:      map[string]int{},
@@ -5100,6 +5111,7 @@ func (m *Manager) List() []Info {
 			out[i].CostUSD = &c
 		}
 		p, ok, reg := m.peekAndReg(out[i].ID)
+		out[i].AgentUpdate = m.agentUpdate(sessOf[out[i].ID], m.versions.get)
 		blocked := reg == regStatusWaiting
 		if ok {
 			out[i].Summary = summaryLine(p.Text)
@@ -5739,7 +5751,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	// on restores the operator's opt-ins.
 	sess.replyable = md.Replyable && m.repliesOn
 	sess.options = md.Options
-	sess.launch, sess.nameGiven = md.Launch, md.NameGiven
+	sess.launch, sess.nameGiven = md.Launch, nameWasGiven(md, id)
 	if sessionIDRe.MatchString(md.GivenSessionID) {
 		sess.givenID = md.GivenSessionID
 	}
@@ -5935,22 +5947,44 @@ func uniqueName(base string, taken func(string) bool) string {
 	if !taken(base) {
 		return base
 	}
-	baseRunes := []rune(base)
 	for n := 2; ; n++ {
-		suffix := fmt.Sprintf("-%d", n)
-		limit := maxNameLen - len([]rune(suffix))
-		if limit < 0 {
-			limit = 0
-		}
-		trimmed := baseRunes
-		if len(trimmed) > limit {
-			trimmed = trimmed[:limit]
-		}
-		candidate := strings.TrimRight(string(trimmed), " -") + suffix
-		if !taken(candidate) {
+		if candidate := numberedName(base, n); !taken(candidate) {
 			return candidate
 		}
 	}
+}
+
+// numberedName is the name uniqueName gives the n-th session called base.
+func numberedName(base string, n int) string {
+	suffix := fmt.Sprintf("-%d", n)
+	trimmed := []rune(base)
+	if limit := max(maxNameLen-len(suffix), 0); len(trimmed) > limit {
+		trimmed = trimmed[:limit]
+	}
+	return strings.TrimRight(string(trimmed), " -") + suffix
+}
+
+// nameWasGiven reports whether a person named the session of record md. Records
+// from before 0.78.0 do not say so: there, a name CuliBox would not have made up
+// itself was given. A made-up name that was taken gets a number, and one more when
+// that was taken too.
+func nameWasGiven(md sessionMeta, id string) bool {
+	if md.NameGiven || md.Name == "" {
+		return md.NameGiven
+	}
+	made := deriveName("", md.Cwd, id)
+	for rest := md.Name; rest != made; {
+		i := strings.LastIndex(rest, "-")
+		n, err := strconv.Atoi(rest[i+1:])
+		if i < 0 || err != nil || n < 2 || n > 99 { // a year or a date is a person's
+			return true
+		}
+		if rest == numberedName(made, n) {
+			break
+		}
+		rest = rest[:i]
+	}
+	return false
 }
 
 // Rename updates a session's display label (not its id). Persisted to the sidecar

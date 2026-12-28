@@ -212,7 +212,7 @@ type sessionMeta struct {
 	// GivenSessionID is the agent conversation the host itself started the session
 	// on (Session.givenID): the only one of a box that Launch speaks for.
 	GivenSessionID string `json:"given_session_id,omitempty"`
-	// NameGiven says a person typed Name. Records from before lack it and read false.
+	// NameGiven says a person typed Name. Records from before 0.78.0 lack it (nameWasGiven).
 	NameGiven bool `json:"name_given,omitempty"`
 	// Left marks a boxed session whose row is gone while its agent may still run
 	// (Manager.left): it comes back without a row. EndAsked: the user ended it.

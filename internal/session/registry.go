@@ -37,6 +37,7 @@ type claudeRegEntry struct {
 	Status    string          `json:"status"`    // busy | idle | shell | waiting (observed)
 	// WaitingFor says more about waiting (claudeWaitsFor); older versions have none.
 	WaitingFor string `json:"waitingFor"`
+	Version    string `json:"version"` // what the process runs
 }
 
 // Registry statuses. waiting: Claude Code sits on a permission / choice prompt
@@ -398,6 +399,7 @@ func (m *Manager) locate(id string) located {
 			if pid, ok := pr.InnerPid(id); ok {
 				if e, ok := readClaudeRegistry(claudeDir, pid, procStart, cwd); ok {
 					l.reg = &e
+					s.noteAgentVersion(e.Version)
 					m.noteClaudeSessionID(s, id, e.SessionID)
 					// 2.1.286 moves the transcript into the worktree's project dir
 					// along with the registry cwd, so look where the registry says

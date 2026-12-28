@@ -21,7 +21,7 @@ var menuItems = _sr.menuItems || (typeof window !== "undefined" && window.menuIt
 //
 // `restart` only exists for an exited session (menuItems), where it is the
 // main thing to do, so it sits right under Open terminal.
-var ORDER = ["open-terminal", "restart", "files", "rename", "copycwd", "bringhome", "end"];
+var ORDER = ["open-terminal", "restart", "files", "rename", "copycwd", "update-agent", "bringhome", "end"];
 
 // Each action's `icon` is an ICON_MENU kind (iconmap.js) the sheet draws with menuIconSvg (kitmenu.js): menuIcon(id) for the
 // menu's own ids, "open-terminal" for the jump the menu does not have.

@@ -41,12 +41,14 @@ var ErrPastNotListed = errors.New("This conversation is not in the list of past 
 // ErrPastSlow answers for one whose disk did not answer in time.
 var ErrPastSlow = errors.New("CuliBox cannot read this conversation now. Try again.")
 
-// PastRow is one conversation of the list. Title, Branch and, of a Host
+// PastRow is one conversation of the list. Name is the one a person gave its
+// session, "" for none; a session can have had many conversations. Title, Branch and, of a Host
 // conversation that is not recorded, Cwd come from its transcript.
 type PastRow struct {
 	Place        string    `json:"place"`
 	ID           string    `json:"id"`
 	Title        string    `json:"title"`
+	Name         string    `json:"name,omitempty"`
 	Project      string    `json:"project"`
 	Tier         string    `json:"tier"` // "box", "copy" or "host"
 	Cwd          string    `json:"cwd"`
@@ -59,7 +61,7 @@ type PastRow struct {
 	CanNew       bool      `json:"can_new,omitempty"`    // off, and a new session can start in Cwd
 }
 
-// PastQuery is what the page asks for. A row has each word of Text in its title,
+// PastQuery is what the page asks for. A row has each word of Text in its name, title,
 // first message, project, folder or branch. Limit 0 is all.
 type PastQuery struct {
 	Text, Project string

@@ -103,6 +103,21 @@ func TestOneClick(t *testing.T) {
 	})
 }
 
+// The row says the mode it starts in, whatever a restart that failed would have used.
+func TestOneClickAfterAFailedUpdate(t *testing.T) {
+	r := newListRig(t, config.RuntimeHost)
+	s := r.begin(t, "auto", givenID)
+	r.file(t, s.givenID, r.cwd, "", time.Now())
+	ends(t, s)
+	s.mu.Lock()
+	s.endMode = "plan"
+	s.mu.Unlock()
+	r.goesOn(t, s.place(), s.givenID, nil)
+	if got := r.l.last().Options[config.PermissionModeKey]; got != "auto" {
+		t.Fatalf("started in %v", got)
+	}
+}
+
 // Replies that nobody recorded are off, though the project turns them on by now.
 func TestOneClickRepliesNotKnown(t *testing.T) {
 	r := newListRig(t, config.RuntimeHost)
