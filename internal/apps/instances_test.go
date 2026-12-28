@@ -3,9 +3,11 @@ package apps
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1426,4 +1428,104 @@ func TestResumeIfNewMonth(t *testing.T) {
 			t.Fatalf("stored %+v", stored)
 		}
 	})
+}
+
+// namesOf is n different skill names of 100 characters.
+func namesOf(n int) []any {
+	out := []any{}
+	for i := range n {
+		out = append(out, fmt.Sprintf("s%03d", i)+strings.Repeat("x", 96))
+	}
+	return out
+}
+
+const skillsParam = "  watched:\n    type: skills\n    label: Skills\n"
+
+// storedList is the setting watched of a stored params row, nil when the row has none.
+func storedList(t *testing.T, row string) []any {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal([]byte(row), &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["watched"]; !ok {
+		return nil
+	}
+	return got["watched"].([]any)
+}
+
+func TestEnableSkillsParam(t *testing.T) {
+	r := newRig(t, withParam(t, "1.0.0", skillsParam))
+	res, _ := r.svc.Preview("proj", "fixture", nil)
+	// Nothing picked is a setting nobody answered.
+	for name, params := range map[string]map[string]any{"not given": nil, "empty list": {"watched": []any{}}} {
+		_, err := r.svc.Enable("proj", "fixture", nil, params, res.NeedsHash, "web")
+		if !errors.Is(err, ErrBadParam) || !strings.Contains(err.Error(), `"watched" needs a value`) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	for name, v := range map[string]any{
+		"a string":   "a",
+		"a number":   3,
+		"null":       nil,
+		"bad name":   []any{"a b"},
+		"twice":      []any{"a", "a"},
+		"501 names":  namesOf(501),
+		"not a name": []any{true},
+	} {
+		if _, err := r.svc.Enable("proj", "fixture", nil, map[string]any{"watched": v}, res.NeedsHash, "web"); !errors.Is(err, ErrBadParam) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if len(r.au.events) != 0 {
+		t.Errorf("a refused setting wrote audit rows: %+v", r.au.events)
+	}
+	// 500 names of 100 characters are far over maxParamBytes, which bounds a text only.
+	in, err := r.svc.Enable("proj", "fixture", nil, map[string]any{"watched": namesOf(500)}, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := storedList(t, in.Params); !reflect.DeepEqual(got, namesOf(500)) {
+		t.Errorf("stored %d names", len(got))
+	}
+}
+
+// A stored list is checked as a given one is: what breaks the rule counts as no answer.
+func TestResolveStoredSkills(t *testing.T) {
+	long, err := json.Marshal(map[string]any{"watched": namesOf(501)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]string{
+		"a string": `{"watched":"a"}`, "bad name": `{"watched":["a/b"]}`, "twice": `{"watched":["a","a"]}`,
+		"empty": `{"watched":[]}`, "501 names": string(long), "a number": `{"watched":[1]}`,
+	}
+	of := func(p manifest.Param) *manifest.Manifest {
+		return &manifest.Manifest{Params: map[string]manifest.Param{"watched": p}}
+	}
+	required := of(manifest.Param{Type: "skills"})
+	optional := of(manifest.Param{Type: "skills", Optional: true})
+	defaulted := of(manifest.Param{Type: "skills", Default: []any{"d"}})
+	for name, row := range rows {
+		if _, err := resolveParams(required, row, nil); !errors.Is(err, ErrBadParam) {
+			t.Errorf("%s, required: err = %v", name, err)
+		}
+		if got, err := resolveParams(optional, row, nil); err != nil || got != "{}" {
+			t.Errorf("%s, optional: %.80s %v", name, got, err)
+		}
+		if got, err := resolveParams(defaulted, row, nil); err != nil || got != `{"watched":["d"]}` {
+			t.Errorf("%s, default: %.80s %v", name, got, err)
+		}
+	}
+	// A good stored list stays, in the order it was picked.
+	if got, err := resolveParams(defaulted, `{"watched":["b","a"]}`, nil); err != nil || got != `{"watched":["b","a"]}` {
+		t.Errorf("good row: %s %v", got, err)
+	}
+	// Unpicking everything does not leave the old list behind.
+	if got, err := resolveParams(optional, `{"watched":["a"]}`, map[string]any{"watched": []any{}}); err != nil || got != "{}" {
+		t.Errorf("cleared, optional: %s %v", got, err)
+	}
+	if got, err := resolveParams(required, `{"watched":["a"]}`, map[string]any{"watched": []any{}}); !errors.Is(err, ErrBadParam) {
+		t.Errorf("cleared, required: %s %v", got, err)
+	}
 }

@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
@@ -718,6 +719,116 @@ func TestValidateModel(t *testing.T) {
 	}
 }
 
+// skillNames is n different skill names of 100 characters, as JSON and YAML decode a list.
+func skillNames(n int) []any {
+	out := []any{}
+	for i := range n {
+		out = append(out, fmt.Sprintf("s%03d", i)+strings.Repeat("x", 96))
+	}
+	return out
+}
+
+func TestSkillNames(t *testing.T) {
+	good := []any{"a", "A9", "my-skill", "my_skill.v2", "plugin:skill", strings.Repeat("a", 100)}
+	got, err := SkillNames(good)
+	if err != nil || len(got) != len(good) || got[0] != "a" || got[4] != "plugin:skill" {
+		t.Fatalf("good names: %v %v", got, err)
+	}
+	if got, err := SkillNames(skillNames(500)); err != nil || len(got) != 500 {
+		t.Errorf("500 names: %d %v", len(got), err)
+	}
+	// Whether nothing picked is enough is the caller's question, not the rule's.
+	if got, err := SkillNames([]any{}); err != nil || len(got) != 0 {
+		t.Errorf("empty list: %v %v", got, err)
+	}
+	bad := map[string]any{
+		"not a list":       "a",
+		"nil":              nil,
+		"a number in it":   []any{"a", 1},
+		"a list in it":     []any{[]any{"a"}},
+		"empty name":       []any{""},
+		"101 characters":   []any{strings.Repeat("a", 101)},
+		"starts with -":    []any{"-a"},
+		"starts with .":    []any{".a"},
+		"starts with _":    []any{"_a"},
+		"starts with :":    []any{":a"},
+		"a path":           []any{"a/b"},
+		"a space":          []any{"a b"},
+		"a line break":     []any{"a\n"},
+		"a non-ASCII char": []any{"caf\u00e9"},
+		"twice":            []any{"a", "b", "a"},
+		"501 names":        skillNames(501),
+	}
+	for name, v := range bad {
+		if got, err := SkillNames(v); err == nil || got != nil {
+			t.Errorf("%s: %v %v, want refused", name, got, err)
+		}
+	}
+	// The error never repeats what was given.
+	if _, err := SkillNames([]any{"zz top"}); err == nil || strings.Contains(err.Error(), "zz") {
+		t.Errorf("error %v", err)
+	}
+}
+
+func TestValidateSkillsParam(t *testing.T) {
+	skills := func(d any) func(m *Manifest) {
+		return func(m *Manifest) { m.Params["k"] = Param{Type: "skills", Default: d, Label: "K"} }
+	}
+	refused := []string{`param "k"`, "default", "skills"}
+	cases := []struct {
+		name string
+		edit func(m *Manifest)
+		want []string // empty: must be accepted
+	}{
+		{"no default", skills(nil), nil},
+		{"default names", skills([]any{"a", "plugin:b"}), nil},
+		{"default 500", skills(skillNames(500)), nil},
+		{"default 501", skills(skillNames(501)), refused},
+		{"default a string", skills("a"), refused},
+		{"default bad name", skills([]any{"a/b"}), refused},
+		{"default twice", skills([]any{"a", "a"}), refused},
+		// It would fill a setting that must be answered with nothing.
+		{"default empty", skills([]any{}), refused},
+		{"two of the type", func(m *Manifest) {
+			m.Params["k"] = Param{Type: "skills", Optional: true, Label: "K"}
+			m.Params["l"] = Param{Type: "skills", Optional: true, Label: "L"}
+		}, []string{`param "l"`, "type", `param "k"`, "at most one"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, files := loadFixture(t)
+			c.edit(m)
+			err := Validate(m, files)
+			if len(c.want) == 0 {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// A default written in app.yaml decodes to the list the rule reads.
+func TestParseSkillsDefault(t *testing.T) {
+	m, err := Parse([]byte("params:\n  k:\n    type: skills\n    default: [a, plugin:b]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SkillNames(m.Params["k"].Default)
+	if err != nil || len(got) != 2 || got[1] != "plugin:b" {
+		t.Errorf("default %v: %v %v", m.Params["k"].Default, got, err)
+	}
+}
+
 func TestValidateParamsAndSummary(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("a", n) }
 	cases := []struct {
@@ -735,7 +846,7 @@ func TestValidateParamsAndSummary(t *testing.T) {
 		{"summary 300 runes", func(m *Manifest) { m.Summary = strings.Repeat("\u00e9", 300) }, nil},
 		{"name uppercase", func(m *Manifest) { m.Params["Bad"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"Bad"`}},
 		{"name dot", func(m *Manifest) { m.Params["a.b"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"a.b"`}},
-		{"type int", func(m *Manifest) { m.Params["n"] = Param{Type: "int", Optional: true, Label: "x"} }, []string{`param "n"`, "type", "number, string or bool"}},
+		{"type int", func(m *Manifest) { m.Params["n"] = Param{Type: "int", Optional: true, Label: "x"} }, []string{`param "n"`, "type", "number, string, bool or skills"}},
 		{"type empty", func(m *Manifest) { m.Params["n"] = Param{Optional: true, Label: "x"} }, []string{`param "n"`, "type"}},
 		{"default string for number", func(m *Manifest) { m.Params["n"] = Param{Type: "number", Default: "3", Label: "x"} }, []string{`param "n"`, "default", "number"}},
 		{"default number for string", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: 3, Label: "x"} }, []string{`param "n"`, "default", "string"}},

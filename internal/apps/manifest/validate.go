@@ -50,6 +50,40 @@ var (
 // runner uses it on the model a stream names, which the agent can forge.
 func ValidModel(s string) bool { return modelRE.MatchString(s) }
 
+// MaxSkillNames is the most names a setting of type skills holds: a bound on
+// input, not a rule for the person.
+const MaxSkillNames = 500
+
+var skillNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$`)
+
+// SkillNames is the one rule for a list of skill names, as JSON or YAML decodes
+// it: at most MaxSkillNames names of skills, none twice. An empty list passes:
+// whether nothing picked is enough is the caller's question. The error never
+// repeats what was given.
+func SkillNames(v any) ([]string, error) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, errors.New("is not a list of skill names")
+	}
+	if len(list) > MaxSkillNames {
+		return nil, fmt.Errorf("has %d names; at most %d are allowed", len(list), MaxSkillNames)
+	}
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for i, x := range list {
+		s, ok := x.(string)
+		if !ok || !skillNameRE.MatchString(s) {
+			return nil, fmt.Errorf("item %d is not a skill name", i+1)
+		}
+		if seen[s] {
+			return nil, fmt.Errorf("item %d names a skill that is already in the list", i+1)
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // Bounds on what the enable dialog and the Library show.
 const (
 	maxSummaryRunes = 300
@@ -201,6 +235,7 @@ func (v *validator) params() {
 	}
 	sort.Strings(names)
 	var req []string
+	skills := ""                 // the first param of type skills
 	envOf := map[string]string{} // APP_PARAM_ spelling -> the first param that has it
 	for _, name := range names {
 		p := v.m.Params[name]
@@ -221,8 +256,19 @@ func (v *validator) params() {
 			if p.Default != nil && !defaultMatches(p.Type, p.Default) {
 				v.add(where, "default", "%v does not fit type %s", p.Default, p.Type)
 			}
+		case ParamSkills:
+			// A step reads the picked names from one file, with no name of the
+			// setting they came from, so there is one such setting.
+			if skills != "" {
+				v.add(where, "type", "%q is already the type of param %q: an app has at most one", p.Type, skills)
+			} else {
+				skills = name
+			}
+			if p.Default != nil && !defaultMatches(p.Type, p.Default) {
+				v.add(where, "default", "does not fit type skills: a list of 1 to %d skill names, none twice", MaxSkillNames)
+			}
 		default:
-			v.add(where, "type", "%q must be number, string or bool", p.Type)
+			v.add(where, "type", "%q must be number, string, bool or skills", p.Type)
 		}
 		if n := utf8.RuneCountInString(p.Label); n > maxLabelRunes {
 			v.add(where, "label", "is %d characters; at most %d are allowed", n, maxLabelRunes)
@@ -245,6 +291,10 @@ func defaultMatches(typ string, d any) bool {
 	case "bool":
 		_, ok := d.(bool)
 		return ok
+	case ParamSkills:
+		// An empty default would answer the setting with nothing picked.
+		names, err := SkillNames(d)
+		return err == nil && len(names) > 0
 	case "number":
 		switch d.(type) {
 		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:

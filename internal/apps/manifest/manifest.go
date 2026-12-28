@@ -56,6 +56,10 @@ type Schedule struct {
 	Missed   string `yaml:"missed"`   // catch_up_once | skip
 }
 
+// ParamSkills is the type of a setting whose value is a list of skill names
+// (SkillNames). The other types are number, string and bool.
+const ParamSkills = "skills"
+
 // Param is one setting the person may change when turning the app on.
 type Param struct {
 	Type     string `yaml:"type"`

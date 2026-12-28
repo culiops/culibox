@@ -330,7 +330,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 // envName makes a source or param name into its env spelling.
 func envName(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-", "_")) }
 
-// stepEnv is the step's env: APP_PARAM_<NAME> per param and
+// stepEnv is the step's env: APP_PARAM_<NAME> per param (but not of type skills) and
 // APP_PAID_<SOURCE>_PER_RUN per paid source. Two sources whose names spell the
 // same env name share the smaller cap.
 func stepEnv(params string, declared map[string]manifest.Param, srcs []paidSource) ([]string, error) {
@@ -351,8 +351,15 @@ func stepEnv(params string, declared map[string]manifest.Param, srcs []paidSourc
 	for _, k := range keys {
 		// Only what the app declared: the stored row is data, not a way to add env.
 		// (The manifest check keeps two declared names from spelling one env name.)
-		if _, ok := declared[k]; !ok || !names.MatchString(k) {
+		p, ok := declared[k]
+		if !ok || !names.MatchString(k) {
 			return nil, errors.New("a stored setting is not one the app declares")
+		}
+		// The picked skills are not put in the environment: a list of up to 500
+		// names is no env value, and the step reads them from
+		// in/_skill_runs/index.json.
+		if p.Type == manifest.ParamSkills {
+			continue
 		}
 		var v string
 		switch x := have[k].(type) {
