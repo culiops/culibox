@@ -120,6 +120,11 @@ func Find(b []byte) (rule string, ok bool) {
 	return "", false
 }
 
+// TokenAt reports whether a token starts at b's first byte, whatever stood
+// before it: for a caller that knows a line began there, after the lines were
+// joined.
+func TokenAt(b []byte) bool { return tokenAt.Match(b[:min(len(b), tokenWindow)]) }
+
 // hasToken reports whether a token starts in b at a byte that is not right
 // after a token character. A byte at or above 0x80 before it belongs to a rune
 // that is not one: the stems are ASCII, so their start is a rune boundary.

@@ -1,6 +1,7 @@
 package skillruns
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,9 @@ func TestCleanLeavesCredentialsOut(t *testing.T) {
 		"an address with a login":   "clone https://user:" + "hunter2" + "@example.com/x",
 		"an address, password only": "redis://:" + "hunter2" + "@localhost:6379",
 		"a token wrapped, indented": "xo" + "xb-12345 \n    " + "67890abc",
+		"wrapped after a letter":    "see\n" + "xo" + "xb-12345\n" + "67890abc",
+		"wrapped after a digit":     "step 1\n  " + "gh" + "p_a1B2a1B2\n  " + strings.Repeat("a1B2", 8),
+		"wrapped in its prefix":     "see\n" + "gh" + "\np_" + a,
 	} {
 		for _, max := range []int{100, 100000} {
 			if text, leftOut := Clean(secret, max); !leftOut || text != "" {
@@ -64,6 +68,8 @@ func TestCleanKeepsWords(t *testing.T) {
 		"**Tokens**: 1200 used",
 		"see https://example.com:8080/a@b and ssh://git@example.com/x",
 		"the Authorization header takes a bearer token",
+		"it keeps a\nsk-based index\nof the notes",
+		"then run\nfc-list and\nfc-cache -f",
 	} {
 		if text, leftOut := Clean(s, 100); leftOut || text != s {
 			t.Errorf("Clean(%q) = %q, %v", s, text, leftOut)
@@ -204,6 +210,8 @@ func TestCleanLeavesPlaceholderLookalikesOut(t *testing.T) {
 		pw + `="$DB_PW"}]` + value,
 		pw + `="$DB_PW"},` + value,
 		pw + `="$DB_PW",` + value,
+		// A comma and a quote are no end: a shell joins what follows to the value.
+		pw + `="$DB_PW","` + value + `"`,
 		pw + "=$DB_PW," + value,
 		pw + "=$DB_PW;" + value,
 		pw + "=$DB_PW)" + value,
@@ -272,11 +280,76 @@ func TestCleanStaysLinear(t *testing.T) {
 			t.Errorf("%s: %v with the look for a variable, %v without it", name, with, without)
 		}
 	}
+	// Very many short lines: each line's start is looked at for a token.
+	shapes["lines"] = func(_ string, n int) string { return strings.Repeat("a\ns\n", n/4) }
 	// Without the "$" this one is a credential, found at once: only its growth is held.
 	shapes["variables"] = func(_ string, n int) string { return strings.Repeat("pass"+"word=$A ", n/12) }
 	for name, shape := range shapes {
 		if small, large := best(shape("$", size), shape("$", 4*size)); large > 9*small+50*time.Millisecond {
 			t.Errorf("%s: %v for four times the text of %v", name, large, small)
 		}
+	}
+}
+
+// A keycap and a joined emoji are made with characters that draw nothing on
+// their own. A skill text that holds them is read all the same; anywhere else
+// such a character stays one that cannot be seen.
+func TestReadTextsTakeKeycapsAndJoinedEmoji(t *testing.T) {
+	const (
+		joiner, selector, keycap = "\u200d", "\ufe0f", "\u20e3"
+		woman, laptop, heart     = "\U0001f469", "\U0001f4bb", "\u2764"
+	)
+	for _, s := range []string{
+		"Step 1" + selector + keycap + " then stop",
+		"Step 2" + keycap,
+		"Ask a " + woman + joiner + laptop,
+		woman + "\U0001f3fd" + joiner + laptop,
+		heart + selector + joiner + "\U0001f525",
+		woman + joiner + woman + joiner + "\U0001f467",
+	} {
+		if !safeReadText(s) {
+			t.Errorf("safeReadText(%+q) is false", s)
+		}
+		if strings.ContainsRune(s, 0x200d) && safeText(s) {
+			t.Errorf("safeText(%+q) is true: it is for more than texts that are read", s)
+		}
+	}
+	for _, s := range []string{
+		"a" + joiner + "b",
+		woman + joiner,
+		woman + joiner + "b",
+		"a" + joiner + laptop,
+		woman + joiner + joiner + laptop,
+		woman + joiner + selector + laptop,
+		"a" + selector + keycap,
+		"1" + selector + "x",
+		"1" + selector,
+		"1" + selector + selector + keycap,
+		"1" + joiner + keycap,
+		"Ask " + woman + joiner + laptop + " \u202e first",
+		woman + joiner + laptop + " pass" + "word=hunter2",
+		woman + joiner + laptop + " \xff",
+		"xo" + "xb-1234567890" + selector + keycap,
+	} {
+		if safeReadText(s) {
+			t.Errorf("safeReadText(%+q) is true", s)
+		}
+	}
+}
+
+// Both readings of a skill text take them: the file as it is today, and the text
+// a run loaded.
+func TestSkillTextWithAJoinedEmojiIsRead(t *testing.T) {
+	const body = "Step 1\ufe0f\u20e3: ask a \U0001f469\u200d\U0001f4bb."
+	w := newWorld(t)
+	dir := filepath.Join(w.home, ".claude", "skills", "ship")
+	w.write(filepath.Join(dir, "SKILL.md"), skillFile("ship", body))
+	w.host(w.proj, sidA, w.convo("a", sidA, w.proj).skill("ship").loaded(dir, body).say("done"))
+	in := w.collect(w.project(), "ship")
+	if s := skillNamed(t, in, "ship"); !strings.Contains(s.Text, body) {
+		t.Errorf("today's text: %q (%q)", s.Text, in.NotRead)
+	}
+	if len(in.Runs) != 1 || !strings.Contains(in.Texts[in.Runs[0].TextSHA], body) {
+		t.Errorf("the loaded text: %q of %+v", in.Texts, in.Runs)
 	}
 }

@@ -3,10 +3,12 @@ package skillruns
 import (
 	"bytes"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/hidden"
 	"github.com/culiops/culibox/internal/mask"
 	"github.com/culiops/culibox/internal/secretshape"
 )
@@ -63,6 +65,10 @@ func safeText(s string) bool {
 	return visible(s) == s && !credential(s) && mask.Display(s) == s
 }
 
+// safeReadText is safeText for a skill text, which is only read: it may also hold
+// a keycap or a joined emoji (hidden.Unjoined). Words that become an edit may not.
+func safeReadText(s string) bool { return safeText(hidden.Unjoined(s)) }
+
 func credential(s string) bool { return credentialIn(s, visible(s)) }
 
 // credentialIn looks for a credential in s as it came, in seen (s without what
@@ -82,10 +88,19 @@ func credentialIn(s, seen string) bool {
 		return false
 	}
 	var joined strings.Builder
+	var starts []int
 	for line := range strings.SplitSeq(seen, "\n") {
+		starts = append(starts, joined.Len())
 		joined.WriteString(strings.Trim(line, " \t")) // a wrapped line may be indented
 	}
-	return hasCredential(joined.String())
+	all := joined.String()
+	if hasCredential(all) {
+		return true
+	}
+	// A wrapped token that began a line now stands right behind the last word of
+	// the line before, where no token is looked for.
+	b := []byte(all)
+	return slices.ContainsFunc(starts, func(at int) bool { return secretshape.TokenAt(b[at:]) })
 }
 
 // The one value that is no credential is the name of a variable in capitals,

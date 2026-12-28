@@ -615,7 +615,7 @@ func (c *claudeReader) loaded(l *claudeLine, blocks []claudeBlock) {
 	_, known := c.out.Texts[sha]
 	switch {
 	case known:
-	case !safeText(body):
+	case !safeReadText(body):
 		c.open.LeftOut++ // the sha stays: it says which version ran, and no more
 	case len(c.out.Texts) >= maxTexts:
 		c.unread()

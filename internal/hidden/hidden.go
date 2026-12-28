@@ -37,3 +37,31 @@ func In(s, except string) bool {
 	}
 	return false
 }
+
+// Unjoined is s without what only makes one emoji of its neighbours: a joiner
+// between two pictographs (either side's selector and skin tone may stand
+// there), and the selector of a keycap on a digit. It is for judging a text that
+// is only read. Words a person approves are held to In, which takes neither.
+func Unjoined(s string) string {
+	if !strings.ContainsRune(s, '\u200d') && !strings.ContainsRune(s, '\u20e3') {
+		return s
+	}
+	var out strings.Builder
+	var before, base rune // base: before, past a selector and a skin tone
+	kept := 0             // s[:kept] is dealt with
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		next, _ := utf8.DecodeRuneInString(s[i+n:])
+		if r == 0x200d && unicode.Is(pictographic, base) && unicode.Is(pictographic, next) ||
+			r == 0xfe0f && '0' <= before && before <= '9' && next == 0x20e3 {
+			out.WriteString(s[kept:i]) // by bytes: what is not UTF-8 stays as it is
+			kept = i + n
+		}
+		if r != 0xfe0f && (r < 0x1f3fb || r > 0x1f3ff) {
+			base = r
+		}
+		before, i = r, i+n
+	}
+	out.WriteString(s[kept:])
+	return out.String()
+}

@@ -205,6 +205,11 @@ var boxedOnce = map[string]func(w *world, p *Project){
 	"a copy made":              func(w *world, p *Project) { w.write(filepath.Join(w.data, "clone-dirs"), w.home+"/copies/a\n") },
 	"a record of a return":     func(w *world, p *Project) { w.imported(filepath.Join(w.home, "elsewhere")) },
 	"the records not readable": func(w *world, p *Project) { w.write(filepath.Join(w.data, "clone-imports"), "x") },
+	// No list names it, but a box's folder is there, or may be.
+	"a box's home":            func(w *world, p *Project) { w.mkdir(filepath.Join(w.data, "boxstate", "ab-box-proj")) },
+	"a box's conversations":   func(w *world, p *Project) { w.mkdir(w.boxDir(keyB)) },
+	"the boxes not readable":  func(w *world, p *Project) { w.write(filepath.Join(w.data, "boxstate"), "x") },
+	"the boxes' disk is gone": func(w *world, p *Project) { w.link(filepath.Join(w.root, "gone"), filepath.Join(w.data, "boxstate")) },
 }
 
 // What cannot be told is marked, but for a person who never boxed anything.
@@ -823,4 +828,16 @@ func TestMarkManyWorktreesStopInTime(t *testing.T) {
 			t.Errorf("time for %d looks: marked %v, %d looks at the clock, %d records looked up", left, marked, looks, len(r.records))
 		}
 	}
+}
+
+// An app's step boxes work in folders of their own and none of the person's: a
+// person whose only boxes were those never boxed anything.
+func TestMarkAStepBoxIsNoBoxOfThePersons(t *testing.T) {
+	w := newWorld(t)
+	w.mkdir(filepath.Join(w.data, "boxstate", ".appsteps", "0123456789abcdef"))
+	w.mkdir(filepath.Join(w.data, "boxstate", ".conversations"))
+	w.repo(w.proj, "main")
+	w.mkdir(filepath.Join(w.proj, ".git", "reftable"))
+	w.skill(filepath.Join(w.proj, ".claude", "skills", "x"), "x")
+	wantMarks(t, w.marks(w.project(), "x"), map[string]bool{"x": false})
 }

@@ -189,7 +189,7 @@ func (r *reading) claudeText(name string, at skillAt) string {
 		switch {
 		case !ok:
 			why = "could not be read"
-		case !safeText(text):
+		case !safeReadText(text):
 			why = "is left out: it holds a credential or a character that cannot be seen"
 		default:
 			return text

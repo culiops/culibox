@@ -390,7 +390,7 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 			tier := TierBox
 			// The write proves this folder's file only.
 			here := func(d string) bool {
-				return samePath(d, dir) || r.claudeMayResolve(d) && samePath(resolved(d), dir)
+				return samePath(d, dir) || r.claudeMayResolve(d) && r.claudeLeadsTo(d, dir)
 			}
 			if sure && host[session] && slices.ContainsFunc(wrote[[2]string{session, e.Name}], here) &&
 				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
@@ -431,6 +431,14 @@ func (r *reading) claudeMayResolve(dir string) bool {
 	}
 	return slices.ContainsFunc(roots, func(root string) bool { return under(dir, root) }) &&
 		!r.fence.leads(dir) && !r.fence.leads(resolved(filepath.Dir(dir)))
+}
+
+// claudeLeadsTo reports that the written folder leads to dir now by links that
+// no box had a hand in. They are followed one by one (boxTurn): the person's own
+// link may lead into a folder a box writes, and the box's link there anywhere.
+func (r *reading) claudeLeadsTo(written, dir string) bool {
+	turned, ok := r.boxTurn(written, dir)
+	return ok && !turned
 }
 
 // claudeNote reads the header of a memory note: its type and the session that

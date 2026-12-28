@@ -347,3 +347,29 @@ func TestNoteOfAFolderLinkedSinceItWasWritten(t *testing.T) {
 		})
 	}
 }
+
+// The person's own link into a copy proves nothing once a link a box made there
+// leads on: the folder that was written is wherever the box says.
+func TestNoteOfAFolderLinkedThroughACopy(t *testing.T) {
+	for name, c := range map[string]struct {
+		tier Tier
+		box  bool
+	}{"the person's links alone": {TierHost, false}, "a box's link on the way": {TierBox, true}} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			copied := filepath.Join(w.home, "copies", "proj")
+			w.write(filepath.Join(w.data, "clone-dirs"), copied+"\n")
+			w.record(keyA, nil)
+			written := filepath.Join(w.home, ".claude", "projects", "-other", "memory")
+			w.write(w.memoryFile("lesson.md"), note(sidA, "A lesson."))
+			w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").wrote(filepath.Join(written, "lesson.md")))
+			step := filepath.Join(w.home, "step")
+			if c.box {
+				step = filepath.Join(copied, "step")
+			}
+			w.link(step, written)
+			w.link(w.memory(), step)
+			wantTier(t, w.collect(w.project(), "ship"), "lesson.md", c.tier)
+		})
+	}
+}

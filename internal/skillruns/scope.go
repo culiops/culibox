@@ -182,9 +182,10 @@ type reading struct {
 	repos                              map[string]gitRepo
 	refBytes                           int64
 	// homes is the home folder and those above it. neverBoxed says that nothing
-	// tells of a box that ever worked on this machine, and that all that would
-	// was read: both lists of the fence and Project.CopiedFrom are empty, and no
-	// work ever came home (clone.ReadImportRecord).
+	// tells of a box that ever worked by this CuliBox, and that all that would
+	// was read: both lists of the fence and Project.CopiedFrom are empty, no
+	// work ever came home (clone.ReadImportRecord) and there is no box's folder
+	// (noBoxFolder).
 	homes      []boxFolder
 	neverBoxed bool
 	// home and data are the machine's home and CuliBox's data folder; folder is
@@ -211,7 +212,7 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	r.records, r.repos = map[string]gitRepo{}, map[string]gitRepo{}
 	r.homes = boxFolders(append([]string{r.home}, parents(r.home)...))
 	_, err := os.Lstat(filepath.Join(r.data, "clone-imports"))
-	r.neverBoxed = r.fence.none && len(p.CopiedFrom) == 0 && errors.Is(err, fs.ErrNotExist)
+	r.neverBoxed = r.fence.none && len(p.CopiedFrom) == 0 && errors.Is(err, fs.ErrNotExist) && noBoxFolder(r.data)
 	if filepath.IsAbs(p.Folder) {
 		r.folder, r.spelled = resolved(p.Folder), filepath.Clean(p.Folder)
 		if r.fence.holds(r.folder) {
@@ -221,6 +222,30 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	}
 	r.listAccounts()
 	return r, nil
+}
+
+// noBoxFolder reports that <data>/boxstate holds no folder of a box: no home of
+// one (those are the names with no leading dot; an app's step boxes work under a
+// dot name) and no box's conversations. What cannot be read counts as one.
+func noBoxFolder(data string) bool {
+	state := filepath.Join(data, "boxstate")
+	if _, err := os.Lstat(state); errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	root, err := os.OpenRoot(state) // boxstate itself may be a link, to another disk
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	ents, more, ok := boxread.ReadDirIn(root, ".", maxDirEntries)
+	if !ok || more || slices.ContainsFunc(ents, func(e boxread.Entry) bool { return !strings.HasPrefix(e.Name, ".") }) {
+		return false
+	}
+	if _, err := root.Lstat(".conversations"); errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	ents, more, ok = boxread.ReadDirIn(root, ".conversations", maxDirEntries)
+	return ok && !more && len(ents) == 0
 }
 
 // listAccounts finds the agent accounts' folders. Links are not followed: one
