@@ -56,9 +56,14 @@ const MS_BOX_ROUTE = /^\/api\/sessions\/[^/?#]+\/boxfile\?|^\/api\/profiles\/[^/
 const MS_DATA_IMAGE = /^data:image\/(?:png|gif|jpeg|webp);base64,[a-z0-9+\/=%]*$/i;
 
 // msNormalize reads a URL the way a browser does before it parses one: tab, newline and carriage return
-// are dropped wherever they are, and control characters and spaces are trimmed at both ends.
+// are dropped wherever they are, and control characters and spaces are trimmed at both ends. By index: a regular expression that ends
+// in "$" tries every space of a long run again, and an address of a few 100 KB of spaces would hold the page for minutes.
 function msNormalize(url) {
-  return url.replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+  const s = url.replace(/[\t\n\r]/g, "");
+  let a = 0, b = s.length;
+  while (a < b && s.charCodeAt(a) <= 32) a++;
+  while (b > a && s.charCodeAt(b - 1) <= 32) b--;
+  return s.slice(a, b);
 }
 
 // isLocalSrc says whether a src is safe to load: a relative path (the preview
@@ -581,7 +586,7 @@ function mdRenderFragment(text, deps) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    isLocalSrc, mdUnsafeAttr, MD_PURIFY, mdIsRelative, mdInertRef, mdUnsafeCss, mdUnsafeLink, mdWalkFragment, mdRenderFragment, MD_HL_MAX_CHARS,
+    isLocalSrc, mdUnsafeAttr, MD_PURIFY, msNormalize, mdIsRelative, mdInertRef, mdUnsafeCss, mdUnsafeLink, mdWalkFragment, mdRenderFragment, MD_HL_MAX_CHARS,
     mdLexPieces, mdChunkGroups, mdLexSteps,
   };
 }

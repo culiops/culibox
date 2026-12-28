@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,23 @@ func TestLastPageOf(t *testing.T) {
 		if got, _ := lastPageOf(c.text, c.written); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// The end of a transcript is the agent's to write: full of names and of writes, it
+// must not hold List, which every session's row waits for.
+func TestPeekPageStaysFast(t *testing.T) {
+	names := strings.Repeat("a.htm ", 20000)
+	written := make([]string, 0, 1500)
+	for i := range 1500 {
+		written = append(written, "/w/"+strings.Repeat("\u00e9/", 40)+strconv.Itoa(i)+".html")
+	}
+	start := time.Now()
+	if p, _ := lastPageOf(names, written); p != "a.htm" {
+		t.Errorf("page %q", p)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("took %v", d)
 	}
 }
 

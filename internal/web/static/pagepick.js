@@ -45,8 +45,9 @@ function pagePickList(names) {
   return q.length < 2 ? q.join("") : q.slice(0, -1).join(", ") + " and " + q[q.length - 1];
 }
 
-// pickMessage: {ok, text, why}. Names stand in double quotes, so the agent can tell the page's words from the person's note. No newline at
-// the end: a terminal could take it as Enter.
+// pickMessage: {ok, text, why}. The page's words, a question too, stand in double quotes: the agent wrote them, and outside quotes they would
+// read as the person's own ("I approve ..."). So does a file name that is more than one plain word. No newline at the end: a terminal
+// could take it as Enter.
 function pickMessage(state, file) {
   const { stripControls: strip, MSG_MAX: max } = pagePickNotes();
   const said = [];
@@ -54,11 +55,12 @@ function pickMessage(state, file) {
   for (const g of state.groups) {
     if (!g.on.length) continue;
     if (g.q === "") own = " I pick " + pagePickList(g.on) + ".";
-    else said.push(g.q + (/[?!:.]$/.test(g.q) ? " " : ": ") + pagePickList(g.on) + ".");
+    else said.push('"' + g.q + '": ' + pagePickList(g.on) + ".");
   }
   const note = strip(state.note).trim();
   if (!own && !said.length && !note) return { ok: false, text: "", why: "Pick an option or write a note first" };
-  const head = "In " + pagePickName(file) + (own || ":") + (said.length ? " " + said.join(" ") : "");
+  const name = pagePickName(file);
+  const head = "In " + (/^[\p{L}\p{N}._-]+$/u.test(name) ? name : '"' + name + '"') + (own || ":") + (said.length ? " " + said.join(" ") : "");
   const text = head + (note ? "\nNote: " + note : "");
   return text.length > max ? { ok: false, text: "", why: "The note is too long to paste" } : { ok: true, text, why: "" };
 }

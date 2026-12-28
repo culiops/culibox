@@ -139,3 +139,15 @@ test("<use> cannot multiply: one inside a drawing that is used itself goes, and 
   assert.deepEqual(keep(["gone"], ["a%62"]), [false, false]);
   assert.deepEqual(keep(["big"], ["icon"]), [true, false], "the limit is for all of them together");
 });
+
+test("a long run of spaces does not hold the page: a tag's, an address's", () => {
+  const gap = " ".repeat(2 << 20);
+  for (const [what, run] of [["<style", () => P.pageCssOut("<style" + gap + "x></style>")], ["src", () => P.pageAttr("img", "src", "a" + gap + "b")],
+    ["href", () => P.pageAttr("use", "href", "a" + gap + "b")], ["css", () => P.pageCssIn(gap + "x")], ["name", () => P.pageName("a" + gap + "b")]]) {
+    const t0 = process.hrtime.bigint();
+    run();
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 3000, what + " took " + ms + " ms");
+  }
+  assert.deepEqual(P.pageCssOut("<style media=print  /  >p{}</style>").text, '<style media=print data-cb-css="0"></style>');
+});

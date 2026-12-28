@@ -76,7 +76,7 @@ function pageCssOut(text) {
     let next = src.length;
     if (end < 0) end = src.length;
     else { const g = low.indexOf(">", end); next = g < 0 ? src.length : g + 1; }
-    const attrs = src.slice(m.index + 6, gt).replace(/\s*\/?$/, "");
+    const attrs = src.slice(m.index + 6, gt).trimEnd().replace(/\/$/, "").trimEnd();
     out += src.slice(at, m.index) + "<style" + attrs + ' data-cb-css="' + css.length + '"></style>';
     css.push(src.slice(gt + 1, end));
     at = open.lastIndex = next;
@@ -126,6 +126,11 @@ function pageLeftOutLine(left) {
 const PC_DROP = new Set(["srcset", "imagesrcset", "ping", "background", "poster", "action", "formaction", "data", "codebase", "classid", "longdesc", "manifest",
   "autofocus", "target", "nonce", "data-cb-link", "data-cb-img", "data-cb-opt", "data-cb-on"]);
 
+// pcNormalize: an address as a browser reads it (mdsafe.js).
+function pcNormalize(url) {
+  return (typeof msNormalize === "function" ? msNormalize : require("./mdsafe.js").msNormalize)(url);
+}
+
 function pcRelative(url) {
   return (typeof mdIsRelative === "function" ? mdIsRelative : require("./mdsafe.js").mdIsRelative)(url);
 }
@@ -137,8 +142,7 @@ function pcRelative(url) {
 function pageAttr(tag, attr, value) {
   if (attr.startsWith("on") || PC_DROP.has(attr) || (attr === "name" && tag === "img")) return { act: "drop" };
   if (attr !== "src" && attr !== "href" && attr !== "xlink:href") return { act: "keep" };
-  // What a browser reads: tab and line ends dropped anywhere, control characters and spaces trimmed (mdsafe.js msNormalize).
-  const v = String(value).replace(/[\t\n\r]/g, "").replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
+  const v = pcNormalize(String(value));
   if (attr === "src") {
     if (tag !== "img") return { act: "drop", left: "other" };
     if (v === "") return { act: "drop" };
@@ -178,7 +182,7 @@ function pageUses(doc) {
     for (const a of [...el.attributes]) {
       if (!/^(xlink:)?href$/i.test(a.name)) continue;
       at.push([el, a]);
-      uses.push({ to: a.value.replace(/[\t\n\r]/g, "").trim().slice(1), inside });
+      uses.push({ to: pcNormalize(a.value).slice(1), inside });
     }
   }
   if (!uses.length) return;

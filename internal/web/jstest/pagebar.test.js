@@ -80,7 +80,7 @@ test("several questions are named, each beside its own options", () => {
   const groups = r.bar.el.querySelectorAll(".pg-q");
   assert.deepEqual(groups.map((g) => g.getAttribute("aria-label")), ["Where?", "Which colours?"]);
   r.pick("Top"); r.pick("Red"); r.pick("Blue");
-  assert.equal(r.msg(), 'In options.html: Where? "Top". Which colours? "Red" and "Blue".');
+  assert.equal(r.msg(), 'In options.html: "Where?": "Top". "Which colours?": "Red" and "Blue".');
 });
 
 test("Paste types exactly that text, once, and no key; the terminal takes the keyboard and the answer is used up", () => {
