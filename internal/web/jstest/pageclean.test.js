@@ -1,0 +1,111 @@
+"use strict";
+// pageclean.js: an agent's HTML page in, what the script-free frame may hold out. DOMPurify and DOMParser need a DOM that node does
+// not have, so what is tested here is every decision the walk takes (they are functions of strings) and the wiring round DOMPurify.
+// The real thing was run in Chromium on a hostile file with a second listener that logs every connection.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const P = require("../static/pageclean.js");
+
+const src = fs.readFileSync(path.join(__dirname, "..", "static", "pageclean.js"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+
+test("the frame's sandbox and policy are exactly these", () => {
+  assert.equal(P.PAGE_FRAME_SANDBOX, "allow-same-origin");
+  assert.equal(P.PAGE_CSP, "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'");
+});
+
+test("the CSS is taken out whole, whatever it holds", () => {
+  assert.deepEqual(P.pageCssOut("a<style>x{content:'<b'}</style>b"), { text: 'a<style data-cb-css="0"></style>b', css: ["x{content:'<b'}"] });
+  const two = P.pageCssOut("<STYLE media=\"print\">p{}</STYLE ><style>/* the <header> */q{}</style>");
+  assert.deepEqual(two.css, ["p{}", "/* the <header> */q{}"]);
+  assert.equal(two.text, '<style media="print" data-cb-css="0"></style><style data-cb-css="1"></style>');
+});
+
+test("a <style> that is not a tag is left alone: in a script, a comment, a title, a longer name", () => {
+  for (const s of ['<script>var a = "<style>";</script><p>kept</p>', "<!-- <style> --><p>kept</p>", "<title>the <style> tag</title><p>kept</p>",
+    "<textarea><style></textarea><p>kept</p>", "<stylesheet>x</stylesheet><p>kept</p>"]) {
+    assert.deepEqual(P.pageCssOut(s), { text: s, css: [] }, s);
+  }
+  const mixed = P.pageCssOut('<script>"<style>"</script><p>kept</p><style>p{}</style>');
+  assert.deepEqual(mixed.css, ["p{}"]);
+  assert.ok(mixed.text.includes("<p>kept</p>"));
+});
+
+test("a style that never closes runs to the end, as in a browser, and a tag that never closes is text", () => {
+  assert.deepEqual(P.pageCssOut("a<style>p{}"), { text: 'a<style data-cb-css="0"></style>', css: ["p{}"] });
+  assert.deepEqual(P.pageCssOut("a<style "), { text: "a<style ", css: [] });
+});
+
+test("taking the CSS out of a hostile 2 MiB file stays fast", () => {
+  for (const unit of ["<style ", "<style>", "<!--", "<script", "</style", "<style></style>"]) {
+    const t0 = process.hrtime.bigint();
+    P.pageCssOut(unit.repeat(Math.floor((2 << 20) / unit.length)));
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    assert.ok(ms < 3000, unit + " took " + ms + " ms");
+  }
+});
+
+test("the CSS goes back with nothing in it that HTML could read as a tag", () => {
+  assert.equal(P.pageCssIn("a{content:'</style>'}b{content:'</STYLE '}"), "a{content:'<\\/style>'}b{content:'<\\/STYLE '}");
+  assert.equal(P.pageCssIn("a{background:url(\"data:image/svg+xml,<svg xmlns='x'></svg>\")}"), "a{background:url(\"data:image/svg+xml,\\3c svg xmlns='x'><\\/svg>\")}");
+  assert.ok(!/<[a-z\/!?]/i.test(P.pageCssIn("/* <header> <!-- <?x </style */")));
+  assert.equal(P.pageCssIn("@media (400px <= width){}"), "@media (400px <= width){}", "a range query is not a tag");
+  assert.equal(P.pageCssIn("\n<!--\np{}\n-->"), "\n\np{}\n-->", "the old way to hide CSS keeps its first rule");
+});
+
+test("a name is one printable line of at most 80 characters", () => {
+  assert.equal(P.pageName("  a\n\u001b[2J\"b\"  "), "a [2J'b'");
+  assert.equal(P.pageName("x\u202egnp\u200b y\u2028z"), "xgnp y z");
+  assert.equal(P.pageName("é".repeat(5000)).length, 80);
+  assert.equal([...P.pageName("😀".repeat(100))].length, 80, "never half of a character");
+  assert.equal(P.pageName(" \n\t "), "");
+  assert.equal(P.pageName(null), "");
+});
+
+test("the line says what was left out, and nothing when nothing was", () => {
+  const line = (o) => P.pageLeftOutLine(Object.assign({ scripts: 0, images: 0, sheets: 0, other: 0 }, o));
+  assert.equal(line({}), "");
+  assert.equal(P.pageLeftOutLine({ scripts: 1, images: 2, other: 0 }), "Scripts and 2 remote images were left out.");
+  assert.equal(line({ scripts: 3 }), "Scripts were left out.");
+  assert.equal(line({ images: 1 }), "1 remote image was left out.");
+  assert.equal(line({ sheets: 1 }), "1 style sheet was left out.");
+  assert.equal(line({ sheets: 2, other: 1 }), "2 style sheets and 1 other file were left out.");
+  assert.equal(line({ scripts: 1, images: 1, sheets: 1, other: 2 }), "Scripts, 1 remote image, 1 style sheet and 2 other files were left out.");
+});
+
+test("an address in the page: links are set aside, images from the folder are fetched for it, the rest goes", () => {
+  const act = (tag, attr, v) => P.pageAttr(tag, attr, v);
+  assert.deepEqual(act("a", "href", "https://x.example/"), { act: "link" });
+  assert.deepEqual(act("a", "xlink:href", "#part"), { act: "link" });
+  assert.deepEqual(act("area", "href", "x"), { act: "link" });
+  assert.deepEqual(act("a", "href", " "), { act: "drop" });
+  assert.deepEqual(act("img", "src", "shots/a b.png"), { act: "image" });
+  assert.deepEqual(act("img", "src", "../a.png?v=2#x"), { act: "image" });
+  assert.deepEqual(act("img", "src", "data:image/png;base64,AA=="), { act: "keep" });
+  assert.deepEqual(act("img", "src", "DATA:image/svg+xml,%3Csvg/%3E"), { act: "keep" });
+  for (const v of ["https://x.example/a.png", "//x.example/a.png", "/api/fs/read?path=x", "/\\x", "\\\\x\\a.png", "java\nscript:1", "blob:http://h/1", "data:text/html,x", "file:///a.png", "ht\ttps://x", "a\u0001b.png"]) {
+    assert.deepEqual(act("img", "src", v), { act: "drop", left: "images" }, JSON.stringify(v));
+  }
+  assert.deepEqual(act("image", "href", "https://x.example/a.png"), { act: "drop", left: "images" });
+  assert.deepEqual(act("use", "href", "#icon"), { act: "keep" });
+  assert.deepEqual(act("lineargradient", "xlink:href", " #g"), { act: "keep" });
+  assert.deepEqual(act("use", "href", "sprite.svg#icon"), { act: "drop", left: "other" });
+  for (const t of ["video", "audio", "source", "track", "input", "iframe", "embed", "frame"]) assert.deepEqual(act(t, "src", "a.mp4"), { act: "drop", left: "other" }, t);
+  for (const a of ["srcset", "ping", "background", "poster", "action", "formaction", "data", "autofocus", "target", "data-cb-link", "data-cb-img", "data-cb-opt", "data-cb-on"]) assert.equal(act("div", a, "x").act, "drop", a);
+  for (const a of ["class", "id", "style", "data-choice", "alt", "for", "checked"]) assert.deepEqual(act("div", a, "x"), { act: "keep" }, a);
+});
+
+test("what the page's CSS asks for from outside is counted", () => {
+  assert.deepEqual(P.pageCssLeft("@import 'a.css';@IMPORT url(//x/y);b{background:url( 'http://x/a.png')}c{mask:url(#m)}d{background:url(data:image/png;base64,A)}e{src:url(f.woff2)}"), { sheets: 2, other: 2 });
+  assert.deepEqual(P.pageCssLeft("p{color:red}"), { sheets: 0, other: 0 });
+});
+
+test("DOMPurify gets the whole document with the settings below, and its safety check stays on", () => {
+  assert.deepEqual([...P.PAGE_PURIFY.FORBID_TAGS].sort(), ["base", "embed", "form", "frame", "iframe", "link", "meta", "noscript", "object", "script", "template"]);
+  assert.equal(P.PAGE_PURIFY.WHOLE_DOCUMENT, true);
+  assert.ok(!("SAFE_FOR_XML" in P.PAGE_PURIFY) && !/SAFE_FOR_XML/.test(src));
+  assert.ok(Object.isFrozen(P.PAGE_PURIFY) && Object.isFrozen(P.PAGE_PURIFY.FORBID_TAGS));
+  assert.match(src, /opts\.purify\.sanitize\(cut\.text, Object\.assign\(\{\}, PAGE_PURIFY\)\)/);
+  assert.ok(src.indexOf(".sanitize(") < src.indexOf("pageCssIn(cut.css["), "the CSS goes back after the cleaning");
+});

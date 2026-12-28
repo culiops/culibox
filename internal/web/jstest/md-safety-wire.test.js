@@ -3,7 +3,7 @@
 // it"). The two previews, the dock's Preview (editormd.js) and the phone's viewer (viewer-tab.js), are DOM code that node cannot run,
 // so what is pinned here is the wiring that keeps them on the one safe path: both render through mdRenderFragment (mdsafe.js) and
 // neither sanitizes or parses markdown itself, mdRenderFragment passes MD_PURIFY to DOMPurify as a fragment and walks the result
-// with the policy functions, and no other script of the page makes HTML out of markdown or feeds DOMPurify. md-render.test.js runs
+// with the policy functions, and no other script of the page makes HTML out of markdown or feeds DOMPurify, but the Page view of an HTML file (pageclean.js). md-render.test.js runs
 // the walk on hostile fragments; the browser check of the task report runs the real DOMPurify and marked on the hostile file.
 const test = require("node:test");
 const assert = require("node:assert");
@@ -138,7 +138,9 @@ test("no other script of the page sanitizes, or makes HTML out of markdown", () 
     if (/\.sanitize\(/.test(text)) sanitizers.push(f);
     if (/\bmarked\.parse\(/.test(text)) parsers.push(f);
   }
-  assert.deepEqual(sanitizers, ["mdsafe.js"], "DOMPurify is fed in one place");
+  // Two callers, each with its own settings: markdown (MD_PURIFY) and an agent's HTML page (pageclean.js, PAGE_PURIFY, drawn only in a
+  // frame that runs no script and loads nothing: pageclean.test.js).
+  assert.deepEqual(sanitizers, ["mdsafe.js", "pageclean.js"], "DOMPurify is fed in these two places");
   assert.deepEqual(parsers, ["mdsafe.js"], "marked is called in one place");
 });
 
