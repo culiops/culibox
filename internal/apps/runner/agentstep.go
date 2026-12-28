@@ -246,7 +246,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	if msg := clipMessage(string(redact([]byte(as.RetryMessage), token))); msg != "" {
 		text += "\n\n" + msg
 	}
-	cfg, err := headlessConfig(as.Step.Model)
+	cfg, err := headlessConfig(as.Step.Model, as.Step.Tools)
 	if err != nil {
 		return fail(ClassCrash, "the agent's settings could not be made", err)
 	}
@@ -310,7 +310,7 @@ func (a *AgentExecutor) attempt(ctx context.Context, as AgentStep, instDir, sid 
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
 		Network: sn.network,
 		Name:    sn.name,
-		Argv:    headlessArgv(sid, schema.Bytes(), as.Step.Limits.USD, as.Step.Model),
+		Argv:    headlessArgv(sid, schema.Bytes(), as.Step.Limits.USD, as.Step.Model, as.Step.Tools),
 		Env:     headlessEnv(authEnv),
 		Egress:  sn.env,
 		Stdin:   strings.NewReader(text),

@@ -38,6 +38,12 @@ type Manifest struct {
 // NotifyNeedsYou is the one value notify may be set to.
 const NotifyNeedsYou = "needs_you"
 
+// The values an agent step's tools may be set to. Left out ("") it has them all.
+const (
+	ToolsRead = "read" // only the tools that read its files
+	ToolsNone = "none" // no tool at all: it answers from its prompt
+)
+
 // Schedule is when the app runs by itself.
 type Schedule struct {
 	Default  string `yaml:"default"`  // cron, 5 fields (D5)
@@ -107,6 +113,7 @@ type Step struct {
 	Prompt       string   `yaml:"prompt"`        // agent only, app-relative path
 	OutputSchema string   `yaml:"output_schema"` // required for agent steps
 	Model        string   `yaml:"model"`
+	Tools        string   `yaml:"tools" json:",omitempty"` // agent only
 	Limits       Limits   `yaml:"limits"`
 	RetryAgent   *Retry   `yaml:"retry_agent"` // checker step (D9)
 }

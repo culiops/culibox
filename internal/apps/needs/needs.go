@@ -667,7 +667,8 @@ func sortedUnique(in []string) []string {
 // held), a source, a credential kind (AWS access, GitHub access or a paid API on
 // a source that had none, a first agent step), a source on a step that did not
 // use it (see sourceUseGrows), a new input to a step that holds a credential
-// (see credInputsGrow), a schedule that fires more often (see
+// (see credInputsGrow), more tools for an agent step (see toolsGrow), a
+// schedule that fires more often (see
 // scheduleGrows), or more money or time: a higher paid-API price or cap
 // (per_month_usd, per_run_requests, usd_per_request, backfill_requests) or step
 // limit (usd, minutes).
@@ -727,7 +728,7 @@ func Grows(old, next *manifest.Manifest) bool {
 			return true
 		}
 	}
-	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) {
+	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) || toolsGrow(old, next) {
 		return true
 	}
 	if hasAgent(next) && !hasAgent(old) {
@@ -745,6 +746,32 @@ func Grows(old, next *manifest.Manifest) bool {
 func paidGrows(old, next manifest.PaidAPI) bool {
 	return next.PerMonthUSD > old.PerMonthUSD || next.PerRunRequests > old.PerRunRequests ||
 		next.USDPerRequest > old.USDPerRequest || next.BackfillRequests > old.BackfillRequests
+}
+
+// toolsGrow reports whether an agent step is offered tools it was not: none,
+// then the reading ones, then all (""). A step the old manifest did not have is
+// growth already, by its money limit (stepLimitsGrow).
+func toolsGrow(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		was, known := oldSteps[st.ID]
+		if known && st.Kind == "agent" && toolsRank(st.Tools) > toolsRank(was.Tools) {
+			return true
+		}
+	}
+	return false
+}
+
+// toolsRank orders manifest.Step.Tools by power. An unknown word of a stored
+// manifest is offered nothing by the runner, so it ranks with none.
+func toolsRank(tools string) int {
+	switch tools {
+	case "":
+		return 2
+	case manifest.ToolsRead:
+		return 1
+	}
+	return 0
 }
 
 // longestStepMinutes is how long a code step that names no limit may run

@@ -115,7 +115,7 @@ func (e *appsEngine) startOpen(ctx context.Context, req web.AppOpenRequest) (ses
 	}
 	ob, err := e.openPrep(ctx, runner.OpenRequest{
 		Instance:  in,
-		SessionID: req.SessionID, Model: req.Model, Copy: req.Copy,
+		SessionID: req.SessionID, Model: req.Model, Tools: req.Tools, Copy: req.Copy,
 	})
 	if err != nil {
 		var ref *runner.OpenRefused

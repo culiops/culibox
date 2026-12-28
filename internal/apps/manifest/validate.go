@@ -598,6 +598,9 @@ func (v *validator) codeStep(where string, s *Step) {
 	if s.Model != "" {
 		v.add(where, "model", "is for agent steps only")
 	}
+	if s.Tools != "" {
+		v.add(where, "tools", "is for agent steps only")
+	}
 	if s.Limits.USD != 0 {
 		v.add(where, "limits.usd", "%v: only an agent step has a money limit", s.Limits.USD)
 	}
@@ -644,6 +647,11 @@ func (v *validator) agentStep(where string, s *Step) {
 		v.add(where, "output_schema", "is required for an agent step")
 	} else if why := v.checkSchema(s.OutputSchema); why != "" {
 		v.add(where, "output_schema", "%q %s", s.OutputSchema, why)
+	}
+	switch s.Tools {
+	case "", ToolsRead, ToolsNone:
+	default:
+		v.add(where, "tools", "%q must be read or none, or left out", s.Tools)
 	}
 	if s.Model != "" && !modelRE.MatchString(s.Model) {
 		v.add(where, "model", "%q must be 1-64 lowercase letters, digits, . - [ ], starting with a letter or digit", s.Model)

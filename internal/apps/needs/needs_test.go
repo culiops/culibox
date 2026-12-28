@@ -694,3 +694,35 @@ func TestIdentityIsNotInTheHash(t *testing.T) {
 		}
 	}
 }
+
+// More tools for an agent step is more than was confirmed: it can then run
+// commands over what it is given. From none, to read, to all ("").
+func TestToolsGrow(t *testing.T) {
+	with := func(tools string) *manifest.Manifest {
+		m := fixture(t)
+		for i := range m.Steps {
+			if m.Steps[i].Kind == "agent" {
+				m.Steps[i].Tools = tools
+			}
+		}
+		return m
+	}
+	for _, c := range []struct {
+		old, next string
+		want      bool
+	}{
+		{"none", "read", true},
+		{"none", "", true},
+		{"read", "", true},
+		{"read", "none", false},
+		{"", "none", false},
+		{"", "read", false},
+		{"none", "none", false},
+		{"read", "read", false},
+		{"", "", false},
+	} {
+		if got := Grows(with(c.old), with(c.next)); got != c.want {
+			t.Errorf("tools %q to %q: Grows = %v, want %v", c.old, c.next, got, c.want)
+		}
+	}
+}

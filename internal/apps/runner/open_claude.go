@@ -15,12 +15,12 @@ import (
 
 // openArgv is the interactive command of an Open session: Claude Code
 // resuming the step's conversation, with the pinned config of an agent step
-// (the same --tools, --settings, --setting-sources user and no MCP server) and
+// (the step's own --tools, --settings, --setting-sources user and no MCP server) and
 // nothing of an unattended run: no -p, no --session-id, no --output-format,
 // no --json-schema, no --max-budget-usd. An empty model leaves the account's
 // default. The id is checked here, before it can reach argv: a value that
 // reads as a flag would be taken for one (launcher.ValidResumeID).
-func openArgv(sessionID, model string) ([]string, error) {
+func openArgv(sessionID, model, tools string) ([]string, error) {
 	if !launcher.ValidResumeID(sessionID) {
 		return nil, fmt.Errorf("runner: %q is not a conversation id", sessionID)
 	}
@@ -29,7 +29,7 @@ func openArgv(sessionID, model string) ([]string, error) {
 		argv = append(argv, "--model", model)
 	}
 	return append(argv,
-		"--tools", strings.Join(claudeTools, ","),
+		"--tools", strings.Join(toolsFor(tools), ","),
 		"--settings", stepbox.AgentDir+"/"+headlessSettingsFile,
 		"--setting-sources", "user",
 		"--strict-mcp-config",

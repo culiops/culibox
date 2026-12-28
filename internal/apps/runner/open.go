@@ -51,6 +51,9 @@ type OpenRequest struct {
 	SessionID string
 	// Model is the step's model, "" for the account's default.
 	Model string
+	// Tools is the step's manifest.Step.Tools: the session is offered no more
+	// than the step was.
+	Tools string
 	// Copy is the fresh copy of the kept conversation (CopyKeptConv). Its id
 	// names the box and the principal, and its data root is the open folder's
 	// one root (the executor's own is not used for it). PrepareOpen never removes it: on an
@@ -134,11 +137,11 @@ func (a *AgentExecutor) PrepareOpen(ctx context.Context, req OpenRequest) (*Open
 	if !ok {
 		return nil, &OpenRefused{Reason: reasonNoBoxLayer, Code: "box_unavailable", Err: errors.New("runner: the box layer cannot open a session")}
 	}
-	tail, err := openArgv(req.SessionID, req.Model)
+	tail, err := openArgv(req.SessionID, req.Model, req.Tools)
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := headlessConfig(req.Model)
+	cfg, err := headlessConfig(req.Model, req.Tools)
 	if err != nil {
 		return nil, fmt.Errorf("runner: the agent's settings could not be made: %w", err)
 	}

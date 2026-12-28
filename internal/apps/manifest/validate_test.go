@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"encoding/json"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
@@ -915,5 +916,49 @@ func TestValidateAcceptsHourlyCron(t *testing.T) {
 		if err := Validate(m, files); err != nil {
 			t.Errorf("%q: %v", line, err)
 		}
+	}
+}
+
+// An agent step may ask for fewer tools than all of them; a code step runs its
+// command and has no tools to ask about.
+func TestAgentStepTools(t *testing.T) {
+	for _, tools := range []string{"", "read", "none"} {
+		m, files := loadFixture(t)
+		step(t, m, "think").Tools = tools
+		if err := Validate(m, files); err != nil {
+			t.Errorf("agent step, tools %q: %v", tools, err)
+		}
+	}
+	for _, c := range []struct{ step, tools, want string }{
+		{"think", "shell", "must be read or none"},
+		{"think", "Read", "must be read or none"},
+		{"think", "all", "must be read or none"},
+		{"collect", "read", "is for agent steps only"},
+		{"collect", "none", "is for agent steps only"},
+		{"collect", "shell", "is for agent steps only"},
+	} {
+		m, files := loadFixture(t)
+		step(t, m, c.step).Tools = c.tools
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("step %s, tools %q: accepted", c.step, c.tools)
+			continue
+		}
+		for _, w := range []string{`step "` + c.step + `"`, "tools", c.want} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("step %s, tools %q: %q does not say %q", c.step, c.tools, err, w)
+			}
+		}
+	}
+
+	m, err := Parse([]byte("app: a\nsteps:\n  - {id: think, kind: agent, tools: none}\n"))
+	if err != nil || m.Steps[0].Tools != "none" {
+		t.Fatalf("tools in app.yaml: %+v, %v", m, err)
+	}
+	// A confirmed manifest is stored as JSON: a step without the field keeps
+	// the form it had.
+	b, err := json.Marshal(Step{ID: "think", Kind: "agent"})
+	if err != nil || strings.Contains(string(b), "Tools") {
+		t.Errorf("a step with no tools is stored as %s, %v", b, err)
 	}
 }

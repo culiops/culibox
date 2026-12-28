@@ -1033,3 +1033,71 @@ func TestAgentNoResultReasonHoldsStderrTail(t *testing.T) {
 		}
 	})
 }
+
+// A step's tools decide both what Claude Code is offered (--tools) and what it
+// may use without asking (permissions.allow).
+func TestHeadlessArgvTools(t *testing.T) {
+	argv := func(tools string) []string {
+		return headlessArgv("11111111-2222-3333-4444-555555555555", []byte(`{}`), 0.5, "sonnet", tools)
+	}
+	for _, c := range []struct{ tools, offered, allow string }{
+		{"", "Read,Glob,Grep,Bash,Write,Edit", `["Read","Glob","Grep","Bash","Write","Edit"]`},
+		{"read", "Read,Glob,Grep", `["Read","Glob","Grep"]`},
+		// An empty list, not null: nothing is allowed.
+		{"none", "", `[]`},
+		// A stored manifest is not validated again: an unknown word gets nothing.
+		{"shell", "", `[]`},
+	} {
+		a := argv(c.tools)
+		i := slices.Index(a, "--tools")
+		if i < 0 || i+1 >= len(a) || a[i+1] != c.offered {
+			t.Errorf("tools %q: argv %q, want --tools %q", c.tools, a, c.offered)
+		}
+		cfg, err := headlessConfig("sonnet", c.tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `{"model":"sonnet","permissions":{"allow":` + c.allow + `}}`; string(cfg[headlessSettingsFile]) != want {
+			t.Errorf("tools %q: settings %s, want %s", c.tools, cfg[headlessSettingsFile], want)
+		}
+	}
+	// A step that names no tools runs as it always did.
+	want := []string{
+		"/usr/local/bin/claude", "-p", "--session-id", "11111111-2222-3333-4444-555555555555",
+		"--output-format", "stream-json", "--verbose",
+		"--json-schema", `{}`,
+		"--max-budget-usd", "0.5",
+		"--model", "sonnet",
+		"--tools", "Read,Glob,Grep,Bash,Write,Edit",
+		"--settings", "/work/agent/settings.json",
+		"--setting-sources", "user",
+		"--strict-mcp-config",
+		"--mcp-config", "/work/agent/mcp.json",
+	}
+	if got := argv(""); !slices.Equal(got, want) {
+		t.Errorf("argv:\n got %q\nwant %q", got, want)
+	}
+}
+
+// The step of the manifest is what reaches the box: its argv and its settings.
+func TestAgentStepHasTheStepsTools(t *testing.T) {
+	a := newAgentRig(t)
+	var argv []string
+	var settings []byte
+	a.box.run = func(f *stepbox.Folder, s stepbox.Step) (stepbox.Result, error) {
+		argv = s.Argv
+		settings, _ = os.ReadFile(filepath.Join(f.Dir(), "agent", "settings.json"))
+		return stepbox.Result{Stdout: []byte(stream(sessionOf(s), goodOutput, 0.1))}, nil
+	}
+	as := a.as(1, "")
+	as.Step.Tools = "none"
+	if res := a.runAgent(as); !res.Outcome.OK() {
+		t.Fatalf("outcome %+v", res.Outcome)
+	}
+	if i := slices.Index(argv, "--tools"); i < 0 || argv[i+1] != "" {
+		t.Errorf("argv %q, want --tools with nothing", argv)
+	}
+	if !strings.Contains(string(settings), `"allow":[]`) {
+		t.Errorf("settings %s, want an empty allow list", settings)
+	}
+}
