@@ -1,1 +1,55 @@
-{"type":"object","additionalProperties":false,"required":[],"properties":{}}
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "lessons"
+  ],
+  "properties": {
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "situations"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "situations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "normal": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "line",
+          "situation",
+          "expected"
+        ],
+        "properties": {
+          "line": {
+            "type": "string"
+          },
+          "situation": {
+            "type": "string"
+          },
+          "expected": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

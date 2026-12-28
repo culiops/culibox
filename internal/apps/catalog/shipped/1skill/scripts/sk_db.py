@@ -288,6 +288,11 @@ _EDITS = ("select e.*, l.skill, l.lesson as lesson_text, l.expected from edit e 
           "join lesson l on l.tier = e.tier and l.id = e.lesson ")
 
 
+def edit_row(conn, tier, edit_id):
+    """One edit with its lesson's skill and words, as open_edits gives them; None when there is none."""
+    return conn.execute(_EDITS + "where e.tier = ? and e.id = ?", (tier, edit_id)).fetchone()
+
+
 def open_edits(conn, skill, tier=None):
     """The open suggestions of a skill, on one side or (tier None, to count or close them) on both."""
     return conn.execute(_EDITS + "where l.skill = ? and e.state in %s and (? is null or e.tier = ?) order by e.rowid"
@@ -361,6 +366,22 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
     return row["id"], ""
 
 
+def changes(edit):
+    """[{"old", "new"}] of an edit's row; ValueError when it holds anything else."""
+    found = json.loads(edit["changes_json"])
+    if not isinstance(found, list) or not all(
+            isinstance(c, dict) and isinstance(c.get("old"), str) and isinstance(c.get("new"), str) for c in found):
+        raise ValueError("not a list of changes")
+    return found
+
+
+def set_tried(conn, tier, edit_id, state, tries, tries_json="", failed_answer=""):
+    """What a test made of an edit. Its words are not touched."""
+    conn.execute("update edit set state = ?, tries = ?, tries_json = ?, "
+                 "failed_answer = case ? when '' then failed_answer else ? end where tier = ? and id = ?",
+                 (state, tries, tries_json, failed_answer, failed_answer, tier, edit_id))
+
+
 def offer(conn, tier, edit_id, now):
     """Mark an edit as shown to the person. The first time is what counts for stopping a look."""
     conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end "
@@ -415,9 +436,12 @@ def stop_unused(conn, now):
 
 # The end of a look.
 
-def end_look(conn, app_run, now):
+def end_look(conn, app_run, now, counted=True):
     """The look of this run ended: what `read` was given counts as read, and its 7 days start. What did not fit stays
-    new, and so does its run. Does nothing for a run with nothing due. `report` calls it."""
+    new, and so does its run. Does nothing for a run with nothing due. `report` calls it.
+
+    counted=False keeps the count of looks in a row that did not get to their end: for a look that read its lines and
+    could try none of its edits, which is due again every day."""
     look = chosen(conn, app_run)
     if not look or not look["due"]:
         return
@@ -426,4 +450,5 @@ def end_look(conn, app_run, now):
         conn.executemany("update %s set covered = 1 where tier = ? and id = ?" % table, [(tier, i) for i in ids])
     conn.execute("update run set covered = 1 where skill = ? and tier = ? and not exists(select 1 from line l "
                  "where l.tier = run.tier and l.run = run.id and l.covered = 0)", key)
-    conn.execute("update look set last_look = ?, unfinished = 0 where skill = ? and tier = ?", (now,) + key)
+    conn.execute("update look set last_look = ?, unfinished = case when ? then 0 else unfinished end "
+                 "where skill = ? and tier = ?", (now, counted) + key)
