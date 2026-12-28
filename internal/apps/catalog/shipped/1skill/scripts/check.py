@@ -157,6 +157,22 @@ def pairs(changes):
     return collections.Counter((sk_text.fold(c["old"]), sk_text.fold(c["new"])) for c in changes)
 
 
+def core(change):
+    """The change without the lines and sentences that its old and new words both begin with, and end with."""
+    old, new = sk_text.sentences(change["old"]), sk_text.sentences(change["new"])
+    shared, head, tail = min(len(old), len(new)), 0, 0
+    while head < shared and old[head] == new[head]:
+        head += 1
+    while tail < shared - head and old[-1 - tail] == new[-1 - tail]:
+        tail += 1
+    return " ".join(old[head:len(old) - tail]), " ".join(new[head:len(new) - tail])
+
+
+def cores(changes):
+    """What the changes change, in no order: it stays the same when the skill's text around it changes."""
+    return collections.Counter(c for c in map(core, changes) if c != ("", ""))
+
+
 def result(changes, text):
     """The text after the changes, folded; None when they cannot be applied to it."""
     try:
@@ -165,13 +181,14 @@ def result(changes, text):
         return None
 
 
-def same_words(changes, before, text):
-    """Whether changes say what `before` said: the same changes in any order, the same skill after them (so more old
-    lines around them make no difference), or a rule that holds the earlier one."""
-    if pairs(changes) == pairs(before):
+def same_words(changes, before, text, answered=False):
+    """Whether changes say what `before` said: the same changes in any order, whatever unchanged lines stand around
+    them, or the same skill after them. A rule with more beside it is the same only for one the person answered, which
+    it has to hold as whole sentences."""
+    if pairs(changes) == pairs(before) or cores(changes) and cores(changes) == cores(before):
         return True
     if not changes[0]["old"] and not before[0]["old"]:
-        return sk_text.fold(before[0]["new"]) in sk_text.fold(changes[0]["new"])
+        return answered and sk_text.holds_sentences(changes[0]["new"], before[0]["new"])
     after = result(changes, text)
     return after is not None and after == result(before, text)
 
@@ -186,9 +203,10 @@ def words_taken(look, lesson_id, changes):
     there = False
     for r in rows:
         before = json.loads(r["changes_json"])
-        same = same_words(changes, before, text)
+        same = same_words(changes, before, text, answered=bool(r["answer"]))
         # What the person answered is not asked again with more changes beside it either.
-        if r["answer"] and (same or not pairs(before) - pairs(changes)):
+        held = not pairs(before) - pairs(changes) or cores(before) and not cores(before) - cores(changes)
+        if r["answer"] and (same or held):
             return r["answer"]
         if same and r["state"] == sk_db.FOLDED:
             return "folded"

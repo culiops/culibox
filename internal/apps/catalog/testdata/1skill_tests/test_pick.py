@@ -1,5 +1,6 @@
 """`pick`: what of `read`'s answer is kept, and which lessons `suggest` is asked about. All data is made up."""
 import json
+import os
 import unicodedata
 import unittest
 from unittest import mock
@@ -144,9 +145,12 @@ class QuoteTests(Case):
 
     def test_a_quote_is_not_too_short_unless_it_is_the_whole_message(self):
         self.assertEqual(self.heard("it is not safe to go on", "not safe", "safe", "to go on", "it is"),
-                         ["not safe", "to go on"])  # 8 characters
+                         ["not safe", "to go on", "it is"])  # two words are enough
         self.setUp()
-        self.assertEqual(self.heard("please be calm now", "be calm", "be calm now"), ["be calm now"])  # 7 are too few
+        self.assertEqual(self.heard("please publish the released notes", "publish", "released", "please", "notes"),
+                         ["released"])  # one word needs 8 characters
+        self.setUp()
+        self.assertEqual(self.heard("please say - no to that", "- no", "say - no"), ["say - no"])  # a dash is no word
         self.setUp()
         for said, quote in (("ok go", "ok go"), ("  Stop! ", "Stop"), ("no.", "no.")):
             with self.subTest(said=said):
@@ -154,6 +158,31 @@ class QuoteTests(Case):
                 self.assertEqual(self.heard(said, quote), [quote])
         self.setUp()
         self.assertEqual(self.heard("ok go", "k", "ok", "go"), [])
+
+    def test_two_words_are_enough_in_any_language(self):
+        for said, quote in (("câu này bớt chữ đi", "bớt chữ"), ("다음부터는 묻지 마세요 제발", "묻지 마세요")):
+            with self.subTest(quote=quote):
+                self.setUp()
+                self.assertEqual(self.heard(said, quote, quote.split()[0]), [quote])
+
+    def test_an_elided_word_leaves_the_next_one_whole(self):
+        for said in ("l'agent ne doit pas publier", "l\u2019agent ne doit pas publier"):
+            with self.subTest(said=said):
+                self.setUp()
+                self.assertEqual(self.heard(said, "agent ne doit pas", "gent ne doit pas"), ["agent ne doit pas"])
+        self.setUp()
+        self.assertEqual(self.heard("do not tell l'agent that", "do not tell l", "do not tell l'"), [])
+        self.setUp()
+        self.assertEqual(self.heard("n'envoie pas l'SMS tout seul", "SMS tout seul"), ["SMS tout seul"])
+
+    def test_the_tail_of_an_english_word_is_no_word(self):
+        said = "don't stop, we'll see about it, isn't it done, you've been told, I'm sure it's fine, he'd go, we're in"
+        self.assertEqual(self.heard(said, "t stop", "ll see about", "t it done", "ve been told", "m sure", "s fine",
+                                    "d go", "re in"), [])
+
+    def test_the_prompt_says_what_is_enough(self):
+        with open(os.path.join(helpers.APP_DIR, "prompts", "read.md"), encoding="utf-8") as f:
+            self.assertIn("at least 2 words, or 8 characters, or the whole message", f.read())
 
     def test_vietnamese_in_both_forms(self):
         for form in ("NFC", "NFD"):

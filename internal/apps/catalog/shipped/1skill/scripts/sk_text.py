@@ -1,5 +1,6 @@
 """Words a person or an agent wrote: what in them cannot be seen, how a quote is compared and a text cut, what an
 edit of a skill would do, and the lines a suggestion carries when a box may be behind it."""
+import functools
 import itertools
 import re
 import unicodedata
@@ -105,23 +106,28 @@ def one_line(s, limit):
 _UNSPACED_RE = re.compile("[\u0e00-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
                           "\U00020000-\U0003ffff]")
 _JOINERS = "'\u2019-\u2010\u2011"  # between two letters these are inside one word: don't, re-publish
-# A shorter quote says too little to trace a lesson to what was meant, unless it is all that was said: "ok", "safe" and
-# "publish" are below it, "not safe" and "đừng hỏi" reach it. A character of a script without spaces counts as two.
-QUOTE_CHARS = 8
+# Enough to trace a lesson to what was meant: 2 words, or 8 characters, or the whole message. "ok" and "safe" are none
+# of these, "bớt chữ" is two words. A character of a script without spaces counts as two.
+QUOTE_WORDS, QUOTE_CHARS = 2, 8
+# After an apostrophe an elided word begins the next one (l'agent), but not where the tail of an English word does.
+_APOSTROPHES = "'\u2019"
+_TAIL_RE = re.compile(r"(?i)(?:t|s|d|m|re|ve|ll)(?!\w)")
 
 
 def _wordy(c):
     return unicodedata.category(c)[0] in "LMN" and not _UNSPACED_RE.match(c)
 
 
-def _in_word(s, at):
-    """Whether the place `at` of s is inside a word."""
+def _in_word(s, at, start):
+    """Whether the place `at` of s is inside a word, for a quote that starts or ends there."""
     if not 0 < at < len(s):
         return False
     before, after = s[at - 1], s[at]
     if after in _JOINERS:
         return _wordy(before) and at + 1 < len(s) and _wordy(s[at + 1])
     if before in _JOINERS:
+        if start and before in _APOSTROPHES and not _TAIL_RE.match(s, at):
+            return False
         return _wordy(after) and at > 1 and _wordy(s[at - 2])
     return _wordy(before) and _wordy(after)
 
@@ -134,18 +140,39 @@ def _bare(s):
 
 def quoted(quote, text):
     """The quote as it stands in text, word for word after folding both; "" when it does not, when it would start or
-    end inside a word or a character, when it holds no letter or digit, or when it is short and not all that was said."""
+    end inside a word or a character, when it holds no letter or digit, or when it is not enough."""
     quote, text = fold(quote), fold(text)
     if not any(c.isalnum() for c in quote):
         return ""
-    if sum(2 if _UNSPACED_RE.match(c) else 1 for c in quote) < QUOTE_CHARS and _bare(quote) != _bare(text):
+    if (sum(any(c.isalnum() for c in word) for word in quote.split()) < QUOTE_WORDS
+            and sum(2 if _UNSPACED_RE.match(c) else 1 for c in quote) < QUOTE_CHARS and _bare(quote) != _bare(text)):
         return ""
     at = text.find(quote)
     while at >= 0:
-        if not any(_inside(text, place) or _in_word(text, place) for place in (at, at + len(quote))):
+        ends = (at, True), (at + len(quote), False)
+        if not any(_inside(text, place) or _in_word(text, place, start) for place, start in ends):
             return quote
         at = text.find(quote, at + 1)
     return ""
+
+
+# Sentences.
+
+_SENTENCE_RE = re.compile(r"(?<=[.!?\u2026])\s+|(?<=[\u3002\uff01\uff1f])")
+
+
+def sentences(s):
+    """The sentences of s, line by line, each folded."""
+    parts = (fold(part) for line in s.split("\n") for part in _SENTENCE_RE.split(line))
+    return [part for part in parts if part]
+
+
+def holds_sentences(new, earlier):
+    """Whether the sentences of `earlier` stand whole, one after another, in `new`, however lines break and whatever
+    ends or capitalizes them."""
+    held, sought = ([x.rstrip(".!?\u2026\u3002\uff01\uff1f ").casefold() for x in sentences(_LIST_MARK_RE.sub("", fold(s)))]
+                    for s in (new, earlier))
+    return bool(sought) and any(held[i:i + len(sought)] == sought for i in range(len(held)))
 
 
 # Counting.
@@ -290,9 +317,15 @@ def load_hazards(text):
     return found
 
 
+@functools.lru_cache(maxsize=2)
+def _hazards_before(text):
+    """The same text is asked about for every lesson of a run: it is read once."""
+    return load_hazards(text)
+
+
 def runs_a_command(before, after, changes):
     """Whether the changes would add or alter what runs while the skill loads."""
-    return load_hazards(before) != load_hazards(after) or any(
+    return _hazards_before(before) != load_hazards(after) or any(
         "!`" in c["new"] or "!$" in c["new"] or _FENCE_RE.search(c["new"]) for c in changes)
 
 
@@ -354,6 +387,7 @@ def marks(changes, text, tier, conflict):
             found.add("removes")
         at = text.find(old) if old else -1
         if (_code(new) - _code(old) or new.count("`") > old.count("`") or new.count("~~~") > old.count("~~~")
+                or new.count("<!--") > old.count("<!--")  # words a reader of the page does not see
                 or at >= 0 and any(a <= at and at + len(old) <= b for a, b in spans)):
             found.add("code")
         for name, pattern in (("address", _ADDRESS_RE), ("path", _PATH_RE)):

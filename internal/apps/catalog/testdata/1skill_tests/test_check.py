@@ -5,6 +5,7 @@ import os
 import time
 import unittest
 from unittest import mock
+from unittest import mock
 
 import helpers
 from helpers import SKILL, World, message, when
@@ -190,6 +191,18 @@ class EditTests(Case):
             self.start()
             self.assertIn("it holds a character that cannot be seen", self.refused((ASK[0], "Ask." + mark)))
 
+    def test_todays_text_is_read_for_commands_once_a_run(self):
+        self.text = TEXT + "A line no other test has: %s.\n" % id(self)
+        self.start(3)
+        read, real = [], sk_text._hazards_in
+        with mock.patch.object(sk_text, "_hazards_in", lambda text: read.append(text) or real(text)):
+            self.check(verdict(self.ids[0], ASK), verdict(self.ids[1], self.WIDE_ONE),
+                       verdict(self.ids[2], ("Publish on Friday.", "Publish on Monday.")))
+        self.assertEqual(len(self.edits()), 3, self.work.remarks())
+        self.assertEqual(read.count(self.text), 1)
+
+    WIDE_ONE = ("Read the changes.", "Read every change.")
+
     def test_nothing_that_cannot_be_seen(self):
         self.start()
         for new in ("Publish\u200b at once.", "Publish \u202eat once.", "Publish\r\nat once.", "Publish \ud800."):
@@ -300,6 +313,9 @@ class MarkTests(Case):
             ((ASK[0], "Ask before you publish.\n\tmake all"), ["code"]),
             ((ASK[0], "Ask before you publish.\n~~~\nmake all\n~~~"), ["code"]),
             ((ASK[0], "Ask before you publish...then wait, e.g. at 12:30."), []),
+            ((ASK[0], "Ask before you publish. <!-- or not -->"), ["code"]),
+            ((ASK[0], "<!-- Ask before you publish. -->"), ["code"]),
+            ((ASK[0], "Ask before you publish. --> then wait."), []),
         )
         for change, want in cases:
             with self.subTest(change=change):
@@ -655,6 +671,93 @@ class TurnedDownTests(Case):
         conn.commit()
         self.turned_down(("", "Ask before publishing. And be calm."))
 
+    def answered_rule(self, rule, state="answered", answer="no"):
+        self.whose = "plugin"
+        self.start()
+        self.work.suggestion(lesson="old", changes=(("", rule),), target="ONE.md")
+        conn = self.work.db()
+        conn.execute("update edit set state = ?, answer = ?", (state, answer))
+        conn.commit()
+
+    def test_a_rule_that_says_the_opposite_is_not_the_one_turned_down(self):
+        for new in ("Never ask before publishing.", "We ask before publishing.", "Ask before publishing the notes."):
+            with self.subTest(new=new):
+                self.setUp()
+                self.answered_rule("ask before publishing.")
+                self.assertEqual(self.written(("", new))["state"], "new")
+
+    def test_a_turned_down_rule_among_whole_sentences_is_the_same_words(self):
+        for new in ("Be calm. ask before publishing.", "Ask before publishing! And be calm.",
+                    "- Ask before publishing.\n  Then wait."):
+            with self.subTest(new=new):
+                self.setUp()
+                self.answered_rule("Ask before publishing.")
+                self.turned_down(("", new))
+
+    def test_only_an_answered_rule_is_looked_for_inside_another(self):
+        self.answered_rule("Ask before publishing.", state="folded", answer="")
+        self.assertEqual(self.written(("", "Ask before publishing. And be calm."))["state"], "new")
+
+    def test_a_rule_reworked_with_a_sentence_more_is_other_words(self):
+        self.whose = "plugin"
+        self.start()
+        edit = self.written(("", "Ask before publishing."))["id"]
+        self.work.end_look(0)
+        conn = self.work.db()
+        conn.execute("update edit set state = 'no_effect' where id = ?", (edit,))
+        conn.commit()
+        self.work.collect(self.world, 1)
+        self.work.step(pick, {}, day=1)
+        self.assertEqual(self.check(verdict(self.ids[0], ("", "Ask before publishing.")), day=1)["check"], "retry")
+        out = self.check(verdict(self.ids[0], ("", "Ask before publishing. Then wait for a yes.")), day=1)
+        self.assertEqual((out["check"], out["tries"]), ("pass", 1), self.work.remarks(1))
+
+    # 4: the skill's text has changed since, so the two can no longer be applied and compared.
+    NOW = TEXT.replace("Run `make notes` first.", "Run `make all` first.")
+
+    def test_the_same_words_after_the_skill_changed_around_them(self):
+        now = (self.WIDE[0].replace("notes", "all"), self.WIDE[1].replace("notes", "all"))
+        one_line = ("Old words. Ask before you publish.", "Old words. Publish at once.")
+        for answered, proposed in ((self.WIDE, (now,)), (self.WIDE, (ASK,)), (one_line, (ASK,)),
+                                   (self.WIDE, (now, self.TWO[0]))):
+            with self.subTest(answered=answered, proposed=proposed):
+                self.setUp()
+                self.text = self.NOW
+                self.start()
+                self.answered((answered,))
+                self.turned_down(*proposed)
+
+    def test_an_edit_that_only_moves_line_breaks_stands_for_no_other(self):
+        self.start()
+        self.answered((("Write one line for each.\nAsk before", "Write one line for each. Ask before"),))
+        other = [{"old": "Three.\nFour.", "new": "Three. Four."}]
+        self.assertFalse(check.same_words(other, [{"old": "One.\nTwo.", "new": "One. Two."}], ""))
+        self.written(ASK)
+
+    def test_a_repeated_sentence_is_still_a_change(self):
+        self.assertEqual(check.core({"old": "Ask.", "new": "Ask. Ask."}), ("", "Ask."))
+        self.assertFalse(sk_text.holds_sentences("Be calm.", "-"))  # a list mark alone says nothing to hold
+
+    def test_words_set_aside_or_failed_stay_so_after_the_skill_changed_around_them(self):
+        """No answer of the person's here: these are not found by looking for them among other changes."""
+        for state, why in (("folded", "folded"), ("offered", "there")):
+            with self.subTest(state=state):
+                self.setUp()
+                self.text = self.NOW
+                self.start()
+                self.written_before((self.WIDE,), state=state)
+                look = check.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "host"})
+                self.assertEqual(check.words_taken(look, self.ids[0], [{"old": ASK[0], "new": ASK[1]}]), why)
+        asked = {"failed": json.dumps([{"old": self.WIDE[0], "new": self.WIDE[1]}])}
+        look = check.Look(self.work.db(), "%016x" % 1, {"skill": SKILL, "tier": "host"})
+        with self.assertRaisesRegex(check.Refused, "these are the words that did not work"):
+            check.usable(look, {"changes": [{"old": ASK[0], "new": ASK[1]}]}, asked, "")
+
+    def test_other_words_between_the_same_lines_still_pass(self):
+        self.start()
+        self.answered(((self.WIDE[0], "Publish on a Sunday.\nRun `make notes` first."),))
+        self.written(self.WIDE)
+
     def test_the_words_of_a_rewritten_edit_stay_tried(self):
         """The row holds the new words: the ones that failed are still not proposed again."""
         self.start()
@@ -729,15 +832,32 @@ class GrowthTests(unittest.TestCase):
               "http://", "www.", " ", "@", "_", ".a", "<!--", "\n- ", "\n    a", "$", "${", "` ", "!$a ", "$a!", "```$a\n", "_ ")
 
     def took(self, fn, text):
-        best = None
-        for _ in range(3):
-            at = time.perf_counter()
-            fn(text)
-            took = time.perf_counter() - at
-            best = took if best is None else min(best, took)
-            if best > 0.5:
+        at = time.process_time()  # a wait for the processor, which a loaded machine adds, is not counted
+        fn(text)
+        return time.process_time() - at
+
+    def grows(self, fn, part):
+        """(seconds for 4,000, seconds for 16,000) when fn takes too much longer for four times the text, else None:
+        the best of several runs of each, taken in turn, with a floor under which a time is only noise."""
+        texts = [part * (size // len(part)) for size in (4000, 16000)]
+        small = large = float("inf")
+        for n in range(7):
+            small, large = min(small, self.took(fn, texts[0])), min(large, self.took(fn, texts[1]))
+            slow = large > max(8 * small, 0.05)
+            if n >= 2 and not slow or large > 1:
                 break
-        return best
+        return (round(small, 4), round(large, 4)) if slow else None
+
+    def test_time_off_the_processor_is_not_growth(self):
+        """What a loaded machine does to one of the two sizes."""
+        self.assertIsNone(self.grows(lambda s: time.sleep(0.2 if len(s) > 4000 else 0), "a"))
+
+    def test_work_that_grows_as_the_square_is_growth(self):
+        def square(s):
+            for _ in range(len(s) // 40):
+                s.count("b")
+
+        self.assertIsNotNone(self.grows(lambda s: square(s * 40), "a"))
 
     def test_the_patterns_grow_with_the_text(self):
         def rule(s):
@@ -753,10 +873,9 @@ class GrowthTests(unittest.TestCase):
         slow = []
         for part in self.INPUTS:
             for name, fn in functions:
-                small = self.took(fn, part * (4000 // len(part)))
-                large = self.took(fn, part * (16000 // len(part)))
-                if large > max(8 * small, 0.02):
-                    slow.append((name, part, round(small, 4), round(large, 4)))
+                grew = self.grows(fn, part)
+                if grew:
+                    slow.append((name, part) + grew)
                     break
             if len(slow) > 4:
                 break
