@@ -143,5 +143,7 @@ test("the words wrap, and Copy is at the tap height on the phone", () => {
     return m[2];
   };
   assert.match(rule("app.css", "#app-runs-page .apprun-edit-text"), /white-space: pre-wrap; overflow-wrap: anywhere;/);
+  // The report's blocks hold the same words (before and after, a saved note): a phone must not cut a line off at its edge.
+  assert.match(rule("app.css", "#app-runs-page .apprun-report pre"), /white-space: pre-wrap; overflow-wrap: anywhere;/);
   assert.match(rule("phone.css", "#app-runs-page .apprun-edit-copy"), /min-height: var\(--tap\);/);
 });

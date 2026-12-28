@@ -3410,6 +3410,8 @@
     #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
     #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }
+    /* A report's blocks often hold prose to be read before it is copied (a skill's words, a saved note): they wrap, as the findings' do. */
+    #app-runs-page .apprun-report pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     /* The findings under the report (apprun.js): a row each, the buttons wrapping below the title when the width is short. */
     #app-runs-page .apprun-finding { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
