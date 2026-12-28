@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -48,7 +49,8 @@ func FuzzReadClaude(f *testing.F) {
 			t.Fatalf("saved: %v, %d of a box, %d of the Host", err, len(tr.Saved), len(host.Saved))
 		}
 		for n := range host.Saved {
-			if !claudeSession.MatchString(n.Session) || !strings.HasSuffix(n.Name, ".md") || strings.Contains(n.Name, "/") || len(n.Name) > maxNoteName {
+			if !claudeSession.MatchString(n.Session) || !strings.HasSuffix(n.Name, ".md") || strings.Contains(n.Name, "/") || len(n.Name) > maxNoteName ||
+				!path.IsAbs(n.Dir) || path.Base(n.Dir) != claudeMemoryDir || len(n.Dir) > maxFolderBytes {
 				t.Fatalf("saved %q of %q", n.Name, n.Session)
 			}
 		}

@@ -3,6 +3,7 @@ package skillruns
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // The credentials are built from pieces, so that no scanner of this repository
@@ -124,24 +125,26 @@ func TestCleanKeepsAnEmojisMark(t *testing.T) {
 	}
 }
 
-// A value that only stands for one is no credential.
-func TestCleanKeepsPlaceholders(t *testing.T) {
+// The one value that is no credential: a variable written in capitals, and
+// nothing more.
+func TestCleanKeepsVariables(t *testing.T) {
 	for _, s := range []string{
 		"Authori" + "zation: Bearer $TOKEN",
 		"curl -H \"Authori" + "zation: Bearer ${API_TOKEN}\" x",
-		"Authori" + "zation: Bearer <your-token>",
-		"pass" + "word: <your password>",
+		"-H 'Authori" + "zation: Bearer $TOKEN'",
+		`sh -c 'curl -H "Authori` + `zation: Bearer $TOKEN"'`,
+		`"Authori` + `zation": "Bearer $TOKEN"`,
+		"pass" + "word: \"$DB_PASSWORD\"",
 		"pass" + "word=$PASSWORD",
-		"api_" + "key: {{ api_key }}",
 		"access_to" + "ken = \"${TOKEN}\"",
-		"client_sec" + "ret: ...",
-		"to" + "ken: ***",
-		"**Pass" + "word:** xxx",
-		"APP_SEC" + "RET=xxxxxxxx",
+		`{"pass` + `word": "$PW"}`,
+		"client_sec" + "ret='$CLIENT_SECRET'",
 		"export API_TO" + "KEN=$API_TOKEN\necho done",
-		"clone https://user:$TOKEN@example.com/x",
-		"clone https://$USER:${PASS}@example.com/x",
+		"export API_TO" + "KEN=$API_TOKEN \\\n  cmd",
+		"export API_TO" + "KEN=$API_TOKEN\\\n  cmd",
 		"set to" + "ken: `$TOKEN`, then go.",
+		"(api_" + "key=$KEY); run",
+		"APP_SEC" + "RET=$APP_SECRET;",
 	} {
 		if text, leftOut := Clean(s, 200); leftOut || text != s {
 			t.Errorf("Clean(%q) = %q, %v", s, text, leftOut)
@@ -150,20 +153,78 @@ func TestCleanKeepsPlaceholders(t *testing.T) {
 			t.Errorf("safeText(%q) is false", s)
 		}
 	}
-	// A real value beside a placeholder, or one that only starts like one.
-	for name, s := range map[string]string{
-		"after a placeholder":    "pass" + "word: $OLD\npass" + "word: " + "hunter2",
-		"starts like a variable": "pass" + "word: " + "$Uper$ecret1",
-		"starts with a mark":     "pass" + "word: " + "xxxhunter2",
-		"a variable and more":    "pass" + "word: " + "$X-hunter2",
-		"a default in braces":    "pass" + "word: " + "${PW:-hunter2}",
-		"a value in brackets":    "pass" + "word: " + "<hunter2!>x",
-		"dots and more":          "to" + "ken: " + "...hunter2",
-		"a login, one real":      "https://$USER:" + "hunter2" + "@example.com",
-		"a real bearer":          "Authori" + "zation: Bearer " + "abc123def456",
-	} {
+}
+
+// Everything else behind a credential's name is a value, however much it looks
+// like it stands for one.
+func TestCleanLeavesPlaceholderLookalikesOut(t *testing.T) {
+	pw, value := "pass"+"word", "Sup3r"+"1x9"
+	cases := []string{
+		"***" + pw + ":*** " + value,
+		pw + ": *** " + value,
+		pw + ": ... " + value,
+		pw + "=<user> " + value,
+		pw + "=xxx," + value,
+		pw + "=xxx@" + value,
+		pw + "=xxx|" + value,
+		pw + "=xxx\\" + value,
+		pw + ":\n***\n" + value,
+		pw + "=<" + value + ">",
+		pw + "={{" + value + "}}",
+		pw + "=<" + strings.Repeat("a1B2", 10) + ">",
+		pw + ": <your password>",
+		pw + ": {{ db_" + pw + " }}",
+		pw + ": ...",
+		pw + ": ***x",
+		pw + ": xxx",
+		"**Pass" + "word:** xxx",
+		pw + ": $lowercase",
+		pw + ": $Uper$ecret1",
+		pw + ": ${lower}",
+		pw + ": ${PW:-" + value + "}",
+		pw + ": $PW-" + value,
+		pw + ": $PW." + value,
+		pw + ": $PW@" + value,
+		pw + ": $PW|" + value,
+		pw + ": $PW\\" + value,
+		pw + `="$PW ` + value + `"`,
+		pw + `=$PW"` + value + `"`,
+		pw + `="$PW"` + value,
+		pw + `="$PW'` + value,
+		pw + ": ${PW" + value,
+		pw + ": $OLD\n" + pw + ": " + value,
+		"https://user:$TOKEN@example.com/x",
+		"Authori" + "zation: Bearer $token",
+		"Authori" + "zation: Bearer <token>",
+	}
+	for _, s := range cases {
 		if text, leftOut := Clean(s, 200); !leftOut {
-			t.Errorf("%s: kept %q", name, text)
+			t.Errorf("Clean(%q) kept %q", s, text)
+		}
+		if safeText(s) {
+			t.Errorf("safeText(%q) is true", s)
+		}
+	}
+}
+
+// The look at a value costs next to nothing beside the rest of the check: a
+// box writes what text it likes, a megabyte of colons too.
+func TestCleanStaysLinear(t *testing.T) {
+	const size = 1 << 20
+	took := func(s string) time.Duration {
+		start := time.Now()
+		Clean(s, 100)
+		return time.Since(start)
+	}
+	plain := took(strings.Repeat("word ", size/5))
+	for name, s := range map[string]string{
+		"colons":    "$" + strings.Repeat(":", size),
+		"equals":    "$" + strings.Repeat(":=", size/2),
+		"variables": strings.Repeat("pass"+"word=$A ", size/12),
+		"names":     "$" + strings.Repeat("to"+"ken ", size/6),
+	} {
+		if d := took(s); d > 10*plain+300*time.Millisecond {
+			t.Errorf("%s: %v, plain text of the size %v", name, d, plain)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package skillruns
 
 import (
+	"bytes"
 	"regexp"
 	"strings"
 	"unicode"
@@ -68,7 +69,12 @@ func credential(s string) bool { return credentialIn(s, visible(s)) }
 // cannot be seen, which can split one) and with the lines of seen joined (a
 // wrapped token, a value under its name).
 func credentialIn(s, seen string) bool {
-	s, seen = unplaced(s), unplaced(seen) // before lines are joined: a next line is not part of a value
+	// Before lines are joined: a next line is not part of a variable's name.
+	if plain := unvaried(s); seen == s {
+		s, seen = plain, plain
+	} else {
+		s, seen = plain, unvaried(seen)
+	}
 	if hasCredential(s) || seen != s && hasCredential(seen) {
 		return true
 	}
@@ -82,27 +88,58 @@ func credentialIn(s, seen string) bool {
 	return hasCredential(joined.String())
 }
 
-// placeholderAt is a separator with a value behind it that only stands for one:
-// $VAR, ${VAR}, <x>, {{x}}, ..., *** or xxx, and nothing more. A variable's name
-// is all capitals or none, as they are written: $Pa55 is taken for a password.
-var placeholderAt = regexp.MustCompile("^[:=][ \t\r\n*_\"'`]*(?:(?i:bearer|basic|token|apikey)[ \t]+[*_\"'`]*)?" +
-	`(?:\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)|\$\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\}|<[A-Za-z][A-Za-z0-9 _.-]{0,39}>|` +
-	`\{\{[ A-Za-z0-9_.-]{1,60}\}\}|\.{3,}|…|\*{3,}|[xX]{3,})` +
-	"[*_\"'`]*(?:$|[\\s,;)\\]}@|\\\\]|\\.(?:\\s|$))")
+// The one value that is no credential is the name of a variable in capitals,
+// $NAME or ${NAME}, as a whole: quotes or backticks may stand around it, and it
+// ends there. What only looks like it stands for a value (<x>, ***, $name) can
+// be a password all the same.
+const (
+	variable = `\$(?:[A-Z_][A-Z0-9_]*|\{[A-Z_][A-Z0-9_]*\})`
+	// afterQuote is what may follow a closing quote: a quote may close around it.
+	afterQuote = "(?:$|[\\s,;)}\\]\\\\]|\\.(?:\\s|$)|[\"'`](?:$|[\\s,;)}\\]]))"
+)
 
-// unplaced is s without the separators that give a placeholder, so that no
-// rule reads one as a value given to a name.
-func unplaced(s string) string {
-	if !strings.ContainsAny(s, "$<{*…") && !strings.Contains(s, "...") && !strings.Contains(s, "xxx") && !strings.Contains(s, "XXX") {
+// variableAt is a separator behind a credential's name with nothing but a
+// variable given by it.
+var variableAt = regexp.MustCompile("^[:=][ \t]*" +
+	"(?:[\"'`]?(?i:bearer|basic|token|apikey)[ \t]+)?" +
+	"(?:\"" + variable + "\"" + afterQuote + "|'" + variable + "'" + afterQuote + "|`" + variable + "`" + afterQuote +
+	"|" + variable + "(?:[\\s,;)]|\\\\\r?\n|\\\\$|$|[\"'`]" + afterQuote + "))")
+
+// unvaried is s with the separator of every name that is given only a variable
+// turned into a full stop, so that no rule reads the variable as a value. It
+// looks only where a credential's name stands: a text of a box's choosing must
+// not cost more than finding the names in it.
+func unvaried(s string) string {
+	if !strings.Contains(s, "$") {
 		return s
 	}
+	low := []byte(s) // the same length, so that offsets hold in s
+	for i, c := range low {
+		if 'A' <= c && c <= 'Z' {
+			low[i] = c + 'a' - 'A'
+		}
+	}
 	var out []byte
-	for i := 0; i < len(s); i++ {
-		if (s[i] == ':' || s[i] == '=') && placeholderAt.MatchString(s[i:]) {
-			if out == nil {
-				out = []byte(s)
+	for _, m := range credentialMarks {
+		if m.name == "://" { // no variable stands for a part of an address
+			continue
+		}
+		for from := 0; ; {
+			i := bytes.Index(low[from:], []byte(m.name))
+			if i < 0 {
+				break
 			}
-			out[i] = ' '
+			from += i + len(m.name)
+			sep := from // the marks of Markdown or code may stand before it
+			for sep < len(s) && strings.IndexByte("*_\"'` \t", s[sep]) >= 0 {
+				sep++
+			}
+			if sep < len(s) && (s[sep] == ':' || s[sep] == '=') && variableAt.MatchString(s[sep:]) {
+				if out == nil {
+					out = []byte(s)
+				}
+				out[sep] = '.'
+			}
 		}
 	}
 	if out == nil {

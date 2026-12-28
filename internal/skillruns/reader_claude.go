@@ -101,6 +101,8 @@ type claudeReader struct {
 	want func(skill string) bool
 	// only, when set, says which lines are read at all.
 	only func(line []byte) bool
+	// stop, when set, says the time for reading ran out.
+	stop func() bool
 	out  Transcript
 	seen map[string]struct{} // record ids
 	asks map[string]bool     // question dialogs without an answer yet
@@ -134,9 +136,13 @@ func ReadClaude(r io.Reader, tier Tier, want func(skill string) bool) (Transcrip
 // can start a run are decoded, which is many times faster. Its runs have no
 // messages, counts or times of their end.
 func readClaudeStarts(r io.Reader, tier Tier) (Transcript, error) {
+	return newClaudeStartsReader(tier).read(r)
+}
+
+func newClaudeStartsReader(tier Tier) *claudeReader {
 	c := newClaudeReader(tier, func(string) bool { return true })
 	c.only = claudeMayStart
-	return c.read(r)
+	return c
 }
 
 // claudeMayStart reports a line that may hold a Skill call, a command or the
@@ -454,8 +460,9 @@ func (c *claudeReader) saves(session string, b claudeBlock) {
 	}
 	file := path.Clean(in.FilePath)
 	name := path.Base(file)
-	if path.Base(path.Dir(file)) == claudeMemoryDir && strings.HasSuffix(name, ".md") && len(name) <= maxNoteName {
-		c.saving[b.ID] = SavedNote{Session: session, Name: strings.Clone(name)}
+	if dir := path.Dir(file); path.Base(dir) == claudeMemoryDir && len(dir) <= maxFolderBytes &&
+		strings.HasSuffix(name, ".md") && len(name) <= maxNoteName {
+		c.saving[b.ID] = SavedNote{Session: session, Dir: strings.Clone(path.Dir(file)), Name: strings.Clone(name)}
 	}
 }
 
@@ -659,6 +666,10 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 			c.unread()
 		}
 		for _, p := range pairs {
+			// One line can hold seconds of work here, and reading it is over.
+			if c.stop != nil && c.stop() {
+				return
+			}
 			question, out := "", len(p[0]) > maxMessageBytes
 			if !out {
 				question, out = cleanTail(p[0], maxBeforeRunes)

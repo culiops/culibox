@@ -739,3 +739,51 @@ func TestHostRunsNotFromACopyBelowTheFolder(t *testing.T) {
 	w.host(copyDir, "s2", w.run("b", sidB, copyDir, "ship", "in another project's copy"))
 	wantSaid(t, w.collect(w.project(), "ship"), TierHost, "on the host")
 }
+
+// dialog is a conversation with one question dialog of n answers, each to a
+// question of about size bytes.
+func dialog(w *world, n, size int) *convo {
+	c := w.convo("d", sidB, "/w").skill("ship")
+	answers := map[string]string{}
+	for i := range n {
+		answers[fmt.Sprintf("%s question %02d", strings.Repeat("word ", size/5), i)] = "yes"
+	}
+	c.record("assistant", map[string]any{"message": map[string]any{"id": "m-ask", "role": "assistant",
+		"content": []any{map[string]any{"type": "tool_use", "id": "ask-1", "name": "AskUserQuestion", "input": map[string]any{}}}}})
+	return c.record("user", map[string]any{"toolUseResult": map[string]any{"answers": answers},
+		"message": map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "ask-1"}}}})
+}
+
+// One line can hold a dialog of many long answers, seconds of work: the time is
+// looked at between them.
+func TestTheTimeIsCheckedBetweenAnswers(t *testing.T) {
+	w := newWorld(t)
+	line := dialog(w, 16, 870<<10).String()
+	if len(line) < 13<<20 {
+		t.Fatalf("a line of %d bytes", len(line))
+	}
+	c := newClaudeReader(TierBox, func(string) bool { return true })
+	asked := 0
+	c.stop = func() bool { asked++; return asked > 4 }
+	tr, err := c.read(strings.NewReader(line))
+	if err != nil || len(tr.Runs) != 1 || len(tr.Runs[0].Messages) != 4 {
+		t.Fatalf("%v, %d runs, asked %d", err, len(tr.Runs), asked)
+	}
+}
+
+// A reading hands its clock to that look.
+func TestTheReadersClockIsTheReadings(t *testing.T) {
+	asked := func(answers int) int {
+		w := newWorld(t)
+		w.box(keyA, "-w", "s1", dialog(w, answers, 10))
+		n := 0
+		w.c.Now = func() time.Time { n++; return w.now }
+		if in := w.collect(w.project(), "ship"); len(in.Runs) != 1 || len(in.Runs[0].Messages) != answers {
+			t.Fatalf("runs: %+v", in.Runs)
+		}
+		return n
+	}
+	if one, all := asked(1), asked(16); all-one < 15 {
+		t.Errorf("the clock was asked %d times for one answer, %d for sixteen", one, all)
+	}
+}

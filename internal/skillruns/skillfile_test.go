@@ -286,7 +286,7 @@ func TestAgentsSkillsOfAProjectOnACopy(t *testing.T) {
 func TestSkillWithPlaceholdersAndCRLF(t *testing.T) {
 	w := newWorld(t)
 	dir := filepath.Join(w.home, ".claude", "skills", "call")
-	body := "curl -H \"Authori" + "zation: Bearer $TOKEN\" ${URL}\nexport API_TO" + "KEN=<your token>\necho done"
+	body := "curl -H \"Authori" + "zation: Bearer $TOKEN\" ${URL}\nexport API_TO" + "KEN=${API_TOKEN}\necho done"
 	file := "\ufeff" + strings.ReplaceAll(skillFile("call", body), "\n", "\r\n")
 	w.write(filepath.Join(dir, "SKILL.md"), file)
 	w.write(filepath.Join(w.proj, "CLAUDE.md"), "\ufeffSet pass"+"word: ${PASSWORD} first.\r\nThen go.\r\n")

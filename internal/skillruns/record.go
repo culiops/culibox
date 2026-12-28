@@ -149,5 +149,6 @@ type Transcript struct {
 	Saved map[SavedNote]bool `json:"-"`
 }
 
-// SavedNote is a memory note's file name and the session that wrote it.
-type SavedNote struct{ Session, Name string }
+// SavedNote is a memory note an agent wrote: the session, the folder as the
+// write named it, and the file's name.
+type SavedNote struct{ Session, Dir, Name string }

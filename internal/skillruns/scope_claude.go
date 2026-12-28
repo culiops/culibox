@@ -254,12 +254,12 @@ func (r *reading) claudeRead(t transcript, max int64, want func(string) bool, st
 	if size = fi.Size(); size > max {
 		return tr, 0, true, nil
 	}
-	in := timedReader{io.LimitReader(f, size), r}
+	c := newClaudeReader(t.tier, want)
 	if startsOnly {
-		tr, err = readClaudeStarts(in, t.tier)
-	} else {
-		tr, err = ReadClaude(in, t.tier, want)
+		c = newClaudeStartsReader(t.tier)
 	}
+	c.stop = r.expired
+	tr, err = c.read(timedReader{io.LimitReader(f, size), r})
 	// Today's file is what an app is given, never a loaded text.
 	tr.Texts = nil
 	return tr, size, false, err
@@ -285,7 +285,8 @@ var boxNoteName = regexp.MustCompile(`(?i)\.box(-[0-9a-f]{6})?\.`)
 // it: a box writes its own header, and notes of boxes are copied into the
 // Host's folder. A note is the Host's only on proof: a Host run has its
 // session, the Host's own transcript of that session shows the agent writing
-// it (saved), and CuliBox's records show no box with a note of its name. The
+// that file of that folder (saved), and CuliBox's records show no box with a
+// note of its name. The
 // records alone are no proof, as they can be lost. Anything else is box.
 func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]bool) []Note {
 	out := []Note{}
@@ -318,6 +319,12 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 		case exists && !slices.Contains(dirs, dir):
 			dirs = append(dirs, dir)
 		}
+	}
+	// The folders each session's writes named, by the file's name.
+	wrote := map[[2]string][]string{}
+	for n := range saved {
+		k := [2]string{n.Session, n.Name}
+		wrote[k] = append(wrote[k], filepath.FromSlash(n.Dir))
 	}
 	type found struct {
 		Note
@@ -381,7 +388,10 @@ func (r *reading) claudeNotes(host, boxes map[string]bool, saved map[SavedNote]b
 				continue
 			}
 			tier := TierBox
-			if sure && host[session] && saved[SavedNote{session, e.Name}] &&
+			// The write proves this folder's file only: as it named the folder, or
+			// by where that leads.
+			here := func(d string) bool { return samePath(d, dir) || samePath(resolved(d), dir) }
+			if sure && host[session] && slices.ContainsFunc(wrote[[2]string{session, e.Name}], here) &&
 				!boxName[strings.ToLower(e.Name)] && !boxNoteName.MatchString(e.Name) {
 				tier = TierHost
 			}

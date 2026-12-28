@@ -35,13 +35,17 @@ func (w *world) record(key string, notes map[string]string) {
 
 func (w *world) memoryFile(name string) string { return filepath.Join(w.memory(), name) }
 
+func (w *world) accountMemory(acct string) string {
+	return filepath.Join(w.data, "accounts", acct, "claude", "projects", memhome.ClaudeProjectSlug(w.proj), "memory")
+}
+
 // noted is a world with a Host run and a box run, and a project on a clone.
 func noted(t *testing.T) *world {
 	w := newWorld(t)
 	w.write(filepath.Join(w.data, "clone-dirs"), filepath.Join(w.home, "copies", "proj")+"\n")
 	w.record(keyA, nil)
 	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").
-		wrote(w.memoryFile("mine.md"), w.memoryFile("lesson.md"), w.memoryFile("acct.md")))
+		wrote(w.memoryFile("mine.md"), w.memoryFile("lesson.md"), filepath.Join(w.accountMemory("work"), "acct.md")))
 	w.box(keyA, "-w", sidB, w.run("b", sidB, "/w", "ship", "box"))
 	return w
 }
@@ -69,7 +73,7 @@ func TestNotesOfTheRuns(t *testing.T) {
 	w.write(filepath.Join(w.memory(), "fact.md"), strings.Replace(note(sidA, "A fact."), "type: feedback", "type: project", 1))
 	w.write(filepath.Join(w.memory(), "plain.md"), "no header\n")
 	w.write(filepath.Join(w.memory(), "MEMORY.md"), note(sidA, "The index."))
-	w.write(filepath.Join(w.data, "accounts", "work", "claude", "projects", memhome.ClaudeProjectSlug(w.proj), "memory", "acct.md"),
+	w.write(filepath.Join(w.accountMemory("work"), "acct.md"),
 		"---\nname: x\ntype: feedback\noriginSessionId: \""+sidA+"\"\n---\nOf an account.\n")
 
 	in := w.collect(w.project(), "ship")
@@ -237,7 +241,13 @@ func TestNoteNeedsTheHostsWrite(t *testing.T) {
 		"below memory":    {TierBox, func(w *world, c *convo, path string) { c.wrote(filepath.Join(w.memory(), "sub", "lesson.md")) }},
 		"out of memory":   {TierBox, func(w *world, c *convo, path string) { c.wrote(w.memory() + "/../lesson.md") }},
 		"a relative path": {TierBox, func(w *world, c *convo, path string) { c.wrote("memory/lesson.md") }},
-		"another name":    {TierBox, func(w *world, c *convo, path string) { c.wrote(w.memoryFile("other.md")) }},
+		"another memory folder": {TierBox, func(w *world, c *convo, path string) {
+			c.wrote(filepath.Join(w.proj, "docs", "memory", "lesson.md"))
+		}},
+		"another project's memory": {TierBox, func(w *world, c *convo, path string) {
+			c.wrote(filepath.Join(w.home, ".claude", "projects", "-other", "memory", "lesson.md"))
+		}},
+		"another name": {TierBox, func(w *world, c *convo, path string) { c.wrote(w.memoryFile("other.md")) }},
 		"another session": {TierBox, func(w *world, c *convo, path string) {
 			w.host(w.proj, sidC, w.run("c", sidC, w.proj, "ship", "too").wrote(path))
 		}},
@@ -279,4 +289,21 @@ func TestNoteOfAnotherDataFolder(t *testing.T) {
 	// Brought home by the other one, under the name the box gave it.
 	w.write(w.memoryFile("brought.md"), note(sidA, "From a box."))
 	wantTier(t, w.collect(w.project(), "ship"), "brought.md", TierBox)
+}
+
+// The folder a write names and the one that is read may be spelled two ways.
+func TestNoteWrittenByAnotherSpelling(t *testing.T) {
+	w := newWorld(t)
+	away := filepath.Join(w.root, "dotfiles", "projects")
+	w.mkdir(away)
+	spelled := filepath.Join(w.home, ".claude", "projects")
+	w.link(away, spelled)
+	real := filepath.Join(away, memhome.ClaudeProjectSlug(w.proj), "memory")
+	w.write(filepath.Join(real, "by-link.md"), note(sidA, "One."))
+	w.write(filepath.Join(real, "by-real.md"), note(sidA, "Two."))
+	w.host(w.proj, sidA, w.run("h", sidA, w.proj, "ship", "host").
+		wrote(w.memoryFile("by-link.md"), filepath.Join(real, "by-real.md")))
+	in := w.collect(w.project(), "ship")
+	wantTier(t, in, "by-link.md", TierHost)
+	wantTier(t, in, "by-real.md", TierHost)
 }
