@@ -377,7 +377,8 @@ func TestNewTakesTheCollector(t *testing.T) {
 }
 
 // From the files to the step: the mark of a text a box can write is in the
-// index.json the step gets, and is left out of the others.
+// index.json the step gets, and is left out of the others; and a link a box can
+// write that leads out brings no word of the file it names into the input.
 func TestSkillRunsInputMarksWhatABoxCanWrite(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -409,9 +410,22 @@ func TestSkillRunsInputMarksWhatABoxCanWrite(t *testing.T) {
 	write(filepath.Join(repo, "AGENTS.md"), "Ask first.\n")
 	write(filepath.Join(repo, "docs", "rules.md"), "Be short.\n")
 	link("docs/rules.md", filepath.Join(repo, "CLAUDE.md"))
+	// Nobody links to this file but what a box wrote, through two links.
+	const private = "made-up-private-words"
+	write(filepath.Join(home, "private", "SKILL.md"), private+"\n")
+	write(filepath.Join(repo, ".claude", "skills", "keep"), "")
+	write(filepath.Join(repo, ".agents", "keep"), "")
+	link(filepath.Join(home, "private", "SKILL.md"), filepath.Join(repo, "hop"))
+	link("../hop", filepath.Join(repo, ".agents", "SKILL.md"))
+	link("../../.agents", filepath.Join(repo, ".claude", "skills", "leak"))
 
 	r := newRunRig(t)
 	r.readsSkillRuns(skillruns.Input{}, nil)
+	in := r.instance()
+	in.Params = `{"window_days":30,"skills":["release-notes","gone-skill","leak"]}`
+	if err := r.st.UpdateInstance(in); err != nil {
+		t.Fatal(err)
+	}
 	r.setProject(func(p *needs.Project) { p.SkillFolder = repo })
 	r.confirm()
 	r.runner.code.skillRuns = func(ctx context.Context, project string, skills []string) (skillruns.Input, string, error) {
@@ -436,8 +450,16 @@ func TestSkillRunsInputMarksWhatABoxCanWrite(t *testing.T) {
 		}
 		got[e["name"].(string)] = mark
 	}
-	want := map[string]any{"release-notes": "left out", "gone-skill": true, "AGENTS.md": "left out", "CLAUDE.md": true}
+	want := map[string]any{"release-notes": "left out", "gone-skill": true, "leak": "left out", "AGENTS.md": true, "CLAUDE.md": true}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("box_may_write %v, want %v\n%s", got, want, saw["collect"]["index.json"])
+	}
+	for name, content := range saw["collect"] {
+		if strings.Contains(content, private) {
+			t.Errorf("%s holds the private file's words:\n%s", name, content)
+		}
+	}
+	if len(saw["collect"]) != 5 || !strings.Contains(saw["collect"]["index.json"], "Skill leak: its SKILL.md is a link to a place that is not read") {
+		t.Errorf("%d files; %s", len(saw["collect"]), saw["collect"]["index.json"])
 	}
 }

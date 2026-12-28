@@ -25,8 +25,10 @@ type skillAt struct {
 	whose string
 	dir   string // the folder it is loaded from, as it is spelled
 	real  string // its SKILL.md with the links resolved; "" when it is not to be read
-	place string // what is told of where it is
-	why   string // why it is not to be read; "" when it is, or there is none
+	// turned says a box has a hand in which file that is: see boxTurn.
+	turned bool
+	place  string // what is told of where it is
+	why    string // why it is not to be read; "" when it is, or there is none
 }
 
 // shownSkill is a skill's name as a line of NotRead may hold it.
@@ -86,7 +88,7 @@ func (r *reading) claudeSkill(name, loadedFrom string) skillAt {
 		at := skillAt{whose: r.claudeWhose(filepath.Dir(real)), dir: dir}
 		// A link that is refused may lead anywhere: its place is not named.
 		linked := at.whose == WhoseLinked
-		if at.why = r.claudeRefused(real, linked); at.why == "" {
+		if at.turned, at.why = r.claudeRefused(filepath.Join(dir, claudeSkillFile), real, linked); at.why == "" {
 			at.real, at.place = real, r.place(filepath.Dir(real), linked)
 		}
 		return at
@@ -110,7 +112,7 @@ func (r *reading) claudePluginSkill(plugin, skill, loadedFrom string) skillAt {
 		return at
 	}
 	at.dir = filepath.Clean(loadedFrom)
-	if at.why = r.claudeRefused(real, true); at.why == "" {
+	if at.turned, at.why = r.claudeRefused(filepath.Join(loadedFrom, claudeSkillFile), real, true); at.why == "" {
 		at.real = real
 	}
 	return at
@@ -139,17 +141,20 @@ func (r *reading) claudeWhose(realDir string) string {
 	return WhoseLinked
 }
 
-// claudeRefused says why the SKILL.md really at real is not read, "" when it
-// is. A link may name any file of the machine, so only a file of a skill's name
-// is read, and none of a folder a box can write; the project's own folder is
-// read though it was boxed in place.
-func (r *reading) claudeRefused(real string, away bool) string {
-	own := r.folder != "" && under(real, r.folder)
-	if !samePath(filepath.Base(real), claudeSkillFile) || r.fence.holds(real) || !own && r.fence.leads(real) ||
-		away && r.fence.unsure {
-		return "is a link to a place that is not read"
+// claudeRefused says why the SKILL.md really at real, asked for as path, is not
+// read, "" when it is. A link may name any file of the machine, so only a file
+// of a skill's name is read, none of a copy or a box's workspace, and none that
+// a link a box can write leads out to (boxTurn). turned is boxTurn's.
+func (r *reading) claudeRefused(path, real string, away bool) (turned bool, why string) {
+	const refused = "is a link to a place that is not read"
+	if !samePath(filepath.Base(real), claudeSkillFile) || r.fence.holds(real) || away && r.fence.unsure {
+		return false, refused
 	}
-	return ""
+	turned, ok := r.boxTurn(path, real)
+	if !ok {
+		return turned, refused
+	}
+	return turned, ""
 }
 
 // place is how a folder of a skill is told: from the home with ~/, else, and
@@ -255,6 +260,11 @@ func (r *reading) claudeRules() []Rule {
 		case slices.ContainsFunc(read, func(o string) bool { return samePath(o, real) }):
 			continue
 		}
+		turned, ok := r.boxTurn(filepath.Join(r.spelled, name), real)
+		if !ok {
+			r.gaps.say("The project's %s is not read: it links to a place that is not read", name)
+			continue
+		}
 		read = append(read, real)
 		b, ok := r.readReal(real, maxRulesBytes)
 		if !ok {
@@ -271,7 +281,7 @@ func (r *reading) claudeRules() []Rule {
 			name = base
 		}
 		if text != "" {
-			out = append(out, Rule{Name: name, Text: text, BoxMayWrite: r.boxMarks(filepath.Join(r.spelled, filepath.Base(file)), real)})
+			out = append(out, Rule{Name: name, Text: text, BoxMayWrite: turned || r.boxMayWrite(real)})
 		}
 	}
 	return out

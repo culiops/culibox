@@ -26,7 +26,8 @@ type Project struct {
 	// writes there, so it could plant a skill, a rules file or words.
 	Folder string
 	// CopiedFrom is the clone_of of every project of the config now: a box's work
-	// comes home into each by a merge. It only marks texts (Skill.BoxMayWrite).
+	// comes home into each by a merge. It marks texts (Skill.BoxMayWrite) and
+	// bounds where a link a box can write may lead.
 	CopiedFrom []string
 	// BoxKeys name the conversations folders of the project's boxes (see
 	// ConversationKeys). A box's transcripts are found by these alone.
@@ -171,9 +172,15 @@ type reading struct {
 	until, deadline time.Time
 	reserve         time.Duration
 	// boxed are the folders boxed in place and copied those of
-	// Project.CopiedFrom; branches keeps what boxBranches found, by folder.
-	boxed, copied []boxFolder
-	branches      map[string][2]bool
+	// Project.CopiedFrom (copiedFrom); boxedGit and copiedGit are their git
+	// folders, found once (listed). records and repos keep what was found out
+	// about a folder and a repository, refBytes what was read of packed-refs.
+	boxed, copied, boxedGit, copiedGit []boxFolder
+	copiedFrom                         []string
+	listed                             bool
+	records                            map[string]bool
+	repos                              map[string]gitRepo
+	refBytes                           int64
 	// home and data are the machine's home and CuliBox's data folder; folder is
 	// the project's, "" when there is none to read. All three with their links
 	// resolved; spelled is folder as the project names it.
@@ -194,7 +201,8 @@ func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) 
 	r.reserve = r.limits.Time / 15
 	r.deadline = r.until.Add(-2 * r.reserve)
 	r.fence = newFence(r.data, r.gone)
-	r.boxed, r.copied, r.branches = boxFolders(r.fence.boxed), boxFolders(p.CopiedFrom), map[string][2]bool{}
+	r.boxed, r.copied, r.copiedFrom = boxFolders(r.fence.boxed), boxFolders(p.CopiedFrom), p.CopiedFrom
+	r.records, r.repos = map[string]bool{}, map[string]gitRepo{}
 	if filepath.IsAbs(p.Folder) {
 		r.folder, r.spelled = resolved(p.Folder), filepath.Clean(p.Folder)
 		if r.fence.holds(r.folder) {

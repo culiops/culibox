@@ -684,7 +684,8 @@ func TestBoxedWorkspaces(t *testing.T) {
 		w.host(w.proj, "s1", w.run("a", sidA, w.proj, "mine", "on the host"))
 		w.boxedIn(filepath.Join(w.home, "other"), w.proj)
 		in := w.collect(w.project(), "mine", "far")
-		if s := skillNamed(t, in, "far"); s.Text != "" || s.Place != "" {
+		// Boxed in place, the person's linked skill is read, and marked.
+		if s := skillNamed(t, in, "far"); s.Text == "" || !s.BoxMayWrite {
 			t.Errorf("far: %+v", s)
 		}
 		if s := skillNamed(t, in, "mine"); s.Text == "" || len(in.Rules) != 1 {
@@ -698,7 +699,7 @@ func TestBoxedWorkspaces(t *testing.T) {
 		w.write(filepath.Join(dir, "SKILL.md"), skillFile("plan", "A box wrote this."))
 		w.host(w.proj, "s1", w.convo("a", sidA, w.proj).skill("kit:plan").loaded(dir, "Plan.").say("x"))
 		w.boxedIn(filepath.Join(w.home, "other"))
-		if s := skillNamed(t, w.collect(w.project(), "kit:plan"), "kit:plan"); s.Text != "" {
+		if s := skillNamed(t, w.collect(w.project(), "kit:plan"), "kit:plan"); s.Text == "" || !s.BoxMayWrite {
 			t.Errorf("%+v", s)
 		}
 	})
