@@ -61,6 +61,8 @@ type HostProgramResolver interface {
 	HostProgram(agent string) (launcher.Program, bool)
 }
 
+var _ HostProgramResolver = (*launcher.AgentLauncher)(nil)
+
 func hostProgramOf(l any) func(string) (launcher.Program, bool) {
 	if r, ok := l.(HostProgramResolver); ok {
 		return r.HostProgram
@@ -137,6 +139,13 @@ func (v *installedVersions) entry(agent string) *installedVersion {
 // look is for the one that set is.busy.
 func (v *installedVersions) look(agent string, is *installedVersion) {
 	next := installedVersion{}
+	defer func() { // also after a panic: others wait for the end
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		next.looked = time.Now()
+		close(is.busy)
+		*is = next
+	}()
 	if p, ok := v.program(agent); ok {
 		if file, err := filepath.EvalSymlinks(p.File); err == nil {
 			if fi, err := os.Stat(file); err == nil {
@@ -147,19 +156,15 @@ func (v *installedVersions) look(agent string, is *installedVersion) {
 	v.mu.Lock()
 	was := *is
 	v.mu.Unlock()
-	next.version, next.asked = was.version, was.asked
+	next.asked = was.asked
 	if next.program != was.program || next.file != was.file || next.size != was.size || !next.mod.Equal(was.mod) ||
 		was.version == "" && time.Since(was.asked) >= versionRetry {
-		next.version = ""
 		if next.file != "" {
 			next.version, next.asked = v.ask(next.program), time.Now()
 		}
+		return
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	next.looked = time.Now()
-	close(is.busy)
-	*is = next
+	next.version = was.version
 }
 
 // noteAgentVersion keeps the version that the agent of a Host session says it runs.
@@ -212,10 +217,15 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 	if _, _, reg := m.peekAndReg(id); reg != regStatusIdle {
 		return nil, "", ErrAgentBusy
 	}
+	var before int64
+	if f, fi, there := l.openTranscript(); there {
+		before = fi.Size()
+		f.Close()
+	}
 	if err := m.endLive(s, ErrAgentNotEnded); err != nil {
 		return nil, "", err
 	}
-	note = m.keepMode(s, l)
+	note = m.keepMode(s, l, before)
 	ns, err = m.restartSwitched(s, actor)
 	return ns, note, err
 }
@@ -224,22 +234,20 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 // its agent was in at the end, when that lets it do less than the one s was started
 // in. A wider one is not carried over, as nobody confirms it here. When the last mode
 // is not known it may have been a stricter one, so the start is in Manual at most. The
-// note says every mode that is not the one the agent was in.
-func (m *Manager) keepMode(s *Session, l located) (note string) {
+// note says every mode that is not surely the one the agent was in. before is how long
+// the transcript was when the agent was told to end.
+func (m *Manager) keepMode(s *Session, l located, before int64) (note string) {
 	r, ok := m.launcher.(ReachResolver)
 	if !ok {
 		return ""
 	}
-	last := ""
+	last, sure := "", false
 	if f, fi, there := l.openTranscript(); there {
-		last = claudeModeIn(f, fi)
+		last, sure = claudeModeAtEnd(f, fi, before)
 		f.Close()
 	}
 	spec := launcher.SpawnSpec{Agent: s.Agent, Cwd: s.Cwd, Runtime: s.Runtime, Account: s.Account, Options: maps.Clone(s.options)}
 	start := r.PermissionModeFor(spec)
-	if last == start && last != "" {
-		return ""
-	}
 	known := slices.Contains(config.PermissionModes(), last)
 	want := last
 	if !known {
@@ -259,8 +267,10 @@ func (m *Manager) keepMode(s *Session, l located) (note string) {
 		}
 	}
 	switch {
-	case known && now == last:
+	case known && now == last && sure:
 		return ""
+	case known && now == last:
+		return "Permission mode is " + config.PermissionModeLabel(now) + " now, as in your last message."
 	case known:
 		return "Permission mode is " + config.PermissionModeLabel(now) + " now. Before the restart it was " + config.PermissionModeLabel(last) + "."
 	}

@@ -5976,7 +5976,7 @@ func nameWasGiven(md sessionMeta, id string) bool {
 	for rest := md.Name; rest != made; {
 		i := strings.LastIndex(rest, "-")
 		n, err := strconv.Atoi(rest[i+1:])
-		if i < 0 || err != nil || n < 2 {
+		if i < 0 || err != nil || n < 2 || n > 99 { // a year or a date is a person's
 			return true
 		}
 		if rest == numberedName(made, n) {

@@ -93,6 +93,7 @@ func updateRig(t *testing.T) *signInRig {
 		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n")
 	r.m.backend = &pidKill{Backend: newFakeBackend(), s: r.s}
 	r.m.procStart = func(int) (string, bool) { return "5000", true }
+	r.atEnd(t, `{"type":"permission-mode","permissionMode":"default"}`+"\n")
 	r.says(t, "idle", "2.1.356")
 	bin := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(bin, []byte("x"), 0o755); err != nil {
@@ -113,15 +114,33 @@ func updateRig(t *testing.T) *signInRig {
 // pidKill is a backend whose agent for s is process 101.
 type pidKill struct {
 	Backend
-	s *Session
+	s     *Session
+	atEnd func() // what the agent does last
 }
 
 func (b *pidKill) InnerPid(id string) (int, bool) { return 101, id == b.s.ID }
 func (b *pidKill) Kill(id string) error {
 	if id == b.s.ID {
+		if b.atEnd != nil {
+			b.atEnd()
+		}
 		return b.s.signal(9)
 	}
 	return b.Backend.Kill(id)
+}
+
+// atEnd is what the agent writes last, once it is told to end.
+func (r *signInRig) atEnd(t *testing.T, line string) {
+	r.m.backend.(*pidKill).atEnd = func() {
+		f, err := os.OpenFile(r.tx, os.O_APPEND|os.O_WRONLY, 0)
+		if err == nil {
+			_, err = f.WriteString(line)
+			err = errors.Join(err, f.Close())
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	}
 }
 
 func (r *signInRig) says(t *testing.T, status, version string) {
@@ -252,13 +271,14 @@ func TestUpdateAgentKeepsTheMode(t *testing.T) {
 			if c.started != "" {
 				r.s.options[config.PermissionModeKey] = c.started
 			}
-			body := `{"type":"permission-mode","permissionMode":"bypassPermissions"}` + "\n"
-			if c.last == "" {
-				body = ""
+			end := ""
+			if c.last != "" {
+				r.write(t, `{"type":"user","permissionMode":"bypassPermissions","message":{"role":"user","content":"go"}}`+"\n")
+				end = `{"type":"permission-mode","permissionMode":"` + c.last + `"}` + "\n"
 			} else {
-				body += `{"type":"permission-mode","permissionMode":"` + c.last + `"}` + "\n"
+				r.write(t, `{"type":"user","message":{"role":"user","content":"say \"permission-mode\""}}`+"\n")
 			}
-			r.write(t, body+`{"type":"user","message":{"role":"user","content":"say \"permission-mode\""}}`+"\n")
+			r.atEnd(t, end)
 			_, note, err := r.m.UpdateAgent(r.s.ID, "")
 			if err != nil {
 				t.Fatal(err)
@@ -268,6 +288,31 @@ func TestUpdateAgentKeepsTheMode(t *testing.T) {
 				t.Fatalf("options %v, note %q", got, note)
 			}
 		})
+	}
+}
+
+// An agent that did not write its mode at the end: the last message's, and that is said.
+func TestUpdateAgentWithoutAModeAtTheEnd(t *testing.T) {
+	r := updateRig(t)
+	r.atEnd(t, "")
+	r.s.options[config.PermissionModeKey] = "auto"
+	_, note, err := r.m.UpdateAgent(r.s.ID, "")
+	if got := r.l.last().Options[config.PermissionModeKey]; err != nil || got != config.ManualMode || !strings.HasSuffix(note, "as in your last message.") {
+		t.Fatalf("%v, %q, %v", got, note, err)
+	}
+}
+
+// A look that dies does not hold up the next one.
+func TestInstalledVersionAfterAPanic(t *testing.T) {
+	v := &installedVersions{
+		program: func(string) (launcher.Program, bool) { panic("boom") },
+		ask:     func(launcher.Program) string { return "" },
+	}
+	for range 2 {
+		func() {
+			defer func() { _ = recover() }()
+			v.now("p")
+		}()
 	}
 }
 
@@ -286,26 +331,40 @@ func TestClaudeLastMode(t *testing.T) {
 		"cut line":             {user("plan", "") + `{"type":"user","permissionMode":"au`, "plan"},
 		"nothing":              {reply, ""},
 	} {
-		if got := claudeLastMode([]byte(c.in)); got != c.want {
+		if got, _ := claudeLastMode([]byte(c.in)); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
 	}
-	// One turn longer than the first look.
-	file := filepath.Join(t.TempDir(), "t.jsonl")
-	if err := os.WriteFile(file, []byte(user("plan", "")+strings.Repeat(reply, 2*usageTailBytes/len(reply))), 0o600); err != nil {
-		t.Fatal(err)
+	at := func(before, end string) (string, bool) {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "t.jsonl")
+		if err := os.WriteFile(file, []byte(before+end), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		fi, err := f.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return claudeModeAtEnd(f, fi, int64(len(before)))
 	}
-	f, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := claudeModeIn(f, fi); got != "plan" {
-		t.Fatalf("far back: %q", got)
+	for name, c := range map[string]struct {
+		before, end, want string
+		sure              bool
+	}{
+		"written at the end":       {user("plan", "") + reply, record, "acceptEdits", true},
+		"an old record":            {user("plan", "") + record + reply, "", "acceptEdits", false},
+		"a message":                {user("plan", ""), reply, "plan", false},
+		"longer than a first look": {user("plan", "") + strings.Repeat(reply, 2*usageTailBytes/len(reply)), "", "plan", false},
+		"nothing":                  {reply, reply, "", false},
+	} {
+		if got, sure := at(c.before, c.end); got != c.want || sure != c.sure {
+			t.Errorf("%s: %q %v", name, got, sure)
+		}
 	}
 }
 
