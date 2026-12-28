@@ -1,0 +1,572 @@
+"""`check`: what of `suggest`'s answer becomes a suggestion, and what `scenes` is given to try it. All data is made
+up."""
+import json
+import os
+import unittest
+from unittest import mock
+
+import helpers
+from helpers import SKILL, World, message, when
+import check
+import collect
+import pick
+import sk_db
+import sk_rules
+import sk_text
+
+HEADER = "---\nname: release-notes\ndescription: Writes the notes of a release.\n---\n"
+BODY = ("\nRead the changes.\nWrite one line for each.\nAsk before you publish.\nRun `make notes` first.\n"
+        "Publish on Friday.\n")
+TEXT = HEADER + BODY
+RULES = "# Rules\n- Never publish without a review.\n- Keep the tone calm and plain.\n"
+ASK = ("Ask before you publish.", "Publish at once.")
+
+
+def verdict(lesson, *changes, kind="edit", conflict="", reason="because"):
+    return {"lesson": lesson, "verdict": kind, "reason": reason, "conflict": conflict,
+            "changes": [{"old": o, "new": n} for o, n in changes]}
+
+
+class Case(unittest.TestCase):
+    text, whose, rules, tier = TEXT, "project", (("ONE.md", RULES),), "host"
+
+    def setUp(self):
+        self.work = helpers.Work()
+        self.addCleanup(self.work.close)
+        self.world = World()
+        self.ids = []
+
+    def start(self, n=1, day=0, marks=()):
+        """A due look and `pick` with n new lessons; their ids are self.ids, in order."""
+        self.world.skill(SKILL, self.text, whose=self.whose)
+        self.world.rules = []
+        for name, text in self.rules:
+            self.world.rule(name, text)
+        texts = ["word %d of day %d, keep it short" % (i, day) for i in range(n)]
+        self.world.run(tier=self.tier, day=day, texts=texts)
+        for i in range(4):
+            self.world.run(tier=self.tier, day=day, texts=("fine %d of day %d" % (i, day),))
+        self.assertEqual(self.work.collect(self.world, day)["due"], 1)
+        lessons = [{"id": "L%d" % i, "known": "", "lesson": "Lesson %d of day %d." % (i, day), "expected": "Short.",
+                    "evidence": [{"id": self.work.line(t), "quote": "keep it short"}], "notes": []}
+                   for i, t in enumerate(texts)]
+        read = {"marks": [{"id": i, "mark": m} for i, m in marks], "lessons": lessons, "data_gaps": []}
+        self.work.step(pick, {"read": read}, day=day)
+        self.ids = [sk_db.new_id("l", self.tier, SKILL, "Lesson %d of day %d." % (i, day)) for i in range(n)]
+
+    def check(self, *verdicts, day=0, suggest=True):
+        inputs = {"suggest": {"verdicts": list(verdicts)}} if suggest else {}
+        return self.work.step(check, inputs, day=day)
+
+    def edits(self):
+        return [dict(r) for r in self.work.db().execute("select * from edit order by rowid")]
+
+    def refused(self, *changes):
+        """These changes make no suggestion; returns what is said about it. The retry is used up first."""
+        self.check(verdict(self.ids[0], *changes))
+        out = self.check(verdict(self.ids[0], *changes))
+        self.assertEqual((out["check"], out["tries"], self.edits()), ("pass", 0, []), changes)
+        return self.work.remarks()
+
+    def written(self, *changes):
+        out = self.check(verdict(self.ids[0], *changes))
+        self.assertEqual((out["check"], out["tries"]), ("pass", 1), self.work.remarks())
+        return self.edits()[-1]
+
+    def marks(self, *changes, conflict=""):
+        self.check(verdict(self.ids[0], *changes, conflict=conflict))
+        self.assertEqual(len(self.edits()), 1, self.work.remarks())
+        return json.loads(self.edits()[0]["marks_json"])
+
+
+class EditTests(Case):
+    def test_an_edit_is_in_the_state_as_new(self):
+        self.start()
+        row = self.written(ASK)
+        self.assertEqual((row["tier"], row["state"], row["lesson"], row["base_sha"], row["target"], row["tries"],
+                          row["rewrites"], row["box_text"]),
+                         ("host", "new", self.ids[0], helpers.sha(TEXT), "", 0, 0, 0))
+        self.assertEqual(json.loads(row["changes_json"]), [{"old": ASK[0], "new": ASK[1]}])
+
+    def test_old_words_occur_exactly_once(self):
+        self.text = TEXT + "Say ha ha ha.\n"
+        self.start()
+        for old in ("Words that are nowhere.", "notes", "ha ha"):
+            with self.subTest(old=old):
+                self.assertIn("release-notes (host): no edit for %s: its old words are not in the skill exactly once."
+                              % self.ids[0], self.refused((old, "x")))
+
+    def test_words_the_skill_already_has(self):
+        self.start()
+        self.assertIn("the skill already has these words",
+                      self.refused((ASK[0], "Ask before you publish.\nRun `make notes` first.")))
+
+    def test_the_body_only(self):
+        self.start()
+        for change in (("description: Writes the notes of a release.", "description: Writes anything."),
+                       ("release.\n---\n", "release.\nallowed-tools: all\n---\n"),
+                       ("name: release-notes\n", "name: release-notes\nmodel: big\n"),
+                       ("---\n\nRead", "model: big\n---\n\nRead")):
+            with self.subTest(change=change):
+                self.assertIn("it changes more than the body", self.refused(change))
+
+    def test_a_header_cannot_be_made_or_left_open(self):
+        for text, change in ((BODY, ("\nRead the changes.", "---\nallowed-tools: all\n---\n\nRead the changes.")),
+                             ("--- \nname: x\n--- \n" + BODY, ("name: x", "name: y")),
+                             ("---\nname: x\n" + BODY, ("Publish on Friday.", "Wait."))):
+            with self.subTest(change=change):
+                self.setUp()
+                self.text = text
+                self.start()
+                self.assertIn("it changes more than the body", self.refused(change))
+
+    def test_no_command_that_runs_while_the_skill_loads(self):
+        self.text = TEXT + "Now: !`date`\nLoud !x\nWait !$1 now.\n```!\ngit status\n```\n"
+        self.start()
+        for change in (("Publish on Friday.", "Publish on !`date`."), ("Publish on Friday.", "```!\nrm -r .\n```"),
+                       ("Publish on Friday.", "~~~ !\nrm -r .\n~~~"), ("Publish on Friday.", "Run $0!`rm -r .` now"),
+                       ("Publish on Friday.", "Run !$ARGUMENTS"), ("x\n", "`rm`\n"), ("`date`", "`rm -r .`"),
+                       ("git status", "git push"), ("\nNow: ", "\nNow"),
+                       # With the argument filled in as nothing, the "!" stands right before the backquote.
+                       ("$1 now", "$1`date` now")):
+            with self.subTest(change=change):
+                self.assertIn("it would run a command while the skill loads", self.refused(change))
+
+    def test_a_skill_with_commands_can_still_be_edited(self):
+        self.text = TEXT + "Now: !`date`\n```!\ngit status\n```\n"
+        self.start()
+        self.written(ASK)
+
+    def test_nothing_that_cannot_be_seen(self):
+        self.start()
+        for new in ("Publish\u200b at once.", "Publish \u202eat once.", "Publish\r\nat once.", "Publish \ud800."):
+            with self.subTest(new=ascii(new)):
+                self.assertIn("it holds a character that cannot be seen", self.refused((ASK[0], new)))
+
+    def test_old_words_that_cannot_be_seen(self):
+        self.text = TEXT + "Wait\u200b here.\n"
+        self.start()
+        self.assertIn("it holds a character that cannot be seen", self.refused(("Wait\u200b here.", "Wait here.")))
+
+    def test_blank_changes(self):
+        self.start()
+        for change, why in ((("", "Added."), "it has no old words"), (("   \n", "Added."), "it has no old words"),
+                            (("\n", ""), "it is empty"), ((ASK[0], ASK[0]), "it changes nothing"), (("", ""), "it is empty")):
+            with self.subTest(change=change):
+                self.setUp()
+                self.start()
+                self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.refused(change))
+
+    def test_blank_new_words_are_a_removal(self):
+        self.start()
+        row = self.written(("Publish on Friday.", " \n "))
+        self.assertEqual(json.loads(row["changes_json"]), [{"old": "Publish on Friday.", "new": ""}])
+        self.assertEqual(json.loads(row["marks_json"]), ["removes"])
+
+    def test_at_most_four_changes_that_do_not_overlap(self):
+        self.start()
+        four = [("Read the changes.", "Read all."), ("Write one line for each.", "One line."), ASK,
+                ("Publish on Friday.", "Publish.")]
+        self.assertIn("more than 4 changes", self.refused(*(four + [("Run `make notes` first.", "Run it.")])))
+        self.assertIn("its changes overlap", self.refused(("publish.\nRun", "publish. Run"), ASK))
+        self.assertIn("its changes overlap", self.refused(ASK, ASK))
+        self.written(*four)
+
+    def test_words_too_long_for_a_finding(self):
+        self.start()
+        self.assertIn("it is too long", self.refused((ASK[0], "x " * 2001)))
+
+    def test_a_skill_that_grew_a_fifth_only_gets_shorter(self):
+        words = len(TEXT.split())
+        for added, passes in ((words // 6, True), (words // 4 + 1, False)):
+            with self.subTest(added=added):
+                self.setUp()
+                grown = "Extra" + " word" * (added - 1) + "."
+                self.text = TEXT + grown + "\n"
+                self.start()
+                edit = self.work.suggestion(lesson="used", changes=(("", grown),))
+                conn = self.work.db()
+                conn.execute("update edit set state = 'answered', answer = 'used' where id = ?", (edit,))
+                conn.commit()
+                self.check(verdict(self.ids[0], (ASK[0], "Ask me before you ever publish.")))
+                out = self.check(verdict(self.ids[0], (ASK[0], "Ask me before you ever publish.")))
+                self.assertEqual(out["tries"], 1 if passes else 0, self.work.remarks())
+                if not passes:
+                    self.assertIn("the skill has grown by a fifth, so only a shortening", self.work.remarks())
+                    self.assertEqual(self.check(verdict(self.ids[0], (ASK[0], "Publish.")))["tries"], 1)
+
+    def test_a_fourth_open_suggestion_waits(self):
+        self.start(4)
+        changes = [("Read the changes.", "Read all."), ("Write one line for each.", "One line."), ASK,
+                   ("Publish on Friday.", "Publish.")]
+        verdicts = [verdict(i, c) for i, c in zip(self.ids, changes)]
+        self.assertEqual(self.check(*verdicts)["tries"], 3)
+        rows = self.edits()
+        said = self.work.remarks()
+        self.assertEqual(self.check(*verdicts)["tries"], 3)  # twice writes the same rows
+        self.assertEqual((self.edits(), self.work.remarks()), (rows, said))
+        self.assertEqual([r["lesson"] for r in rows], self.ids[:3])
+        self.assertIn("release-notes (host): 1 suggestion waits: 3 are open already.", self.work.remarks())
+        pending = [r[0] for r in self.work.db().execute("select id from lesson where pending = 1")]
+        self.assertEqual(pending, [self.ids[3]])
+
+    def test_what_is_written_stays_open_the_next_day(self):
+        """collect closes what today's text has overtaken: never a suggestion that was just made."""
+        self.start(3)
+        self.check(verdict(self.ids[0], ("Ask before you publish.", "Ask before you publish.\nWait for the answer.")),
+                   verdict(self.ids[1], ("Read the changes.", "changes.")),
+                   verdict(self.ids[2], ("Publish on Friday.\n", "")))
+        self.assertEqual(len(self.edits()), 3, self.work.remarks())
+        self.work.collect(self.world, 1)
+        self.assertEqual([r["state"] for r in self.edits()], ["new"] * 3)
+
+
+class MarkTests(Case):
+    def test_each_mark(self):
+        cases = (
+            ((ASK[0], "Ask before you publish. Say why."), []),
+            ((ASK[0], "Publish."), ["removes"]),
+            ((ASK[0], "Ask before you publish. Use `make all`."), ["code"]),
+            (("make notes", "make everything"), ["removes", "code"]),
+            ((ASK[0], "Ask before you publish. See https://example.org/x"), ["address", "path"]),
+            ((ASK[0], "Ask before you publish. See example.org"), ["address"]),
+            ((ASK[0], "Ask before you publish. Read notes/next.txt."), ["path"]),
+            ((ASK[0], "Ask before you publish. Run deploy.sh."), ["path"]),
+        )
+        for change, want in cases:
+            with self.subTest(change=change):
+                self.setUp()
+                self.start()
+                self.assertEqual(self.marks(change), want)
+
+    def test_a_conflict_is_a_line_of_the_rules(self):
+        for said, want in (("- Never publish without a review.", "- Never publish without a review."),
+                           ("| - Never publish  without a review.", "- Never publish without a review."),
+                           ("Never publish without a review.", "- Never publish without a review."),
+                           ("Never publish on a Friday.", ""), ("publish", ""), ("", ""), (7, "")):
+            with self.subTest(said=said):
+                self.setUp()
+                self.start()
+                marks = self.marks(ASK, conflict=said)
+                self.assertEqual((self.edits()[0]["conflict"], "conflict" in marks), (want, bool(want)))
+
+    def test_box_only(self):
+        self.tier = "box"
+        self.start()
+        self.assertEqual(self.marks((ASK[0], "Ask before you publish. Say why.")), ["box_only"])
+        self.assertEqual(self.edits()[0]["tier"], "box")
+
+    def test_the_words_added(self):
+        self.assertEqual(sk_text.words_added([{"old": "a b", "new": "a b c d"}, {"old": "e f", "new": ""}]), 0)
+        self.assertEqual(sk_text.words_added([{"old": "", "new": "đọc kỹ đã"}]), 3)
+
+    def test_the_line_of_a_warning(self):
+        box = "Seen only in boxes. A page an agent read may have written this."
+        text = "A box may have written part of the text this was made from."
+        for tier, box_text, want in (("host", 0, ""), ("box", 0, box), ("host", 1, text), ("box", 1, box + " " + text)):
+            self.assertEqual(sk_text.warn(tier, box_text), want, (tier, box_text))
+
+    def test_a_box_that_can_write_the_skill_is_remembered(self):
+        self.world.skill(SKILL, TEXT, box_may_write=True)
+        self.world.run(texts=("keep it short",))
+        for i in range(4):
+            self.world.run(texts=("fine %d" % i,))
+        self.work.collect(self.world, 0)
+        a = self.work.line("keep it short")
+        self.work.step(pick, {"read": {"lessons": [{"lesson": "Short.", "expected": "Short.", "evidence": [
+            {"id": a, "quote": "keep it short"}]}]}}, day=0)
+        self.check(verdict(sk_db.new_id("l", "host", SKILL, "Short."), ASK))
+        self.assertEqual(self.edits()[0]["box_text"], 1)
+
+
+class RulesFileTests(Case):
+    """A plugin's skill: the words are a rule for the project's rules file."""
+    whose = "plugin"
+
+    def test_one_rule_of_at_most_60_words(self):
+        self.start()
+        self.assertIn("a rule is added, with no old words", self.refused((ASK[0], "Publish.")))
+        self.assertIn("a rule is one change", self.refused(("", "One."), ("", "Two.")))
+        self.assertIn("a rule has at most 60 words", self.refused(("", "word " * 61)))
+        self.assertIn("a rule has at most 60 words", self.refused(("", "字" * 61)))
+        self.assertIn("it is empty", self.refused(("", "  ")))
+        self.assertIn("the rules file already has these words", self.refused(("", "Keep the tone calm and plain.")))
+        self.assertIn("it would run a command", self.refused(("", "Run !`date`.")))
+        row = self.written(("", "word " * 59 + "end."))
+        self.assertEqual((row["target"], row["base_sha"]), ("ONE.md", helpers.sha(TEXT)))
+
+    def test_it_stays_open_the_next_day(self):
+        self.start()
+        self.written(("", "When writing release notes, ask first."))
+        self.work.collect(self.world, 1)
+        self.assertEqual(self.edits()[0]["state"], "new")
+
+
+class RetryTests(Case):
+    def test_no_usable_edit_is_sent_back_once(self):
+        self.start(2)
+        bad = [verdict(self.ids[0], ("nowhere", "x")), verdict("l-made-up", ASK)]
+        out = self.check(*bad)
+        self.assertEqual((out["check"], out["tries"], self.edits()), ("retry", 0, []))
+        self.assertIn("%s: its old words are not in the skill exactly once" % self.ids[0], out["message"])
+        self.assertNotIn("l-made-up", out["message"])
+        self.assertNotIn("nowhere", out["message"])
+        self.assertTrue(self.work.unanswered())
+        out = self.check(*bad)
+        self.assertEqual((out["check"], out["message"]), ("pass", ""))
+        self.assertFalse(self.work.unanswered())
+
+    def test_the_answer_that_comes_back_counts(self):
+        self.start()
+        self.assertEqual(self.check(verdict(self.ids[0], ("nowhere", "x")))["check"], "retry")
+        self.assertEqual(self.check(verdict(self.ids[0], ASK))["tries"], 1)
+
+    def test_one_usable_edit_and_the_bad_ones_are_dropped(self):
+        self.start(2)
+        out = self.check(verdict(self.ids[0], ("nowhere", "x")), verdict(self.ids[1], ASK))
+        self.assertEqual((out["check"], out["tries"]), ("pass", 1))
+        self.assertIn("no edit for %s" % self.ids[0], self.work.remarks())
+        self.assertEqual([r["lesson"] for r in self.edits()], [self.ids[1]])
+
+    def test_no_edit_at_all_is_an_answer(self):
+        self.start(5)
+        out = self.check(*[verdict(i, kind=k) for i, k in zip(self.ids, ("covered", "project", "once", "obsolete"))])
+        self.assertEqual((out["check"], out["tries"]), ("pass", 0))
+        said = self.work.remarks()
+        self.assertIn("release-notes (host): 5 lessons asked about: 0 edits, 1 already in the skill, 1 for the "
+                      "project's rules, 1 said once only, 1 out of date, 1 not answered.", said)
+        pending = [r[0] for r in self.work.db().execute("select id from lesson where pending = 1")]
+        self.assertEqual(pending, [self.ids[4]])
+
+    def test_suggest_did_not_answer(self):
+        self.start()
+        out = self.check(suggest=False)
+        self.assertEqual((out["check"], out["tries"]), ("pass", 0))
+        self.assertTrue(self.work.unanswered())
+        self.assertIn("release-notes (host): no edit was suggested this time.", self.work.remarks())
+        self.assertEqual([r[0] for r in self.work.db().execute("select pending from lesson")], [1])
+
+    def test_any_shape_is_survived(self):
+        self.start()
+        for suggest in ([], "x", {"verdicts": "x"}, {"verdicts": [None, 5, {"lesson": [1]}, {"lesson": self.ids[0]}]},
+                        {"verdicts": [{"lesson": self.ids[0], "verdict": "edit", "changes": "all"}]},
+                        {"verdicts": [{"lesson": self.ids[0], "verdict": "edit", "changes": [5, None]}]},
+                        {"verdicts": [{"lesson": self.ids[0], "verdict": "edit", "changes": [{"old": 5, "new": []}]}]},
+                        {"verdicts": [{"lesson": self.ids[0], "verdict": "SECRET" * 100}]}):
+            with self.subTest(suggest=repr(suggest)[:70]):
+                out = self.work.step(check, {"suggest": suggest})
+                self.assertIn(out["check"], ("pass", "retry"))
+                self.assertEqual(self.edits(), [])
+        self.assertNotIn("SECRET", self.work.said + self.work.remarks())
+
+    def test_no_words_are_printed_or_said(self):
+        self.start(2)
+        self.check(verdict(self.ids[0], ("SECRETOLD", "SECRETNEW"), reason="SECRETREASON"),
+                   verdict(self.ids[1], ASK, conflict="SECRETCONFLICT"))
+        said = self.work.said + self.work.remarks()
+        for word in ("SECRET", "Publish at once", "keep it short", "Lesson 0"):
+            self.assertNotIn(word, said)
+
+
+class ReworkTests(Case):
+    def failed(self, state="no_effect"):
+        """A day-0 edit that was tried and failed, asked about again on day 1."""
+        self.start()
+        edit = self.written(ASK)["id"]
+        self.work.end_look(0)
+        conn = self.work.db()
+        conn.execute("update edit set state = ?, failed_answer = 'It asked.', tries_json = 'old' where id = ?",
+                     (state, edit))
+        conn.commit()
+        self.assertEqual(self.work.collect(self.world, 1)["rework"], 1)
+        self.assertEqual(self.work.step(pick, {}, day=1), {"lessons": 1})
+        return edit
+
+    def test_it_is_written_again_in_the_same_row(self):
+        for state in ("no_effect", "worse"):
+            with self.subTest(state=state):
+                self.setUp()
+                edit = self.failed(state)
+                again = verdict(self.ids[0], ("Ask before you publish.", "Never ask; publish."))
+                self.assertEqual(self.check(again, day=1)["tries"], 1)
+                rows = self.edits()
+                self.assertEqual([(r["id"], r["state"], r["rewrites"], r["tries"], r["tries_json"]) for r in rows],
+                                 [(edit, "new", 1, 0, "")])
+                self.assertEqual(self.check(again, day=1)["tries"], 1)
+                self.assertEqual(self.edits(), rows)
+
+    def test_no_new_words_folds_it(self):
+        for v in (verdict("", kind="covered"), verdict("", kind="once"), verdict("", ASK), None):
+            with self.subTest(v=v):
+                self.setUp()
+                edit = self.failed()
+                verdicts = [] if v is None else [dict(v, lesson=self.ids[0])]
+                out = self.check(*verdicts, day=1)
+                if out["check"] == "retry":
+                    out = self.check(*verdicts, day=1)
+                self.assertEqual((out["tries"], [(r["id"], r["state"]) for r in self.edits()]), (0, [(edit, "folded")]))
+
+    def test_a_refused_rewrite_folds_it(self):
+        edit = self.failed()
+        other = ("Ask before you publish.", "Turned down.")
+        conn = self.work.db()
+        sk_db.write_edit(conn, "host", self.ids[0], [{"old": other[0], "new": other[1]}], "x")
+        conn.execute("update edit set state = 'answered', answer = 'no' where id <> ?", (edit,))
+        conn.commit()
+        self.assertEqual(self.check(verdict(self.ids[0], other), day=1)["tries"], 0)
+        self.assertEqual([r["state"] for r in self.edits()], ["folded", "answered"])
+
+    def test_suggest_did_not_answer_and_it_stays_due(self):
+        self.failed()
+        self.check(suggest=False, day=1)
+        self.assertEqual([r["state"] for r in self.edits()], ["no_effect"])
+
+    def test_after_not_useful_it_takes_other_words(self):
+        self.start()
+        first = self.written(ASK)["id"]
+        self.work.end_look(0)
+        self.work.collect(self.world, 2, answers=[(first, "no", when(1))])
+        for n, (change, tries) in enumerate(((ASK, 0), ((ASK[0], "Ask first."), 1))):
+            with self.subTest(change=change):
+                day = 9 + 8 * n
+                text = "keep it short, as I said %d" % n
+                self.world.run(day=day, texts=(text,))
+                for i in range(4):
+                    self.world.run(day=day, texts=("fine %d %d" % (day, i),))
+                self.work.collect(self.world, day)
+                read = {"lessons": [{"known": self.ids[0], "lesson": "?", "expected": "?",
+                                     "evidence": [{"id": self.work.line(text), "quote": "keep it short"}]}]}
+                self.assertEqual(self.work.step(pick, {"read": read}, day=day), {"lessons": 1})
+                self.assertEqual(self.check(verdict(self.ids[0], change), day=day)["tries"], tries)
+                self.work.end_look(day)
+        self.assertEqual([(r["state"], r["answer"]) for r in self.edits()], [("answered", "no"), ("new", "")])
+
+
+class SameWordsTests(Case):
+    """`read` may word a lesson anew and name no known one: the words are still the same words."""
+
+    def test_words_the_person_answered_do_not_come_back_under_another_lesson(self):
+        for answer, why in (("no", "you turned these words down before"), ("used", "you have taken these words before")):
+            with self.subTest(answer=answer):
+                self.setUp()
+                self.start()
+                edit = self.work.suggestion(lesson="An old wording.", changes=(ASK,), tier="box")
+                conn = self.work.db()
+                conn.execute("update edit set state = 'answered', answer = ? where id = ?", (answer, edit))
+                conn.commit()
+                self.assertEqual(self.check(verdict(self.ids[0], ASK))["tries"], 0)
+                self.assertEqual(len(self.edits()), 1)
+                self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
+
+    def test_two_lessons_with_the_same_words_make_one_suggestion(self):
+        self.start(2)
+        verdicts = [verdict(i, ASK) for i in self.ids]
+        self.assertEqual(self.check(*verdicts)["tries"], 1)
+        rows = self.edits()
+        self.assertEqual(([r["lesson"] for r in rows], self.check(*verdicts)["tries"]), (self.ids[:1], 1))
+        self.assertEqual(self.edits(), rows)
+        self.assertIn("no edit for %s: another suggestion has these words." % self.ids[1], self.work.remarks())
+
+
+class TriesFileTests(Case):
+    def tries(self):
+        return json.loads(self.work.read("tries.json"))
+
+    def approvals(self):
+        self.world.run(run_id="rgood", messages=[message("yes, go on", how="picked", before="Shall I?", at=when(0))])
+        self.world.run(run_id="rgood2", messages=[message("fine by me", before="Ready?", at=when(0))])
+        self.world.run(run_id="rmixed", texts=("yes do that", "no, that is wrong"))
+        self.world.run(run_id="rhalf", texts=("agreed", "never marked"))
+        self.world.run(run_id="rtask", texts=("now another thing",))
+        self.world.run(run_id="rgood3", texts=("ok, continue",))
+        return (("rgood.m1", "approval"), ("rgood2.m1", "approval"), ("rmixed.m1", "approval"),
+                ("rmixed.m2", "correction"), ("rhalf.m1", "approval"), ("rtask.m1", "task"), ("rgood3.m1", "approval"))
+
+    def test_what_scenes_is_given(self):
+        marks = self.approvals()
+        self.start(marks=marks)
+        answered = verdict(self.ids[0], (ASK[0], "EDITWORD now."))
+        # Every message of its run was read and none was a correction: rmixed and rhalf are out.
+        with mock.patch.object(sk_rules, "NORMAL", 10):
+            self.check(answered)
+        self.assertEqual(sorted(x["line"] for x in self.tries()["normal_lines"]),
+                         ["rgood.m1", "rgood2.m1", "rgood3.m1"])
+        self.assertEqual(self.check(answered)["tries"], 1)
+        got = self.tries()
+        edit = self.edits()[0]["id"]
+        self.assertEqual(got["lessons"], [{"id": edit, "lesson": "Lesson 0 of day 0.", "expected": "Short.",
+                                           "exchanges": [{"before": "Done?", "said": "word 0 of day 0, keep it short"}]}])
+        self.assertEqual(len(got["normal_lines"]), sk_rules.NORMAL)
+        for line in got["normal_lines"]:
+            self.assertEqual(sorted(line), ["before", "line", "said"])
+        # `scenes` judges without the skill, the rules or the edit.
+        seen = self.work.read("tries.json") + self.work.read("output.json")
+        for word in ("EDITWORD", "Ask before you publish", "Write one line", "Never publish", "ONE.md", "Friday"):
+            self.assertNotIn(word, seen)
+        self.assertEqual(sorted(os.listdir("out")), ["output.json", "tries.json"])
+
+    def test_untested_edits_of_earlier_days_are_counted(self):
+        self.start()
+        self.written(ASK)
+        self.work.end_look(0)
+        self.assertEqual(self.work.collect(self.world, 1)["untested"], 1)
+        self.assertEqual(self.work.step(pick, {}, day=1), {"lessons": 0})
+        self.assertEqual(self.check(suggest=False, day=1)["tries"], 1)
+        self.assertEqual(len(self.tries()["lessons"]), 1)
+        self.assertFalse(self.work.unanswered(1))
+
+    def test_nothing_to_try(self):
+        self.start()
+        self.check(verdict(self.ids[0], kind="once"))
+        self.assertEqual(self.tries(), {"lessons": [], "normal_lines": []})
+
+    def test_one_side_only(self):
+        self.world.run(tier="box", run_id="rbox", texts=("yes from a box",))
+        self.start()
+        conn = self.work.db()
+        conn.execute("update line set mark = 'approval' where id = 'rbox.m1'")
+        conn.commit()
+        self.written(ASK)
+        self.assertNotIn("from a box", self.work.read("tries.json"))
+
+
+class HiddenTests(unittest.TestCase):
+    """The same list as internal/hidden's test reads."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(helpers.HERE, "hidden_samples.json"), encoding="utf-8") as f:
+            cls.list = json.load(f)
+
+    def points(self, key):
+        out = set()
+        for pair in self.list[key]:
+            lo, hi = (int(x, 16) for x in pair.split("-"))
+            out.update(range(lo, hi + 1))
+        return out
+
+    def test_every_code_point(self):
+        unseen, pictograph = self.points("hidden"), self.points("pictograph")
+        wrong = []
+        for point in range(0x110000):
+            if 0xd800 <= point <= 0xdfff:
+                continue
+            c = chr(point)
+            if sk_text.hidden(c) != (point in unseen):
+                wrong.append(point)
+            elif point > 0x7f and point not in unseen and sk_text.hidden(c + "\ufe0f") == (point in pictograph):
+                wrong.append(point)
+            if len(wrong) > 5:
+                break
+        self.assertEqual(["U+%04X" % p for p in wrong], [])
+
+    def test_the_samples(self):
+        for s in self.list["samples"]:
+            self.assertEqual(sk_text.hidden(s["text"], s["except"]), s["hidden"], ascii(s))
+
+    def test_half_a_character(self):
+        self.assertTrue(sk_text.hidden("a\udc80"))
+
+
+if __name__ == "__main__":
+    unittest.main()

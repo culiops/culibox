@@ -21,6 +21,15 @@ MAX_OPEN = 3       # open suggestions per skill
 MAX_CHANGES = 4    # replacements per lesson
 SITUATIONS = 5     # made-up situations an edit is tried on
 NORMAL = 2         # and normal ones, which must not get worse
+TYPED_CHARS = 1000  # a longer message is most often a paste: it supports, and never carries a suggestion alone
+MAX_LESSONS = 40   # lessons taken from one answer of `read`
+MAX_JUDGED = 12    # lessons `suggest` is asked about at once
+MAX_EVIDENCE = 20  # quotes, and notes, taken for one lesson of an answer
+RULE_WORDS = 60    # a rule for the project's rules file, and the characters for a script without spaces
+RULE_CHARS = 600
+CHANGE_CHARS = 4000  # CuliBox's limits of a finding: the old and the new words of a change, and a target's name
+TARGET_CHARS = 80
+
 STOP_AFTER = 10    # suggestions offered with none used: that side is not looked at until the person says go on
 
 KEEP_DAYS = 90     # what a person said is kept this long, longer only while an open suggestion uses it

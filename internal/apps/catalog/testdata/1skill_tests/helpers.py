@@ -175,6 +175,42 @@ class Work:
             raise AssertionError("collect exited with %s: %s" % (code, self.said))
         return json.loads(self.read("output.json"))
 
+    def step(self, module, inputs=None, day=0, app_run=None):
+        """Run a later step of the same app run: in/<step>/output.json for each input that is not None (a skipped
+        step leaves no folder). Returns its output.json; what it printed is in self.said."""
+        shutil.rmtree("in", ignore_errors=True)
+        shutil.rmtree("out", ignore_errors=True)
+        os.makedirs("out")
+        for name, output in (inputs or {}).items():
+            if output is not None:
+                _write(os.path.join("in", name, "output.json"), json.dumps(output))
+        with mock.patch.dict(os.environ, {"APP_RUN_ID": app_run or "%016x" % (day + 1)}):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = module.main(clock=clock(day, 10))
+        self.said = out.getvalue() + err.getvalue()
+        if code:
+            raise AssertionError("%s exited with %s: %s" % (module.__name__, code, self.said))
+        return json.loads(self.read("output.json"))
+
+    def line(self, text):
+        """The id of the stored message with these words."""
+        rows = self.db().execute("select id from line where text = ?", (text,)).fetchall()
+        assert len(rows) == 1, (text, len(rows))
+        return rows[0][0]
+
+    def note_id(self, text):
+        return self.db().execute("select id from note where text = ?", (text,)).fetchone()[0]
+
+    def remarks(self, day=0):
+        return "\n".join(sk_db.remarks(self.db(), "%016x" % (day + 1)))
+
+    def value(self, key, day=0):
+        return sk_db.get_value(self.db(), "%016x" % (day + 1), key)
+
+    def unanswered(self, day=0):
+        return sk_db.unanswered(self.db(), "%016x" % (day + 1))
+
     def end_look(self, day=0, app_run=None, minute=20):
         """What `report` does when a run got to its end."""
         conn = self.db()

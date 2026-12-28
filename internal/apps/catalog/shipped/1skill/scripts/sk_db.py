@@ -9,10 +9,12 @@ skill: the picked skills as of today: the sha of today's text ("" when it was no
 text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
   for one only a run named.
 rule: the project's rules files of today, each with the same mark as a skill.
+lesson: pending = 1 while it was said and not yet judged by `suggest`, so one that has to wait is not lost.
+edit: target is "" for words of the skill itself, else the name of the rules file the words are a rule for.
 look: when a look was last chosen and last ended, how often it was chosen since it ended, and whether it is
   stopped.
 run, line, note: what happened and what was said. covered = 1 once a look that ended has read it.
-lesson, evidence, edit: what `pick`, `check` and `report` make of it.
+evidence: why a lesson is one. edit: what `check` and `report` make of it.
 app_run: what one run of the app decided, by name; only the current run's rows are kept.
 
 What grows, and why it stays small: line and note hold what a person said and go after 90 days unless an open
@@ -93,7 +95,7 @@ create table if not exists note(
 create index if not exists note_of_look on note(skill, tier, covered);
 create table if not exists lesson(
     {tier}, id text not null, skill text not null, lesson text not null, expected text not null,
-    first_seen text not null, primary key(tier, id));
+    first_seen text not null, pending integer not null default 0, primary key(tier, id));
 create index if not exists lesson_of_look on lesson(skill, tier);
 create table if not exists evidence(
     {tier}, lesson text not null, line text, note text, quote text not null, how text not null,
@@ -114,6 +116,7 @@ create table if not exists edit(
     marks_json text not null default '', conflict text not null default '', offered_at text not null default '',
     answer text not null default '', answered_at text not null default '', why text not null default '',
     box_text integer not null default 0 check(box_text in (0, 1)),
+    target text not null default '',
     primary key(tier, id), foreign key(tier, lesson) references lesson(tier, id));
 create index if not exists edit_of_lesson on edit(tier, lesson);
 create trigger if not exists edit_made after insert on edit begin {mark_box_text}; end;
@@ -242,6 +245,43 @@ def lessons(conn, skill, tier):
                         "order by first_seen desc, rowid desc", (skill, tier)).fetchall()
 
 
+def unanswered(conn, app_run):
+    """Whether an agent step of this run that had something to do gave no answer: the look did not get to its end."""
+    return bool(get_value(conn, app_run, "unread") or get_value(conn, app_run, "unjudged"))
+
+
+# Lessons and what they rest on.
+
+def lesson(conn, tier, lesson_id):
+    return conn.execute("select * from lesson where tier = ? and id = ?", (tier, lesson_id)).fetchone()
+
+
+def evidence(conn, tier, lesson_id):
+    """Why a lesson is one, the newest first. A row is a message (line: its words, how it was sent, when, and when its
+    run started) or a saved note (note: its whole text); quote is the person's words of a message, "" for a note."""
+    return conn.execute(
+        "select v.line, v.note, v.quote, v.how, v.session, l.before, l.text, l.at, r.start, n.text as note_text "
+        "from evidence v left join line l on l.tier = v.tier and l.id = v.line "
+        "left join run r on r.tier = l.tier and r.id = l.run "
+        "left join note n on n.tier = v.tier and n.id = v.note "
+        "where v.tier = ? and v.lesson = ? order by l.at desc, v.rowid", (tier, lesson_id)).fetchall()
+
+
+def set_pending(conn, tier, lesson_id, pending):
+    conn.execute("update lesson set pending = ? where tier = ? and id = ?", (1 if pending else 0, tier, lesson_id))
+
+
+def lesson_edits(conn, tier, lesson_id):
+    return conn.execute("select * from edit where tier = ? and lesson = ? order by rowid", (tier, lesson_id)).fetchall()
+
+
+def rules_target(conn):
+    """The rules file a new rule is for: the one with the most text, the later of two as long; "" with none. One that
+    only points at the other stays out so."""
+    row = conn.execute("select name from rule order by length(body) desc, n desc limit 1").fetchone()
+    return row[0] if row else ""
+
+
 # Edits.
 
 _EDITS = ("select e.*, l.skill, l.lesson as lesson_text, l.expected from edit e "
@@ -277,9 +317,10 @@ def _closed(row):
     return row["answer"] or FOLDED if row["state"] in (ANSWERED, FOLDED) else ""
 
 
-def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite=""):
+def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite="", target=""):
     """The one way an edit is written: no step inserts or updates its words itself, and never `or replace`. changes
-    is [{"old", "new"}]; rewrite is the id of the edit these words replace.
+    is [{"old", "new"}]; rewrite is the id of the edit these words replace; target is the rules file the words are a
+    rule for, "" for words of the skill.
 
     This function does not count rewrites: MAX_REWRITES is enforced by rework(), so only an edit of rework() may be
     passed as rewrite.
@@ -294,7 +335,7 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
     row = conn.execute("select id, state, answer, changes_json from edit where tier = ? and lesson = ? and "
                        "(id = ? or (? = '' and changes_json = ?)) order by changes_json <> ?",
                        (tier, lesson_id, edit_id, rewrite, words, words)).fetchone()
-    values = (words, base_sha, json.dumps(list(marks)), conflict)
+    values = (words, base_sha, json.dumps(list(marks)), conflict, target)
     if rewrite:  # not a way around an answer: the new words may be another edit's
         other = conn.execute("select id, state, answer from edit where tier = ? and lesson = ? and changes_json = ? "
                              "and id <> ?", (tier, lesson_id, words, rewrite)).fetchone()
@@ -303,14 +344,14 @@ def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", 
     if row is None:
         if rewrite:
             raise ValueError("no edit to rewrite")
-        conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, marks_json, conflict, state) "
-                     "values (?, ?, ?, ?, ?, ?, ?, 'new')", (tier, edit_id, lesson_id) + values)
+        conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, marks_json, conflict, target, state) "
+                     "values (?, ?, ?, ?, ?, ?, ?, ?, 'new')", (tier, edit_id, lesson_id) + values)
         return edit_id, ""
     if _closed(row):
         return row["id"], _closed(row)
     if not rewrite and row["changes_json"] != words:
         return row["id"], "rewritten"
-    conn.execute("update edit set changes_json = ?, base_sha = ?, marks_json = ?, conflict = ? "
+    conn.execute("update edit set changes_json = ?, base_sha = ?, marks_json = ?, conflict = ?, target = ? "
                  "where tier = ? and id = ?", values + (tier, row["id"]))
     if rewrite or row["state"] == WITHDRAWN:
         conn.execute("update edit set state = 'new', tries = 0, tries_json = '', why = '', rewrites = max(rewrites, ?) "

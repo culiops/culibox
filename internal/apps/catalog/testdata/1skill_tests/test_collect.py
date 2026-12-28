@@ -17,9 +17,9 @@ import sk_rules
 COLUMNS = {
     "app_run": "run_id key value",
     "edit": "tier id lesson changes_json base_sha state tries rewrites tries_json failed_answer marks_json conflict "
-            "offered_at answer answered_at why box_text",
+            "offered_at answer answered_at why box_text target",
     "evidence": "tier lesson line note quote how session",
-    "lesson": "tier id skill lesson expected first_seen",
+    "lesson": "tier id skill lesson expected first_seen pending",
     "line": "tier id run how before text at mark covered",
     "look": "skill tier last_look last_chosen unfinished stopped went_on",
     "meta": "key value",
