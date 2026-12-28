@@ -68,7 +68,7 @@ CuliBox says what happened with each answer:
 
 ## What your apps can tell you
 
-Most apps that are on in a project can send three things: a run failed, its approval ended, its report is ready. The [security patch app](FEATURES.md#security-patch-app), `1patch`, speaks [only when needed](#an-app-that-speaks-only-when-needed). Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
+Most apps that are on in a project can send three things: a run failed, its approval ended, its report is ready. The [security patch app](FEATURES.md#security-patch-app), `1patch`, and the [skill review app](FEATURES.md#skill-review-app), `1skill`, speak [only when needed](#an-app-that-speaks-only-when-needed). Tick the app under the project on the Telegram page. The project must be at **Name only** or higher.
 
 - These messages come at once, also when you are at the desk. You asked for them.
 - At **Name only** you get the app's name and what happened. From **Read** on you also get what kind of failure it was and at which step, or how many findings of the report are open.
@@ -79,17 +79,17 @@ Most apps that are on in a project can send three things: a run failed, its appr
 
 ### An app that speaks only when needed
 
-The security patch app does not say that its report is ready. It sends these:
+The security patch app and the skill review app do not say that their report is ready. They send these:
 
 | It says | When |
 |---|---|
 | `3 things need you`, `1 thing needs you` | A run found something new for you. There is one message for the run, not one for each thing. |
 | `run failed` | A run failed. A failure like the one just before it, on the same day, is not told again. |
-| `waiting for you to confirm it` | The app is paused until you confirm it in CuliBox, so nothing is watched. Told once a day. |
+| `waiting for you to confirm it` | The app is paused until you confirm it in CuliBox, so it does nothing. Told once a day. |
 | `has not looked for 24 hours` | No run succeeded for 24 hours, and no failure or wait told you. It is said again after each further 24 hours. CuliBox first waits half an hour, so that a computer that just woke can catch up. Not said while you have stopped the box VM yourself. |
 | `approval ended` | The same as for other apps. |
 
-From **Read** on, a failed run also says what kind of failure it was and at which step, and an ended approval says when it ended. The other messages only ask you to open CuliBox. No name of a repository or of an alert is sent.
+From **Read** on, a failed run also says what kind of failure it was and at which step, and an ended approval says when it ended. The other messages only ask you to open CuliBox. No name of a repository, an alert or a skill is sent.
 
 ## What leaves your machine
 
