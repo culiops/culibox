@@ -275,24 +275,32 @@ func TestCleanLeavesPlaceholderLookalikesOut(t *testing.T) {
 // nothing here (-race makes some of this code twenty times slower, and another
 // only five), so both things held are ratios of what this machine does just then:
 // a text the look is made in costs about what the same text costs without the
-// look, and four times the text costs about four times the time, not sixteen.
+// look, and four times the text costs about four times the time, not sixteen. A
+// busy machine can put one time far off, so a shape over its limit is measured
+// again before it fails; a scan that grows with the square of the text stays over.
 func TestCleanStaysLinear(t *testing.T) {
 	const size = 128 << 10
-	// best is the least of several runs of each of two texts, taken in turns, so
-	// that a busy moment weighs on both.
-	best := func(a, b string) (x, y time.Duration) {
+	// over takes the least time of each of two texts, run in turns so that a busy
+	// moment weighs on both, and reports whether they are still over the limit after
+	// every go. The least of all goes is kept: a slow run can only be replaced.
+	over := func(a, b string, limit func(x, y time.Duration) bool) (x, y time.Duration, still bool) {
 		x, y = time.Hour, time.Hour
-		for range 5 {
-			for _, one := range []struct {
-				text string
-				took *time.Duration
-			}{{a, &x}, {b, &y}} {
-				start := time.Now()
-				Clean(one.text, 100)
-				*one.took = min(*one.took, time.Since(start))
+		for range 4 {
+			for range 2 {
+				for _, one := range []struct {
+					text string
+					took *time.Duration
+				}{{a, &x}, {b, &y}} {
+					start := time.Now()
+					Clean(one.text, 100)
+					*one.took = min(*one.took, time.Since(start))
+				}
+			}
+			if !limit(x, y) {
+				return x, y, false
 			}
 		}
-		return x, y
+		return x, y, true
 	}
 	// The look is made only in a text with a "$".
 	shapes := map[string]func(mark string, n int) string{
@@ -301,12 +309,17 @@ func TestCleanStaysLinear(t *testing.T) {
 		"names":  func(mark string, n int) string { return mark + strings.Repeat("to"+"ken ", n/6) },
 	}
 	// The names whose tail reads on along the line.
-	for _, name := range []string{"curl -u ", "cookie: ", "bearer ", "pwd:", "://", "secret" + "_key:"} {
+	for _, name := range []string{"curl -u ", "cookie: ", "bearer ", "pwd:", "://", "secret" + "_key:", "api" + "-key=true ",
+		"bearer a/1234567890123456789.go "} {
 		shapes[name] = func(mark string, n int) string { return mark + strings.Repeat(name, n/len(name)) }
 	}
 	for name, shape := range shapes {
-		// A look at every ":" and "=" costs over twenty times the rest.
-		if with, without := best(shape("$", size), shape("#", size)); with > 4*without+20*time.Millisecond {
+		// A look at every ":" and "=" costs over twenty times the rest, at any size:
+		// a quarter of the text, with a quarter of the slack, tells it as well.
+		with, without, still := over(shape("$", size/4), shape("#", size/4), func(with, without time.Duration) bool {
+			return with > 4*without+5*time.Millisecond
+		})
+		if still {
 			t.Errorf("%s: %v with the look for a variable, %v without it", name, with, without)
 		}
 	}
@@ -315,7 +328,10 @@ func TestCleanStaysLinear(t *testing.T) {
 	// Without the "$" this one is a credential, found at once: only its growth is held.
 	shapes["variables"] = func(_ string, n int) string { return strings.Repeat("pass"+"word=$A ", n/12) }
 	for name, shape := range shapes {
-		if small, large := best(shape("$", size), shape("$", 4*size)); large > 9*small+50*time.Millisecond {
+		small, large, still := over(shape("$", size), shape("$", 4*size), func(small, large time.Duration) bool {
+			return large > 9*small+50*time.Millisecond
+		})
+		if still {
 			t.Errorf("%s: %v for four times the text of %v", name, large, small)
 		}
 	}
