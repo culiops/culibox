@@ -287,7 +287,7 @@ function pfappenParam(st, f) {
   if (f.type === "skills") {
     const picked = appsSkillsPicked(f.value);
     return appsSkillsNode(st.skills, {
-      label: f.label, picked,
+      label: f.label, picked, optional: f.optional,
       onTick: (name, on) => {
         st.err = "";
         appsEnParam(st, f.name, appsSkillsTick(st.skills, picked, name, on));

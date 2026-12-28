@@ -14,8 +14,8 @@
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
 // An app that reads GitHub has a part of its own there: appsgithub.js, with its state in `gh`.
-// A setting of type skills is a list of names, picked from a list of its own (appsskills.js); with none picked there is nothing to confirm.
-// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
+// A setting of type skills is a list of names, picked from a list of its own (appsskills.js); a required one with none picked is nothing
+// to confirm. pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
 // appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles, appsgithub.js's appsGhNew, appsGhBlocked, appsGhTrim and appsGhOwn, and
 // appsskills.js's appsSkillsPicked and APPS_SKILLS_PICK are read bare.
 
@@ -186,8 +186,9 @@ function appsEnReady(st) {
   if (appsEnArr(r.picks).length > 0) return { ok: false, why: APPS_EN_PICK_FIRST };
   const blocked = appsGhBlocked(r);
   if (blocked) return { ok: false, why: blocked };
-  // An empty list is never sent: the server would keep the old one.
-  if (appsEnParamFields(st, r).some((f) => f.type === "skills" && appsSkillsPicked(f.value).length === 0)) return { ok: false, why: APPS_SKILLS_PICK };
+  // A required list is never sent empty: there is nothing to watch.
+  const unpicked = (f) => f.type === "skills" && !f.optional && appsSkillsPicked(f.value).length === 0;
+  if (appsEnParamFields(st, r).some(unpicked)) return { ok: false, why: APPS_SKILLS_PICK };
   return { ok: true, why: "" };
 }
 
@@ -238,7 +239,8 @@ function appsEnParamValues(st) {
     if (f.type === "bool") { out[f.name] = v === true; continue; }
     if (f.type === "skills") {
       const names = appsSkillsPicked(v);
-      if (names.length) out[f.name] = names;
+      // An optional one is sent empty too: left out, the server would keep the old list.
+      if (names.length || f.optional) out[f.name] = names;
       continue;
     }
     if (v === "" || v === null || v === undefined) continue;

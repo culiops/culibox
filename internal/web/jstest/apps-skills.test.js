@@ -216,7 +216,7 @@ test("ticking: the looks, the confirm, and the posted list; unticking all turns 
   await flip(t, "ship", true);
   assert.strictEqual(t.box.previews.length, 1, "a setting is not part of the preview: ticking asks nothing");
   await press(t);
-  assert.deepStrictEqual(t.box.posts[0].body.params, { watched: ["tidy", "ship"] });
+  assert.deepStrictEqual(t.box.posts[0].body.params, { watched: ["ship", "tidy"] });
 });
 
 test("an app that is on already, or was: what is picked now is ticked, also a skill that no longer runs", async () => {
@@ -304,6 +304,40 @@ test("names, places and what was not read are drawn as text", async () => {
   assert.deepStrictEqual(texts(t, "appsk-unread"), ["<script>y</script>"]);
   assert.strictEqual(body(t).all("b", []).length + body(t).all("img", []).length + body(t).all("script", []).length, 0);
   assert.ok(!/innerHTML|insertAdjacentHTML/.test(read("appsskills.js")));
+});
+
+test("the picks are in the list's order, not the order of the clicks; a name the list lacks keeps its stored place", () => {
+  const l = listOf([skill("a", 1), skill("b", 9)], [], ["gone-2", "gone-1"]);
+  const after = (picked, ...ticks) => ticks.reduce((p, [n, on]) => S.appsSkillsTick(l, p, n, on), picked);
+  assert.deepStrictEqual(after([], ["a", true], ["b", true]), ["b", "a"]);
+  assert.deepStrictEqual(after([], ["b", true], ["a", true]), ["b", "a"]);
+  assert.deepStrictEqual(after(["gone-2", "gone-1"], ["a", true]), ["a", "gone-2", "gone-1"]);
+  assert.deepStrictEqual(after(["gone-2", "gone-1"], ["gone-2", false], ["a", true], ["gone-2", true]), ["a", "gone-2", "gone-1"]);
+  assert.deepStrictEqual(after(["b", "a"], ["a", false]), ["b"]);
+});
+
+test("an optional setting left empty: the confirm is on, no line asks for a pick, and the empty list is sent so that the old one goes", async () => {
+  const t = page();
+  await turnOn(t, reply({ params: [param({ optional: true, value: ["tidy"] })] }));
+  await answer(t, 0, THREE);
+  await flip(t, "tidy", false);
+  assert.strictEqual(go(t).disabled, false);
+  assert.deepStrictEqual(texts(t, "appsk-line"), []);
+  await press(t);
+  assert.deepStrictEqual(t.box.posts[0].body.params, { watched: [] });
+});
+
+test("a long not-read line and a long place are cut on the screen, whole in the title", async () => {
+  const t = page();
+  await turnOn(t);
+  const line = "x".repeat(199) + "\u{1f600}" + "y".repeat(50);
+  const place = "p".repeat(200);
+  await answer(t, 0, { skills: [skill("far", 1, "linked", place), skill("near", 1, "linked", "p".repeat(60))], not_read: [line, "z".repeat(200)] });
+  const nodes = (cls) => body(t).all("." + cls, []);
+  assert.deepStrictEqual(texts(t, "appsk-unread"), ["x".repeat(199) + "\u{1f600}\u2026", "z".repeat(200)], "cut by characters, never inside one");
+  assert.deepStrictEqual(nodes("appsk-unread").map((n) => n.title || ""), [line, ""]);
+  assert.deepStrictEqual(texts(t, "appsk-whose"), ["linked from " + "p".repeat(60) + "\u2026", "linked from " + "p".repeat(60)]);
+  assert.deepStrictEqual(nodes("appsk-whose").map((n) => n.title || ""), ["linked from " + place, ""]);
 });
 
 test("index.html loads appsskills.js before the scripts that use it", () => {

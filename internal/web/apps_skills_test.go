@@ -237,17 +237,35 @@ func TestAppsSkillsOneReadAtATime(t *testing.T) {
 
 func TestAppsSkillsEachProjectOnItsOwn(t *testing.T) {
 	g := appsSkillsRig(t)
-	gate := newAppsSkillsGate(g, nil)
-	var wg sync.WaitGroup
-	for _, p := range []string{"proj", "other"} {
-		wg.Add(1)
-		go func() { defer wg.Done(); g.call("GET", "/api/projects/"+p+"/apps/fixture/skills", "") }()
+	started, release := make(chan string, 2), make(chan struct{})
+	g.e.Skills = func(_ context.Context, project string) ([]AppSkill, []string, error) {
+		started <- project
+		<-release
+		return []AppSkill{{Name: "skill-of-" + project, Whose: "project", Runs: 1}}, nil, nil
 	}
-	seen := map[string]bool{gate.waitStart(t): true, gate.waitStart(t): true}
-	close(gate.release)
+	projects := []string{"proj", "other"}
+	got := make([]*httptest.ResponseRecorder, len(projects))
+	var wg sync.WaitGroup
+	for i, p := range projects {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i] = g.call("GET", "/api/projects/"+p+"/apps/fixture/skills", "") }()
+	}
+	// Both reads are out at once: neither waits for the other's answer.
+	for range projects {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the runs were not read")
+		}
+	}
+	close(release)
 	wg.Wait()
-	if !seen["proj"] || !seen["other"] {
-		t.Errorf("read for %v", seen)
+	for i, p := range projects {
+		var reply appsSkillsReply
+		g.decode(got[i], &reply)
+		if len(reply.Skills) != 1 || reply.Skills[0].Name != "skill-of-"+p {
+			t.Errorf("%s was answered %+v", p, reply.Skills)
+		}
 	}
 }
 

@@ -12,6 +12,9 @@ const APPS_SKILLS_NO_MATCH = "No skill matches";
 const APPS_SKILLS_WAIT = "more than there are days, so some wait longer";
 // A filter field is drawn for more rows than this.
 const APPS_SKILLS_FILTER_OVER = 12;
+// A box has a hand in how long a place and a not-read line are: this many characters of each are drawn, the whole is in its title.
+const APPS_SKILLS_PLACE_MAX = 60;
+const APPS_SKILLS_LINE_MAX = 200;
 
 const APPS_SKILLS_WHOSE = {
   project: "yours, this project", person: "yours, all projects", library: "Library copy",
@@ -19,6 +22,12 @@ const APPS_SKILLS_WHOSE = {
 };
 
 const appsSkillsText = (v) => (typeof v === "string" ? v : "");
+
+// appsSkillsCut: s as it is drawn: at most max characters (never half of one), then "…".
+function appsSkillsCut(s, max) {
+  const chars = Array.from(s);
+  return chars.length > max ? chars.slice(0, max).join("") + "…" : s;
+}
 
 // appsSkillsPicked: the names a setting's value holds.
 const appsSkillsPicked = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === "string" && n !== "") : []);
@@ -55,11 +64,14 @@ function appsSkillsFail(list, msg) {
   list.err = msg;
 }
 
-// appsSkillsTick: the picks after name is ticked or unticked: a new list, in the order they were picked.
+// appsSkillsTick: the picks after name is ticked or unticked: a new list, in the list's order and not the clicks', so the same picks give
+// the same setting. The rows come first, then the names the list lacks, as they were kept.
 function appsSkillsTick(list, picked, name, on) {
   if (!list.kept.includes(name)) list.kept.push(name);
-  const rest = picked.filter((n) => n !== name);
-  return on ? rest.concat(name) : rest;
+  const want = new Set(picked);
+  if (on) want.add(name);
+  else want.delete(name);
+  return [...new Set(list.rows.map((r) => r.name).concat(list.kept, picked))].filter((n) => want.has(n));
 }
 
 function appsSkillsWhose(whose, place) {
@@ -76,20 +88,25 @@ function appsSkillsLooks(rows, picked) {
   return Math.ceil(fifths / 5);
 }
 
-// appsSkillsView: what the picker draws. A row's runs is "" while they are not known; `line` is "" then too, unless nothing is picked.
-function appsSkillsView(list, picked) {
+// appsSkillsView: what the picker draws. A row's runs is "" while they are not known; `line` is "" then too, unless nothing is picked and
+// the setting is one that needs a pick (not optional). wholeWhose is "" unless `whose` was cut.
+function appsSkillsView(list, picked, optional) {
   const read = list.state === "read";
   const rows = list.rows.slice();
   const listed = new Set(rows.map((r) => r.name));
   for (const name of new Set(list.kept.concat(picked))) if (!listed.has(name)) rows.push({ name, whose: "", place: "", runs: 0 });
   const want = list.filter.trim().toLowerCase();
-  const out = rows.map((r) => ({
-    name: r.name, runs: read ? r.runs + (r.runs === 1 ? " run" : " runs") : "", whose: appsSkillsWhose(r.whose, r.place),
-    checked: picked.includes(r.name), hidden: !r.name.toLowerCase().includes(want),
-  }));
+  const out = rows.map((r) => {
+    const whole = appsSkillsWhose(r.whose, r.place);
+    const whose = appsSkillsWhose(r.whose, appsSkillsCut(r.place, APPS_SKILLS_PLACE_MAX));
+    return {
+      name: r.name, runs: read ? r.runs + (r.runs === 1 ? " run" : " runs") : "", whose, wholeWhose: whose === whole ? "" : whole,
+      checked: picked.includes(r.name), hidden: !r.name.toLowerCase().includes(want),
+    };
+  });
   const looks = appsSkillsLooks(rows, picked);
   let line = "";
-  if (picked.length === 0) line = APPS_SKILLS_PICK;
+  if (picked.length === 0) line = optional ? "" : APPS_SKILLS_PICK;
   else if (read) line = "About " + looks + (looks === 1 ? " look" : " looks") + " a month; one skill a day" + (looks > 30 ? " (" + APPS_SKILLS_WAIT + ")" : "");
   return {
     reading: list.state === "reading" ? APPS_SKILLS_READING : "", err: list.err, rows: out, none: picked.length === 0, line,
@@ -120,17 +137,22 @@ function appsSkillsRow(row, onTick) {
   top.append(appsSkillsMk("span", "appsk-name mono t-sm", row.name), appsSkillsMk("span", "appsk-runs muted t-sm", row.runs));
   const text = appsSkillsMk("span", "appsk-text");
   text.append(top);
-  if (row.whose) text.append(appsSkillsMk("span", "appsk-whose muted t-sm", row.whose));
+  if (row.whose) {
+    const whose = appsSkillsMk("span", "appsk-whose muted t-sm", row.whose);
+    if (row.wholeWhose) whose.title = row.wholeWhose;
+    text.append(whose);
+  }
   label.append(cb, text);
   li.append(label);
   li.hidden = row.hidden;
   return li;
 }
 
-// appsSkillsNode: the picker under o.label, with o.picked ticked. o.onTick(name, on) takes a tick, o.onRetry() is Try again. Typing in the
-// filter hides rows where they are: nothing is drawn again, so the field keeps the keyboard and its caret.
+// appsSkillsNode: the picker under o.label, with o.picked ticked; o.optional: it may be left empty. o.onTick(name, on) takes a tick,
+// o.onRetry() is Try again. Typing in the filter hides rows where they are: nothing is drawn again, so the field keeps the keyboard and
+// its caret.
 function appsSkillsNode(list, o) {
-  const v = appsSkillsView(list, o.picked);
+  const v = appsSkillsView(list, o.picked, o.optional);
   const set = appsSkillsMk("fieldset", "appsk");
   set.append(appsSkillsMk("legend", "field-label", o.label));
   if (v.reading) {
@@ -180,7 +202,11 @@ function appsSkillsNode(list, o) {
     p.setAttribute("role", "status");
     set.append(p);
   }
-  for (const line of v.notRead) set.append(appsSkillsMk("p", "appsk-unread muted t-sm", line));
+  for (const line of v.notRead) {
+    const p = appsSkillsMk("p", "appsk-unread muted t-sm", appsSkillsCut(line, APPS_SKILLS_LINE_MAX));
+    if (p.textContent !== line) p.title = line;
+    set.append(p);
+  }
   return set;
 }
 
