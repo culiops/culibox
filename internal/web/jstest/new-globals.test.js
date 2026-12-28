@@ -16,6 +16,7 @@ const STATIC = path.join(__dirname, "..", "static");
 const NEW_GLOBALS = {
   // pageview.js draws what pageClean hands back; pagepick.js names a file as pageName does.
   "pageclean.js": { pageClean: "function", pageName: "function", pageLeftOutLine: "function", PAGE_FRAME_SANDBOX: "string" },
+  "pagepick.js": { pickNew: "function", pickPress: "function", pickNote: "function", pickKeep: "function", pickMessage: "function" },
   // The menus that offer saved items call these; the rest of savedtype.js is its own.
   "savedtype.js": { svTypePrompt: "function", svTypeCommand: "function", svPasteNow: "function", svHoldEnter: "function", SV_SHELL_WAIT_MS: "number" },
   // app.js's renderNeedsBody and attention.js's cardContent call these bare.
