@@ -236,24 +236,47 @@ func TestCleanLeavesPlaceholderLookalikesOut(t *testing.T) {
 	}
 }
 
-// The look at a value costs next to nothing beside the rest of the check: a
-// box writes what text it likes, a megabyte of colons too.
+// The look for a variable costs next to nothing beside the rest of the check: a
+// box writes what text it likes, a megabyte of colons too. A time in seconds says
+// nothing here (-race makes some of this code twenty times slower, and another
+// only five), so both things held are ratios of what this machine does just then:
+// a text the look is made in costs about what the same text costs without the
+// look, and four times the text costs about four times the time, not sixteen.
 func TestCleanStaysLinear(t *testing.T) {
-	const size = 1 << 20
-	took := func(s string) time.Duration {
-		start := time.Now()
-		Clean(s, 100)
-		return time.Since(start)
+	const size = 128 << 10
+	// best is the least of several runs of each of two texts, taken in turns, so
+	// that a busy moment weighs on both.
+	best := func(a, b string) (x, y time.Duration) {
+		x, y = time.Hour, time.Hour
+		for range 5 {
+			for _, one := range []struct {
+				text string
+				took *time.Duration
+			}{{a, &x}, {b, &y}} {
+				start := time.Now()
+				Clean(one.text, 100)
+				*one.took = min(*one.took, time.Since(start))
+			}
+		}
+		return x, y
 	}
-	plain := took(strings.Repeat("word ", size/5))
-	for name, s := range map[string]string{
-		"colons":    "$" + strings.Repeat(":", size),
-		"equals":    "$" + strings.Repeat(":=", size/2),
-		"variables": strings.Repeat("pass"+"word=$A ", size/12),
-		"names":     "$" + strings.Repeat("to"+"ken ", size/6),
-	} {
-		if d := took(s); d > 10*plain+300*time.Millisecond {
-			t.Errorf("%s: %v, plain text of the size %v", name, d, plain)
+	// The look is made only in a text with a "$".
+	shapes := map[string]func(mark string, n int) string{
+		"colons": func(mark string, n int) string { return mark + strings.Repeat(":", n) },
+		"equals": func(mark string, n int) string { return mark + strings.Repeat(":=", n/2) },
+		"names":  func(mark string, n int) string { return mark + strings.Repeat("to"+"ken ", n/6) },
+	}
+	for name, shape := range shapes {
+		// A look at every ":" and "=" costs over twenty times the rest.
+		if with, without := best(shape("$", size), shape("#", size)); with > 4*without+20*time.Millisecond {
+			t.Errorf("%s: %v with the look for a variable, %v without it", name, with, without)
+		}
+	}
+	// Without the "$" this one is a credential, found at once: only its growth is held.
+	shapes["variables"] = func(_ string, n int) string { return strings.Repeat("pass"+"word=$A ", n/12) }
+	for name, shape := range shapes {
+		if small, large := best(shape("$", size), shape("$", 4*size)); large > 9*small+50*time.Millisecond {
+			t.Errorf("%s: %v for four times the text of %v", name, large, small)
 		}
 	}
 }
