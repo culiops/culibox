@@ -167,6 +167,24 @@ test("a small option is marked without the badge, which would cover its words", 
   assert.match(src("pageclean.js"), /\[data-cb-on=small\]::after\{content:none!important\}/);
 });
 
+test("marking measures every option before it writes to one", () => {
+  // A size read after a write lays the page out again, once for each option: 2000 options of one name took 31 s (measured in Chromium).
+  const v = rig({ options: [{ q: "", multi: false, names: ["A"] }] });
+  v.view.setText("x");
+  const order = [];
+  v.load((el) => {
+    for (let i = 0; i < 3; i++) {
+      const n = el("i", { "data-cb-opt": "0:0" });
+      const set = n.setAttribute.bind(n);
+      n.getBoundingClientRect = () => { order.push("read"); return { width: 200, height: 80 }; };
+      n.setAttribute = (k, val) => { order.push("write"); set(k, val); };
+    }
+    return {};
+  });
+  v.view.showPicks({ groups: [{ q: "", multi: false, names: ["A"], on: ["A"] }] });
+  assert.deepEqual(order, ["read", "read", "read", "write", "write", "write"]);
+});
+
 test("a redraw and a frame put back in the page keep the place it was read at", () => {
   const r = rig();
   r.view.setText("one");
@@ -245,6 +263,26 @@ test("at most 40 files and 10 MB together; the rest is counted as left out", asy
   const f = r.load((el) => [0, 1, 2].map((i) => el("img", { "data-cb-img": String(i) })));
   await settle();
   assert.deepEqual(f.made.map((n) => n.getAttribute("src") !== null), [true, false, true]);
+});
+
+test("one image in very many places is drawn in the first of them; the rest is counted as left out", () => {
+  // The address is the whole image, and each <img> takes it again: about 1 ms for each MB (measured in Chromium).
+  const r = rig({ images: ["a.png", "b.png"] });
+  r.view.readImages = () => {};
+  r.view.setText("x");
+  const build = (el) => ({ all: Array.from({ length: 100 }, () => el("img", { "data-cb-img": "0" })), small: el("img", { "data-cb-img": "1" }) });
+  const f = r.load(build);
+  r.view.pics.set("a.png", "data:" + "A".repeat(1 << 20));
+  r.view.drawImages();
+  const drawn = (x) => x.made.all.filter((i) => i.getAttribute("src")).length;
+  assert.equal(drawn(f), 63);
+  r.view.pics.set("b.png", "data:b");
+  r.view.drawImages();
+  assert.equal(drawn(f), 63, "a second look adds none");
+  assert.equal(f.made.small.getAttribute("src"), "data:b", "a small one still has room");
+  assert.equal(r.view.left.textContent, "left:0,0,37");
+  assert.equal(drawn(r.load(build)), 63, "a frame put back starts again");
+  assert.equal(r.view.left.textContent, "left:0,0,37");
 });
 
 test("images of an older text do not reach a newer one", async () => {

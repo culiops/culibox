@@ -16,6 +16,7 @@
 
 const PAGE_IMG_FILES = 40;               // files one page may show
 const PAGE_IMG_BYTES = 10 * 1024 * 1024; // and their bytes together
+const PAGE_IMG_DRAWN = 64 * 1024 * 1024; // characters of data: addresses put in one document: an image used again costs its whole length again
 const PAGE_BADGE_W = 220;                // an option smaller than this is marked by the outline alone
 const PAGE_BADGE_H = 72;
 
@@ -61,6 +62,9 @@ class PageView {
     this.page = null;        // what pageClean made of the text; null when it could not
     this.picks = null;       // pagepick.js's state, for the marks
     this.pics = new Map();   // an image's src as the page wrote it -> its data: address
+    this.missed = 0;         // image files that could not be read
+    this.over = 0;           // places of an image past PAGE_IMG_DRAWN
+    this.room = PAGE_IMG_DRAWN;
     this.doc = null;         // the document of the frame as it is loaded now
     this.y = 0;              // the place the page is read at
     this.put = null;         // where the frame stopped when it was last sent there; the page may still be too short
@@ -101,40 +105,46 @@ class PageView {
     this.say.hidden = !!this.page;
     this.frame.hidden = !this.page;
     this.frame.srcdoc = this.page ? this.page.html : "";
-    this.paintLeft(0);
+    this.missed = 0;
+    this.over = 0;
+    this.paintLeft();
     if (this.page) this.readImages(this.gen, this.page);
   }
 
-  // paintLeft: the line over the page about what it asks for and does not get. `files`: images beside the page that could not be read.
-  paintLeft(files) {
+  // paintLeft: the line over the page about what it asks for and does not get.
+  paintLeft() {
     const l = this.page ? this.page.leftOut : null;
-    this.left.textContent = l ? pageLeftOutLine(Object.assign({}, l, { other: l.other + files })) : "";
+    this.left.textContent = l ? pageLeftOutLine(Object.assign({}, l, { other: l.other + this.missed + this.over })) : "";
     this.left.hidden = !this.left.textContent;
   }
 
   async readImages(gen, page) {
     const stop = this.stop = new AbortController();
     let room = PAGE_IMG_BYTES;
-    let missed = 0;
     let n = 0;
     for (const src of new Set(page.images)) {
       const at = pageImagePath(this.path, src);
       const got = n++ < PAGE_IMG_FILES ? await pageImage(this.box ? boxFileURL(this.box, at) : "/api/fs/read?path=" + encodeURIComponent(at), room, stop.signal) : null;
       if (gen !== this.gen) return;
-      if (!got) { missed++; continue; }
+      if (!got) { this.missed++; continue; }
       room -= got.size;
       this.pics.set(src, got.url);
       this.drawImages();
     }
-    if (missed) this.paintLeft(missed);
+    if (this.missed) this.paintLeft();
   }
 
   drawImages() {
     if (!this.doc) return;
+    let over = 0;
     for (const img of this.doc.querySelectorAll("[data-cb-img]")) {
       const url = this.pics.get(this.page.images[Number(img.getAttribute("data-cb-img"))]);
-      if (url && !img.getAttribute("src")) img.setAttribute("src", url);
+      if (!url || img.getAttribute("src")) continue;
+      if (url.length > this.room) { over++; continue; }
+      this.room -= url.length;
+      img.setAttribute("src", url);
     }
+    if (over !== this.over) { this.over = over; this.paintLeft(); }
   }
 
   // drawn: the frame has a document. Everything about it starts here.
@@ -142,6 +152,7 @@ class PageView {
     const doc = this.frame.contentDocument;
     if (!doc || !this.page) return;
     this.doc = doc;
+    this.room = PAGE_IMG_DRAWN;
     doc.addEventListener("click", (e) => this.press(e));
     doc.addEventListener("keydown", (e) => this.key(e));
     doc.addEventListener("scroll", () => { this.onScroll(this.scroll); }, { passive: true });
@@ -160,13 +171,15 @@ class PageView {
 
   mark() {
     if (!this.doc || !this.picks) return;
-    for (const el of this.doc.querySelectorAll("[data-cb-opt]")) {
+    const all = [...this.doc.querySelectorAll("[data-cb-opt]")].map((el) => {
       const at = this.optionAt(el);
       const g = at && this.picks.groups[at.group];
-      if (!g || !g.on.includes(at.name)) { el.removeAttribute("data-cb-on"); continue; }
+      if (!g || !g.on.includes(at.name)) return [el, null];
       const r = el.getBoundingClientRect();
-      el.setAttribute("data-cb-on", r.width < PAGE_BADGE_W || r.height < PAGE_BADGE_H ? "small" : ""); // the badge would cover its words
-    }
+      return [el, r.width < PAGE_BADGE_W || r.height < PAGE_BADGE_H ? "small" : ""]; // the badge would cover its words
+    });
+    // Written after every size is read: a read after a write lays the whole page out again.
+    for (const [el, on] of all) { if (on === null) el.removeAttribute("data-cb-on"); else el.setAttribute("data-cb-on", on); }
   }
 
   optionAt(el) {
