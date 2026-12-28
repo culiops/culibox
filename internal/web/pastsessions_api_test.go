@@ -353,11 +353,11 @@ var updatePast = flag.Bool("update-past", false, "rewrite testdata/past-sessions
 func TestPastSessionsGolden(t *testing.T) {
 	at := time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
 	yes := true
-	full := session.PastRow{Place: "box:0123456789ab", ID: "aaaa-1", Title: "Fix the login", Project: "web", Tier: "copy", Cwd: "/home/user/web/api",
+	full := session.PastRow{Place: "box:0123456789ab", ID: "aaaa-1", Title: "Fix the login", Name: "api work", Project: "web", Tier: "copy", Cwd: "/home/user/web/api",
 		LastActivity: at, State: session.PastForm, Reason: "Permission mode is now Bypass", SessionID: "web-7", CanNew: true}
 	row := func(id, state string, f func(*session.PastRow)) session.PastRow {
 		r := full
-		r.ID, r.Title, r.State, r.Reason, r.SessionID, r.CanNew = id, "Chat "+id, state, "", "", false
+		r.ID, r.Title, r.Name, r.State, r.Reason, r.SessionID, r.CanNew = id, "Chat "+id, "", state, "", "", false
 		f(&r)
 		return r
 	}
@@ -368,7 +368,7 @@ func TestPastSessionsGolden(t *testing.T) {
 		}),
 		row("aaaa-3", session.PastReady, func(r *session.PastRow) { r.Tier, r.LastActivity = "box", time.Time{} }),
 		row("aaaa-4", session.PastOpen, func(r *session.PastRow) { r.SessionID = "web-7" }),
-		row("aaaa-5", session.PastOff, func(r *session.PastRow) { r.Reason, r.CanNew = "The project web is gone", true }),
+		row("aaaa-5", session.PastOff, func(r *session.PastRow) { r.Name, r.Reason, r.CanNew = full.Name, "The project web is gone", true }),
 	}
 	form := &session.PastStart{Agent: "web", AgentLocked: true, Cwd: full.Cwd, Runtime: "box", Clone: true, Account: "work",
 		Options: map[string]any{"model": "sonnet", "permission_mode": "plan"}, Replyable: &yes, Name: "Fix the login", Reason: full.Reason}

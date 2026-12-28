@@ -80,6 +80,7 @@
         "place": "box:0123456789ab",
         "id": "aaaa-5",
         "title": "Chat aaaa-5",
+        "name": "api work",
         "project": "web",
         "tier": "copy",
         "cwd": "/home/user/web/api",

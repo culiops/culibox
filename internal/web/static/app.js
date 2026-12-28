@@ -2583,11 +2583,11 @@ async function interruptSession(id) {
 // Restart button). It shows the wait itself ("Restarting…"); without one
 // (palette, sidebar menu) a toast does, after the pending delay, and an error
 // toast replaces it.
-async function restartSession(s, trigger) {
-  if (trigger) return withPending(trigger, "Restarting…", () => restartSessionRun(s));
+async function restartSession(s, trigger, action) {
+  if (trigger) return withPending(trigger, "Restarting…", () => restartSessionRun(s, action));
   const done = pendingToast("Restarting " + (s.name || s.id) + "…");
   try {
-    return await restartSessionRun(s);
+    return await restartSessionRun(s, action);
   } finally {
     done();
   }
@@ -2641,7 +2641,7 @@ async function restartNeedsCopy(s, refusal) {
 }
 
 // restartSessionRun: action is "restart", or "use-saved-token" (claudelogin.js) for a session that still runs: the server ends it first,
-// and its refusals are sentences. Answers the new session, undefined when there is none.
+// or "update-agent" for an idle one with an older agent. The refusals of both are sentences. Answers the new session, undefined when there is none.
 async function restartSessionRun(s, action = "restart") {
   endedMark(endedByMe, s.id, Date.now()); // the old session leaves on purpose
   const typingAt = keysHeld();
@@ -2697,7 +2697,9 @@ async function restartSessionRun(s, action = "restart") {
         toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
       }
     }
-    showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
+    // Nothing failed: the agent works, or runs the installed version by now.
+    if (action === "update-agent" && res.status === 409 && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
+    else showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
     return;
@@ -2721,6 +2723,7 @@ async function restartSessionRun(s, action = "restart") {
   const note = restartNotice(ns);
   if (note) showToast(note);
   // A line the server wants said once at start (Desk's guides could not be refreshed), as a fresh spawn says it (spawnSession).
+  if (action === "update-agent") showToast((ns.name || ns.id) + " runs on " + s.agent_update + " now, in the same conversation.");
   if (ns.start_notice) showToast(ns.start_notice, { warn: true });
   return ns;
 }
@@ -9493,6 +9496,7 @@ function runSessionAction(action, s) {
     "replies-on": () => setRepliesFromMenu(s.id, true),
     "replies-off": () => setRepliesFromMenu(s.id, false),
     restart: () => restartSession(s),
+    "update-agent": () => restartSession(s, null, "update-agent"),
     bringhome: () => bringHomeNow(s),
     // Duplicate opens the form prefilled — never a spawn from one click (the
     // workspace IS the containment boundary; see "+ New session" above).

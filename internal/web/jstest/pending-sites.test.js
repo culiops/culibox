@@ -65,7 +65,7 @@ test("ftLoadRoot shows its pending line in the live tree, not the off-DOM box", 
 
 test("restartSession: a trigger gets withPending, no trigger gets a toast cleared in finally", () => {
   const b = body(read("app.js"), "restartSession");
-  assert.match(read("app.js"), /async function restartSession\(s, trigger\)/);
+  assert.match(read("app.js"), /async function restartSession\(s, trigger, action\)/);
   assert.match(b, /withPending\(trigger, "Restarting…"/);
   const start = b.indexOf('pendingToast("Restarting " + (s.name || s.id) + "…")');
   assert.ok(start >= 0, "toast for the trigger-less path");

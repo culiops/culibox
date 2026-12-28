@@ -59,6 +59,14 @@ test("the second line: project, tier word, folder, age; what is not known is lef
   assert.strictEqual(m.psTitle({ title: " " }), "No title");
 });
 
+test("the first line: the session's name when it has one, then the conversation's title", () => {
+  assert.strictEqual(m.psTitle({ title: "An agent loop", name: "ai-agent" }), "ai-agent · An agent loop");
+  assert.strictEqual(m.psTitle({ title: "An agent loop" }), "An agent loop");
+  assert.strictEqual(m.psTitle({ title: "", name: "ai-agent" }), "ai-agent");
+  assert.strictEqual(m.psTitle({ title: "ai-agent ", name: " ai-agent" }), "ai-agent", "a conversation that could not be read has the name as its title");
+  assert.strictEqual(m.psTitle({ title: "T", name: 7 }), "T");
+});
+
 test("a conversation is named by its place and its id, and listed once", () => {
   const rows = m.psRows([R("a"), R("a", undefined, { place: "q" }), R("a"), { id: "x" }, null, "s", { place: "p" }]);
   assert.deepStrictEqual(rows.map((r) => r.place + r.id), ["pa", "qa"]);

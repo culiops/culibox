@@ -117,6 +117,8 @@ function menuItems(s, opts) {
   // server refuses it with 409 parent_stopped). End still works.
   // An Open session from an app run (app_open) cannot come back, so it never offers Restart; the server marks it restart_blocked too.
   if (v.exited && !v.restart_blocked && v.app_open !== true) items.push({ id: "restart", label: v.resumable ? "Restart (resume conversation)" : "Restart", danger: false });
+  // agent_update: the installed version of the agent, later than the one this session runs. The server refuses while the agent works.
+  if (v.agent_update && !v.exited) items.push({ id: "update-agent", label: "Restart on " + v.agent_update + " (keeps the conversation)", danger: false });
   // A clone's work can be brought home on request; the card only exists in a box.
   if (v.clone_of && v.runtime === "box") items.push({ id: "bringhome", label: "Bring work home now", danger: false });
   // Not for an Open session: a duplicate is an ordinary project session, which may hold the access the Open session promises it lacks.
@@ -133,7 +135,7 @@ function menuItems(s, opts) {
 const MENU_GROUP_OF = {
   rename: 0,
   files: 1, attribution: 1, copycwd: 1, newpane: 1, "mark-unread": 1,
-  interrupt: 2, "replies-on": 2, "replies-off": 2, restart: 2, bringhome: 2, duplicate: 2,
+  interrupt: 2, "replies-on": 2, "replies-off": 2, restart: 2, "update-agent": 2, bringhome: 2, duplicate: 2,
   end: 3,
 };
 
@@ -158,7 +160,7 @@ function menuGroups(items) {
 const MENU_ICON = {
   rename: "rename", files: "files", attribution: "attribution", copycwd: "copy", newpane: "split",
   interrupt: "interrupt", bringhome: "bringhome", duplicate: "duplicate", end: "end",
-  restart: "restart", "replies-on": "replies-on", "replies-off": "replies-off",
+  restart: "restart", "update-agent": "restart", "replies-on": "replies-on", "replies-off": "replies-off",
 };
 
 // menuIcon: the icon kind for a menuItems id, "" where there is none.
@@ -186,7 +188,7 @@ function menuPlace(r, w, h, vw, vh, gap) {
 // PALETTE_ACTION_IDS: the menu actions the palette offers for the focused
 // session, in the palette's order (spec §2.6). End session keeps its own
 // per-session palette row.
-const PALETTE_ACTION_IDS = ["interrupt", "rename", "replies-on", "replies-off", "restart", "duplicate", "newpane"];
+const PALETTE_ACTION_IDS = ["interrupt", "rename", "replies-on", "replies-off", "restart", "update-agent", "duplicate", "newpane"];
 
 // paletteActionItems: menuItems' decisions, re-ordered for the palette, with
 // labels shorn of the "opens a form" ellipsis (the palette row names its

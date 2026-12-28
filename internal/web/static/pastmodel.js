@@ -3,7 +3,7 @@
 // The model of the Past sessions page (pastpage.js): what each row says and which button it has. Pure: no DOM, no network, no clock of
 // its own (every time is handed in), so `node --test` reaches every state.
 //
-// A row is what GET /api/past-sessions answers: {place, id, title, project, tier, cwd, last_activity, state, reason?, session_id?, can_new?}.
+// A row is what GET /api/past-sessions answers: {place, id, title, project, tier, cwd, last_activity, state, name?, reason?, session_id?, can_new?}.
 // Its title came from a file a box can write: it is only ever text.
 // Classic script: names are ps-prefixed page globals, exported under node.
 
@@ -85,7 +85,13 @@ function psButton(row) {
 
 const PS_TIERS = { box: "box", copy: "private copy", host: "host" };
 const psTier = (row) => (Object.prototype.hasOwnProperty.call(PS_TIERS, row.tier) ? PS_TIERS[row.tier] : "");
-const psTitle = (row) => psText(row && row.title).trim() || "No title";
+
+// psTitle: the row's first line, "ai-agent · Build the loop": the name a person gave the session, then what this conversation is about
+// (a session can have had many).
+function psTitle(row) {
+  const title = psText(row && row.title).trim(), name = psText(row && row.name).trim();
+  return [name, title === name ? "" : title].filter(Boolean).join(" · ") || "No title";
+}
 
 // psSub: the row's second line, "culipulse · box · ~/culipulse · 40 min ago". What is not known is left out.
 function psSub(row, now) {

@@ -95,6 +95,18 @@ func (a ManagerService) Restart(id, actor string) (session.Info, error) {
 	return s.Info(), nil
 }
 
+func (a ManagerService) UpdateAgent(id, actor string) (session.Info, error) {
+	s, note, err := a.M.UpdateAgent(id, actor)
+	if err != nil {
+		return session.Info{}, err
+	}
+	info := s.Info()
+	if info.StartNotice == "" {
+		info.StartNotice = note
+	}
+	return info, nil
+}
+
 func (a ManagerService) UseSavedToken(id, actor string) (session.Info, error) {
 	s, signedIn, err := a.M.UseSavedToken(id, actor)
 	if err != nil {
