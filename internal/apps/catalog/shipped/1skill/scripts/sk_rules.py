@@ -10,6 +10,8 @@ LOOK_DAYS = 7
 # run a week later would be early and the look would wait an eighth day. Three hours covers both, and is far from
 # making 6 days enough.
 LOOK_SLACK = 3 * 3600
+# A look chosen this many times in a row without getting to its end waits LOOK_DAYS from the last try each time.
+MAX_UNFINISHED = 3
 # A test that ended without enough scores is tried again until this many such tests; an edit that changed nothing
 # or made things worse is written again this many times.
 MAX_TRIES = 3

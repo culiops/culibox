@@ -150,41 +150,60 @@ def store_notes(conn, index, sessions, now):
 # Closing and forgetting.
 
 def change_state(old, new, body, base):
-    """One replacement against today's text: "done" when it is in it, "gone" when its old words are no longer there
-    and it is not, else "open". base is the text the suggestion was made from, "" when that is not kept."""
+    """One replacement against today's text. base is the text the suggestion was made from, None when not kept.
+
+    "done": it is in the text. "lost": the old words are gone, and whether the person took it cannot be told (a
+    removal, or no base to say that the new words came since). "gone": the old words are gone and the new ones did
+    not come. "twice": the old words are there more than once. "open": still to do, the old words there once."""
     if new:
         # New words that were there before, away from the old ones, say nothing.
-        done = body.count(new) > base.replace(old, "").count(new)
+        done = body.count(new) > (base or "").replace(old, "").count(new)
         if old:  # and the old ones are gone, or are only inside the new
             done = done and old not in (body.replace(new, "") if old in new else body)
-    else:
-        done = old not in body
-    if done:
-        return "done"
-    return "gone" if old and old not in body else "open"
+        if done:
+            return "lost" if base is None and old and old not in body else "done"
+    elif old not in body:
+        return "lost"
+    if old and old not in body:
+        return "gone"
+    return "twice" if old and body.count(old) > 1 else "open"
+
+
+def why_closed(changes, body, base):
+    """Why today's text ends a suggestion, "" when it stays open. So every old text of an open one is in today's text
+    exactly once."""
+    states = [change_state(c["old"], c["new"], body, base) for c in changes]
+    applied = sum(x in ("done", "lost") for x in states)
+    if states and applied == len(states):
+        return sk_db.IN_SKILL if all(x == "done" for x in states) else sk_db.WORDS_GONE
+    if applied and ("open" in states or "twice" in states):
+        return sk_db.PART_IN_SKILL
+    if "gone" in states:
+        return sk_db.WORDS_GONE if base is None else sk_db.SKILL_CHANGED
+    return sk_db.SKILL_CHANGED if "twice" in states else ""
 
 
 def close_changed(conn):
-    """Close each open suggestion whose replacements are all in today's text, and then each with old words that are
-    gone without the new ones. Nothing is closed for a text that was not read (not read is not changed), or for a
-    plugin's skill, whose suggestions go to the project's rules file."""
-    for row in conn.execute("select name from skill where picked = 1 and whose not in ('missing', 'plugin')"):
-        body = sk_db.today_text(conn, row["name"])
-        if not body:
-            continue
+    """Close the open suggestions that today's files have overtaken. A plugin's or a library's skill is not the
+    person's to change, so its suggestion may be a rule to add: taken when the rules files have it. Otherwise nothing
+    is closed for a text that was not read (not read is not changed), or for a plugin's skill."""
+    rules = [r["body"] for r in sk_db.rules(conn)]
+    for row in conn.execute("select name, whose from skill where picked = 1 and whose <> 'missing'"):
+        body = "" if row["whose"] == "plugin" else sk_db.today_text(conn, row["name"])
         for e in sk_db.open_edits(conn, row["name"]):
-            base = conn.execute("select body from text where skill = ? and sha = ?",
-                                (row["name"], e["base_sha"])).fetchone()
-            states = [change_state(c["old"], c["new"], body, base[0] if base else "")
-                      for c in json.loads(e["changes_json"])]
-            if states and all(x == "done" for x in states):
-                why = sk_db.IN_SKILL
-            elif "gone" in states:
-                why = sk_db.SKILL_CHANGED
+            changes = json.loads(e["changes_json"])
+            if row["whose"] in ("plugin", "library") and changes and all(
+                    not c["old"] and any(c["new"] in r for r in rules) for c in changes):
+                why = sk_db.IN_RULES
+            elif body:
+                base = conn.execute("select body from text where skill = ? and sha = ?",
+                                    (row["name"], e["base_sha"])).fetchone()
+                why = why_closed(changes, body, base[0] if base and base[0] else None)
             else:
-                continue
-            conn.execute("update edit set state = ?, why = ? where tier = ? and id = ?",
-                         (sk_db.WITHDRAWN, why, e["tier"], e["id"]))
+                why = ""
+            if why:
+                conn.execute("update edit set state = ?, why = ? where tier = ? and id = ?",
+                             (sk_db.WITHDRAWN, why, e["tier"], e["id"]))
 
 
 # Whether an open suggestion uses this line or note.
@@ -192,18 +211,38 @@ _USED = ("exists(select 1 from evidence v join edit e on e.tier = v.tier and e.l
          "where v.tier = {table}.tier and v.{table} = {table}.id and e.state in ('new', 'offered', 'no_effect', 'worse'))")
 
 
+def drop_lines(conn, where, args):
+    """Delete the lines; returns how many of them no look had read."""
+    unread = conn.execute("select count(*) from line where covered = 0 and " + where, args).fetchone()[0]
+    conn.execute("delete from line where " + where, args)
+    return unread
+
+
+def say_dropped(conn, app_run, lines, notes):
+    n = lines + notes
+    if not n:
+        return
+    what = " and ".join(plural(count, word) for count, word in ((lines, "message"), (notes, "note")) if count)
+    was, them, they = ("was", "it", "it was") if n == 1 else ("were", "them", "they were")
+    sk_db.say(conn, app_run, "%s %s deleted before any look had read %s: %s older than %d days, or more than is "
+              "kept." % (what, was, them, they, sk_rules.KEEP_DAYS))
+
+
 def prune(conn, app_run, today_notes, cutoff):
-    conn.execute("delete from line where at < ? and not " + _USED.format(table="line"), (cutoff,))
-    for row in conn.execute("select tier, id from note where first_seen < ? and not " + _USED.format(table="note"),
-                            (cutoff,)).fetchall():
+    lines = drop_lines(conn, "at < ? and not " + _USED.format(table="line"), (cutoff,))
+    notes = 0
+    for row in conn.execute("select tier, id, covered from note where first_seen < ? and not " +
+                            _USED.format(table="note"), (cutoff,)).fetchall():
         # A note still on the disk stays: else it would come back as new.
         if (row["tier"], row["id"]) not in today_notes:
             conn.execute("delete from note where tier = ? and id = ?", (row["tier"], row["id"]))
-    conn.execute(
-        "delete from line where rowid in (select rowid from (select l.rowid as rowid, row_number() over "
+            notes += not row["covered"]
+    lines += drop_lines(
+        conn, "rowid in (select rowid from (select l.rowid as rowid, row_number() over "
         "(partition by r.skill, l.tier order by l.at desc, l.rowid desc) as n from line l "
         "join run r on r.tier = l.tier and r.id = l.run) where n > ?) and not " + _USED.format(table="line"),
         (sk_rules.MAX_LINES,))
+    say_dropped(conn, app_run, lines, notes)
     conn.execute(
         "delete from run where rowid in (select rowid from (select rowid, row_number() over "
         "(partition by skill, tier order by start desc, rowid desc) as n from run) where n > ?) "
@@ -220,30 +259,42 @@ def seconds(stamp):
     return datetime.datetime.fromisoformat(stamp).timestamp()
 
 
+def week_since(then, now):
+    """Whether LOOK_DAYS have passed since then, less LOOK_SLACK; yes when there is no then."""
+    return not then or seconds(now) - seconds(then) >= sk_rules.LOOK_DAYS * 86400 - sk_rules.LOOK_SLACK
+
+
 def is_due(conn, skill, tier, last_look, now):
     if sk_db.rework(conn, skill, tier) or sk_db.untested(conn, skill, tier):
         return True
     enough = sk_db.new_runs(conn, skill, tier) >= sk_rules.NEW_RUNS or bool(sk_db.new_notes(conn, skill, tier))
-    week = sk_rules.LOOK_DAYS * 86400 - sk_rules.LOOK_SLACK
-    return enough and (not last_look or seconds(now) - seconds(last_look) >= week)
+    return enough and week_since(last_look, now)
 
 
-def choose(conn, now):
+def choose(conn, app_run, now):
     """The due look that has waited longest, ties by name, the Host first; {"due": 0, …} when there is none. It has
     waited since it was last chosen or last ended, whichever is later, so that a look that never gets to its end
-    takes its turn like the others."""
+    takes its turn like the others; after MAX_UNFINISHED tries in a row it waits a week between them, and is said."""
     # A time still to come is from a clock that was ahead: it is forgotten, and the look is due by time.
     for column in ("last_look", "last_chosen"):
         conn.execute("update look set %s = '' where %s > ?" % (column, column), (now,))
-    looks = conn.execute("select l.skill, l.tier, l.last_look, l.last_chosen from look l join skill s "
+    looks = conn.execute("select l.skill, l.tier, l.last_look, l.last_chosen, l.unfinished from look l join skill s "
                          "on s.name = l.skill where s.picked = 1 and l.stopped = '' and s.sha <> '' "
-                         "and s.whose <> 'missing'").fetchall()
-    due = [(max(r["last_look"], r["last_chosen"]), r["skill"], r["tier"] != sk_db.HOST, r["tier"]) for r in looks
-           if is_due(conn, r["skill"], r["tier"], r["last_look"], now)]
+                         "and s.whose <> 'missing' order by l.skill, l.tier desc").fetchall()
+    due = []
+    for r in looks:
+        if not is_due(conn, r["skill"], r["tier"], r["last_look"], now):
+            continue
+        if r["unfinished"] >= sk_rules.MAX_UNFINISHED and not week_since(r["last_chosen"], now):
+            line = "%s (%s): could not be finished %d times, so it is tried again only after %d days."
+            sk_db.say(conn, app_run, line % (r["skill"], r["tier"], sk_rules.MAX_UNFINISHED, sk_rules.LOOK_DAYS))
+            continue
+        due.append((max(r["last_look"], r["last_chosen"]), r["skill"], r["tier"] != sk_db.HOST, r["tier"]))
     if not due:
         return {"due": 0, "skill": "", "tier": ""}
     _, skill, _, tier = min(due)
-    conn.execute("update look set last_chosen = ? where skill = ? and tier = ?", (now, skill, tier))
+    conn.execute("update look set last_chosen = ?, unfinished = unfinished + 1 where skill = ? and tier = ?",
+                 (now, skill, tier))
     return {"due": 1, "skill": skill, "tier": tier}
 
 
@@ -395,7 +446,7 @@ def main(clock=time.time):
         say_not_read(conn, app_run, index["not_read"])
         look = sk_db.chosen(conn, app_run)
         if look is None:
-            look = choose(conn, now)
+            look = choose(conn, app_run, now)
             sk_db.set_value(conn, app_run, "look", look)
         say_left_out(conn, app_run, look["skill"], look["tier"])
         fresh = write_words(conn, app_run, look)

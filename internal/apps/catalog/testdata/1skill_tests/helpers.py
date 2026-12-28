@@ -198,14 +198,12 @@ class Work:
         lesson_id = sk_db.new_id("l", tier, skill, lesson)
         conn.execute("insert or ignore into lesson(tier, id, skill, lesson, expected, first_seen) "
                      "values (?,?,?,?,?,?)", (tier, lesson_id, skill, lesson, "The agent does not ask.", when(day)))
-        edit_id = sk_db.new_id("e", tier, lesson_id, json.dumps(changes))
         conn.execute("insert or ignore into look(skill, tier) values (?, ?)", (skill, tier))  # a real edit has one
         base = conn.execute("select sha from skill where name = ?", (skill,)).fetchone()
-        conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, state, tries, rewrites, offered_at) "
-                     "values (?,?,?,?,?,?,?,?,?)",
-                     (tier, edit_id, lesson_id, json.dumps([{"old": o, "new": n} for o, n in changes]),
-                      base[0] if base else "", state,
-                      tries, rewrites, when(day) if offered and state != "new" else ""))
+        edit_id, _ = sk_db.write_edit(conn, tier, lesson_id, [{"old": o, "new": n} for o, n in changes],
+                                      base[0] if base else "")
+        conn.execute("update edit set state = ?, tries = ?, rewrites = ?, offered_at = ? where tier = ? and id = ?",
+                     (state, tries, rewrites, when(day) if offered and state != "new" else "", tier, edit_id))
         if line or note:
             conn.execute("insert into evidence(tier, lesson, line, note, quote, how, session) values (?,?,?,?,?,?,?)",
                          (tier, lesson_id, line, note, "shorter", "typed", "session-1"))

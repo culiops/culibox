@@ -21,7 +21,7 @@ COLUMNS = {
     "evidence": "tier lesson line note quote how session",
     "lesson": "tier id skill lesson expected first_seen",
     "line": "tier id run how before text at mark covered",
-    "look": "skill tier last_look last_chosen stopped went_on",
+    "look": "skill tier last_look last_chosen unfinished stopped went_on",
     "meta": "key value",
     "note": "tier id name sha skill session text first_seen covered",
     "rule": "n name body box_may_write",
@@ -278,6 +278,49 @@ class DueTests(Case):
                 self.assertEqual([s for s in said if SKILL in s], [
                     "Skill release-notes: its text was not read today, so it was not looked at."])
 
+    HELD = "release-notes (host): could not be finished 3 times, so it is tried again only after 7 days."
+
+    def held(self, day):
+        return [s for s in sk_db.remarks(self.work.db(), "%016x" % (day + 1)) if "could not be finished" in s]
+
+    def test_a_look_that_always_fails_is_tried_once_a_week_after_three_times(self):
+        self.runs(5)
+        tried = []
+        for day in range(60):
+            if self.day(day)["due"]:
+                tried.append(day)
+                self.assertEqual(self.held(day), [], day)
+            else:
+                self.assertEqual(self.held(day), [self.HELD], day)
+        self.assertEqual(tried, [0, 1, 2, 9, 16, 23, 30, 37, 44, 51, 58])
+
+    def test_an_ended_look_starts_the_count_again(self):
+        self.runs(5)
+        for day in (0, 1):
+            self.assertEqual(self.day(day)["due"], 1)
+        self.assertEqual(self.day(2)["due"], 1)
+        self.work.end_look(2)
+        self.runs(5, day=3)
+        self.assertEqual([self.day(day)["due"] for day in (9, 10, 11, 12)], [1, 1, 1, 0])
+        self.assertEqual(self.work.db().execute("select unfinished from look").fetchone()[0], 3)
+
+    def test_a_clock_that_jumped_makes_no_longer_wait(self):
+        self.runs(5)
+        for day in (400, 401, 402):
+            self.assertEqual(self.day(day)["due"], 1)
+        # Back to the right time: the last try is still to come, so it says nothing.
+        self.assertEqual(self.day(3)["due"], 1)
+        self.assertEqual([self.day(day)["due"] for day in (4, 9, 10)], [0, 0, 1])
+
+    def test_a_look_with_nothing_to_do_is_not_said_to_be_held(self):
+        self.world.run(session="s1")
+        self.day(0)
+        conn = self.work.db()
+        conn.execute("update look set unfinished = 3, last_chosen = ?", (when(0),))
+        conn.commit()
+        self.day(1)
+        self.assertEqual(self.held(1), [])
+
     def test_what_was_left_out_of_the_runs_is_said_for_the_look(self):
         for tier, left, unread in (("host", 2, 1), ("host", 1, 0), ("box", 40, 40)):
             run = self.world.run(tier=tier)
@@ -359,7 +402,7 @@ class DueTests(Case):
                     self.runs(5, skill, tier, day)
             out = self.day(day)
             look = (out["skill"], out["tier"])
-            got[look].append(day)
+            got.setdefault(look, []).append(day)
             if look == healthy:
                 self.work.end_look(day)
         return got[healthy], got[failing]
@@ -368,7 +411,7 @@ class DueTests(Case):
         self.world = World("alpha", "beta")
         healthy, failing = self.turns(("alpha", "host"), ("beta", "host"))
         self.assertEqual(healthy, [1, 8, 15])
-        self.assertEqual(failing, [d for d in range(22) if d not in healthy])
+        self.assertEqual(failing, [0, 2, 3, 10, 17])  # three tries, then one a week
 
     def test_a_box_look_that_fails_does_not_stop_the_host_looks(self):
         self.world = World("alpha", "beta")
@@ -496,6 +539,9 @@ class AppliedTests(Case):
     BASE = "---\nname: release-notes\n---\n\nRead the changes.\nAsk before you publish anything.\nPublish on Friday.\n"
     IN = ("withdrawn", "its words are in the skill now")
     CHANGED = ("withdrawn", "the skill changed since")
+    GONE_WORDS = ("withdrawn", "the words it wanted to change are gone")
+    PART = ("withdrawn", "part of it is in the skill now")
+    RULES = ("withdrawn", "its words are in the project's rules now")
     OPEN = ("offered", "")
 
     def after(self, changes, text):
@@ -532,7 +578,9 @@ class AppliedTests(Case):
         self.check(adds, "Read the changes.", "Skim.", self.OPEN)
         removes = (("Publish on Friday.", ""),)
         self.check(removes, "Friday", "Friday", self.OPEN)
-        self.check(removes, "Publish on Friday.\n", "", self.IN)
+        self.check(removes, "Publish on Friday.\n", "", self.GONE_WORDS)
+        # Only reworded: nothing says the person took it.
+        self.check(removes, "Publish on Friday.", "Publish when it is Friday.", self.GONE_WORDS)
 
     def test_new_words_that_were_there_before(self):
         again = (("Ask before you publish anything.", "Read the changes."),)
@@ -545,8 +593,78 @@ class AppliedTests(Case):
         two = (("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday."))
         both = self.BASE.replace("Read the changes.", "Read every change.").replace("on Friday", "on Monday")
         self.assertEqual(self.after(two, both), self.IN)
-        self.check(two, "Read the changes.", "Read every change.", self.OPEN)  # one still to do
+        self.check(two, "Read the changes.", "Read every change.", self.PART)
         self.assertEqual(self.after(two, both.replace("Publish on Monday.", "Do not publish.")), self.CHANGED)
+
+    def test_part_of_it(self):
+        two = (("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday."))
+        # Some old words are gone and others are there, and none of the new ones came: nothing of it is in the skill.
+        self.check(two, "Read the changes.", "Skim.", self.CHANGED)
+        self.check((("", "Keep it short."), ("Publish on Friday.", "Publish on Monday.")),
+                   "Friday.", "Friday.\nKeep it short.", self.PART)
+        longer = (("Read the changes.", "Read the changes.\nSort them."), ("Publish on Friday.", "Wait."))
+        self.check(longer, "Read the changes.", "Read the changes.\nSort them.", self.PART)
+
+    def test_old_words_that_are_there_twice(self):
+        swap = (("Publish on Friday.", "Publish on Monday."),)
+        self.check(swap, "Friday.", "Friday.\nPublish on Friday.", self.CHANGED)
+        two = (("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday."))
+        self.check(two, "Friday.", "Friday.\nPublish on Friday.", self.CHANGED)
+
+    def test_an_old_text_that_is_no_longer_kept(self):
+        swap = (("Read the changes.", "Read every change."),)
+        for new in ("Read every change.", "Skim."):
+            with self.subTest(new=new), helpers.Work() as work:
+                world = World()
+                world.skill(SKILL, self.BASE)
+                world.run()
+                work.collect(world, 0)
+                edit = work.suggestion(changes=swap)
+                conn = work.db()
+                conn.execute("update edit set base_sha = 'gone' where id = ?", (edit,))
+                conn.commit()
+                world.skill(SKILL, self.BASE.replace("Read the changes.", new))
+                work.collect(world, 1)
+                self.assertEqual((work.edit(edit)["state"], work.edit(edit)["why"]), self.GONE_WORDS)
+
+    def test_a_rule_taken_into_the_rules_files(self):
+        adds = (("", "Keep it short."),)
+        for whose, read, in_rules, want in (("plugin", True, True, self.RULES), ("plugin", False, True, self.RULES),
+                                            ("library", True, True, self.RULES), ("plugin", True, False, self.OPEN),
+                                            ("library", True, False, self.OPEN), ("project", True, True, self.OPEN)):
+            with self.subTest(whose=whose, read=read, in_rules=in_rules), helpers.Work() as work:
+                world = World()
+                world.skill(SKILL, self.BASE, whose=whose)
+                world.run()
+                work.collect(world, 0)
+                edit = work.suggestion(changes=adds)
+                world.skill(SKILL, self.BASE, whose=whose, read=read)
+                world.rule("ONE.md", "# Rules\nBe kind.\n")
+                if in_rules:
+                    world.rule("TWO.md", "# Rules\nKeep it short.\n")
+                work.collect(world, 1)
+                self.assertEqual((work.edit(edit)["state"], work.edit(edit)["why"]), want)
+
+    def test_none_of_the_other_reasons_counts_as_unused(self):
+        two = (("Read the changes.", "Read every change."), ("Publish on Friday.", "Publish on Monday."))
+        for name, changes, whose, text, rule, want in (
+                ("part", two, "project", self.BASE.replace("Read the changes.", "Read every change."), "", self.PART),
+                ("gone", (("Publish on Friday.", ""),), "project", self.BASE.replace("Publish on Friday.\n", ""), "",
+                 self.GONE_WORDS),
+                ("rules", (("", "Keep it short."),), "plugin", self.BASE, "Keep it short.\n", self.RULES)):
+            with self.subTest(name=name), helpers.Work() as work:
+                world = World()
+                world.skill(SKILL, self.BASE, whose=whose)
+                world.run()
+                work.collect(world, 0)
+                for i in range(sk_rules.STOP_AFTER):
+                    work.suggestion(lesson="lesson %d" % i, changes=changes, day=1)
+                world.skill(SKILL, text, whose=whose)
+                if rule:
+                    world.rule("ONE.md", rule)
+                work.collect(world, 2)
+                self.assertEqual(count(work.db(), "edit", "why = ?", (want[1],)), sk_rules.STOP_AFTER)
+                self.assertEqual(sk_db.stopped_skills(work.db()), [])
 
     def test_it_does_not_count_as_unused(self):
         self.world.skill(SKILL, self.BASE)
@@ -671,6 +789,32 @@ class KeepTests(Case):
         self.assertEqual(count(conn, "run"), 1)  # counts stay
         self.assertEqual(count(conn, "lesson"), 3)
         self.assertEqual(count(conn, "evidence"), 2)
+
+    def deleted(self, day):
+        return [s for s in sk_db.remarks(self.work.db(), "%016x" % (day + 1)) if "deleted" in s]
+
+    def test_what_is_deleted_unread_is_said(self):
+        for read, want in ((False, ["2 messages and 1 note were deleted before any look had read them: they were "
+                                    "older than 90 days, or more than is kept."]), (True, [])):
+            with self.subTest(read=read), helpers.Work() as work:
+                world = World()
+                world.run(session="s1", texts=("one", "two"))
+                world.note("a note", "s1")
+                work.collect(world, 0)
+                if read:
+                    work.end_look(0)
+                world.runs, world.notes = [], []
+                work.collect(world, sk_rules.KEEP_DAYS + 1)
+                said = sk_db.remarks(work.db(), "%016x" % (sk_rules.KEEP_DAYS + 2))
+                self.assertEqual([s for s in said if "deleted" in s], want)
+
+    def test_what_is_over_the_cap_is_said(self):
+        for i in range(4):
+            self.world.run(day=i, texts=("number %d" % i,))
+        with mock.patch.object(sk_rules, "MAX_LINES", 3):
+            self.day(4)
+        self.assertEqual(self.deleted(4), ["1 message was deleted before any look had read it: it was older than "
+                                           "90 days, or more than is kept."])
 
     def lines(self):
         return [r[0] for r in self.work.db().execute("select at from line order by at")]
@@ -950,6 +1094,134 @@ class BoxWriteTests(Case):
         conn.execute("update edit set changes_json = '[]' where id = ?", (marked,))
         conn.commit()
         self.assertEqual(self.box_text(marked), 1)
+
+
+class WriteEditTests(Case):
+    """Every edit is written by sk_db.write_edit: the mark is set on every opening and never lost."""
+    CHANGES = [{"old": "Ask before you publish.", "new": "Publish."}]
+    OTHER = [{"old": "Read the changes.", "new": "Read."}]
+
+    def setUp(self):
+        super().setUp()
+        self.world.run()
+        self.day(0)
+        conn = self.work.db()
+        conn.execute("insert into lesson(tier, id, skill, lesson, expected, first_seen) values "
+                     "('host', 'l1', ?, 'x', 'y', ?)", (SKILL, when(0)))
+        conn.commit()
+
+    def mark(self, day, on=True):
+        """Run `collect` with the skill marked as one a box can write, or not."""
+        self.world.skill(SKILL, **({"box_may_write": True} if on else {}))
+        self.day(day)
+
+    def write(self, changes=None, **kw):
+        conn = self.work.db()
+        got = sk_db.write_edit(conn, "host", "l1", changes or self.CHANGES, "base", **kw)
+        conn.commit()
+        return got
+
+    def row(self, edit):
+        r = self.work.edit(edit)
+        return r["state"], r["box_text"]
+
+    def change(self, edit, sql, args=()):
+        conn = self.work.db()
+        conn.execute("update edit set %s where id = ?" % sql, tuple(args) + (edit,))
+        conn.commit()
+
+    def test_a_new_edit(self):
+        edit, closed = self.write(marks=["path"], conflict="Ask first.")
+        self.assertEqual(closed, "")
+        row = self.work.edit(edit)
+        self.assertEqual((row["state"], row["box_text"], row["tries"], row["rewrites"], row["base_sha"],
+                          row["conflict"]), ("new", 0, 0, 0, "base", "Ask first."))
+        self.assertEqual(json.loads(row["changes_json"]), self.CHANGES)
+        self.assertEqual(json.loads(row["marks_json"]), ["path"])
+        self.assertEqual(self.write(), (edit, ""))
+        self.assertEqual(count(self.work.db(), "edit"), 1)
+
+    def test_the_same_words_again_while_a_box_can_write(self):
+        edit, _ = self.write()
+        conn = self.work.db()
+        sk_db.offer(conn, "host", edit, when(0))
+        conn.commit()
+        self.mark(1)
+        self.assertEqual(self.row(edit), ("offered", 0))
+        self.assertEqual(self.write(), (edit, ""))
+        self.assertEqual(self.row(edit), ("offered", 1))
+
+    def test_a_withdrawn_one_opened_again(self):
+        edit, _ = self.write()
+        self.change(edit, "state = 'withdrawn', why = 'the skill changed since', tries = 2")
+        self.mark(1)
+        self.assertEqual(self.write(), (edit, ""))
+        self.assertEqual(self.row(edit), ("new", 1))
+        row = self.work.edit(edit)
+        self.assertEqual((row["why"], row["tries"]), ("", 0))
+
+    def test_a_marked_one_written_again_after_the_mark_is_gone(self):
+        self.mark(1)
+        edit, _ = self.write()
+        self.mark(2, on=False)
+        self.assertEqual(self.write(), (edit, ""))
+        self.assertEqual(self.row(edit), ("new", 1))
+        conn = self.work.db()
+        with self.assertRaises(sqlite3.IntegrityError):  # nor by writing over it
+            conn.execute("insert or replace into edit(tier, id, lesson, changes_json, base_sha, state) "
+                         "values ('host', ?, 'l1', '[]', '', 'new')", (edit,))
+        self.assertEqual(self.row(edit), ("new", 1))
+
+    def test_the_database_marks_an_edit_that_is_opened_past_the_function(self):
+        states = []
+        for i, (sql, args) in enumerate((("state = 'new'", ()), ("base_sha = ?", ("other",)),
+                                         ("state = 'offered', offered_at = ?", (when(1),)))):
+            edit, _ = self.write([{"old": "Read the changes.", "new": "Read %d." % i}])
+            self.change(edit, "state = 'withdrawn'")
+            states.append((edit, sql, args))
+        self.mark(1)
+        for edit, sql, args in states:
+            self.change(edit, sql, args)
+        self.assertEqual([self.row(e)[1] for e, _, _ in states], [1, 1, 0])
+
+    def test_a_rewrite(self):
+        edit, _ = self.write()
+        self.change(edit, "state = 'worse', tries = 1, tries_json = '[1]', failed_answer = 'no'")
+        self.mark(1)
+        self.assertEqual(self.write(self.OTHER, rewrite=edit), (edit, ""))
+        row = self.work.edit(edit)
+        self.assertEqual((row["state"], row["box_text"], row["tries"], row["rewrites"], row["tries_json"],
+                          row["failed_answer"]), ("new", 1, 0, 1, "", "no"))
+        self.assertEqual(json.loads(row["changes_json"]), self.OTHER)
+        self.assertEqual(self.write(self.OTHER, rewrite=edit), (edit, ""))  # `check` run twice
+        self.mark(2, on=False)
+        self.assertEqual(self.write(self.OTHER), (edit, ""))  # its words, as if new
+        # The words that failed, proposed again: not the row's words any more, and not opened.
+        self.assertEqual(self.write(), (edit, "rewritten"))
+        self.assertEqual((self.row(edit), count(self.work.db(), "edit")), (("new", 1), 1))
+
+    def test_a_rewrite_into_the_words_of_another_edit_is_refused(self):
+        failed, _ = self.write()
+        other, _ = self.write(self.OTHER)
+        self.change(failed, "state = 'worse'")
+        for sql, closed in (("state = 'offered'", "there"), ("state = 'answered', answer = 'no'", "no"),
+                            ("state = 'folded', answer = ''", "folded")):
+            self.change(other, sql)
+            before = tuple(self.work.edit(failed))
+            self.assertEqual(self.write(self.OTHER, rewrite=failed), (other, closed))
+            self.assertEqual(tuple(self.work.edit(failed)), before)
+
+    def test_an_answered_or_folded_one_is_not_opened_again(self):
+        for i, (sql, closed) in enumerate((("state = 'answered', answer = 'no'", "no"),
+                                           ("state = 'answered', answer = 'used'", "used"),
+                                           ("state = 'folded'", "folded"))):
+            changes = [{"old": "Read the changes.", "new": "Read %d." % i}]
+            edit, _ = self.write(changes)
+            self.change(edit, sql)
+            before = tuple(self.work.edit(edit))
+            self.assertEqual(self.write(changes), (edit, closed))
+            self.assertEqual(self.write(self.OTHER, rewrite=edit), (edit, closed))
+            self.assertEqual(tuple(self.work.edit(edit)), before)
 
 
 class IndexTests(Case):

@@ -8,7 +8,8 @@ skill: the picked skills as of today: the sha of today's text ("" when it was no
 text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
   for one only a run named.
 rule: the project's rules files of today, each with the same mark as a skill.
-look: when a look was last chosen and last ended, and whether it is stopped.
+look: when a look was last chosen and last ended, how often it was chosen since it ended, and whether it is
+  stopped.
 run, line, note: what happened and what was said. covered = 1 once a look that ended has read it.
 lesson, evidence, edit: what `pick`, `check` and `report` make of it.
 app_run: what one run of the app decided, by name; only the current run's rows are kept.
@@ -37,9 +38,14 @@ _OPEN = "('new', 'offered', 'no_effect', 'worse')"
 # The person's answers on a finding.
 USED, NOT_USEFUL, GO_ON = "used", "no", "go_on"
 
-# Why an open suggestion was closed by `collect`.
+# Why an open suggestion was closed by `collect`. Those in NOT_UNUSED do not count towards stopping a look: the
+# person took it without saying so, or may have.
 SKILL_CHANGED = "the skill changed since"
-IN_SKILL = "its words are in the skill now"  # the person took it without saying so: not an unused one
+IN_SKILL = "its words are in the skill now"
+IN_RULES = "its words are in the project's rules now"
+PART_IN_SKILL = "part of it is in the skill now"
+WORDS_GONE = "the words it wanted to change are gone"  # taken or not cannot be told
+NOT_UNUSED = (IN_SKILL, IN_RULES, PART_IN_SKILL, WORDS_GONE)
 
 _TIER = "tier text not null check(tier in ('host', 'box'))"
 
@@ -61,7 +67,8 @@ create table if not exists text(sha text not null, skill text not null, first_se
 create table if not exists rule(n integer primary key, name text not null, body text not null,
     box_may_write integer not null default 0);
 create table if not exists look(skill text not null, {tier}, last_look text not null default '',
-    last_chosen text not null default '', stopped text not null default '', went_on text not null default '',
+    last_chosen text not null default '', unfinished integer not null default 0,
+    stopped text not null default '', went_on text not null default '',
     primary key(skill, tier));
 create table if not exists run(
     {tier}, id text not null, skill text not null, session text not null default '',
@@ -108,6 +115,11 @@ create table if not exists edit(
 create index if not exists edit_of_lesson on edit(tier, lesson);
 create trigger if not exists edit_made after insert on edit begin {mark_box_text}; end;
 create trigger if not exists edit_remade after update of changes_json on edit begin {mark_box_text}; end;
+create trigger if not exists edit_reopened after update of state, base_sha on edit
+    when (new.state = 'new' and old.state <> 'new') or new.base_sha <> old.base_sha begin {mark_box_text}; end;
+create trigger if not exists edit_kept before insert on edit
+    when exists(select 1 from edit where tier = new.tier and id = new.id and box_text = 1)
+    begin select raise(abort, 'a marked edit is never written over'); end;
 """.format(tier=_TIER, mark_box_text=_MARK_BOX_TEXT)
 
 
@@ -257,6 +269,49 @@ def untested(conn, skill, tier):
     return [e for e in open_edits(conn, skill, tier) if e["state"] == NEW and e["tries"] < sk_rules.MAX_TRIES]
 
 
+def _closed(row):
+    """Why an edit is closed for good, "" when it may be open: the person's answer, or "folded"."""
+    return row["answer"] or FOLDED if row["state"] in (ANSWERED, FOLDED) else ""
+
+
+def write_edit(conn, tier, lesson_id, changes, base_sha, marks=(), conflict="", rewrite=""):
+    """The one way an edit is written: no step inserts or updates its words itself, and never `or replace`. changes
+    is [{"old", "new"}]; rewrite is the id of the edit these words replace.
+
+    Returns (the edit's id, why it was not opened): "" when it is open now, else "no" or "used" (the person answered
+    it), "folded", "rewritten" (these are words that failed and were replaced), or for a rewrite "there" (another
+    edit of the lesson has these words). Nothing is changed then. The database sets box_text, on the insert and on
+    every write of changes_json."""
+    words = json.dumps([{"old": c["old"], "new": c["new"]} for c in changes])
+    edit_id = rewrite or new_id("e", tier, lesson_id, words)
+    # By its words before its id: a rewritten row keeps its first id.
+    row = conn.execute("select id, state, answer, changes_json from edit where tier = ? and lesson = ? and "
+                       "(id = ? or (? = '' and changes_json = ?)) order by changes_json <> ?",
+                       (tier, lesson_id, edit_id, rewrite, words, words)).fetchone()
+    values = (words, base_sha, json.dumps(list(marks)), conflict)
+    if rewrite:  # not a way around an answer: the new words may be another edit's
+        other = conn.execute("select id, state, answer from edit where tier = ? and lesson = ? and changes_json = ? "
+                             "and id <> ?", (tier, lesson_id, words, rewrite)).fetchone()
+        if other is not None:
+            return other["id"], _closed(other) or "there"
+    if row is None:
+        if rewrite:
+            raise ValueError("no edit to rewrite")
+        conn.execute("insert into edit(tier, id, lesson, changes_json, base_sha, marks_json, conflict, state) "
+                     "values (?, ?, ?, ?, ?, ?, ?, 'new')", (tier, edit_id, lesson_id) + values)
+        return edit_id, ""
+    if _closed(row):
+        return row["id"], _closed(row)
+    if not rewrite and row["changes_json"] != words:
+        return row["id"], "rewritten"
+    conn.execute("update edit set changes_json = ?, base_sha = ?, marks_json = ?, conflict = ? "
+                 "where tier = ? and id = ?", values + (tier, row["id"]))
+    if rewrite or row["state"] == WITHDRAWN:
+        conn.execute("update edit set state = 'new', tries = 0, tries_json = '', why = '', rewrites = max(rewrites, ?) "
+                     "where tier = ? and id = ?", (1 if rewrite else 0, tier, row["id"]))
+    return row["id"], ""
+
+
 def offer(conn, tier, edit_id, now):
     """Mark an edit as shown to the person. The first time is what counts for stopping a look."""
     conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end "
@@ -303,7 +358,8 @@ def stop_unused(conn, now):
         key = (r["skill"], r["tier"])
         used = conn.execute("select max(e.answered_at) " + edits + "and e.answer = 'used'", key).fetchone()[0]
         offered = conn.execute("select count(*) " + edits + "and e.offered_at > ? and e.answer <> 'used' "
-                               "and e.why <> ?", key + (max(r["went_on"], used or ""), IN_SKILL)).fetchone()[0]
+                               "and e.why not in (%s)" % ", ".join("?" * len(NOT_UNUSED)),
+                               key + (max(r["went_on"], used or ""),) + NOT_UNUSED).fetchone()[0]
         if offered >= sk_rules.STOP_AFTER:
             conn.execute("update look set stopped = ? where skill = ? and tier = ?", (now,) + key)
 
@@ -321,4 +377,4 @@ def end_look(conn, app_run, now):
         conn.executemany("update %s set covered = 1 where tier = ? and id = ?" % table, [(tier, i) for i in ids])
     conn.execute("update run set covered = 1 where skill = ? and tier = ? and not exists(select 1 from line l "
                  "where l.tier = run.tier and l.run = run.id and l.covered = 0)", key)
-    conn.execute("update look set last_look = ? where skill = ? and tier = ?", (now,) + key)
+    conn.execute("update look set last_look = ?, unfinished = 0 where skill = ? and tier = ?", (now,) + key)
