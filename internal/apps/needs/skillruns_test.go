@@ -1,11 +1,14 @@
 package needs
 
 import (
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 const skillApp = `
@@ -36,7 +39,7 @@ func skillFixture(t *testing.T) *manifest.Manifest {
 
 func skillProject() Project {
 	p := okProject()
-	p.Home, p.SkillFolder = "/home/u", "/home/u/code/shop"
+	p.Home, p.SkillFolder, p.SkillBoxes = "/home/u", "/home/u/code/shop", true
 	return p
 }
 
@@ -75,9 +78,11 @@ func TestSkillRunsSummaryFolderAndAccount(t *testing.T) {
 		"the default login": {func(p *Project) { p.Account = "" }, []string{"the AI service of the default account."}, "account ."},
 		"an alias of it": {func(p *Project) { p.Account, p.OnDefault = "claude-box", true },
 			[]string{"the AI service of the default account."}, "claude-box"},
-		"no folder": {func(p *Project) { p.SkillFolder = "" }, []string{
-			"Reads your past conversations in this project's boxes (this project has no folder, so none from the Host) and the skills you pick. " +
-				"They go to the AI service of the account box-main."}, "rules files"},
+		// A default folder that is not a full path: its boxes have conversations,
+		// the Host side has no folder to look at.
+		"no Host folder": {func(p *Project) { p.SkillFolder = "" }, []string{
+			"Reads your past conversations in this project's boxes and the skills you pick. They go to the AI service of the account box-main."},
+			"rules files"},
 	} {
 		p := skillProject()
 		c.edit(&p)
@@ -134,7 +139,8 @@ func TestSkillRunsHash(t *testing.T) {
 	base := mustResolve(t, skillFixture(t), skillProject(), nil).NeedsHash
 	for name, edit := range map[string]func(p *Project){
 		"another folder":  func(p *Project) { p.SkillFolder = "/home/u/code/other" },
-		"no folder":       func(p *Project) { p.SkillFolder = "" },
+		"no Host folder":  func(p *Project) { p.SkillFolder = "" },
+		"no folder":       func(p *Project) { p.SkillFolder, p.SkillBoxes = "", false },
 		"another account": func(p *Project) { p.Account = "other" },
 	} {
 		p := skillProject()
@@ -150,6 +156,13 @@ func TestSkillRunsHash(t *testing.T) {
 	other.Account = "other"
 	if mustResolve(t, codeOnly, skillProject(), nil).NeedsHash == mustResolve(t, codeOnly, other, nil).NeedsHash {
 		t.Error("code only: another account gives the same hash")
+	}
+	// With no folder at all nothing is confirmed to be read, so gaining one that
+	// is not a full path asks again too.
+	none, boxesOnly := skillProject(), skillProject()
+	none.SkillFolder, none.SkillBoxes, boxesOnly.SkillFolder = "", false, ""
+	if mustResolve(t, skillFixture(t), none, nil).NeedsHash == mustResolve(t, skillFixture(t), boxesOnly, nil).NeedsHash {
+		t.Error("no folder and boxes only give the same hash")
 	}
 	// Home is only how the folder is shown.
 	elsewhere := skillProject()
@@ -168,6 +181,13 @@ func TestSkillRunsHash(t *testing.T) {
 }
 
 func TestGrowsSkillRuns(t *testing.T) {
+	otherParam := func() *manifest.Manifest {
+		m := skillFixture(t)
+		s := m.Sources["past"]
+		s.SkillRuns = &manifest.SkillRunsNeed{Param: "others"}
+		m.Sources["past"] = s
+		return m
+	}
 	without := func() *manifest.Manifest {
 		m := skillFixture(t)
 		s := m.Sources["past"]
@@ -188,11 +208,76 @@ func TestGrowsSkillRuns(t *testing.T) {
 		"the same":                          {skillFixture(t), skillFixture(t), false},
 		"the source is new":                 {noSource(), skillFixture(t), true},
 		"skill_runs on a source it had not": {without(), skillFixture(t), true},
-		"skill_runs is dropped":             {skillFixture(t), without(), false},
-		"the source is dropped":             {skillFixture(t), noSource(), false},
+		// Another setting can hold skills nobody picked for this app.
+		"another setting picks the skills": {skillFixture(t), otherParam(), true},
+		"skill_runs is dropped":            {skillFixture(t), without(), false},
+		"the source is dropped":            {skillFixture(t), noSource(), false},
 	} {
 		if got := Grows(c.old, c.next); got != c.want {
 			t.Errorf("%s: Grows = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// A project with no folder has nothing to read: an unmet need with its next
+// step, and a summary that claims nothing.
+func TestSkillRunsNoFolderIsUnmet(t *testing.T) {
+	p := skillProject()
+	p.SkillFolder, p.SkillBoxes = "", false
+	r := mustResolve(t, skillFixture(t), p, nil)
+	want := []Unmet{{Kind: UnmetFolder, Source: "past", Fix: FixChooseFolder,
+		Text: "This project has no folder, so there are no past conversations to read. Choose a folder in the project's settings."}}
+	if !reflect.DeepEqual(r.Unmet, want) {
+		t.Fatalf("unmet %+v, want %+v", r.Unmet, want)
+	}
+	if strings.Contains(r.Summary, "conversations") || r.SkillFolderShown != "" {
+		t.Errorf("folder %q, summary %s", r.SkillFolderShown, r.Summary)
+	}
+	if !source(t, r, "past").On {
+		t.Error("the source is off: a folder would then ask to turn it on")
+	}
+}
+
+// The folder's name is in the words a person confirms: what cannot be seen,
+// turns the text around or looks like the line's separator is shown escaped.
+// The hash keeps the real name.
+func TestSkillRunsFolderNameInTheSummary(t *testing.T) {
+	plain := mustResolve(t, skillFixture(t), skillProject(), nil)
+	if plain.SkillFolderShown != "~/code/shop" {
+		t.Errorf("shown %q", plain.SkillFolderShown)
+	}
+	for name, dir := range map[string]string{
+		"the separator":    "a · Reads no cloud account",
+		"a middle dot":     "a·b",
+		"a new line":       "a\nb",
+		"right to left":    "a\u202ebcd",
+		"zero width":       "a\u200bb",
+		"a line separator": "a\u2028b",
+		"not UTF-8":        "a\xffb",
+	} {
+		p := skillProject()
+		p.SkillFolder = "/home/u/" + dir
+		r := mustResolve(t, skillFixture(t), p, nil)
+		shown := strconv.QuoteToASCII("~/" + dir)
+		if r.SkillFolderShown != shown || !strings.Contains(r.Summary, "conversations in "+shown+" (Host,") {
+			t.Errorf("%s: shown %q in %s", name, r.SkillFolderShown, r.Summary)
+		}
+		if hidden.In(r.Summary, "") || strings.Count(r.Summary, " · ") != strings.Count(plain.Summary, " · ") {
+			t.Errorf("%s: summary %q", name, r.Summary)
+		}
+		if r.SkillFolder != p.SkillFolder {
+			t.Errorf("%s: folder %q", name, r.SkillFolder)
+		}
+		as := p
+		as.SkillFolder, as.Home = shown, ""
+		if mustResolve(t, skillFixture(t), as, nil).NeedsHash == r.NeedsHash {
+			t.Errorf("%s: the hash is of the shown words", name)
+		}
+	}
+	// An ordinary name in any script is shown as it is.
+	p := skillProject()
+	p.SkillFolder = "/home/u/dự án/shop"
+	if r := mustResolve(t, skillFixture(t), p, nil); r.SkillFolderShown != "~/dự án/shop" {
+		t.Errorf("shown %q", r.SkillFolderShown)
 	}
 }

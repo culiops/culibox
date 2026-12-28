@@ -44,6 +44,8 @@ func TestServeWiresTheAppsEngine(t *testing.T) {
 		// Without them no past skill run can be read.
 		{"home", `\bhome:\s*home,`},
 		{"accounts", `\baccounts:\s*accountNames\(accts\.List\),`},
+		// Without it every Library skill is told as a plugin's.
+		{"libraryCopy", `\blibraryCopy:\s*appsLibraryCopy\(libStore\),`},
 		// Dropped, every app signs in as the person and Recover never runs.
 		{"unattended", `\bunattended:\s*unattendedSvc,`},
 	} {

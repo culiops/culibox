@@ -9,7 +9,8 @@
 //   ended            -> Renew, on the line that says so
 //   anything else    -> no run button
 // A problem's fix: add_host, open_accounts, add_connection, check_aws_config, choose_connection and reconfirm (both open F3's confirm),
-// raise_ceiling (to the server's raise_to_usd), accept-not-narrowed (asks once more: appsWidenAsk), allow_github (posts the problem's own rev).
+// raise_ceiling (to the server's raise_to_usd), accept-not-narrowed (asks once more: appsWidenAsk), allow_github (posts the problem's own rev),
+// choose_folder (opens the project's Folder block; not on the phone).
 // migration_failed has words and no button; every other kind is words only.
 // pfv-apps.js draws the model. Classic script: no require in the page; the names below are page globals (apps-model.test.js, vm test).
 
@@ -57,6 +58,7 @@ const APPS_FIX = {
   reconfirm: { id: "confirm", label: "Review and confirm" },
   "accept-not-narrowed": { id: "widen", label: "Allow it without the limit" },
   allow_github: { id: "allow_github", label: "Allow for apps" },
+  choose_folder: { id: "choose_folder", label: "Choose a folder" },
 };
 // GitHub's permissions in the server's words (internal/config/github.go githubPermissionWords).
 const APPS_GITHUB_WORDS = new Map([
@@ -287,15 +289,20 @@ function appsGitHubLocked(profile, perms) {
   return appsStr(profile.name) + " is set in config.json: add " + appsJoin(appsStrs(perms)) + " to app_permissions of its github there, or Duplicate it to change it.";
 }
 
+// appsPast: the past skill runs an approval's app reads ({source, folder}), null for none.
+const appsPast = (a) => (a.past_conversations && typeof a.past_conversations === "object" ? a.past_conversations : null);
+
 // appsMayRead: 'May read 5 things in account "sandbox", until 24 Mar 2027', only for an approval in force ("" for any other). The count is
 // of different reads (the case of an action does not make another one), over every account the app reads. Where AWS does not limit its runs to
-// those reads the sentence says so: they get all that the permission set allows. What it reads on GitHub follows, with its own count.
+// those reads the sentence says so: they get all that the permission set allows. What it reads on GitHub follows, with its own count. Past
+// conversations are named first: they are in no account, so the count and the limit words that follow do not speak of them.
 function appsMayRead(a) {
   const until = appsUntil(a);
   if (a.state !== "approved" || until === "") return "";
   const reads = new Set();
   const accounts = new Set();
   const wide = new Set();
+  const also = appsPast(a) ? "past conversations and " : "";
   const onGitHub = appsGitHubMayRead(appsObjs(a.targets).filter(appsOnGitHub));
   for (const t of appsObjs(a.targets).filter((x) => !appsOnGitHub(x))) {
     const actions = appsStrs(t.actions);
@@ -309,10 +316,11 @@ function appsMayRead(a) {
     const names = [...accounts];
     const last = names.pop();
     const but = !wide.size ? "" : ", but its runs" + (wide.size < accounts.size ? " on " + [...wide].join(" and ") : "") + " are not limited to them";
-    return "May read " + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but
+    return "May read " + also + appsCount(reads.size, "thing") + (names.length ? " in accounts " + names.join(", ") + " and " : " in account ") + last + but
       + (onGitHub ? " and " + onGitHub : "") + ", " + until;
   }
-  if (onGitHub) return "May read " + onGitHub + ", " + until;
+  if (onGitHub) return "May read " + also + onGitHub + ", " + until;
+  if (also) return "May read past conversations, " + until;
   const hosts = appsStrs(a.hosts).length;
   return hosts ? "May reach " + appsCount(hosts, "website") + ", " + until : "";
 }
@@ -373,12 +381,22 @@ function appsSigningLines(signing, named) {
 }
 
 // appsSeeList: what stands behind See, and in the renew dialog.
-//   -> {groups: [{kind: "actions" | "github" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note, repos?}], approved}
+//   -> {groups: [{kind: "past" | "actions" | "github" | "hosts" | "paid", head, signs: {text, full} | null, items: [text], limited: true | false | null, note, repos?}], approved}
 // One "actions" group for each account and one "github" group for each owner: who the app signs in as there, and its note says whether a step gets
 // these reads only. repos ({head, items}) are the repositories of a "github" group, which has its reads in words. approved is "" before it is approved.
+// The "past" group is first: whose conversations are read, which is no power of the approval.
 function appsSeeList(approval) {
   const a = approval && typeof approval === "object" ? approval : {};
   const groups = [];
+  const past = appsPast(a);
+  if (past) {
+    // Without a folder of the Host there are no Host conversations, notes or rules files.
+    const folder = appsStr(past.folder);
+    groups.push({
+      kind: "past", head: "Past conversations", signs: null, items: (folder ? [folder] : []).concat("This project's boxes"), limited: null,
+      note: folder ? "Also the notes agents saved here and this project's rules files" : "",
+    });
+  }
   for (const t of appsObjs(a.targets)) {
     const name = appsStr(t.connection);
     const id = appsStr(t.account);

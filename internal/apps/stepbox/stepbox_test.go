@@ -828,8 +828,8 @@ func TestStderrKeepsTheTail(t *testing.T) {
 }
 
 // The inputs that are not step ids: the run's feedback snapshot, the list of
-// repositories and the records of past skill runs, by their exact names. Every other name that is not a step id
-// stays refused.
+// repositories and the records of past skill runs, by their exact names. Every
+// other name that is not a step id stays refused.
 func TestPrepareAllowsTheEnginesInputsOnly(t *testing.T) {
 	r, _ := newRunner(t, &fakeDocker{}, nil)
 	mk := func(name string) (*stepbox.Folder, error) {

@@ -41,6 +41,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/permission"
 	"github.com/culiops/culibox/internal/skillruns"
 	"github.com/culiops/culibox/internal/web"
@@ -115,7 +116,7 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
-		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p)}
+		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p), SkillBoxes: p.DefaultCwd != ""}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
 		}
@@ -189,16 +190,64 @@ func accountNames(list func() []account.Resolved) func() []string {
 	}
 }
 
-// appsSkillRuns is the runner's collector of past skill runs (runner.Config.SkillRuns).
-func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, error) {
+// appsSkillWhose is whose a skill is, as an app is told it. Only a Library skill
+// that is a copy from this machine has a source the person edits; any other
+// entry, and one the Library cannot be asked about, is told as a plugin's, so
+// that a suggestion becomes a rule of the project.
+func appsSkillWhose(d appsDeps, name, whose string) string {
+	if whose != skillruns.WhoseLibrary {
+		return whose
+	}
+	// The entry's name is what follows the plugin's in "<plugin>:<skill>".
+	_, skill, _ := strings.Cut(name, ":")
+	if d.libraryCopy != nil && d.libraryCopy(skill) {
+		return whose
+	}
+	return skillruns.WhosePlugin
+}
+
+// appsLibraryEntries is what appsCopyOf asks of the Library's store.
+type appsLibraryEntries interface {
+	LoadErr() error
+	Get(library.Kind, string) (library.Entry, bool)
+}
+
+// appsLibraryCopy is appsDeps.libraryCopy for the Library's store; nil when the
+// Library is off.
+func appsLibraryCopy(st *library.Store) func(string) bool {
+	if st == nil {
+		return nil
+	}
+	return appsCopyOf(st)
+}
+
+// appsCopyOf says whether the Library's skill of that name is a copy from this
+// machine. A list that was not read whole answers no.
+func appsCopyOf(lib appsLibraryEntries) func(string) bool {
+	return func(name string) bool {
+		if lib.LoadErr() != nil {
+			return false
+		}
+		e, ok := lib.Get(library.KindSkill, name)
+		return ok && e.Source.Type == library.SourceHost
+	}
+}
+
+// appsSkillRuns is the runner's collector of past skill runs
+// (runner.Config.SkillRuns). It says which folder of the Host it read.
+func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, string, error) {
 	project := appsSkillProject(d)
 	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
-	return func(ctx context.Context, name string, skills []string) (skillruns.Input, error) {
+	return func(ctx context.Context, name string, skills []string) (skillruns.Input, string, error) {
 		p, err := project(name)
 		if err != nil {
-			return skillruns.Input{}, err
+			return skillruns.Input{}, "", err
 		}
-		return c.Collect(ctx, p, skills)
+		in, err := c.Collect(ctx, p, skills)
+		for i, s := range in.Skills {
+			in.Skills[i].Whose = appsSkillWhose(d, s.Name, s.Whose)
+		}
+		return in, p.Folder, err
 	}
 }
 
@@ -212,6 +261,10 @@ func appsSeenSkills(d appsDeps) func(context.Context, string) ([]web.AppSkill, [
 		var notRead []string
 		p, err := project(name)
 		if err == nil {
+			// The unmet need's words: an empty list alone would read as no runs.
+			if cfg, _, ok := d.projects.GetWithBindings(name); ok && cfg.DefaultCwd == "" && p.Folder == "" {
+				return []web.AppSkill{}, []string{needs.NoFolderText}, nil
+			}
 			seen, notRead, err = c.Seen(ctx, p)
 		}
 		if err != nil {
@@ -222,7 +275,7 @@ func appsSeenSkills(d appsDeps) func(context.Context, string) ([]web.AppSkill, [
 		}
 		out := make([]web.AppSkill, len(seen))
 		for i, s := range seen {
-			out[i] = web.AppSkill{Name: s.Name, Whose: s.Whose, Place: s.Place, Runs: s.Runs}
+			out[i] = web.AppSkill{Name: s.Name, Whose: appsSkillWhose(d, s.Name, s.Whose), Place: s.Place, Runs: s.Runs}
 		}
 		return out, notRead, nil
 	}
@@ -326,6 +379,9 @@ type appsDeps struct {
 	// home is the person's home: the records of past skill runs are read under
 	// it, and a summary shows a folder under it as ~/….
 	home string
+	// libraryCopy says whether the Library's skill of that name is a copy from
+	// this machine (appsLibraryCopy); nil = it cannot be asked.
+	libraryCopy func(name string) bool
 	// accounts names the agent accounts (account.Store.List); nil = none named.
 	accounts func() []string
 	// canonical is account.Store.Canonical, for the account the summary shows;

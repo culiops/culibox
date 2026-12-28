@@ -1185,6 +1185,10 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.Problems = append(c.Problems, AppsProblem{Kind: "drifted", Text: appsDriftedText, Fix: "reconfirm"})
 		}
 		c.SSOConnections = e.ssoConns(ctx, in.Project, res, record)
+		// Only what was confirmed: a folder nobody confirmed is never named.
+		if c.Approval != nil && same {
+			c.Approval.PastConversations = pastView(m, res)
+		}
 	}
 	c.SignIn = e.signInView(ctx, in)
 	open, why := apps.ApprovalDecision(in, lv)

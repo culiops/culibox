@@ -1209,6 +1209,76 @@ func TestAppsCatalogSkillRunsSource(t *testing.T) {
 	}
 }
 
+// pastRunsRig is the web rig with the fixture app as one that reads past skill
+// runs: its checker step takes the source.
+func pastRunsRig(t *testing.T) *appsRig {
+	t.Helper()
+	return newAppsRigOf(t, appsFixtureWith(t, func(y string) string {
+		for old, next := range map[string]string{
+			"state:\n": "  skills:\n    type: skills\n    optional: true\n    label: Skills to watch\nstate:\n",
+			"steps:\n": "  past:\n    label: Past runs\n    skill_runs:\n      param: skills\nsteps:\n",
+			"    inputs: [think]\n    sources: none\n": "    inputs: [think]\n    sources: past\n",
+		} {
+			if strings.Count(y, old) != 1 {
+				t.Fatalf("the fixture has %q %d times", old, strings.Count(y, old))
+			}
+			y = strings.Replace(y, old, next, 1)
+		}
+		return y
+	}))
+}
+
+func (g *appsRig) pastFolder(project, folder string, boxes bool) {
+	g.pmu.Lock()
+	defer g.pmu.Unlock()
+	p := g.projs[project]
+	p.Home, p.SkillFolder, p.SkillBoxes = "/home/u", folder, boxes
+	g.projs[project] = p
+}
+
+// The card's approval names past conversations and their folder, for the list
+// behind See and for the card's line. An app that reads none keeps its view.
+func TestAppsApprovalNamesPastConversations(t *testing.T) {
+	raw := func(g *appsRig) string { return g.call("GET", "/api/projects/proj/apps", "").Body.String() }
+	g := pastRunsRig(t)
+	g.pastFolder("proj", "/home/u/code/shop", true)
+	want := appPastView{Source: "past", Folder: "~/code/shop"}
+	in := g.enable("proj")
+	if got := g.card("proj").Approval.PastConversations; got == nil || *got != want {
+		t.Fatalf("on trial: %+v", got)
+	}
+	g.approve(in)
+	c := g.card("proj")
+	if got := c.Approval.PastConversations; c.State != "approved" || got == nil || *got != want {
+		t.Fatalf("%s: %+v", c.State, got)
+	}
+	if !strings.Contains(raw(g), `"past_conversations":{"source":"past","folder":"~/code/shop"}`) {
+		t.Errorf("card %s", raw(g))
+	}
+	// A folder nobody confirmed is not named: the card waits for a confirm.
+	g.pastFolder("proj", "/home/u/code/other", true)
+	if got := g.card("proj").Approval.PastConversations; got != nil {
+		t.Errorf("after the folder changed: %+v", got)
+	}
+
+	plain := newAppsRig(t)
+	plain.pastFolder("proj", "/home/u/code/shop", true)
+	plain.approved()
+	if strings.Contains(raw(plain), "past_conversations") {
+		t.Errorf("an app without the source: %s", raw(plain))
+	}
+}
+
+// With no folder the preview says what is missing and what fixes it.
+func TestAppsPreviewNoFolderForPastRuns(t *testing.T) {
+	g := pastRunsRig(t)
+	got := g.preview("proj").Unmet
+	want := []AppsProblem{{Kind: "folder", Text: needs.NoFolderText, Fix: "choose_folder", Source: "past"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unmet %+v, want %+v", got, want)
+	}
+}
+
 // Every API text a person reads says "project", never "profile".
 func TestAppsWordsSayProject(t *testing.T) {
 	src, err := os.ReadFile("apps_api.go")

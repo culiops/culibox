@@ -108,7 +108,7 @@ type Config struct {
 	// SkillRuns collects the records of past runs of the picked skills in a
 	// project, read before each attempt of the step whose source has
 	// skill_runs. Its error, and nil here, fail that step.
-	SkillRuns func(ctx context.Context, project string, skills []string) (skillruns.Input, error)
+	SkillRuns func(ctx context.Context, project string, skills []string) (in skillruns.Input, folder string, err error)
 }
 
 var (
@@ -633,6 +633,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
 		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
 		Hosts: gets.hosts, AWS: gets.aws, GitHub: gets.github, Containment: x.containment, Approval: x.approval,
+		SkillFolder: gets.skillFolder,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -932,6 +933,8 @@ type stepNeeds struct {
 	hosts  []string
 	aws    []StepAWS
 	github []StepGitHub
+	// skillFolder is the confirmed folder of past skill runs (CodeStep.SkillFolder).
+	skillFolder string
 }
 
 // unmet checks, just before the step, that the project still provides what
@@ -987,6 +990,7 @@ func (x *run) unmet(st manifest.Step) (reason string, gets stepNeeds, err error)
 	}
 	slices.Sort(gets.hosts)
 	gets.aws, gets.github = stepAWS(x.app.Manifest, res, used), stepGitHub(res, used)
+	gets.skillFolder = res.SkillFolder // confirmed: same held
 	return "", gets, nil
 }
 
@@ -1046,7 +1050,7 @@ func unmetFor(m *manifest.Manifest, st manifest.Step, used []string, u needs.Unm
 		return true
 	case needs.UnmetAccount:
 		return st.Kind == "agent"
-	case needs.UnmetConnection, needs.UnmetGitHub, needs.UnmetGitHubToken, needs.UnmetGitHubPermission:
+	case needs.UnmetConnection, needs.UnmetGitHub, needs.UnmetGitHubToken, needs.UnmetGitHubPermission, needs.UnmetFolder:
 		return slices.Contains(used, u.Source)
 	case needs.UnmetEgress:
 		if st.Kind == "agent" {

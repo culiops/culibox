@@ -51,6 +51,9 @@ const (
 	UnmetGitHub           = "github"
 	UnmetGitHubToken      = "github_token"
 	UnmetGitHubPermission = "github_permission"
+	// UnmetFolder: a source of past skill runs in a project with no folder, so
+	// there is nothing to read.
+	UnmetFolder = "folder"
 
 	FixAddHost          = "add_host"          // add Host to this project's allowed hosts
 	FixOpenAccounts     = "open_accounts"     // open Accounts to give this project's account a token
@@ -60,7 +63,12 @@ const (
 	FixAddGitHub        = "add_github"        // add a GitHub App connection to this project
 	FixUseGitHubApp     = "use_github_app"    // use a GitHub App connection in place of the token
 	FixAllowGitHub      = "allow_github"      // let apps of this project have the permissions
+	FixChooseFolder     = "choose_folder"     // give this project a folder
 )
+
+// NoFolderText says why a project with no folder has no past conversations, and
+// what to do: the unmet need's words, and the skills picker's.
+const NoFolderText = "This project has no folder, so there are no past conversations to read. Choose a folder in the project's settings."
 
 // AWSConn is one named AWS connection of the project, as config has it. The
 // adapter maps config's empty mode to KindAssumeRole. A legacy inline aws
@@ -167,7 +175,15 @@ type Project struct {
 	// folder; "" for none. It is the folder skillruns.Collect is given. Home is
 	// the person's home, only to show that folder as ~/…
 	SkillFolder, Home string
+	// SkillBoxes says the project's boxes start in a folder (default_cwd), which
+	// is what their conversations are found by. A default_cwd that is not a full
+	// path gives this and no SkillFolder.
+	SkillBoxes bool
 }
+
+// noFolder says the project names no folder at all, so it has no past
+// conversations, on the Host or in its boxes.
+func (p Project) noFolder() bool { return p.SkillFolder == "" && !p.SkillBoxes }
 
 // SourceState is one manifest source after resolution.
 type SourceState struct {
@@ -239,8 +255,9 @@ type Resolution struct {
 	Agent   bool     // the app has an agent step
 	Summary string   // what the person confirms
 	// SkillFolder is the project's (Project.SkillFolder) when a source with
-	// skill_runs is on, else "".
-	SkillFolder string
+	// skill_runs is on, else "". SkillFolderShown is that folder as a person is
+	// shown it (see shownFolder).
+	SkillFolder, SkillFolderShown string
 	// Acks is the instance's acceptances that hold now: connection name to
 	// the digest of the connection's full-access acknowledgement, for each
 	// source that is Acked. What a confirm stores.
@@ -329,7 +346,10 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 			}
 		}
 		if src.SkillRuns != nil {
-			r.SkillFolder = p.SkillFolder
+			r.SkillFolder, r.SkillFolderShown = p.SkillFolder, shownFolder(p.SkillFolder, p.Home)
+			if p.noFolder() {
+				r.Unmet = append(r.Unmet, Unmet{Kind: UnmetFolder, Source: name, Fix: FixChooseFolder, Text: NoFolderText})
+			}
 		}
 		for _, h := range src.Egress {
 			hosts[h] = true
@@ -585,6 +605,9 @@ type hashSource struct {
 type hashSkillRuns struct {
 	Folder  string `json:"folder"`
 	Account string `json:"account"`
+	// NoFolder tells a project with nothing to read from one whose boxes alone
+	// have conversations: both have no folder of the Host.
+	NoFolder bool `json:"no_folder,omitempty"`
 }
 
 // hashGitHub is what the person confirms of a GitHub source: whose repositories,
@@ -656,7 +679,7 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 				hs.Acked = st.Acked
 			}
 			if src.SkillRuns != nil {
-				hs.SkillRuns = &hashSkillRuns{Folder: p.SkillFolder, Account: p.Account}
+				hs.SkillRuns = &hashSkillRuns{Folder: p.SkillFolder, Account: p.Account, NoFolder: p.noFolder()}
 			}
 			if pa := src.PaidAPI; pa != nil {
 				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests, Backfill: pa.BackfillRequests}
@@ -688,7 +711,7 @@ func sortedUnique(in []string) []string {
 // action, a GitHub permission, a host (not already covered by a wildcard old
 // held), a source, a credential kind (AWS access, GitHub access or a paid API on
 // a source that had none, a first agent step), past skill runs on a source that
-// had none, a source on a step that did not
+// had none or picked by another setting, a source on a step that did not
 // use it (see sourceUseGrows), a new input to a step that holds a credential
 // (see credInputsGrow), more tools for an agent step (see toolsGrow), a
 // schedule that fires more often (see
@@ -728,7 +751,8 @@ func Grows(old, next *manifest.Manifest) bool {
 				}
 			}
 		}
-		if ns.SkillRuns != nil && os.SkillRuns == nil {
+		// Another setting can hold skills the person never picked.
+		if ns.SkillRuns != nil && (os.SkillRuns == nil || os.SkillRuns.Param != ns.SkillRuns.Param) {
 			return true
 		}
 		if ns.GitHub != nil {

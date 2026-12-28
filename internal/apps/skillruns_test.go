@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/permission"
 )
 
@@ -24,10 +25,11 @@ func TestChangedSkillFolderOrAccountPauses(t *testing.T) {
 	for name, change := range map[string]func(r *rig){
 		"the folder":  func(r *rig) { r.proj.SkillFolder = "/home/u/other" },
 		"the account": func(r *rig) { r.proj.Account = "side" },
+		"no folder":   func(r *rig) { r.proj.SkillFolder, r.proj.SkillBoxes = "", false },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, pastRuns(t))
-			r.proj.Home, r.proj.SkillFolder = "/home/u", "/home/u/shop"
+			r.proj.Home, r.proj.SkillFolder, r.proj.SkillBoxes = "/home/u", "/home/u/shop", true
 			res, err := r.svc.Preview("proj", "fixture", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -69,5 +71,38 @@ func TestChangedSkillFolderOrAccountPauses(t *testing.T) {
 				t.Fatalf("record %s, want a new trial", rec.State)
 			}
 		})
+	}
+}
+
+// A project with no folder cannot run the app: the preview says why and what to
+// do, the Library does not offer it there, and turning it on is what it is with
+// any other need that is not met: the app is on and its card says what is missing.
+func TestSkillRunsWithNoFolderIsUnmet(t *testing.T) {
+	r := newRig(t, pastRuns(t))
+	app, ok := r.svc.Catalog().Get("fixture")
+	if !ok {
+		t.Fatal("no fixture app")
+	}
+	res, err := r.svc.Preview("proj", "fixture", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Unmet) != 1 || res.Unmet[0].Kind != needs.UnmetFolder || res.Unmet[0].Text != needs.NoFolderText {
+		t.Fatalf("unmet %+v", res.Unmet)
+	}
+	if Fits(app.Manifest, r.proj) {
+		t.Error("the Library offers the app for a project with no folder")
+	}
+	withFolder := r.proj
+	withFolder.SkillFolder, withFolder.SkillBoxes = "/home/u/shop", true
+	if !Fits(app.Manifest, withFolder) {
+		t.Error("the Library does not offer the app for a project with a folder")
+	}
+	in, err := r.svc.Enable("proj", "fixture", nil, nil, res.NeedsHash, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lv := r.svc.Live(in); !lv.Unmet {
+		t.Errorf("live %+v", lv)
 	}
 }

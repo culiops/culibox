@@ -67,7 +67,7 @@ func (r *runRig) readsSkillRuns(in skillruns.Input, err error) (asked *[]skillAs
 			st.Sources = "demo"
 		}
 	})
-	r.setProject(func(p *needs.Project) { p.Home, p.SkillFolder = "/home/u", skillFolder })
+	r.setProject(func(p *needs.Project) { p.Home, p.SkillFolder, p.SkillBoxes = "/home/u", skillFolder, true })
 	row := r.instance()
 	row.SourcesOn = `["past","demo"]`
 	row.Params = `{"window_days":30,"skills":["release-notes","gone-skill"]}`
@@ -77,9 +77,9 @@ func (r *runRig) readsSkillRuns(in skillruns.Input, err error) (asked *[]skillAs
 	r.confirm()
 	r.play["collect"] = r.collectWith(`{"count":3}`)
 	asked = &[]skillAsk{}
-	r.runner.code.skillRuns = func(_ context.Context, project string, skills []string) (skillruns.Input, error) {
+	r.runner.code.skillRuns = func(_ context.Context, project string, skills []string) (skillruns.Input, string, error) {
 		*asked = append(*asked, skillAsk{project, slices.Clone(skills)})
-		return in, err
+		return in, skillFolder, err
 	}
 	return asked
 }
@@ -302,9 +302,73 @@ func TestSkillRunsChangedFolderPauses(t *testing.T) {
 	}
 }
 
+// A project with no folder has nothing to read: the step is refused in the words
+// of the unmet need, also for an app confirmed that way.
+func TestSkillRunsNoFolderRefusesTheStep(t *testing.T) {
+	r := newRunRig(t)
+	asked := r.readsSkillRuns(someRuns(), nil)
+	r.setProject(func(p *needs.Project) { p.SkillFolder, p.SkillBoxes = "", false })
+	r.confirm()
+	row := r.runNow()
+	wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+	if row.Reason != "step collect: "+needs.NoFolderText || len(*asked) != 0 || len(r.calls) != 0 {
+		t.Errorf("reason %q, asked %+v, boxes %v", row.Reason, *asked, r.calls)
+	}
+}
+
+// The config can change between the check before the step and the read. The
+// collector says which folder it read, and another than the confirmed one
+// reaches no app.
+func TestSkillRunsReadFromAnotherFolder(t *testing.T) {
+	r := newRunRig(t)
+	r.readsSkillRuns(someRuns(), nil)
+	r.runner.code.skillRuns = func(context.Context, string, []string) (skillruns.Input, string, error) {
+		return someRuns(), "/home/u/other", nil
+	}
+	row := r.runNow()
+	wantRun(t, row, store.StateFailed, ClassNeedUnmet)
+	if row.Reason != "step collect: "+apps.ReasonProjectChanged || len(r.calls) != 0 {
+		t.Errorf("reason %q, boxes %v", row.Reason, r.calls)
+	}
+	r.nothingKept()
+}
+
+// CuliBox stopping while the records are collected: the step says so, whatever
+// the collector returned, and nothing is written.
+func TestSkillRunsStoppedWhileCollecting(t *testing.T) {
+	for name, err := range map[string]error{"with records": nil, "with an error": context.Canceled} {
+		t.Run(name, func(t *testing.T) {
+			r := newRunRig(t)
+			r.readsSkillRuns(someRuns(), nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r.runner.code.skillRuns = func(context.Context, string, []string) (skillruns.Input, string, error) {
+				cancel()
+				return someRuns(), skillFolder, err
+			}
+			logged := captureLog(t)
+			row, rerr := r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			wantRun(t, row, store.StateFailed, ClassCrash)
+			wantStep(t, r.steps(row.ID)["collect"], store.StateFailed, ClassCrash, "CuliBox stopped")
+			if len(r.calls) != 0 || strings.Contains(logged.String(), reasonRunsUnread) {
+				t.Errorf("boxes %v, log:\n%s", r.calls, logged)
+			}
+			if left, err := os.ReadDir(filepath.Join(r.data, "boxstate", ".appsteps", row.ID)); err == nil && len(left) != 0 {
+				t.Errorf("a step folder was made: %v", left)
+			}
+			r.nothingKept()
+		})
+	}
+}
+
 // Config wires the collector to the runner.
 func TestNewTakesTheCollector(t *testing.T) {
-	r := New(Config{SkillRuns: func(context.Context, string, []string) (skillruns.Input, error) { return skillruns.Input{}, nil }})
+	r := New(Config{SkillRuns: func(context.Context, string, []string) (skillruns.Input, string, error) {
+		return skillruns.Input{}, "", nil
+	}})
 	if r.code.skillRuns == nil {
 		t.Fatal("the code executor has no collector")
 	}

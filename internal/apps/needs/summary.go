@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 // summarize builds the one plain-words summary a person confirms (spec §5.2).
@@ -190,16 +192,17 @@ func githubReads(sources []SourceState) (reads, notCovered string) {
 }
 
 // skillRunsReads words what a source with skill_runs that is on reads, "" for
-// none. It says only what is read: without a folder there are no Host
-// conversations, notes or rules files, and without an agent step nothing goes
-// to an AI service.
+// none and for a project with no folder, where nothing is read (that is an
+// unmet need). It says only what is read: without a folder of the Host there are
+// no Host conversations, notes or rules files, and without an agent step nothing
+// goes to an AI service.
 func skillRunsReads(m *manifest.Manifest, p Project, r *Resolution) string {
-	if !slices.ContainsFunc(r.Sources, func(st SourceState) bool { return st.On && m.Sources[st.Name].SkillRuns != nil }) {
+	if p.noFolder() || !slices.ContainsFunc(r.Sources, func(st SourceState) bool { return st.On && m.Sources[st.Name].SkillRuns != nil }) {
 		return ""
 	}
-	text := "Reads your past conversations in this project's boxes (this project has no folder, so none from the Host) and the skills you pick."
-	if r.SkillFolder != "" {
-		text = "Reads your past conversations in " + homeShort(r.SkillFolder, p.Home) +
+	text := "Reads your past conversations in this project's boxes and the skills you pick."
+	if r.SkillFolderShown != "" {
+		text = "Reads your past conversations in " + r.SkillFolderShown +
 			" (Host, also ones started in a plain terminal) and in this project's boxes, the skills you pick, " +
 			"notes agents saved here, and this project's rules files."
 	}
@@ -218,11 +221,17 @@ func accountWords(p Project, named string) string {
 	return "the default account"
 }
 
-// homeShort shows a folder under home as ~/…, as the person writes it.
-func homeShort(dir, home string) string {
+// shownFolder is a folder as the person is shown it: under home as ~/…, as they
+// write it; "" for none. It is in words they confirm, so a name with what cannot
+// be seen, what turns the text around, or a middle dot, which parts the
+// summary's line, is shown quoted and escaped.
+func shownFolder(dir, home string) string {
 	home = strings.TrimSuffix(home, "/")
 	if rest, ok := strings.CutPrefix(dir, home); ok && home != "" && (rest == "" || rest[0] == '/') {
-		return "~" + rest
+		dir = "~" + rest
+	}
+	if !utf8.ValidString(dir) || hidden.In(dir, "") || strings.Contains(dir, "·") {
+		return strconv.QuoteToASCII(dir)
 	}
 	return dir
 }

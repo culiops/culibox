@@ -14,8 +14,10 @@ import (
 
 	"github.com/culiops/culibox/internal/account"
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/memhome"
 	"github.com/culiops/culibox/internal/skillruns"
 	"github.com/culiops/culibox/internal/web"
@@ -85,8 +87,8 @@ func TestAppsSkillProject(t *testing.T) {
 		if err != nil || n.SkillFolder != c.folder || n.Home != d.home {
 			t.Errorf("%s: the summary's folder %q home %q, %v; want %q and %q", name, n.SkillFolder, n.Home, err, c.folder, d.home)
 		}
-		if n, _ := appsProject(pj, nil)("proj"); n.SkillFolder != c.folder {
-			t.Errorf("%s: the card's and the gate's folder %q", name, n.SkillFolder)
+		if n, _ := appsProject(pj, nil)("proj"); n.SkillFolder != c.folder || n.SkillBoxes != (c.boxes != "") {
+			t.Errorf("%s: the card's and the gate's folder %q, boxes %v", name, n.SkillFolder, n.SkillBoxes)
 		}
 	}
 	// Without a box layer there are no box conversations, and no failure.
@@ -114,9 +116,13 @@ func TestAppsWiringSkillRuns(t *testing.T) {
 	collect := appsWiring(d).run.SkillRuns
 	rules := func() string {
 		t.Helper()
-		in, err := collect(context.Background(), "proj", []string{"ship"})
+		in, folder, err := collect(context.Background(), "proj", []string{"ship"})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The folder it read, which the runner holds against the confirmed one.
+		if p, _ := appsProject(pj, nil)("proj"); folder != p.SkillFolder || folder == "" {
+			t.Errorf("collected from %q, the summary names %q", folder, p.SkillFolder)
 		}
 		var texts []string
 		for _, r := range in.Rules {
@@ -133,7 +139,7 @@ func TestAppsWiringSkillRuns(t *testing.T) {
 	if got := rules(); got != "the other one's rules" {
 		t.Errorf("after a change of the config: rules %q", got)
 	}
-	if _, err := collect(context.Background(), "gone", nil); !errors.Is(err, apps.ErrNoProject) {
+	if _, _, err := collect(context.Background(), "gone", nil); !errors.Is(err, apps.ErrNoProject) {
 		t.Errorf("a project that is gone: %v", err)
 	}
 }
@@ -171,5 +177,69 @@ func TestAppsWebSkills(t *testing.T) {
 	}
 	if len(logged) != 1 || logged[0] != "apps: your past runs could not be read: the project is gone" {
 		t.Errorf("log %q", logged)
+	}
+}
+
+// A project with no folder has no past conversations: the picker's list is
+// empty and says why, in the unmet need's words.
+func TestAppsWebSkillsWithNoFolder(t *testing.T) {
+	d, pj, _, _ := skillDeps(t)
+	pj.set(config.AgentConfig{Name: "proj"})
+	got, notRead, err := appsWeb(&appsEngine{deps: d}, nil).Skills(context.Background(), "proj")
+	if err != nil || got == nil || len(got) != 0 || !slices.Equal(notRead, []string{needs.NoFolderText}) {
+		t.Fatalf("%+v %q %v", got, notRead, err)
+	}
+}
+
+// libraryRows stands in for the Library store.
+type libraryRows struct {
+	unread error
+	rows   map[string]string // skill name to its Source.Type
+}
+
+func (l libraryRows) LoadErr() error { return l.unread }
+
+func (l libraryRows) Get(k library.Kind, name string) (library.Entry, bool) {
+	from, ok := l.rows[name]
+	return library.Entry{Kind: k, Name: name, Source: library.Source{Type: from}}, ok && k == library.KindSkill
+}
+
+// A Library skill is the person's to edit only when it is a copy from this
+// machine. Any other, and one the Library cannot be asked about, is told as a
+// plugin's, in the picker and in the records alike.
+func TestAppsLibrarySkillWhose(t *testing.T) {
+	d, _, repo, _ := skillDeps(t)
+	line, err := json.Marshal(map[string]any{"type": "assistant", "uuid": "a-1", "sessionId": "11111111-aaaa-4aaa-8aaa-123456789012",
+		"cwd": repo, "timestamp": time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		"message": map[string]any{"id": "m1", "role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "t1", "name": "Skill", "input": map[string]any{"skill": "culibox-library:ship"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(d.home, ".claude", "projects", memhome.ClaudeProjectSlug(repo), "s1.jsonl"), string(line)+"\n")
+
+	if appsLibraryCopy(nil) != nil {
+		t.Error("the Library that is off is asked")
+	}
+	for name, c := range map[string]struct {
+		copy func(string) bool
+		want string
+	}{
+		"a copy from this machine": {appsCopyOf(libraryRows{rows: map[string]string{"ship": library.SourceHost}}), "library"},
+		"from a repository":        {appsCopyOf(libraryRows{rows: map[string]string{"ship": "git"}}), "plugin"},
+		"no such entry":            {appsCopyOf(libraryRows{}), "plugin"},
+		"the Library not read": {appsCopyOf(libraryRows{unread: errors.New("damaged"), rows: map[string]string{"ship": library.SourceHost}}),
+			"plugin"},
+		"no Library": {nil, "plugin"},
+	} {
+		d.libraryCopy = c.copy
+		seen, _, err := appsSeenSkills(d)(context.Background(), "proj")
+		if err != nil || len(seen) != 1 || seen[0].Whose != c.want {
+			t.Errorf("%s: the picker %+v, %v; want %q", name, seen, err, c.want)
+		}
+		in, _, err := appsSkillRuns(d)(context.Background(), "proj", []string{"culibox-library:ship"})
+		if err != nil || len(in.Skills) != 1 || in.Skills[0].Whose != c.want {
+			t.Errorf("%s: the records %+v, %v; want %q", name, in.Skills, err, c.want)
+		}
 	}
 }

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
+	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/schedule"
 	"github.com/culiops/culibox/internal/apps/store"
@@ -98,6 +100,16 @@ type appApprovalView struct {
 	LiveTargets   []appTargetView   `json:"live_targets"` // null without a PowerDigest
 	Hosts         []string          `json:"hosts"`
 	Paid          []appApprovalPaid `json:"paid"`
+	// PastConversations is what the app reads of past skill runs, which no power
+	// holds; absent for an app that reads none.
+	PastConversations *appPastView `json:"past_conversations,omitempty"`
+}
+
+// appPastView is the source of past skill runs that is on, and the folder of the
+// Host as a person is shown it; "" when only the boxes' conversations are read.
+type appPastView struct {
+	Source string `json:"source"`
+	Folder string `json:"folder"`
 }
 
 // appMissedView is a scheduled run that failed because connection was signed out.
@@ -124,6 +136,16 @@ func approvalView(in store.Instance, lv apps.Live) *appApprovalView {
 		v.Paid = append(v.Paid, appApprovalPaid{Name: p.Name, USDPerRequest: p.USDPerRequest, PerRunRequests: p.PerRunRequests, PerMonthUSD: p.PerMonthUSD})
 	}
 	return v
+}
+
+// pastView is what res reads of past skill runs, nil for nothing.
+func pastView(m *manifest.Manifest, res *needs.Resolution) *appPastView {
+	for _, st := range res.Sources {
+		if st.On && m.Sources[st.Name].SkillRuns != nil {
+			return &appPastView{Source: st.Name, Folder: res.SkillFolderShown}
+		}
+	}
+	return nil
 }
 
 // approvalOver says whether the approval ended or was stopped. One whose end is

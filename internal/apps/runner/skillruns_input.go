@@ -69,6 +69,8 @@ var (
 	errNoCollector  = errors.New("there is nothing to collect the past runs with")
 	errTooManyRuns  = errors.New("the past runs are too much to hand over")
 	errStoredSkills = errors.New("the stored list of skills is not one")
+	errRunsStopped  = errors.New("stopped while the past runs were collected")
+	errOtherFolder  = errors.New("the past runs are of another folder than the confirmed one")
 )
 
 type skillRunsIndex struct {
@@ -118,9 +120,17 @@ func (e *CodeExecutor) skillRunsInput(ctx context.Context, cs CodeStep) (in fs.F
 	if e.skillRuns == nil {
 		return nil, false, errNoCollector
 	}
-	got, err := e.skillRuns(ctx, cs.Instance.Project, names)
+	got, folder, err := e.skillRuns(ctx, cs.Instance.Project, names)
+	// A stop is not a failed read, and nothing is written after one.
+	if ctx.Err() != nil {
+		return nil, false, errRunsStopped
+	}
 	if err != nil {
 		return nil, false, err
+	}
+	// The config can change between the check before the step and the read.
+	if folder != cs.SkillFolder {
+		return nil, false, errOtherFolder
 	}
 	files, err := skillRunsFiles(names, got)
 	if err != nil {

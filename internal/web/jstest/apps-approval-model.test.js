@@ -721,3 +721,35 @@ test("the problems of a GitHub connection are words: there is no press that coul
   const p = model(ghCard({ problems: [{ kind: "github_token", text, fix: "use_github_app", source: "github" }] })).problems[0];
   assert.deepStrictEqual([p.text, p.fix], [text, null]);
 });
+
+// ---- past conversations ---------------------------------------------------------------------------------------------------------------
+
+const PAST = { source: "past", folder: "~/code/shop" };
+const pastApproval = (over) => approval(Object.assign({ targets: [], hosts: ["api.anthropic.com"], paid: [], past_conversations: PAST }, over));
+
+widths("an app that reads past conversations says so on its card line", (o) => {
+  const text = (over) => line(model(card({ approval: pastApproval(over) }), o), "approval").text;
+  assert.strictEqual(text(), "May read past conversations, until 24 Mar 2027");
+  assert.strictEqual(text({ targets: [target()] }), 'May read past conversations and 5 things in account "sandbox", until 24 Mar 2027');
+  const github = { provider: "github", connection: "github:acme", account: "acme", identity: "github-app:main:Iv1.x", narrowed_by: "github_token", repos: ["shop"], actions: ["contents:read"] };
+  assert.match(text({ targets: [github] }), /^May read past conversations and 1 thing in 1 repository of acme/);
+});
+
+test("See names past conversations and their folder, before the rest", () => {
+  const groups = M.appsSeeList(pastApproval()).groups;
+  assert.deepStrictEqual(groups[0], {
+    kind: "past", head: "Past conversations", signs: null, items: ["~/code/shop", "This project's boxes"], limited: null,
+    note: "Also the notes agents saved here and this project's rules files",
+  });
+  assert.deepStrictEqual(groups.map((g) => g.kind), ["past", "hosts"]);
+  // Without a folder of the Host only the boxes' conversations are read, no notes and no rules files.
+  const boxes = M.appsSeeList(pastApproval({ past_conversations: { source: "past", folder: "" } })).groups[0];
+  assert.deepStrictEqual([boxes.items, boxes.note], [["This project's boxes"], ""]);
+  // An app that reads none keeps its list.
+  assert.deepStrictEqual(M.appsSeeList(approval()).groups.map((g) => g.kind), ["actions", "hosts", "paid"]);
+});
+
+test("the trial's approve panel shows past conversations before the press", () => {
+  const see = M.appsApproveSee(card({ approval: pastApproval({ state: "trial", hosts: [], live_targets: [] }) }));
+  assert.deepStrictEqual(see.groups.map((g) => g.head), ["Past conversations"]);
+});

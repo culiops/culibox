@@ -84,7 +84,7 @@ type CodeExecutor struct {
 	broker StepBroker
 	repos  func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
 	// skillRuns is Config.SkillRuns.
-	skillRuns func(ctx context.Context, project string, skills []string) (skillruns.Input, error)
+	skillRuns func(ctx context.Context, project string, skills []string) (in skillruns.Input, folder string, err error)
 	dataDir   string
 	now       func() time.Time
 	locks     instanceLocks
@@ -143,6 +143,9 @@ type CodeStep struct {
 	// GitHub is what that principal may read on GitHub: the owners its source
 	// resolved to. None = no token; with no AWS either, no broker principal.
 	GitHub []StepGitHub
+	// SkillFolder is the folder of the Host the person confirmed, for a step that
+	// takes past skill runs: records read from another one are not handed over.
+	SkillFolder string
 	// Approval is what the run was claimed under: the broker checks every
 	// credential of the step against it.
 	Approval broker.StepApproval
@@ -454,6 +457,10 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 	switch past, ok, err := e.skillRunsInput(ctx, cs); {
 	case errors.Is(err, errStoredSkills):
 		return crash("the app's settings could not be read", nil)
+	case errors.Is(err, errRunsStopped):
+		return crash("CuliBox stopped", ctx.Err())
+	case errors.Is(err, errOtherFolder):
+		return CodeResult{Outcome: Outcome{Class: ClassNeedUnmet, Reason: apps.ReasonProjectChanged}}, nil
 	case err != nil:
 		// The class only goes to the log: an error here can name files.
 		return crash(reasonRunsUnread, errors.New(SkillRunsErrClass(err)))
