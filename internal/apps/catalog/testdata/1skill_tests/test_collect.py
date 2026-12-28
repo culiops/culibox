@@ -278,7 +278,7 @@ class DueTests(Case):
                 self.assertEqual([s for s in said if SKILL in s], [
                     "Skill release-notes: its text was not read today, so it was not looked at."])
 
-    HELD = "release-notes (host): could not be finished 3 times, so it is tried again only after 7 days."
+    HELD = "release-notes (Host): could not be finished 3 times, so it is tried again only after 7 days."
 
     def held(self, day):
         return [s for s in sk_db.remarks(self.work.db(), "%016x" % (day + 1)) if "could not be finished" in s]
@@ -330,7 +330,7 @@ class DueTests(Case):
                 self.runs(3)
             self.assertEqual(self.day(day)["due"], due)
             said = [s for s in sk_db.remarks(self.work.db(), "%016x" % (day + 1)) if "left out" in s]
-            self.assertEqual(said, ["release-notes (host): in the runs of this look, 3 texts were left out and "
+            self.assertEqual(said, ["release-notes (Host): in the runs of this look, 3 texts were left out and "
                                     "1 record could not be read."] if due else [])
         self.assertEqual(sorted(tuple(r) for r in self.work.db().execute(
             "select left_out, unread from run where tier = 'host' and left_out > 0")), [(1, 0), (2, 1)])
@@ -987,7 +987,7 @@ class WordsTests(Case):
         left = 200 - len(shown)
         line = "%d older messages and 0 older notes did not fit: left for a later look." % left
         self.assertIn(line, self.work.read("words-1.txt"))
-        self.assertIn("release-notes (host): " + line, sk_db.remarks(self.work.db(), "%016x" % 21))
+        self.assertIn("release-notes (Host): " + line, sk_db.remarks(self.work.db(), "%016x" % 21))
         # The end of the look covers what was given, and no more.
         self.work.end_look(20)
         conn = self.work.db()
@@ -1052,7 +1052,7 @@ class WordsTests(Case):
         known = [x["lesson"][:2] for x in self.work.known()]
         self.assertEqual(known[0], "29")  # the newest
         self.assertLess(len(known), 30)
-        self.assertIn("release-notes (host): %d older lessons did not fit and were left out." % (30 - len(known)),
+        self.assertIn("release-notes (Host): %d older lessons did not fit and were left out." % (30 - len(known)),
                       sk_db.remarks(self.work.db(), "%016x" % 33))
 
 

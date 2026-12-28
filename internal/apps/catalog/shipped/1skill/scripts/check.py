@@ -10,10 +10,14 @@ marked, and is no reason to drop it.
 CuliBox asks the agent again once in a whole run, so `check` asks only when no edit at all can be used; else the bad
 ones are dropped and said. Run twice on the same answer it writes the same rows.
 
+An edit whose skill leaves no room in one item of `try` for a situation can never be tried: it is folded here,
+before `scenes` costs anything, and its id kept in the state under "too_long" for `report`.
+
 out/output.json is {"check": "pass" or "retry", "message", "tries": the edits of this look that are still to be
-tried}. out/tries.json is {"lessons": [{"id" (the edit's), "lesson", "expected", "exchanges": [{"before", "said"}]}],
-"normal_lines": [{"line", "before", "said"}]}. `scenes` sees both and must judge without the skill, the rules or the
-edit: none of them, and no agent's words about them, go into either."""
+tried}. out/tries.json is {"skill" (its name), "lessons": [{"id" (the edit's), "lesson", "expected", "exchanges":
+[{"before", "said"}]}], "normal_lines": [{"line", "before", "said"}]}, without "skill" when there is no lesson.
+`scenes` sees both and must judge without the skill, the rules or the edit: none of their words, and no agent's words
+about them, go into either."""
 import collections
 import json
 import os
@@ -23,12 +27,14 @@ import time
 import collect
 import sk_db
 import sk_io
+import sk_list
 import sk_rules
 import sk_text
 from pick import Look, counted, field, items, string
 
 VERDICTS = ("edit", "covered", "project", "once", "obsolete")
 FAILED = (sk_db.NO_EFFECT, sk_db.WORSE)
+SITUATION_CHARS = 1500  # a made-up situation as `scenes` writes it: 60 to 120 words are asked for
 
 UNSEEN = "it holds a character that cannot be seen"
 # Why write_edit did not open an edit.
@@ -113,6 +119,36 @@ def apply(text, spans):
     for a, b, new in reversed(spans):
         text = text[:a] + new + text[b:]
     return text
+
+
+def changed(edit, today):
+    """(skill, rule) of the text as it would be; Refused when the changes no longer fit."""
+    changes = json.loads(edit["changes_json"])
+    if edit["target"]:
+        return today, changes[0]["new"]
+    return apply(today, spans_of(changes, today)), ""
+
+
+def attempt(skill, situation, rule=""):
+    """What one item of `try` holds."""
+    text = "THE PROCEDURE:\n<procedure>\n%s\n</procedure>\n" % skill
+    if rule:
+        text += "\nRULES OF THIS PROJECT:\n<rules>\n%s\n</rules>\n" % rule
+    return text + "\nWHERE YOU ARE NOW:\n<situation>\n%s\n</situation>\n" % situation
+
+
+def too_long(edit, today):
+    """Whether the edit can never be tried: with the text as it is, or as it would be, one item of `try` has no room
+    for a situation. Room is kept for the longest one, so that `cast` never has to leave out, run after run, what
+    only a short situation would fit beside."""
+    worst = "\U0001f600" * SITUATION_CHARS
+    texts = [attempt(today, worst)]
+    try:
+        skill, rule = changed(edit, today)
+        texts.append(attempt(skill, worst, rule))
+    except (Refused, ValueError, KeyError, IndexError, TypeError):
+        pass  # `cast` says that
+    return any(len(t.encode("utf-8")) > sk_list.MAX_ITEM_BYTES for t in texts)
 
 
 def check_skill(changes, text, grown):
@@ -271,7 +307,8 @@ def store(look, judge, answers, edits, bad):
     conn, app_run = look.conn, look.app_run
     wrote = sk_db.get_value(conn, app_run, "wrote", [])
     # Room for new suggestions, those this run has written already not counted: the step may run again.
-    room = sk_rules.MAX_OPEN - sum(e["id"] not in wrote for e in sk_db.open_edits(conn, look.skill))
+    room = sk_rules.MAX_OPEN - sum(e["id"] not in wrote
+                                   for e in sk_db.held_places(conn, look.skill, look.tier))
     sha = conn.execute("select sha from skill where name = ?", (look.skill,)).fetchone()[0]
     rules = [r["body"] for r in sk_db.rules(conn)]
     kinds, waits = dict.fromkeys(VERDICTS + ("none",), 0), 0
@@ -346,13 +383,27 @@ def exchanges(proof):
     return (first + more)[:3]
 
 
+def fold_too_long(look):
+    today = sk_db.today_text(look.conn, look.skill)
+    long = [e for e in sk_db.untested(look.conn, look.skill, look.tier) if today and too_long(e, today)]
+    for e in long:
+        sk_db.set_tried(look.conn, look.tier, e["id"], sk_db.FOLDED, e["tries"])
+    if long:
+        kept = sk_db.get_value(look.conn, look.app_run, "too_long", [])
+        sk_db.set_value(look.conn, look.app_run, "too_long", kept + [e["id"] for e in long])
+
+
 def tries_file(look):
+    fold_too_long(look)
     lessons = []
     for e in sk_db.untested(look.conn, look.skill, look.tier):
         said = exchanges(sk_db.evidence(look.conn, look.tier, e["lesson"]))
         lessons.append({"id": e["id"], "lesson": e["lesson_text"], "expected": e["expected"],
                         "exchanges": [{"before": v["before"], "said": sk_text.cut(v["text"], 1000)} for v in said]})
-    return {"lessons": lessons, "normal_lines": normal_lines(look) if lessons else []}
+    if not lessons:
+        return {"lessons": [], "normal_lines": []}
+    name = sk_text.one_line(look.skill, sk_rules.TARGET_CHARS)  # what `scenes` writes situations for
+    return {"skill": name, "lessons": lessons, "normal_lines": normal_lines(look)}
 
 
 def main(clock=time.time):

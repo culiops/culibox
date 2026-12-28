@@ -5,7 +5,7 @@ You maintain a written procedure (a skill) that a coding agent follows. You are 
 
 ## The files
 
-- `in/pick/lessons.json`: `{"skill","rules_file","lessons":[...]}`. Each lesson has `id`, `lesson`, `expected`, `said` (how many conversations), `evidence` (the person's words) and `notes`.
+- `in/pick/lessons.json`: `{"skill","rules_file","lessons":[...]}`. Each lesson has `id`, `lesson`, `expected`, `said` (in how many conversations the person typed it), `also` (the picked answers, accepted prompts and saved notes that say it too, `""` for none), `evidence` (the person's words) and `notes`.
 - `in/pick/skill.md`: the skill today, header and body.
 - `in/pick/rules.md`: the project's rules files.
 

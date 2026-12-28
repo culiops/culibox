@@ -45,10 +45,10 @@ Expected: The notes are cheerful.
 
 - Seen on the Host, said once.
 - Tested in words only: better in 4 of 5; 2 normal cases, none went from yes to no.
-- Careful: disagrees with a rules line; may go further than what was said.
+- Careful: it disagrees with a line of RULES.md; may go further than what was said.
 - Length: 3 words more.
 
-The rules line it disagrees with: \- Keep the tone calm and plain.
+The line of RULES.md it disagrees with: \- Keep the tone calm and plain.
 
 What the judge said of the change: The words behind it ask for less.
 
@@ -105,7 +105,7 @@ Write one line for each, the newest first.
 
 ## Notes on this run
 
-- release-notes \(box\): 1 lesson asked about: 1 edit, 0 already in the skill, 0 for the project's rules, 0 said once only, 0 out of date, 0 not answered.
+- release-notes \(boxes\): 1 lesson asked about: 1 edit, 0 already in the skill, 0 for the project's rules, 0 said once only, 0 out of date, 0 not answered.
 
 A suggestion is tested in words only: the test does not see your machine, your files or your tools.
 

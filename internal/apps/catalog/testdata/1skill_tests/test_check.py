@@ -5,7 +5,6 @@ import os
 import time
 import unittest
 from unittest import mock
-from unittest import mock
 
 import helpers
 from helpers import SKILL, World, message, when
@@ -97,7 +96,7 @@ class EditTests(Case):
         self.start()
         for old in ("Words that are nowhere.", "notes", "ha ha"):
             with self.subTest(old=old):
-                self.assertIn("release-notes (host): no edit for %s: its old words are not in the skill exactly once."
+                self.assertIn("release-notes (Host): no edit for %s: its old words are not in the skill exactly once."
                               % self.ids[0], self.refused((old, "x")))
 
     def test_words_the_skill_already_has(self):
@@ -221,7 +220,7 @@ class EditTests(Case):
             with self.subTest(change=change):
                 self.setUp()
                 self.start()
-                self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.refused(change))
+                self.assertIn("release-notes (Host): no edit for %s: %s." % (self.ids[0], why), self.refused(change))
 
     def test_blank_new_words_are_a_removal(self):
         self.start()
@@ -272,7 +271,7 @@ class EditTests(Case):
         self.assertEqual(self.check(*verdicts)["tries"], 3)  # twice writes the same rows
         self.assertEqual((self.edits(), self.work.remarks()), (rows, said))
         self.assertEqual([r["lesson"] for r in rows], self.ids[:3])
-        self.assertIn("release-notes (host): 1 suggestion waits: 3 are open already.", self.work.remarks())
+        self.assertIn("release-notes (Host): 1 suggestion waits: 3 are open already.", self.work.remarks())
         pending = [r[0] for r in self.work.db().execute("select id from lesson where pending = 1")]
         self.assertEqual(pending, [self.ids[3]])
 
@@ -444,7 +443,7 @@ class RetryTests(Case):
         out = self.check(*[verdict(i, kind=k) for i, k in zip(self.ids, ("covered", "project", "once", "obsolete"))])
         self.assertEqual((out["check"], out["tries"]), ("pass", 0))
         said = self.work.remarks()
-        self.assertIn("release-notes (host): 5 lessons asked about: 0 edits, 1 already in the skill, 1 for the "
+        self.assertIn("release-notes (Host): 5 lessons asked about: 0 edits, 1 already in the skill, 1 for the "
                       "project's rules, 1 said once only, 1 out of date, 1 not answered.", said)
         pending = [r[0] for r in self.work.db().execute("select id from lesson where pending = 1")]
         self.assertEqual(pending, [self.ids[4]])
@@ -454,7 +453,7 @@ class RetryTests(Case):
         out = self.check(suggest=False)
         self.assertEqual((out["check"], out["tries"]), ("pass", 0))
         self.assertTrue(self.work.unanswered())
-        self.assertIn("release-notes (host): no edit was suggested this time.", self.work.remarks())
+        self.assertIn("release-notes (Host): no edit was suggested this time.", self.work.remarks())
         self.assertEqual([r[0] for r in self.work.db().execute("select pending from lesson")], [1])
 
     def test_any_shape_is_survived(self):
@@ -569,7 +568,7 @@ class SameWordsTests(Case):
                 conn.commit()
                 self.assertEqual(self.check(verdict(self.ids[0], ASK))["tries"], 0)
                 self.assertEqual(len(self.edits()), 1)
-                self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
+                self.assertIn("release-notes (Host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
 
     def test_two_lessons_with_the_same_words_make_one_suggestion(self):
         self.start(2)
@@ -595,7 +594,7 @@ class TurnedDownTests(Case):
 
     def turned_down(self, *changes, why="you turned these words down before"):
         self.assertEqual(self.check(verdict(self.ids[0], *changes))["tries"], 0, changes)
-        self.assertIn("release-notes (host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
+        self.assertIn("release-notes (Host): no edit for %s: %s." % (self.ids[0], why), self.work.remarks())
 
     def test_in_another_order(self):
         self.start()

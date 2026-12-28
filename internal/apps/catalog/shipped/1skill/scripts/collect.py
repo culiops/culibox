@@ -310,7 +310,8 @@ def choose(conn, app_run, now):
             continue
         if r["unfinished"] >= sk_rules.MAX_UNFINISHED and not week_since(r["last_chosen"], now):
             line = "%s (%s): could not be finished %d times, so it is tried again only after %d days."
-            sk_db.say(conn, app_run, line % (r["skill"], r["tier"], sk_rules.MAX_UNFINISHED, sk_rules.LOOK_DAYS))
+            sk_db.say(conn, app_run,
+                      line % (r["skill"], sk_db.SIDES[r["tier"]], sk_rules.MAX_UNFINISHED, sk_rules.LOOK_DAYS))
             continue
         due.append((max(r["last_look"], r["last_chosen"]), r["skill"], r["tier"] != sk_db.HOST, r["tier"]))
     if not due:
@@ -349,7 +350,7 @@ def say_left_out(conn, app_run, skill, tier):
     if unread:
         said.append("%s could not be read" % plural(int(unread), "record"))
     if said:
-        sk_db.say(conn, app_run, "%s (%s): in the runs of this look, %s." % (skill, tier, " and ".join(said)))
+        sk_db.say(conn, app_run, "%s (%s): in the runs of this look, %s." % (skill, sk_db.SIDES[tier], " and ".join(said)))
 
 
 # Writing.
@@ -421,7 +422,7 @@ def known_lessons(conn, app_run, skill, tier):
         size += len(sk_io.to_json(entry).encode("utf-8")) + 1
         if size > sk_rules.WORDS_FILE_BYTES:
             sk_db.say(conn, app_run, "%s (%s): %s" % (
-                skill, tier, did_not_fit(" and were left out", (len(lessons) - len(known), "older lesson"))))
+                skill, sk_db.SIDES[tier], did_not_fit(" and were left out", (len(lessons) - len(known), "older lesson"))))
             break
         known.append(entry)
     return known
@@ -441,7 +442,7 @@ def write_words(conn, app_run, look):
         files[0] = "%s\n# %s and %s. %s\n%s" % (
             head, plural(counts["message"], "message"), plural(counts["note"], "note"), over, rest)
         if left:
-            sk_db.say(conn, app_run, "%s (%s): %s" % (skill, tier, over))
+            sk_db.say(conn, app_run, "%s (%s): %s" % (skill, sk_db.SIDES[tier], over))
     for n, body in enumerate(files, 1):
         sk_io.write_file("words-%d.txt" % n, body)
     sk_io.write_file("known.json", sk_io.to_json({"lessons": known_lessons(conn, app_run, skill, tier)}))

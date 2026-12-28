@@ -17,7 +17,6 @@ import helpers
 from helpers import World, message, when
 import chain
 from chain import Agents, Chain
-import sk_db
 
 RULES = "# Rules\n- Never publish without a second reader.\n- Keep the tone calm and plain.\n"
 

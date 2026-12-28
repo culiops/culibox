@@ -31,6 +31,7 @@ import sk_rules
 
 SCHEMA_VERSION = 1
 HOST, BOX = "host", "box"
+SIDES = {HOST: "Host", BOX: "boxes"}  # as the person reads them
 
 # The states of an edit. An open one can still be offered, or is.
 NEW, OFFERED, NO_EFFECT, WORSE = "new", "offered", "no_effect", "worse"
@@ -297,6 +298,12 @@ def open_edits(conn, skill, tier=None):
     """The open suggestions of a skill, on one side or (tier None, to count or close them) on both."""
     return conn.execute(_EDITS + "where l.skill = ? and e.state in %s and (? is null or e.tier = ?) order by e.rowid"
                         % _OPEN, (skill, tier, tier)).fetchall()
+
+
+def held_places(conn, skill, tier):
+    """The open suggestions that take a place (sk_rules.MAX_OPEN) from a look on this side. A Host look counts the
+    Host's alone, so that what boxes say never keeps the Host from a suggestion; a box look counts both."""
+    return open_edits(conn, skill, HOST if tier == HOST else None)
 
 
 def shown_edits(conn):

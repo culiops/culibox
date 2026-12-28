@@ -65,7 +65,7 @@ class MarkTests(Case):
         self.assertEqual(self.rows("select mark from line where id in ('%s', '%s') order by id" % (a, b)),
                          [("correction",), ("",)])
         said = self.work.remarks()
-        self.assertIn("release-notes (host): 5 messages got no mark: ", said)
+        self.assertIn("release-notes (Host): 5 messages got no mark: ", said)
         self.assertIn(b, said)
         self.assertNotIn(a + ",", said)
 
@@ -77,7 +77,7 @@ class MarkTests(Case):
         read["marks"].append("not a mark")
         self.pick(read)
         self.assertEqual(self.rows("select mark from line where id = '%s'" % a), [("wish",)])
-        self.assertIn("release-notes (host): 2 marks were for messages that were not asked about.", self.work.remarks())
+        self.assertIn("release-notes (Host): 2 marks were for messages that were not asked about.", self.work.remarks())
         self.assertNotIn("r9999", self.work.remarks())
 
     def test_an_answer_that_marks_nothing_is_no_answer(self):
@@ -89,7 +89,7 @@ class MarkTests(Case):
                                  {"lessons": 0})
                 self.assertTrue(self.work.unanswered())
                 self.assertEqual(self.rows("select count(*) from lesson"), [(0,)])
-        self.assertIn("release-notes (host): what was said was not read this time.", self.work.remarks())
+        self.assertIn("release-notes (Host): what was said was not read this time.", self.work.remarks())
         self.assertNotIn("got no mark", self.work.remarks())
 
     def test_the_other_side_is_not_marked(self):
@@ -121,7 +121,7 @@ class QuoteTests(Case):
     def test_a_word_changed_is_no_quote(self):
         self.assertEqual(self.heard("Do not publish it.", "Do publish it.", "do not publish", "", "   ", "."), [])
         self.assertEqual(self.rows("select count(*) from lesson"), [(0,)])
-        self.assertIn("release-notes (host): 5 quotes were not the person's words and were dropped.",
+        self.assertIn("release-notes (Host): 5 quotes were not the person's words and were dropped.",
                       self.work.remarks())
 
     def test_the_agents_words_are_no_quote(self):
@@ -239,7 +239,7 @@ class BarTests(Case):
                 self.setUp()
                 self.assertEqual(self.judged(how), 0)
                 lesson_id = self.rows("select id from lesson")[0][0]
-                self.assertIn("release-notes (host): heard once, not enough: %s." % lesson_id, self.work.remarks())
+                self.assertIn("release-notes (Host): heard once, not enough: %s." % lesson_id, self.work.remarks())
                 self.assertEqual(self.work.value("under_bar"), [lesson_id])
 
     def test_a_note_alone_is_not_enough(self):
@@ -272,7 +272,7 @@ class BarTests(Case):
                         day=8)
         self.assertEqual(out["lessons"], 1)
         self.assertEqual(self.rows("select id, lesson from lesson"), [(old, "Keep lines short.")])
-        self.assertEqual(self.asked()[0]["said"], 2)
+        self.assertEqual((self.asked()[0]["said"], self.asked()[0]["also"]), (1, "1 picked answer"))
 
 
 class LessonTests(Case):
@@ -287,7 +287,7 @@ class LessonTests(Case):
                                   lesson("Another.", known="lnowhere", evidence=[(a, "every line")])]))
         self.assertEqual(self.rows("select tier, lesson from lesson order by rowid"),
                          [("box", "Box words."), ("host", "Keep lines short."), ("host", "Another.")])
-        self.assertIn("release-notes (host): 2 lessons named a known lesson that is not one of these.",
+        self.assertIn("release-notes (Host): 2 lessons named a known lesson that is not one of these.",
                       self.work.remarks())
         self.assertNotIn("lbox", self.work.remarks() + self.work.read("lessons.json"))
 
@@ -296,7 +296,7 @@ class LessonTests(Case):
         a = self.work.line(SAY)
         self.pick(answer(lessons=[lesson(evidence=[(a, "line short"), ("r9999.m1", "line short")],
                                          notes=["n0000000000000000"])]))
-        self.assertIn("release-notes (host): 2 pieces of evidence named what was not asked about.", self.work.remarks())
+        self.assertIn("release-notes (Host): 2 pieces of evidence named what was not asked about.", self.work.remarks())
         self.assertNotIn("r9999", self.work.remarks())
 
     def test_a_box_look_stays_on_the_box_side(self):
@@ -332,7 +332,7 @@ class LessonTests(Case):
         self.assertEqual((got["skill"], got["rules_file"]), (SKILL, ""))
         self.assertEqual(got["lessons"], [{
             "id": self.rows("select id from lesson")[0][0], "lesson": "Keep lines short.",
-            "expected": "The lines are short.", "said": 1,
+            "expected": "The lines are short.", "said": 1, "also": "1 saved note",
             "evidence": [{"how": "typed", "date": "2026-09-01", "quote": "line short"}],
             "notes": ["Keep it short."]}])
         self.assertEqual(self.work.read("skill.md"), SKILL_TEXT)
@@ -359,7 +359,7 @@ class LessonTests(Case):
         self.start(SAY)
         self.assertEqual(self.pick(None), {"lessons": 0})
         self.assertTrue(self.work.unanswered())
-        self.assertIn("release-notes (host): what was said was not read this time.", self.work.remarks())
+        self.assertIn("release-notes (Host): what was said was not read this time.", self.work.remarks())
 
     def test_twice_is_the_same_as_once(self):
         self.start(SAY)
@@ -443,11 +443,11 @@ class AgainTests(Case):
 class WaitTests(Case):
     def test_three_open_and_a_new_lesson_waits(self):
         self.start(SAY)
-        edits = [self.work.suggestion(lesson="open %d" % i, tier="box" if i else "host",
+        edits = [self.work.suggestion(lesson="open %d" % i,
                                       changes=(("Ask before you publish.", "Publish %d." % i),)) for i in range(3)]
         read = answer(lessons=[lesson(evidence=[(self.work.line(SAY), "line short")])])
         self.assertEqual(self.pick(read), {"lessons": 0})
-        self.assertIn("release-notes (host): 1 lesson waits: 3 suggestions are open already.", self.work.remarks())
+        self.assertIn("release-notes (Host): 1 lesson waits: 3 suggestions are open already.", self.work.remarks())
         self.work.end_look(0)
         conn = self.work.db()
         conn.execute("update edit set state = 'answered', answer = 'no', answered_at = ? where id = ?",
@@ -485,7 +485,7 @@ class OthersSkillTests(Case):
 
     def test_no_rules_file_and_no_suggestion(self):
         self.assertEqual(self.asked_for("plugin"), {"lessons": 0})
-        self.assertIn("release-notes (host): it is not yours to change and this project has no rules file, "
+        self.assertIn("release-notes (Host): it is not yours to change and this project has no rules file, "
                       "so nothing is suggested.", self.work.remarks())
 
     def test_the_persons_own_skill_is_edited(self):

@@ -37,8 +37,14 @@ def block(title, text):
     return "%s:\n%s" % (title, collect.quoted(text))
 
 
-def case_item(situation, expected, answers):
-    return (block("SITUATION", situation) + block("EXPECTED BEHAVIOUR", expected) +
+def part(title, words, none):
+    """A side of a change: the words, or what it means that there are none."""
+    return block(title, words) if words.strip() else "%s:\n(nothing: %s)\n" % (title, none)
+
+
+def case_item(kind, situation, expected, answers):
+    title = "NORMAL SITUATION" if kind == "normal" else "SITUATION"  # the judge asks more of a normal one
+    return (block(title, situation) + block("EXPECTED BEHAVIOUR", expected) +
             "".join(block("ANSWER %d" % n, text) for n, text in enumerate(answers, 1)))
 
 
@@ -47,7 +53,8 @@ def question_item(conn, tier, edit_id):
     edit = conn.execute("select * from edit where tier = ? and id = ?", (tier, edit_id)).fetchone()
     out = "A CHANGE TO A WRITTEN PROCEDURE.\n"
     for n, change in enumerate(sk_db.changes(edit), 1):
-        out += block("PART %d, AS IT IS" % n, change["old"]) + block("PART %d, AS IT WOULD BE" % n, change["new"])
+        out += part("PART %d, AS IT IS" % n, change["old"], "this is added")
+        out += part("PART %d, AS IT WOULD BE" % n, change["new"], "these words are taken out")
     proof = sk_db.evidence(conn, tier, edit["lesson"])
     for v in [v for v in proof if v["line"]][:QUOTES]:
         out += block("THE PERSON SAID", v["quote"])
@@ -77,7 +84,7 @@ def deal_edit(conn, tier, entry, tried, rand, add):
         order = ["before", "after"]
         rand.shuffle(order)
         both = {"before": before, "after": after}
-        add(kind, number, order, case_item(situation, wanted, [both[side] for side in order]))
+        add(kind, number, order, case_item(kind, situation, wanted, [both[side] for side in order]))
     add("question", 0, [], question_item(conn, tier, entry["id"]))
     return kept
 

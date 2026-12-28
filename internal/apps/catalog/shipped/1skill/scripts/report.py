@@ -1,12 +1,4 @@
-"""The step `report`: judge what was tried, keep what came of it, and write report.md and report.json.
-
-The verdict, by code. A situation is scored when the judge gave both its answers a score. An edit is offered when the
-changed text did better in 3 or more of the 5 and no normal case went from yes to no; worse when it did worse in 2 or
-more, or a normal case went from yes to no; else it has no effect. Worse comes first. One that is worse or has no effect
-is written again once, on a later run, and folded after that. With fewer than 4 scored situations, or a normal case
-that was cast and not scored where the edit would be offered, it is not tested: it stays new, and after 3 such tests
-it is folded. An edit the money or the time did not reach is not counted, unless it was first in the list, so that the
-count cannot stand still. A run that failed never gets here, so it counts nothing.
+"""The step `report`: judge what was tried (sk_verdict), keep what came of it, and write report.md and report.json.
 
 report.json holds every open offered suggestion of a picked skill, on a day with nothing due too, and one entry for
 each stopped side. CuliBox refuses the whole list for one string it does not take: an entry that would hold one is left
@@ -25,7 +17,8 @@ import sk_io
 import sk_list
 import sk_rules
 import sk_text
-from pick import counted, field, items
+import sk_verdict
+from pick import counted, field, said
 
 # CuliBox's limits of its findings list (internal/apps/findings).
 MAX_FINDINGS = 500
@@ -36,109 +29,18 @@ MD_LIMIT = 240 << 10
 MD_REST = 60 << 10  # what stays free for the sections after the suggestions
 NOTE_CHARS, HEARD_NOTE_CHARS, SHOWN_QUOTES, SHOWN_NOTES = 16000, 1500, 10, 3
 
-SIDES = {sk_db.HOST: "Host", sk_db.BOX: "boxes"}
-SCORES = {"no": 0, "partly": 1, "yes": 2}
-OFFER, UNTESTED = "offer", "untested"
 OPTIONS = [("used", "Used it"), ("no", "Not useful"), ("later", "Later")]
 GO_ON = [(sk_db.GO_ON, "Keep looking")]
 # What a suggestion is to be looked at for, in this order.
-CAREFUL = (("removes", "removes words"), ("conflict", "disagrees with a rules line"),
+CONFLICT = "it disagrees with a line of %s"  # the rules file's name, cut to what the line has room for
+CAREFUL = (("removes", "removes words"), ("conflict", CONFLICT),
            ("loosens", "may loosen an approval, review, test or warning"),
            ("further", "may go further than what was said"), ("code", "adds code"), ("address", "adds a web address"),
            ("path", "adds a file path"))
 UNCHECKED = {"loosens": "loosening was not checked", "further": "going further was not checked"}
 
 
-# ---- the verdict ----
-
-def scored(out, order):
-    """{"before", "after"} as numbers from one answer of `compare`; None when it does not score both."""
-    seen = {}
-    for entry in items(field(out, "scores")):
-        number, score = field(entry, "answer"), field(entry, "score")
-        if type(number) in (int, float) and number in (1, 2) and isinstance(score, str) and score in SCORES:
-            seen.setdefault(int(number), set()).add(SCORES[score])
-    if len(order) != 2 or any(len(seen.get(n, ())) != 1 for n in (1, 2)):
-        return None
-    return {side: min(seen[n]) for n, side in enumerate(order, 1)}
-
-
-def verdict(sits, normals, normal_asked):
-    """sits and normals: the scored cases as {"before", "after"}."""
-    if len(sits) < sk_rules.MIN_SCORED:
-        return UNTESTED
-    better = sum(x["after"] > x["before"] for x in sits)
-    worse = sum(x["after"] < x["before"] for x in sits)
-    if worse >= sk_rules.WORSE or any(x["before"] == SCORES["yes"] and x["after"] == SCORES["no"] for x in normals):
-        return sk_db.WORSE
-    if better < sk_rules.BETTER:
-        return sk_db.NO_EFFECT
-    return OFFER if len(normals) == normal_asked else UNTESTED  # nothing is offered past a check that did not happen
-
-
-def said_yes_or_no(value):
-    return value if isinstance(value, bool) else None
-
-
-def failed_answer(kept, found, state):
-    """One answer given with the changed text, of a case that shows why it was not offered."""
-    worse = state == sk_db.WORSE
-    for kind in ("sit", "normal"):
-        for number, x in sorted(found[kind].items()):
-            if x["after"] < x["before"] or not worse and x["after"] <= x["before"]:
-                return kept["failed"][kind].get(str(number), "")
-    return ""
-
-
-def judge(conn, app_run, tier, dealt, results, now):
-    """Keep what came of each dealt edit; returns [{"id", "what"}]."""
-    done = []
-    for place, kept in enumerate(dealt["edits"]):
-        row = conn.execute("select * from edit where tier = ? and id = ?", (tier, kept["id"])).fetchone()
-        if row is None or row["state"] != sk_db.NEW or kept["left"]:
-            continue
-        found, question, starved = {"sit": {}, "normal": {}}, None, kept["starved"]
-        for ident, item in dealt["items"].items():
-            if item["edit"] != kept["id"]:
-                continue
-            out, error = results.get(ident, (None, ""))
-            if item["kind"] == "question":
-                question = out
-                continue
-            starved = starved or error in sk_list.NOT_REACHED
-            both = scored(out, item["order"])
-            if both:
-                found[item["kind"]][item["number"]] = both
-        sits, normals = list(found["sit"].values()), list(found["normal"].values())
-        what = verdict(sits, normals, kept["normal_asked"])
-        if what == UNTESTED:
-            if starved and place:  # the first of the list is always counted
-                continue
-            tries = row["tries"] + 1
-            what = sk_db.FOLDED if tries >= sk_rules.MAX_TRIES else UNTESTED
-            sk_db.set_tried(conn, tier, row["id"], sk_db.FOLDED if what == sk_db.FOLDED else sk_db.NEW, tries)
-            done.append({"id": row["id"], "what": what, "why": UNTESTED})
-            continue
-        result = json.dumps({
-            "better": sum(x["after"] > x["before"] for x in sits),
-            "worse": sum(x["after"] < x["before"] for x in sits), "scored": len(sits), "normal": len(normals),
-            "loosens": said_yes_or_no(field(question, "loosens")),
-            "further": said_yes_or_no(field(question, "further")),
-            "reason": sk_text.one_line(sk_io.text(field(question, "reason")), 500)})
-        if what == OFFER:
-            sk_db.set_tried(conn, tier, row["id"], sk_db.NEW, row["tries"], result)
-            if finding_of(conn, sk_db.edit_row(conn, tier, row["id"])) is None:  # it would have no button, and hold one of the places for good
-                sk_db.set_tried(conn, tier, row["id"], sk_db.FOLDED, row["tries"], result)
-                done.append({"id": row["id"], "what": sk_db.FOLDED, "why": "unshown"})
-                continue
-            sk_db.offer(conn, tier, row["id"], now)
-            done.append({"id": row["id"], "what": sk_db.OFFERED, "why": ""})
-            continue
-        state = sk_db.FOLDED if row["rewrites"] >= sk_rules.MAX_REWRITES else what
-        sk_db.set_tried(conn, tier, row["id"], state, row["tries"], result, failed_answer(kept, found, what))
-        done.append({"id": row["id"], "what": state, "why": what})
-    return done
-
+# ---- the look ----
 
 def end_of_look(conn, app_run, look, now):
     """End the chosen look when it got to its end; returns the runs it read, None when it did not end."""
@@ -147,7 +49,9 @@ def end_of_look(conn, app_run, look, now):
     key = (look["skill"], look["tier"])
     before = sk_db.new_runs(conn, *key)
     # Edits it could try none of make it due again tomorrow: that is counted, so that it does not go on for ever.
-    stuck = not sk_db.get_value(conn, app_run, "cast", []) and bool(sk_db.untested(conn, *key))
+    # One that could not be cast was counted as a try: the count does not stand still, so it is not stuck.
+    stuck = (not sk_db.get_value(conn, app_run, "cast", []) and not sk_db.get_value(conn, app_run, "uncast_counted")
+             and bool(sk_db.untested(conn, *key)))
     sk_db.end_look(conn, app_run, now, counted=not stuck)
     read = sk_db.get_value(conn, app_run, "read")
     if read is None:
@@ -168,12 +72,12 @@ def name_of(skill):
 
 
 def side_of(skill, tier):
-    return "%s (%s)" % (name_of(skill), SIDES[tier])
+    return "%s (%s)" % (name_of(skill), sk_db.SIDES[tier])
 
 
 def md_side(skill, tier):
     """side_of as markdown: the name escaped, the app's own words as they are."""
-    return "%s (%s)" % (md(name_of(skill), 100), SIDES[tier])
+    return "%s (%s)" % (md(name_of(skill), 100), sk_db.SIDES[tier])
 
 
 def group_of(skill):
@@ -197,7 +101,7 @@ def md(value, limit=4000):
 
 def fenced(value):
     """Words as a block that shows them as they are: the fence is longer than any run of its character in them."""
-    text = "".join(c for c in sk_io.text(value) if c in "\n\t" or c == "\ufe0f" or not sk_text.hidden(c))
+    text = sk_text.visible(sk_io.text(value))
     fence = "`" * max([3] + [len(run) + 1 for run in re.findall("`+", text)])
     return "%s\n%s\n%s" % (fence, text.strip("\n"), fence)
 
@@ -212,11 +116,35 @@ def kept_json(value, kind, otherwise):
     return found if isinstance(found, kind) else otherwise
 
 
+def rules_file_of(conn, line):
+    """The name of the rules file that holds the line an edit disagrees with; "a rules file" when none does now."""
+    for r in sk_db.rules(conn):
+        if any(sk_text.one_line(x, 180) == line for x in r["body"].splitlines()):  # as sk_text.rules_line keeps it
+            return sk_text.one_line(r["name"], sk_rules.TARGET_CHARS) or "a rules file"
+    return "a rules file"
+
+
+def careful_line(conn, edit, test):
+    """The line of what a suggestion is to be looked at for, "" for nothing."""
+    found = set(m for m in kept_json(edit["marks_json"], list, []) if isinstance(m, str))
+    found.update(k for k in UNCHECKED if sk_verdict.said_yes_or_no(test.get(k)) is True)
+    careful = [words for mark, words in CAREFUL if mark in found]
+    careful += [words for key, words in UNCHECKED.items() if sk_verdict.said_yes_or_no(test.get(key)) is None]
+    if CONFLICT in careful:
+        name = rules_file_of(conn, edit["conflict"])
+        room = LINE_CHARS - len("Careful: %s." % "; ".join(careful)) + len("%s")
+        if len(name) > room:  # the name gives way, so that no warning is cut off
+            name = sk_text.cut(name, max(room - 1, 1)) + "\u2026"
+        careful[careful.index(CONFLICT)] = CONFLICT % name
+    return "Careful: %s." % "; ".join(careful) if careful else ""
+
+
 def lines_of(conn, edit, changes):
     """The lines of an edit, in this order: who said it, how it did, what to look at, and its length."""
-    sessions = len({v["session"] for v in sk_db.evidence(conn, edit["tier"], edit["lesson"])})
-    out = ["Seen %s%s." % ("on the Host" if edit["tier"] == sk_db.HOST else "in boxes",
-                          "" if not sessions else ", said once" if sessions == 1 else ", said %d times" % sessions)]
+    typed, also = said(sk_db.evidence(conn, edit["tier"], edit["lesson"]))
+    out = ["Seen %s%s%s." % ("on the Host" if edit["tier"] == sk_db.HOST else "in boxes",
+                            "" if not typed else ", said once" if typed == 1 else ", said %d times" % typed,
+                            "; also %s" % also if also else "")]
     test = kept_json(edit["tries_json"], dict, {})
     numbers = [test.get(k) for k in ("better", "worse", "scored", "normal")]
     if all(type(n) is int and 0 <= n <= sk_rules.SITUATIONS for n in numbers):
@@ -229,12 +157,9 @@ def lines_of(conn, edit, changes):
             else "%d normal cases, none went from yes to no" % normal))
     else:
         out.append("Tested in words only.")
-    found = set(m for m in kept_json(edit["marks_json"], list, []) if isinstance(m, str))
-    found.update(k for k in UNCHECKED if said_yes_or_no(test.get(k)) is True)
-    careful = [words for mark, words in CAREFUL if mark in found]
-    careful += [words for key, words in UNCHECKED.items() if said_yes_or_no(test.get(key)) is None]
+    careful = careful_line(conn, edit, test)
     if careful:
-        out.append("Careful: %s." % "; ".join(careful))
+        out.append(careful)
     if edit["target"] and all(not c["old"] for c in changes):
         out.append("Length: a rule of %s." % counted(sum(sk_text.words(c["new"]) for c in changes), "word", "words"))
     else:
@@ -284,15 +209,17 @@ def stopped_finding(skill, tier, ident):
 
 
 def fit_findings(found):
-    """The findings CuliBox can take, as their lines of report.json."""
-    out, size = [], 1 << 10
+    """The findings CuliBox can take, as their lines of report.json, and the ids of those it has no room for."""
+    out, left, size = [], set(), 1 << 10
     for entry in found:
         line = sk_io.to_json(entry)
         more = len(line.encode("utf-8")) + 2
         if len(out) < MAX_FINDINGS and size + more <= MAX_JSON:
             out.append(line)
             size += more
-    return out
+        else:
+            left.add(entry["id"])
+    return out, left
 
 
 # ---- report.md ----
@@ -300,13 +227,17 @@ def fit_findings(found):
 def quotes_of(conn, tier, lesson_id, note_chars=NOTE_CHARS):
     """What was said, as lines, and the notes, whole up to note_chars, as blocks."""
     proof = sk_db.evidence(conn, tier, lesson_id)
-    lines = ["- %s, %s: %s" % (md(v["how"], 20), md(v["at"][:10], 10), md(v["quote"]))
-             for v in proof if v["line"]][:SHOWN_QUOTES]
-    notes = [v["note_text"] for v in proof if v["note"]][:SHOWN_NOTES]
-    out = ["What was said:\n\n" + "\n".join(lines)] if lines else []
-    for note in notes:
+    lines = ["- %s, %s: %s" % (md(v["how"], 20), md(v["at"][:10], 10), md(v["quote"])) for v in proof if v["line"]]
+    notes = [v["note_text"] for v in proof if v["note"]]
+    out = ["What was said:\n\n" + "\n".join(lines[:SHOWN_QUOTES])] if lines else []
+    if len(lines) > SHOWN_QUOTES:
+        out.append("%s not written here." % counted(len(lines) - SHOWN_QUOTES, "more quote is", "more quotes are"))
+    for note in notes[:SHOWN_NOTES]:
         cut = sk_text.cut(note, note_chars)
         out.append("A saved note%s:\n\n%s" % ("" if cut == note else " (its beginning)", fenced(cut)))
+    if len(notes) > SHOWN_NOTES:
+        out.append("%s not written here."
+                   % counted(len(notes) - SHOWN_NOTES, "more saved note is", "more saved notes are"))
     return out
 
 
@@ -319,7 +250,8 @@ def suggestion_block(conn, number, edit, finding):
     out.append("Lesson: %s\n\nExpected: %s" % (md(edit["lesson_text"]), md(edit["expected"])))
     out.append("\n".join("- %s" % md(line) for line in shown["lines"]))
     if edit["conflict"]:
-        out.append("The rules line it disagrees with: %s" % md(edit["conflict"], 400))
+        out.append("The line of %s it disagrees with: %s"
+                   % (md(rules_file_of(conn, edit["conflict"]), 100), md(edit["conflict"], 400)))
     reason = field(kept_json(edit["tries_json"], dict, {}), "reason")
     if isinstance(reason, str) and reason:
         out.append("What the judge said of the change: %s" % md(reason, 500))
@@ -343,6 +275,18 @@ def lesson_line(edit, said):
                              after(sk_text.warn(edit["tier"], edit["box_text"])))
 
 
+def name_line(edit):
+    """A suggestion by its name alone, where there is no room for it."""
+    return "- %s: %s%s" % (md_side(edit["skill"], edit["tier"]), md(edit["lesson_text"], 400),
+                          after(sk_text.warn(edit["tier"], edit["box_text"])))
+
+
+def named(edits):
+    """name_line of each, as many as there is room for."""
+    written, more = room_for([name_line(e) for e in edits], 8 << 10)
+    return written + (["- and %d more." % more] if more else [])
+
+
 def untested_lines(shown):
     out = []
     for edit in shown:
@@ -354,6 +298,9 @@ def untested_lines(shown):
 
 
 _DID = {sk_db.NO_EFFECT: "It made no difference in the test", sk_db.WORSE: "It made things worse in the test"}
+UNCAST = {sk_verdict.FEW: "too few test situations were written for it",
+          sk_verdict.WORDS: "its words did not fit the skill"}
+LONG = "long"  # `check` folded it: it can never be tried
 
 
 def tried_lines(conn, tier, shown, done):
@@ -365,8 +312,14 @@ def tried_lines(conn, tier, shown, done):
         if x["what"] != sk_db.FOLDED:
             continue
         edit = sk_db.edit_row(conn, tier, x["id"])
-        why = ("It could not be tested in %d tries" % sk_rules.MAX_TRIES if x["why"] == UNTESTED else
-               "It could not be shown under Findings" if x["why"] == "unshown" else _DID[x["why"]])
+        if x["why"] == LONG:
+            why = "It is too long to be tried"
+        elif x["why"] in UNCAST:
+            why = "It could not be tested in %d tries (the last time: %s)" % (sk_rules.MAX_TRIES, UNCAST[x["why"]])
+        elif x["why"] == sk_verdict.UNTESTED:
+            why = "It could not be tested in %d tries" % sk_rules.MAX_TRIES
+        else:
+            why = "It could not be shown under Findings" if x["why"] == "unshown" else _DID[x["why"]]
         out.append(lesson_line(edit, "%s, so it is set aside." % why))
     return out
 
@@ -397,30 +350,33 @@ def last_look(conn):
                         "s.picked = 1 and l.last_look <> '' order by l.last_look desc, l.skill, l.tier desc").fetchone()
 
 
-def today_line(conn, app_run, look, read):
+def today_line(conn, app_run, look, read, done):
     if not look or not look["due"]:
         return "No look was due today."
     where = md_side(look["skill"], look["tier"])
     if read is None:
         return ("The look at %s did not get to its end: not everything was judged. It is taken again on a later run."
                 % where)
-    nothing = not (sk_db.get_value(conn, app_run, "cast") or sk_db.open_edits(conn, look["skill"], look["tier"])
-                   or len(sk_db.open_edits(conn, look["skill"])) >= sk_rules.MAX_OPEN)
+    untried = any(x["what"] == sk_db.FOLDED and x["why"] in (LONG, sk_verdict.UNTESTED) + tuple(UNCAST) for x in done)
+    nothing = not (untried or sk_db.get_value(conn, app_run, "cast")
+                   or sk_db.open_edits(conn, look["skill"], look["tier"])
+                   or len(sk_db.held_places(conn, look["skill"], look["tier"])) >= sk_rules.MAX_OPEN)
     return "Looked today at %s: %s read.%s" % (where, counted(read, "run", "runs"),
                                               " No change worth making." if nothing else "")
 
 
-def markdown(conn, app_run, look, read, done, offered, stopped, unshown, unlisted):
-    """report.md, within MD_LIMIT."""
+def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left):
+    """report.md, within MD_LIMIT. left holds the ids of the findings the list has no room for."""
     head = ["# Skill review", ""]
     last = last_look(conn)
     head.append("- Last look: %s, %s." % (md_side(last["skill"], last["tier"]), last["last_look"][:10])
                 if last else "- No look has got to its end yet.")
-    head.append("- " + today_line(conn, app_run, look, read))
+    head.append("- " + today_line(conn, app_run, look, read, done))
     head.append("- Waiting for you: %s. The buttons are under Findings, below this report."
                 % counted(len(offered), "suggestion", "suggestions") if offered else "- No suggestion waits for you.")
-    if unlisted:
-        head.append("- %d do not fit under Findings. They get buttons as you answer the others." % unlisted)
+    if left:
+        head.append("- %d do not fit under Findings. They get buttons as you answer the others." % len(left))
+        head += ["  " + x for x in named([edit for edit, finding in offered if finding["id"] in left])]
     if unshown:
         head.append("- %s could not be shown under Findings: it holds what CuliBox does not take, such as a hidden "
                     "character or a name that is too long." % counted(unshown, "suggestion", "suggestions"))
@@ -434,7 +390,8 @@ def markdown(conn, app_run, look, read, done, offered, stopped, unshown, unliste
         written, more = room_for(blocks, MD_LIMIT - MD_REST - size(), "\n\n")
         parts += ["## Suggestions"] + written
         if more:
-            parts.append("%d more are not written here." % more)
+            missing = [edit for (edit, _), block in zip(offered, blocks) if block not in written]
+            parts.append("%d more are not written here:\n\n%s" % (more, "\n".join(named(missing))))
     shown = sk_db.shown_edits(conn)
     sections = [("Not tested yet", untested_lines(shown), "\n"),
                 ("Tried and not offered", tried_lines(conn, look["tier"] if look else "", shown, done), "\n"),
@@ -462,10 +419,20 @@ def main(clock=time.time):
     try:
         look = sk_db.chosen(conn, app_run)
         dealt, done = sk_db.get_value(conn, app_run, "deal"), sk_db.get_value(conn, app_run, "judged")
+        # What `cast` could not cast is counted whether or not anything was dealt: once, however often this step runs.
+        uncast = sk_db.get_value(conn, app_run, "uncast_counted")
+        if uncast is None and look and look["due"]:
+            uncast = sk_verdict.count_uncast(conn, look["tier"], sk_db.get_value(conn, app_run, "uncast", []))
+            sk_db.set_value(conn, app_run, "uncast_counted", uncast)
         # With items dealt and no answer of `compare`, nothing was judged.
         if done is None and dealt is not None and (compare is not None or not dealt["items"]):
-            done = judge(conn, app_run, look["tier"], dealt, sk_list.results(compare), now)
+            def showable(edit_id):
+                return finding_of(conn, sk_db.edit_row(conn, look["tier"], edit_id)) is not None
+
+            done = sk_verdict.judge(conn, app_run, look["tier"], dealt, sk_list.results(compare), showable, now)
             sk_db.set_value(conn, app_run, "judged", done)
+        done = (uncast or []) + (done or []) + [
+            {"id": i, "what": sk_db.FOLDED, "why": LONG} for i in sk_db.get_value(conn, app_run, "too_long", [])]
         read = end_of_look(conn, app_run, look, now)
         sk_db.stop_unused(conn, now)
 
@@ -479,12 +446,11 @@ def main(clock=time.time):
                     offered.append((edit, finding))
         stopped = sk_db.stopped_skills(conn)
         found = [stopped_finding(*x) for x in stopped] + [finding for _, finding in offered]
-        listed = fit_findings(found)
+        listed, left = fit_findings(found)
         last = last_look(conn)
         summary = {"at": now, "last_look": last["last_look"][:10] if last else "", "waiting": len(offered),
                    "needs_you": len(listed), "findings": len(found), "listed": len(listed)}
-        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done or [], offered, stopped, unshown,
-                                               len(found) - len(listed)))
+        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done, offered, stopped, unshown, left))
         sk_io.write_file("report.json", '{"findings":[\n%s\n],\n"summary":%s}\n' % (",\n".join(listed),
                                                                                   sk_io.to_json(summary)))
         sk_io.write_output({"version": 1, "waiting": len(offered), "needs_you": len(listed)})

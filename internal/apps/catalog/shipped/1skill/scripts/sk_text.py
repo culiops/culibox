@@ -59,6 +59,12 @@ def hidden(s, allow=""):
     return next(_unseen(s, allow), None) is not None
 
 
+def visible(s):
+    """s without what cannot be seen; line breaks and tabs stay, and so does the selector of an emoji."""
+    drop = set(_unseen(s, "\n\t"))
+    return "".join(c for i, c in enumerate(s) if i not in drop) if drop else s
+
+
 # Comparing and cutting.
 
 def fold(s):

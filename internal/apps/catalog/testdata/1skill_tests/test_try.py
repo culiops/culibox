@@ -120,7 +120,7 @@ class CastTests(Case):
                 self.assertEqual(c.output("cast"), {"count": 0})
                 self.assertEqual(self.items(c, "cast"), [])
                 self.assertNotIn("try", c.ran())
-                self.assertEqual((c.edit()["state"], c.edit()["tries"]), ("new", 0))
+                self.assertEqual((c.edit()["state"], c.edit()["tries"]), ("new", 1))
 
     def test_four_situations_are_enough_and_five_the_most(self):
         for n, cast_of in ((4, 4), (7, 5)):
@@ -173,13 +173,13 @@ class CastTests(Case):
         self.assertIn("no normal case is tried: none was written from a run that went right", md)
 
     def test_whole_edits_are_left_out_when_they_do_not_fit(self):
-        for name, value in (("MAX_ITEMS", 13), ("MAX_ITEM_BYTES", 100), ("MAX_LIST_BYTES", 1000)):
+        for name, value in (("MAX_ITEMS", 13), ("MAX_LIST_BYTES", 1000)):
             with self.subTest(limit=name), mock.patch.object(sk_list, name, value):
                 self.setUp()
                 c = self.chain().day(0)
                 self.assertEqual(c.output("cast"), {"count": 0})
                 self.assertEqual((c.edit()["state"], c.edit()["tries"]), ("new", 0))
-                self.assertIn("too long to be tried", c.md())
+                self.assertIn("the list of this run has no room left", c.md())
 
     def test_one_edit_fits_and_the_other_waits_whole(self):
         self.agents = TwoLessons()
@@ -246,7 +246,7 @@ class DealTests(Case):
         for text in self.dealt(c)[:7]:
             self.assertEqual(sorted(chain.blocks(text)), [1, 2])
             self.assertEqual(len(re.findall(r"(?m)^ANSWER \d+:$", text)), 2)
-            self.assertEqual(len(re.findall(r"(?m)^SITUATION:$", text)), 1)
+            self.assertEqual(len(re.findall(r"(?m)^(?:NORMAL )?SITUATION:$", text)), 1)
 
     def test_an_item_in_error_is_left_out(self):
         usual = self.agents.try_

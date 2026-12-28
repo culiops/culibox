@@ -83,7 +83,6 @@ class VerdictTests(Case):
         self.assertEqual(self.judged([N] * 5, [Y] * 5, ((Y, None), (Y, Y)))["state"], "new")
 
     def test_an_item_of_compare_in_error_is_not_scored(self):
-        usual = self.agents.compare
         self.setUp()
         usual = self.agents.compare
         self.agents.scores = {"before": [Y] * 5, "after": [Y] * 5}
@@ -314,7 +313,7 @@ class FindingTests(Case):
         c = self.chain(world).day(0)
         line = c.findings()[0]["edit"]["lines"][2]
         self.assertLessEqual(len(line), 200)
-        for word in ("removes", "rules line", "loosen", "further", "code", "web address", "file path"):
+        for word in ("removes", "a line of ONE.md", "loosen", "further", "code", "web address", "file path"):
             self.assertIn(word, line)
         self.assertIn("Keep it calm", c.md())
 
@@ -422,14 +421,6 @@ class ReportTests(Case):
         self.assertIn("5 runs read.", c.md())
         self.assertNotIn("No change worth making", c.md())
 
-    def test_three_open_on_the_other_side_are_not_called_nothing(self):
-        for i in range(3):
-            self.work.suggestion(tier="box", changes=(("Read the changes.", "Read %d." % i),), lesson="L%d." % i)
-        c = self.chain().day(0)
-        self.assertEqual(c.output("collect")["tier"], "host")
-        self.assertIn("lesson waits", c.md())
-        self.assertNotIn("No change worth making", c.md())
-
     def test_an_edit_whose_answers_do_not_fit_waits_uncounted(self):
         self.agents = TwoLessons()
         small = types.SimpleNamespace(results=sk_list.results, NOT_REACHED=sk_list.NOT_REACHED,
@@ -512,12 +503,15 @@ class ReportTests(Case):
         self.assertNotIn("No change worth making", c.md())
 
     def test_edits_that_cannot_be_tried_do_not_run_every_day_forever(self):
-        self.agents.scenes = lambda files: {"lessons": []}
+        # No room for them, which counts no try: the look itself has to stop coming every day.
+        room = mock.patch.object(sk_list, "MAX_ITEMS", 5)
+        room.start()
+        self.addCleanup(room.stop)
         c = self.chain()
         for day in range(3):
             c.day(day)
             self.assertIn("scenes", c.ran())
-            self.assertEqual(c.look()["unfinished"], day + 1)
+            self.assertEqual((c.look()["unfinished"], c.edit()["tries"]), (day + 1, 0))
         # What was read is read all the same: it is not read again.
         self.assertEqual(c.work.db().execute("select count(*) from line where covered = 0").fetchone()[0], 0)
         self.assertEqual(c.day(3).ran(), [])
@@ -683,7 +677,7 @@ class SafeTests(Case):
         listed = days.findings()
         self.assertEqual(len(listed), 3)
         self.assertEqual(sum("warn" in f["edit"] for f in listed), 1)
-        self.assertEqual(sum("rules line" in " ".join(f["edit"]["lines"]) for f in listed), 1)
+        self.assertEqual(sum("a line of RULES.md" in " ".join(f["edit"]["lines"]) for f in listed), 1)
         self.findings_hold(listed)
         self.check_md(days.md())
         for name in ("report.json", "report.md"):

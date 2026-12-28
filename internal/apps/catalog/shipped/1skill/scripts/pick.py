@@ -9,8 +9,8 @@ was at work) that is not long enough to be a paste. A picked or accepted answer 
 (lesson.pending) and have no open suggestion, one the person answered only with a newer run; and each suggestion that
 changed nothing and was not written again yet. A lesson that has to wait stays pending.
 
-out/lessons.json is {"skill", "rules_file", "lessons": [{"id", "lesson", "expected", "said", "evidence", "notes",
-"refused_before", "first_edit", "failed_answer"}]}, out/skill.md today's SKILL.md, out/rules.md the project's rules
+out/lessons.json is {"skill", "rules_file", "lessons": [{"id", "lesson", "expected", "said", "also", "evidence",
+"notes", "refused_before", "first_edit", "failed_answer"}]}, out/skill.md today's SKILL.md, out/rules.md the project's rules
 files. What is printed or said here holds counts, ids and the app's own words, never anyone's."""
 import json
 import os
@@ -53,7 +53,7 @@ class Look:
         self.skill, self.tier = look["skill"], look["tier"]
 
     def say(self, line):
-        sk_db.say(self.conn, self.app_run, "%s (%s): %s" % (self.skill, self.tier, line))
+        sk_db.say(self.conn, self.app_run, "%s (%s): %s" % (self.skill, sk_db.SIDES[self.tier], line))
 
 
 def take_marks(look, marks):
@@ -205,10 +205,24 @@ def waiting(look):
     return found
 
 
+def said(proof):
+    """How often a lesson was said, as the person is told: (in how many conversations they typed it, or sent it while
+    the agent was at work; what else says it, "" for nothing)."""
+    typed = len({v["session"] for v in proof if v["line"] and v["how"] in TYPED})
+    kinds = ((len({v["line"] for v in proof if v["line"] and v["how"] == "picked"}), "picked answer", "picked answers"),
+             (len({v["line"] for v in proof if v["line"] and v["how"] == "accepted"}),
+              "accepted prompt", "accepted prompts"),
+             (len({v["note"] for v in proof if v["note"]}), "saved note", "saved notes"))
+    also = [counted(n, one, many) for n, one, many in kinds if n]
+    if len(also) > 1:
+        also = [", ".join(also[:-1]), also[-1]]
+    return typed, " and ".join(also)
+
+
 def entry(look, row, proof):
     """One lesson as `suggest` sees it."""
-    out = {"id": row["id"], "lesson": row["lesson"], "expected": row["expected"],
-           "said": len({v["session"] for v in proof}),
+    typed, also = said(proof)
+    out = {"id": row["id"], "lesson": row["lesson"], "expected": row["expected"], "said": typed, "also": also,
            "evidence": [{"how": v["how"], "date": v["at"][:10], "quote": v["quote"]} for v in proof if v["line"]][:4],
            "notes": [sk_text.cut(v["note_text"], 1500) for v in proof if v["note"]][:2]}
     gone = [json.loads(e["changes_json"]) for e in sk_db.lesson_edits(look.conn, look.tier, row["id"])
@@ -236,7 +250,7 @@ def choose(look):
     if not target and len(look.skill) > sk_rules.TARGET_CHARS:
         look.say("its name is too long for a suggestion, so nothing is suggested.")
         return [], [], ""
-    if new and len(sk_db.open_edits(look.conn, look.skill)) >= sk_rules.MAX_OPEN:
+    if new and len(sk_db.held_places(look.conn, look.skill, look.tier)) >= sk_rules.MAX_OPEN:
         look.say("%s: %d suggestions are open already."
                  % (counted(len(new), "lesson waits", "lessons wait"), sk_rules.MAX_OPEN))
         new = []
