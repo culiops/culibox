@@ -224,8 +224,8 @@ func skillRunsReads(m *manifest.Manifest, p Project, r *Resolution) string {
 	text := "Reads your past conversations in this project's boxes and the skills you pick."
 	if r.SkillFolderShown != "" {
 		text = "Reads your past conversations in " + r.SkillFolderShown +
-			" (Host, also ones started in a plain terminal) and in this project's boxes, the skills you pick, " +
-			"notes agents saved here, and this project's rules files."
+			" and below it (on the Host: also ones started in a plain terminal, and those of your other agent accounts)" +
+			" and in this project's boxes, the skills you pick, notes agents saved here, and this project's rules files."
 	}
 	if !r.Agent {
 		return text

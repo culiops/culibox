@@ -43,8 +43,8 @@ func skillProject() Project {
 	return p
 }
 
-const skillSentence = "Reads your past conversations in ~/code/shop (Host, also ones started in a plain terminal) " +
-	"and in this project's boxes, the skills you pick, notes agents saved here, and this project's rules files. " +
+const skillSentence = "Reads your past conversations in ~/code/shop and below it (on the Host: also ones started in a plain " +
+	"terminal, and those of your other agent accounts) and in this project's boxes, the skills you pick, notes agents saved here, and this project's rules files. " +
 	"They go to the AI service of the account box-main."
 
 func TestSkillRunsSummary(t *testing.T) {
@@ -71,10 +71,10 @@ func TestSkillRunsSummaryFolderAndAccount(t *testing.T) {
 		want []string
 		not  string
 	}{
-		"outside home":      {func(p *Project) { p.SkillFolder = "/srv/shop" }, []string{"conversations in /srv/shop (Host,"}, "~"},
-		"beside home":       {func(p *Project) { p.SkillFolder = "/home/user/shop" }, []string{"conversations in /home/user/shop (Host,"}, "~"},
-		"home itself":       {func(p *Project) { p.SkillFolder = "/home/u" }, []string{"conversations in ~ (Host,"}, "/home/u"},
-		"home not known":    {func(p *Project) { p.Home = "" }, []string{"conversations in /home/u/code/shop (Host,"}, "~"},
+		"outside home":      {func(p *Project) { p.SkillFolder = "/srv/shop" }, []string{"conversations in /srv/shop and below it (on the Host:"}, "~"},
+		"beside home":       {func(p *Project) { p.SkillFolder = "/home/user/shop" }, []string{"conversations in /home/user/shop and below it (on the Host:"}, "~"},
+		"home itself":       {func(p *Project) { p.SkillFolder = "/home/u" }, []string{"conversations in ~ and below it (on the Host:"}, "/home/u"},
+		"home not known":    {func(p *Project) { p.Home = "" }, []string{"conversations in /home/u/code/shop and below it (on the Host:"}, "~"},
 		"the default login": {func(p *Project) { p.Account = "" }, []string{"the AI service of the default account."}, "account ."},
 		"an alias of it": {func(p *Project) { p.Account, p.OnDefault = "claude-box", true },
 			[]string{"the AI service of the default account."}, "claude-box"},
@@ -259,7 +259,7 @@ func TestSkillRunsFolderNameInTheSummary(t *testing.T) {
 		p.SkillFolder = "/home/u/" + dir
 		r := mustResolve(t, skillFixture(t), p, nil)
 		shown := strconv.QuoteToASCII("~/" + dir)
-		if r.SkillFolderShown != shown || !strings.Contains(r.Summary, "conversations in "+shown+" (Host,") {
+		if r.SkillFolderShown != shown || !strings.Contains(r.Summary, "conversations in "+shown+" and below it (on the Host:") {
 			t.Errorf("%s: shown %q in %s", name, r.SkillFolderShown, r.Summary)
 		}
 		if hidden.In(r.Summary, "") || strings.Count(r.Summary, " · ") != strings.Count(plain.Summary, " · ") {

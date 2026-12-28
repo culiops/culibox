@@ -235,28 +235,43 @@ func TestAppsSkillsOneReadAtATime(t *testing.T) {
 	}
 }
 
-func TestAppsSkillsEachProjectOnItsOwn(t *testing.T) {
+// One read at a time for the whole server: a call for another project waits for
+// the read that is out to end, then reads its own and is answered with that one.
+func TestAppsSkillsOneReadForTheWholeServer(t *testing.T) {
 	g := appsSkillsRig(t)
-	started, release := make(chan string, 2), make(chan struct{})
+	started, release := make(chan string, 4), make(chan struct{})
 	g.e.Skills = func(_ context.Context, project string) ([]AppSkill, []string, error) {
 		started <- project
 		<-release
 		return []AppSkill{{Name: "skill-of-" + project, Whose: "project", Runs: 1}}, nil, nil
 	}
+	waiting := make(chan struct{}, 8)
+	appsSkillsJoinHook = func() { waiting <- struct{}{} }
+	defer func() { appsSkillsJoinHook = nil }()
+
 	projects := []string{"proj", "other"}
 	got := make([]*httptest.ResponseRecorder, len(projects))
 	var wg sync.WaitGroup
-	for i, p := range projects {
+	call := func(i int) {
 		wg.Add(1)
-		go func() { defer wg.Done(); got[i] = g.call("GET", "/api/projects/"+p+"/apps/fixture/skills", "") }()
+		go func() {
+			defer wg.Done()
+			got[i] = g.call("GET", "/api/projects/"+projects[i]+"/apps/fixture/skills", "")
+		}()
 	}
-	// Both reads are out at once: neither waits for the other's answer.
-	for range projects {
-		select {
-		case <-started:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the runs were not read")
-		}
+	call(0)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the runs were not read")
+	}
+	call(1)
+	select {
+	case <-waiting:
+	case p := <-started:
+		t.Errorf("%s was read while another read was out", p)
+	case <-time.After(5 * time.Second):
+		t.Error("the second call did not wait")
 	}
 	close(release)
 	wg.Wait()
@@ -265,6 +280,64 @@ func TestAppsSkillsEachProjectOnItsOwn(t *testing.T) {
 		g.decode(got[i], &reply)
 		if len(reply.Skills) != 1 || reply.Skills[0].Name != "skill-of-"+p {
 			t.Errorf("%s was answered %+v", p, reply.Skills)
+		}
+	}
+}
+
+// A call that leaves while it waits for another project's read starts none.
+func TestAppsSkillsAWaiterThatLeavesReadsNothing(t *testing.T) {
+	g := appsSkillsRig(t)
+	gate := newAppsSkillsGate(g, nil)
+	waiting := make(chan struct{}, 8)
+	appsSkillsJoinHook = func() { waiting <- struct{}{} }
+	defer func() { appsSkillsJoinHook = nil }()
+	first := make(chan struct{})
+	go func() { defer close(first); g.call("GET", appsSkillsPath, "") }()
+	gate.waitStart(t)
+	r := storeReq("GET", "/api/projects/other/apps/fixture/skills", "", "http://"+host, credCookie)
+	ctx, cancel := context.WithCancel(r.Context())
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		do(g.s.handleProjectApps, r.WithContext(ctx))
+	}()
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Error("the second call did not wait")
+	}
+	cancel()
+	select {
+	case <-left:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request that was cancelled still waits")
+	}
+	close(gate.release)
+	<-first
+	if n := gate.calls.Load(); n != 1 {
+		t.Errorf("read %d times", n)
+	}
+}
+
+// Any page can make a browser send this GET, and it costs a read: one that the
+// browser says comes from elsewhere is refused.
+func TestAppsSkillsFromAnotherPage(t *testing.T) {
+	g := appsSkillsRig(t)
+	var reads atomic.Int32
+	g.e.Skills = func(context.Context, string) ([]AppSkill, []string, error) {
+		reads.Add(1)
+		return nil, nil, nil
+	}
+	for site, want := range map[string]int{"cross-site": 403, "same-site": 403, "same-origin": 200, "none": 200, "": 200} {
+		r := storeReq("GET", appsSkillsPath, "", "http://"+host, credCookie)
+		r.Header.Del("Sec-Fetch-Site")
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		before := reads.Load()
+		w := do(g.s.handleProjectApps, r)
+		if w.Code != want || reads.Load() != before+map[int]int32{200: 1}[want] {
+			t.Errorf("Sec-Fetch-Site %q: %d %s, %d reads", site, w.Code, w.Body, reads.Load()-before)
 		}
 	}
 }

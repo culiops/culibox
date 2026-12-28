@@ -167,9 +167,9 @@ type AppsEngine struct {
 	absentMu sync.Mutex
 	absent   map[string]map[string]uint8
 
-	// skillsOut is, per project, the reading of its skills that is out now.
+	// skillsOut is the reading of a project's skills that is out now, nil for none.
 	skillsMu  sync.Mutex
-	skillsOut map[string]*appsSkillsRead
+	skillsOut *appsSkillsRead
 }
 
 const (

@@ -35,9 +35,11 @@ type AppSkill struct {
 	Runs  int    `json:"runs"`
 }
 
-// appsSkillsRead is one reading of a project's runs, which every call that
-// comes while it is out gets the answer of. done is closed once it is set.
+// appsSkillsRead is one reading of a project's runs, which every call for that
+// project that comes while it is out gets the answer of. done is closed once it
+// is set.
 type appsSkillsRead struct {
+	project string
 	done    chan struct{}
 	skills  []AppSkill
 	notRead []string
@@ -45,7 +47,7 @@ type appsSkillsRead struct {
 }
 
 // appsSkillsJoinHook, when set by a test, is called as a call starts to wait
-// for a reading that another call began.
+// for a reading that another call began, of its project or of another.
 var appsSkillsJoinHook func()
 
 // picksSkills says whether the catalog's app has a setting of type skills.
@@ -80,11 +82,14 @@ func (e *AppsEngine) skills(w http.ResponseWriter, r *http.Request, rt appsRoute
 		writeErr(w, http.StatusServiceUnavailable, appsSkillsOffMsg)
 		return
 	}
-	read := e.readSkills(r.Context(), rt.project)
-	select {
-	case <-read.done:
-	case <-r.Context().Done():
-		return // nobody is left to answer; the reading goes on for the others
+	var read *appsSkillsRead
+	for ours := false; !ours; {
+		read, ours = e.readSkills(r.Context(), rt.project)
+		select {
+		case <-read.done:
+		case <-r.Context().Done():
+			return // nobody is left to answer; the reading goes on for the others
+		}
 	}
 	if read.err != nil {
 		writeErr(w, http.StatusInternalServerError, appsSkillsFailedMsg)
@@ -93,23 +98,22 @@ func (e *AppsEngine) skills(w http.ResponseWriter, r *http.Request, rt appsRoute
 	writeJSON(w, http.StatusOK, map[string]any{"skills": read.skills, "not_read": read.notRead})
 }
 
-// readSkills is the reading of project's runs that is out, else a new one. One
-// at a time for each project: a GET that costs work can be asked for from
-// another page. Nothing is kept once it ends.
-func (e *AppsEngine) readSkills(ctx context.Context, project string) *appsSkillsRead {
+// readSkills is the reading that is out, else a new one of project's runs. One
+// at a time for the whole server, as a GET costs a read and a page can ask
+// again and again. ours is false when the one that is out is of another
+// project: the caller waits for it to end and asks again. Nothing is kept once
+// a reading ends.
+func (e *AppsEngine) readSkills(ctx context.Context, project string) (read *appsSkillsRead, ours bool) {
 	e.skillsMu.Lock()
 	defer e.skillsMu.Unlock()
-	if read := e.skillsOut[project]; read != nil {
+	if out := e.skillsOut; out != nil {
 		if appsSkillsJoinHook != nil {
 			appsSkillsJoinHook()
 		}
-		return read
+		return out, out.project == project
 	}
-	read := &appsSkillsRead{done: make(chan struct{})}
-	if e.skillsOut == nil {
-		e.skillsOut = map[string]*appsSkillsRead{}
-	}
-	e.skillsOut[project] = read
+	read = &appsSkillsRead{project: project, done: make(chan struct{})}
+	e.skillsOut = read
 	// Not the caller's context: others wait for the same answer.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appsSkillsTimeout)
 	go func() {
@@ -124,14 +128,14 @@ func (e *AppsEngine) readSkills(ctx context.Context, project string) *appsSkills
 				log.Printf("apps: %s: the list of skills could not be read", project)
 			}
 			e.skillsMu.Lock()
-			delete(e.skillsOut, project)
+			e.skillsOut = nil
 			e.skillsMu.Unlock()
 			close(read.done)
 		}()
 		skills, notRead, err := e.Skills(ctx, project)
 		read.skills, read.notRead, read.err = offeredSkills(skills), append([]string{}, notRead...), err
 	}()
-	return read
+	return read, true
 }
 
 // offeredSkills drops what could not be saved as a pick: a name that
