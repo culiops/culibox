@@ -2252,6 +2252,8 @@ type Manager struct {
 	// The clock of a lost attach client (reattach.go; tests set it directly).
 	reattachIn                             []time.Duration
 	clientSettle, clientStable, agentCheck time.Duration
+	// modesMu makes recordTermModes one step. Taken before mu.
+	modesMu sync.Mutex
 	// detaching is set by DetachAll; attachMu is read-held while an attempt starts
 	// a client, so DetachAll can wait for it.
 	detaching atomic.Bool

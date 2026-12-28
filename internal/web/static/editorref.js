@@ -15,12 +15,18 @@ function rangeRef(rel, a, b) {
   return lo === hi ? rel + ":" + lo : rel + ":" + lo + "-" + hi;
 }
 
+// agentAtPrompt: the agent waits at its open prompt and asks nothing. That is a finished turn (need "turn"), or a wait with no need
+// that the agent itself reports (activity_source "agent"): it had no turn yet, so there is no conversation to read a need from, and a
+// question it reports has need "ask". A wait with no need and source "pty" is CuliBox's guess from silence: there may be a question.
+function agentAtPrompt(session) {
+  return session.need === "turn" || (!session.need && session.activity === "waiting" && session.activity_source === "agent");
+}
+
 // insertGate decides whether text may be typed at a session's prompt. The editor
 // never presses Enter, but typing into a prompt that is waiting on a permission
 // choice or a sign-in would put the text where an answer is expected, so a session
 // that waits on the user for anything but a finished turn is refused.
-//   ok       idle or working, with no need; or need "turn"; or "waiting" with no need when the agent itself says it is at its
-//            prompt (activity_source "agent"): it had no turn yet, and a question of its own would have need "ask".
+//   ok       idle or working, with no need; or at its prompt (agentAtPrompt).
 //   refused  need "ask", "sso", "store_locked", "login" or any other non-empty need; activity
 //            "waiting" with no need on CuliBox's guess from silence; an exited session; no session.
 // need "turn" passes on purpose (ruling R1): a Claude session that finished its turn
@@ -31,8 +37,7 @@ function insertGate(session) {
   const name = session.name || session.id || "the session";
   // "done" is the activity of a session that exited, and "crashed" of one that died.
   if (session.exited || session.activity === "done" || session.activity === "crashed") return { ok: false, why: name + " has exited" };
-  if (session.need === "turn") return { ok: true, why: "" };
-  if (!session.need && session.activity === "waiting" && session.activity_source === "agent") return { ok: true, why: "" };
+  if (agentAtPrompt(session)) return { ok: true, why: "" };
   if (session.need || session.activity === "waiting") return { ok: false, why: name + " is waiting on you; answer it first" };
   if (session.activity === "idle" || session.activity === "working") return { ok: true, why: "" };
   return { ok: false, why: name + " is not ready for input" }; // detached, or an activity this build does not know
@@ -179,7 +184,7 @@ function followWith(map, sid, on, live) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    rangeRef, insertGate, editorMode, conflictChoice, openDeleted, DELETED_TEXT, conflictText,
+    rangeRef, agentAtPrompt, insertGate, editorMode, conflictChoice, openDeleted, DELETED_TEXT, conflictText,
     selectionLines, FOLLOW_TOOLS, followFile, followPlan, followParse, followWith,
   };
 }

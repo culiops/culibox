@@ -260,7 +260,7 @@ test("svShellFor: a pane that is a shell uses itself, and nothing is opened for 
 
 test("the page's own scripts are enough: every function works called bare, with no require", () => {
   const ctx = vm.createContext({ rows: [agent(), shell()], ta: term("a"), ts: term("s1") });
-  for (const f of ["shellnest.js", "shelldock.js", "reviewmodel.js", "savedmodel.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["shellnest.js", "shelldock.js", "editorref.js", "reviewmodel.js", "savedmodel.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), { filename: f }).runInContext(ctx);
   const run = (code) => vm.runInContext("JSON.stringify(" + code + ")", ctx);
   assert.strictEqual(run("typeof require"), '"undefined"');
   assert.strictEqual(run("svPromptGate(rows[0], ta)"), JSON.stringify(OK));

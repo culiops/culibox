@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -124,7 +125,16 @@ func TestTheModesAreRecordedAtTheSignalAndWhileItRuns(t *testing.T) {
 	want := &termModes{Paste: true, PasteSeen: true}
 	for name, do := range map[string]func(m *Manager){
 		"signal": (*Manager).BeginShutdown,
-		"tick":   (*Manager).recordTermModes,
+		"tick": func(m *Manager) {
+			ctx, stop := context.WithCancel(context.Background())
+			ended := make(chan struct{})
+			go func() { m.PollConversations(ctx, time.Millisecond); close(ended) }()
+			for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && m.sidecar.all()["shell-1"].TermModes == nil; {
+				time.Sleep(time.Millisecond)
+			}
+			stop()
+			<-ended
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newModesRig(t)

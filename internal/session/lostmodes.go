@@ -134,6 +134,11 @@ func (m *lostModes) prelude() []byte {
 // termModes is what lostModes knows once a stream was read, as a session's record
 // keeps it: CuliBox has no output from before its own restart, and a program that
 // says its modes once does not say them again.
+//
+// A program that ends while CuliBox is down leaves them wrong. A shell sets the paste
+// mode again at its next prompt, but not the screen: until the next full-screen
+// program ends there, the page takes it for one and types no saved command into it.
+// Without the screen it would take vim for the shell and type into that.
 type termModes struct {
 	Paste     bool `json:"paste,omitempty"`
 	PasteSeen bool `json:"paste_seen,omitempty"`
@@ -160,6 +165,8 @@ func (r *ring) startsWith(was *termModes) {
 // called at every tick of PollConversations and at the end of the server, so only a
 // server that dies can leave a record a few seconds old.
 func (m *Manager) recordTermModes() {
+	m.modesMu.Lock() // a tick must not write what it read over what the end of the server wrote
+	defer m.modesMu.Unlock()
 	m.mu.Lock()
 	sc := m.sidecar
 	sessions := make(map[string]*Session, len(m.sessions))

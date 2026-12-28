@@ -731,8 +731,16 @@ test("the agent asks something in the 5 s after a prompt was typed: the toast sa
   assert.deepStrictEqual(r.clock.timers, []);
 });
 
-test("a finished turn, a question after 5 s, and a session that ended leave the toast alone", async () => {
-  for (const [ms, over] of [[1000, { activity: "waiting", need: "turn" }], [5600, { need: "ask" }], [1000, { exited: true, activity: "done" }]]) {
+test("a wait that is only CuliBox's guess from silence still says to read first", async () => {
+  const r = rig();
+  r.prompt("a");
+  r.set("a", { activity: "waiting", activity_source: "pty" });
+  await r.pass(500);
+  assert.strictEqual(r.toasts[1].msg, "alpha is asking something. Read it before you press Enter.");
+});
+
+test("a finished turn, an agent at its prompt with no turn yet, a question after 5 s, and a session that ended leave the toast alone", async () => {
+  for (const [ms, over] of [[1000, { activity: "waiting", need: "turn" }], [1000, { activity: "waiting", activity_source: "agent" }], [5600, { need: "ask" }], [1000, { exited: true, activity: "done" }]]) {
     const r = rig();
     r.prompt("a");
     await r.pass(ms);
