@@ -37,10 +37,10 @@ function pickKeep(state, options) {
 }
 
 // The control-character rule and the length of the review notes (notesmodel.js): one rule for everything the page pastes.
-const ppNotes = () => (typeof stripControls === "function" ? { stripControls, MSG_MAX } : require("./notesmodel.js"));
-const ppName = (s) => (typeof pageName === "function" ? pageName : require("./pageclean.js").pageName)(s);
+const pagePickNotes = () => (typeof stripControls === "function" ? { stripControls, MSG_MAX } : require("./notesmodel.js"));
+const pagePickName = (s) => (typeof pageName === "function" ? pageName : require("./pageclean.js").pageName)(s);
 
-function ppList(names) {
+function pagePickList(names) {
   const q = names.map((n) => '"' + n + '"');
   return q.length < 2 ? q.join("") : q.slice(0, -1).join(", ") + " and " + q[q.length - 1];
 }
@@ -48,17 +48,17 @@ function ppList(names) {
 // pickMessage: {ok, text, why}. Names stand in double quotes, so the agent can tell the page's words from the person's note. No newline at
 // the end: a terminal could take it as Enter.
 function pickMessage(state, file) {
-  const { stripControls: strip, MSG_MAX: max } = ppNotes();
+  const { stripControls: strip, MSG_MAX: max } = pagePickNotes();
   const said = [];
   let own = "";
   for (const g of state.groups) {
     if (!g.on.length) continue;
-    if (g.q === "") own = " I pick " + ppList(g.on) + ".";
-    else said.push(g.q + (/[?!:.]$/.test(g.q) ? " " : ": ") + ppList(g.on) + ".");
+    if (g.q === "") own = " I pick " + pagePickList(g.on) + ".";
+    else said.push(g.q + (/[?!:.]$/.test(g.q) ? " " : ": ") + pagePickList(g.on) + ".");
   }
   const note = strip(state.note).trim();
   if (!own && !said.length && !note) return { ok: false, text: "", why: "Pick an option or write a note first" };
-  const head = "In " + ppName(file) + (own || ":") + (said.length ? " " + said.join(" ") : "");
+  const head = "In " + pagePickName(file) + (own || ":") + (said.length ? " " + said.join(" ") : "");
   const text = head + (note ? "\nNote: " + note : "");
   return text.length > max ? { ok: false, text: "", why: "The note is too long to paste" } : { ok: true, text, why: "" };
 }
