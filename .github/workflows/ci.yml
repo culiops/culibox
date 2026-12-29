@@ -59,7 +59,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    # 13 to 18 minutes on most runners, over 20 on a slow one: slow, not hung. A test
+    # that hangs late still reaches go test's own limit below, which names it.
+    timeout-minutes: 40
     env:
       AGENT_BOX_REQUIRE_ABDUCO: "1"
     steps:
@@ -87,8 +89,10 @@ jobs:
         run: |
           go vet ./...
           go vet -tags upgrade ./internal/upgradetest/
+      # cmd/culibox alone takes 394 s on one runner and passes the 600 s default
+      # package timeout on a slow one.
       - name: go test
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
       # The shipped apps' tests (python3 stdlib only), on both Linux architectures.
       - name: app python tests
         run: python3 -B scripts/pyapps-tests.py
