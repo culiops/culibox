@@ -55,6 +55,7 @@ var (
 var (
 	errSkillRun   = errors.New("this run's findings cannot be used")
 	errSkillAudit = errors.New("the audit log could not be written, so the skill was left as it was")
+	errSkillCopy  = errors.New("the stored old copy of the skill is not the one that was taken, so it was not written")
 )
 
 const (
@@ -120,16 +121,14 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		if same, err := e.wroteWords(r, f.Edit.Changes); err != nil {
 			return err
 		} else if same {
+			e.dropRepeats(rows, written, r)
 			return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
 		}
 	}
 
 	text, err := findings.ApplyEdit(file.Text(), f.Edit.Changes)
 	if err != nil {
-		if sha != to.Base {
-			return ErrSkillChanged // an earlier write took the old words away
-		}
-		return ErrSkillCopyOnly
+		return e.wordsDoNotFit(rows, sha, to.Base, f.Edit.Changes)
 	}
 	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
 		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
@@ -141,17 +140,12 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		e.skillWriteFailed(in, c, c.BeforeSHA, c.AfterSHA)
 		return err
 	}
-	// Rows of writes that are not in the file, whose old copy is the file as it is: the new row holds that copy.
-	for _, r := range rows {
-		if !written[r.ID] && r.BeforeSHA == sha {
-			e.dropSkillChange(in.ID, r.ID)
-		}
-	}
 	if _, err := file.Replace(text); err != nil {
 		e.dropSkillChange(in.ID, c.ID)
 		e.skillWriteFailed(in, c, c.BeforeSHA, c.AfterSHA)
 		return err
 	}
+	e.dropRepeats(rows, written, c)
 	if err := e.Store.TrimSkillChanges(in.ID); err != nil {
 		log.Printf("apps: old changes of skills were not trimmed: %v", err)
 	}
@@ -159,8 +153,9 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 }
 
 // undoEdit puts back the file as it was before the change. It writes only the file that the change made, at its place;
-// when that holds the old words already, the change is marked undone with no write. A change that is undone already is
-// left as it is. store.ErrNotFound: the app has no such change.
+// when that holds the old words already, the change is marked undone with no write. While a newer change left the file
+// as it is, that one is undone first. A change that is undone already is left as it is. store.ErrNotFound: the app has
+// no such change.
 func (e *AppsEngine) undoEdit(ctx context.Context, in store.Instance, changeID string) error {
 	unlock, err := e.lockSkillWrites(ctx)
 	if err != nil {
@@ -178,48 +173,73 @@ func (e *AppsEngine) undoEdit(ctx context.Context, in store.Instance, changeID s
 	if err != nil {
 		return err
 	}
-	// The file the change made, or one a newer change made of it, which is told apart.
+	at := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.ID == c.ID })
+	if at < 0 {
+		return store.ErrNotFound // the app was deleted meanwhile
+	}
+	newer := rows[:at]
+	// The file the change made, or one a newer change made of it, which is told apart below.
 	accept := []string{c.AfterSHA}
-	for _, r := range rows {
-		if r.ID == c.ID {
-			break
-		}
+	for _, r := range newer {
 		accept = append(accept, r.AfterSHA)
 	}
-	file, err := e.findToWrite(ctx, in, c.Skill, c.Whose, accept)
-	switch {
-	case err == nil:
-		defer file.Close()
-		if file.Place() != c.Place {
-			break
-		}
-		if file.SHA() == c.AfterSHA {
-			return e.restoreSkill(in, c, file)
-		}
-		if file.SHA() != c.BeforeSHA && changesIn(rows, file.SHA())[c.ID] {
-			return ErrSkillNewerChange
-		}
-	case !errors.Is(err, ErrSkillChanged):
+	file, err := e.findChanged(ctx, in, c, accept)
+	if errors.Is(err, ErrSkillChanged) {
+		// The old words may be there already: an Undo that was stopped after its write, or the person's own hand.
+		file, err = e.findChanged(ctx, in, c, []string{c.BeforeSHA})
+	}
+	if err != nil {
 		return err
 	}
-	// The old words may be there already: an undo that was stopped after its write, or the person's own hand.
-	old, err := e.findToWrite(ctx, in, c.Skill, c.Whose, []string{c.BeforeSHA})
-	if err != nil {
-		return err // ErrSkillChanged when the file is neither
+	defer file.Close()
+	switch sha := file.SHA(); {
+	case underNewer(newer, c, sha):
+		return ErrSkillNewerChange
+	case sha == c.AfterSHA:
+		return e.restoreSkill(in, c, file)
+	case sha == c.BeforeSHA:
+		return e.noteUndone(in, c)
 	}
-	defer old.Close()
-	if old.Place() != c.Place {
-		return ErrSkillChanged
+	return ErrSkillChanged
+}
+
+// findChanged is findToWrite for the file that c was made to: one at another place is ErrSkillChanged.
+func (e *AppsEngine) findChanged(ctx context.Context, in store.Instance, c store.SkillChange, accept []string) (SkillFile, error) {
+	file, err := e.findToWrite(ctx, in, c.Skill, c.Whose, accept)
+	if err == nil && file.Place() != c.Place {
+		file.Close()
+		return nil, ErrSkillChanged
 	}
-	return e.noteUndone(in, c)
+	return file, err
+}
+
+// underNewer reports that one of newer, the changes of c's skill made after it, left a file with the digest sha where
+// c's is: that one is undone first, else c would be marked, or written over, under it. Not when sha is what c's own
+// Undo wrote and could not note.
+func underNewer(newer []store.SkillChange, c store.SkillChange, sha string) bool {
+	if c.Undoing && sha == c.BeforeSHA {
+		return false
+	}
+	return slices.ContainsFunc(newer, func(r store.SkillChange) bool { return r.AfterSHA == sha && r.Place == c.Place })
 }
 
 // restoreSkill writes c's old copy over file, which is as the change made it.
 func (e *AppsEngine) restoreSkill(in store.Instance, c store.SkillChange, file SkillFile) error {
+	if skillSHA(c.Before) != c.BeforeSHA {
+		return errSkillCopy
+	}
 	if err := e.skillRow(in, skillUndoAction, c, c.AfterSHA, c.BeforeSHA, ""); err != nil {
 		return err
 	}
+	// Marked until the change is undone: the old words are then this Undo's own, whatever newer change made them once.
+	if err := e.Store.SetUndoing(in.ID, c.ID); err != nil {
+		e.skillWriteFailed(in, c, c.AfterSHA, c.BeforeSHA)
+		return err
+	}
 	if _, err := file.Replace(c.Before); err != nil {
+		if uerr := e.Store.SetUndoing(in.ID, ""); uerr != nil {
+			log.Printf("apps: the mark of an Undo that did not write could not be removed: %v", uerr)
+		}
 		e.skillWriteFailed(in, c, c.AfterSHA, c.BeforeSHA)
 		return err
 	}
@@ -379,6 +399,36 @@ func changesIn(rows []store.SkillChange, sha string) map[string]bool {
 		}
 	}
 	return in
+}
+
+// wordsDoNotFit says why changes cannot be made in the file with the digest sha, one that is base or was made from it
+// by the changes in rows: CuliBox never writes them (copy only), or an earlier write took their old words away.
+func (e *AppsEngine) wordsDoNotFit(rows []store.SkillChange, sha, base string, changes []findings.Change) error {
+	if sha == base {
+		return ErrSkillCopyOnly
+	}
+	// The report's own file is the old copy of the first write made from it.
+	if i := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.BeforeSHA == base }); i >= 0 {
+		first, err := e.Store.SkillChange(rows[i].InstanceID, rows[i].ID)
+		if err != nil {
+			return err
+		}
+		if _, err := findings.ApplyEdit(first.Before, changes); err != nil {
+			return ErrSkillCopyOnly
+		}
+	}
+	return ErrSkillChanged
+}
+
+// dropRepeats removes the rows of a write that was stopped and then pressed again: not in the file, and from and to the
+// very bytes that c was, whose row holds the same old copy. No other row goes: an old file can be back for a while, and
+// a change that is not in the file now may still be written.
+func (e *AppsEngine) dropRepeats(rows []store.SkillChange, written map[string]bool, c store.SkillChange) {
+	for _, r := range rows {
+		if !written[r.ID] && r.BeforeSHA == c.BeforeSHA && r.AfterSHA == c.AfterSHA {
+			e.dropSkillChange(c.InstanceID, r.ID)
+		}
+	}
 }
 
 // wroteWords reports that change r wrote exactly changes: an app may use a finding's id again with other words.

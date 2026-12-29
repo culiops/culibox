@@ -78,6 +78,50 @@ func TestSkillChangeKept(t *testing.T) {
 	}
 }
 
+// One change of an app is marked as being undone at a time, and a new write takes the mark away.
+func TestSkillChangeUndoing(t *testing.T) {
+	s, _ := withApps(t, "i1", "i2")
+	for _, c := range []SkillChange{change("c1", "i1", 100), change("c2", "i1", 100), change("c3", "i2", 100)} {
+		if err := s.AddSkillChange(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked := func() (ids []string) {
+		for _, instance := range []string{"i1", "i2"} {
+			list, err := s.SkillChanges(instance)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range list {
+				if c.Undoing {
+					ids = append(ids, c.ID)
+				}
+			}
+		}
+		return ids
+	}
+	set := func(instance, id, want string) {
+		t.Helper()
+		if err := s.SetUndoing(instance, id); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(marked(), " "); got != want {
+			t.Fatalf("after SetUndoing(%s, %q): marked %q, want %q", instance, id, got, want)
+		}
+	}
+	set("i2", "c3", "c3")
+	set("i1", "c1", "c1 c3")
+	set("i1", "c2", "c2 c3")
+	set("i1", "", "c3")
+	set("i1", "c1", "c1 c3")
+	if err := s.AddSkillChange(change("c4", "i1", 100)); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(marked(), " "); got != "c3" {
+		t.Fatalf("after a new write: marked %q", got)
+	}
+}
+
 // A change is written for an app that is there: a delete that came first must not leave a copy of a skill behind.
 func TestSkillChangeNeedsItsApp(t *testing.T) {
 	s, _ := withApps(t)

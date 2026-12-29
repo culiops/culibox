@@ -1,0 +1,350 @@
+package web
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/culiops/culibox/internal/apps/findings"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+)
+
+// The model: random presses, stops, failures and changes of the file by others, over three suggestions of one skill
+// (the third takes the first one's words out again), on the real store and a fake file. After every step it checks
+// what must hold whatever came before. A fixed seed, so a failure repeats.
+const (
+	modelSequences = 60
+	modelSteps     = 25
+)
+
+var errProbe = errors.New("probe: the write was reached")
+
+// model is the fake file, the faults that are armed and what was written.
+type model struct {
+	*useRig
+	rnd  *rand.Rand
+	file string
+	// texts are the file's texts so far, by digest: any of them can come back.
+	texts map[string]string
+	seen  []string
+	// fault is what the next Replace does: "fail", "stop before", "stop after", "probe" or "".
+	fault string
+	// check is asked of every text that is about to be written.
+	check func(old, text string)
+	// written are the writes of uses, as [before, after] digests: each has a row.
+	written map[[2]string]bool
+	log     []string
+	counts  map[string]int
+}
+
+type modelFile struct {
+	m    *model
+	text string
+}
+
+func (f modelFile) Text() string  { return f.text }
+func (f modelFile) SHA() string   { return skillSHA(f.text) }
+func (f modelFile) Place() string { return "~/code/shop/.claude/skills/release-notes" }
+func (f modelFile) Close() error  { return nil }
+func (f modelFile) Replace(text string) (string, error) {
+	m := f.m
+	switch m.fault {
+	case "probe":
+		return "", errProbe
+	case "fail":
+		return "", errors.New("disk full")
+	case "stop before":
+		panic(killed{})
+	}
+	if m.file != f.text {
+		return "", ErrSkillChanged
+	}
+	m.check(f.text, text)
+	m.set(text)
+	m.counts["writes"]++
+	if m.fault == "stop after" {
+		panic(killed{})
+	}
+	return skillSHA(text), nil
+}
+
+func (m *model) set(text string) {
+	m.file = text
+	if _, ok := m.texts[skillSHA(text)]; !ok {
+		m.texts[skillSHA(text)] = text
+		m.seen = append(m.seen, text)
+	}
+}
+
+// killingAudit stops the server right after the row of a write is in the audit log.
+type killingAudit struct {
+	*fakeCredRec
+	armed bool
+}
+
+func (a *killingAudit) RecordCred(e broker.CredEvent) error {
+	err := a.fakeCredRec.RecordCred(e)
+	if a.armed && e.Action != skillFailedAction {
+		panic(killed{})
+	}
+	return err
+}
+
+// press runs f and says whether a kill came.
+func press(f func() error) (err error, stopped bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			if r != (killed{}) {
+				panic(r)
+			}
+			stopped = true
+		}
+	}()
+	return f(), false
+}
+
+func TestSkillUseModel(t *testing.T) {
+	u := newUseRig(t)
+	audit := &killingAudit{fakeCredRec: u.rec}
+	u.e.Audit = audit
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(u.data, "apps", "apps.db")+"?_pragma=busy_timeout(5000)&_pragma=synchronous(OFF)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(q string) {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := &model{useRig: u, rnd: rand.New(rand.NewPCG(1, 2)), counts: map[string]int{}}
+	u.e.FindSkill = func(_ context.Context, _, _, _ string, accept []string) (SkillFile, error) {
+		if !slices.Contains(accept, skillSHA(m.file)) {
+			return nil, ErrSkillChanged
+		}
+		return modelFile{m, m.file}, nil
+	}
+	// The store's writes that a full disk can refuse, one at a time.
+	broken := []string{"INSERT ON skill_changes", "DELETE ON skill_changes", "UPDATE OF undone_at ON skill_changes",
+		"INSERT ON feedback", "UPDATE OF kept ON runs"}
+
+	for seq := range modelSequences {
+		exec(`DELETE FROM skill_changes`)
+		exec(`DELETE FROM feedback`)
+		m.texts, m.seen, m.written, m.log = map[string]string{}, nil, map[[2]string]bool{}, nil
+		m.set(useText)
+		suggestions := []ReportFinding{shorter(), longer(), back()}
+		suggestions[2].ID = "f3"
+		for step := range modelSteps {
+			m.fault, audit.armed = "", false
+			trigger := ""
+			// fault arms what can go wrong with the next press.
+			fault := func() {
+				switch n := m.rnd.IntN(20); {
+				case n < 2:
+					m.fault = "fail"
+				case n < 3:
+					m.fault = "stop before"
+				case n < 4:
+					m.fault = "stop after"
+				case n < 5:
+					audit.armed = true
+				case n < 8:
+					trigger = broken[m.rnd.IntN(len(broken))]
+					exec(`CREATE TRIGGER model BEFORE ` + trigger + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
+				}
+			}
+			before, rows := m.file, m.rows()
+			// again is a change whose Undo wrote and was not noted, to be pressed once more.
+			again := ""
+			fail := func(format string, args ...any) {
+				t.Helper()
+				t.Fatalf("sequence %d step %d: %s\nsteps:\n  %s\nrows (newest first):\n%s", seq, step, fmt.Sprintf(format, args...),
+					strings.Join(m.log, "\n  "), m.table())
+			}
+			say := func(what string) {
+				m.log = append(m.log, fmt.Sprintf("%d %s fault=%q audit=%v store=%q file %s",
+					step, what, m.fault, audit.armed, trigger, digest6(m.file)))
+			}
+			switch n := m.rnd.IntN(20); {
+			case n < 8:
+				i := m.rnd.IntN(len(suggestions))
+				f := suggestions[i]
+				fault()
+				say("use " + f.ID)
+				m.check = func(old, text string) {
+					if want, err := findings.ApplyEdit(old, f.Edit.Changes); err != nil || text != want {
+						fail("a use wrote another text than the clicked words make")
+					}
+					m.written[[2]string{skillSHA(old), skillSHA(text)}] = true
+				}
+				err, stopped := press(func() error { return u.use(f) })
+				m.outcome("use", err, stopped)
+				switch {
+				case stopped, errors.Is(err, ErrSkillNotNoted):
+				case err != nil:
+					if m.file != before || !slices.Equal(m.rows(), rows) {
+						fail("a use that answered %v changed the file or the rows", err)
+					}
+				default:
+					if u.answer(f.ID).Answer != "used" {
+						fail("a use answered done and the answer is %q", u.answer(f.ID).Answer)
+					}
+				}
+			case n < 14:
+				all := u.changes()
+				if len(all) == 0 {
+					continue
+				}
+				c, err := u.st.SkillChange(u.in.ID, all[m.rnd.IntN(len(all))].ID)
+				if err != nil {
+					fail("read: %v", err)
+				}
+				fault()
+				say("undo " + m.name(c))
+				m.check = func(old, text string) {
+					if skillSHA(old) != c.AfterSHA || skillSHA(text) != c.BeforeSHA || !c.UndoneAt.IsZero() {
+						fail("an Undo wrote over %s the text %s", digest6(old), digest6(text))
+					}
+				}
+				err, stopped := press(func() error { return u.undo(c.ID) })
+				m.outcome("undo", err, stopped)
+				if (stopped || errors.Is(err, ErrSkillNotNoted)) && m.file != before && m.rnd.IntN(2) == 0 {
+					again = c.ID
+				}
+				switch {
+				case stopped:
+				case errors.Is(err, ErrSkillNotNoted):
+					if skillSHA(m.file) != c.BeforeSHA {
+						fail("not noted, and the file does not hold the old words")
+					}
+				case err != nil:
+					if m.file != before || !slices.Equal(m.rows(), rows) {
+						fail("an Undo that answered %v changed the file or the rows", err)
+					}
+				case !c.UndoneAt.IsZero():
+					if m.file != before || !slices.Equal(m.rows(), rows) {
+						fail("an Undo of an undone change did something")
+					}
+				default:
+					now, err := u.st.SkillChange(u.in.ID, c.ID)
+					if err != nil || now.UndoneAt.IsZero() || skillSHA(m.file) != c.BeforeSHA || u.answer(c.FindingID).Answer != "later" {
+						fail("an Undo answered done: file %s, change %v %v, answer %q", digest6(m.file), now.UndoneAt, err, u.answer(c.FindingID).Answer)
+					}
+				}
+			case n < 16:
+				m.set(m.file + fmt.Sprintf("- By hand %d.%d.\n", seq, step))
+				say("edit by hand")
+			case n < 19:
+				m.set(m.seen[m.rnd.IntN(len(m.seen))])
+				say("an older file comes back")
+			default:
+				i := m.rnd.IntN(len(suggestions))
+				suggestions[i].Edit.Apply.Base = skillSHA(m.file)
+				say("a new report has " + suggestions[i].ID)
+			}
+			if trigger != "" {
+				exec(`DROP TRIGGER model`)
+			}
+			m.fault, audit.armed = "", false
+			if again != "" {
+				m.check = func(string, string) { fail("an Undo pressed again wrote the file") }
+				if err := u.undo(again); err != nil {
+					fail("an Undo that was stopped after its write answers %v", err)
+				}
+				m.counts["pressed again"]++
+			}
+			m.invariants(fail)
+		}
+	}
+	t.Logf("%v", m.counts)
+	for what, least := range map[string]int{"writes": 100, "undo done": 40, "undo newer": 3, "use done": 100, "probed": 200,
+		"pressed again": 3} {
+		if m.counts[what] < least {
+			t.Errorf("the model reached %q %d times, want %d", what, m.counts[what], least)
+		}
+	}
+}
+
+// invariants hold after every step.
+func (m *model) invariants(fail func(string, ...any)) {
+	all := m.changes()
+	// No write loses its row: an old copy goes only with an Undo.
+	for w := range m.written {
+		if !slices.ContainsFunc(all, func(c store.SkillChange) bool { return c.BeforeSHA == w[0] && c.AfterSHA == w[1] }) {
+			fail("the write %s to %s has no row left", w[0][:6], w[1][:6])
+		}
+	}
+	for _, c := range all {
+		if !c.UndoneAt.IsZero() {
+			continue
+		}
+		full, err := m.st.SkillChange(m.in.ID, c.ID)
+		if err != nil || skillSHA(full.Before) != c.BeforeSHA {
+			fail("the old copy of %s is not its text: %v", m.name(c), err)
+		}
+	}
+	// The newest standing change that made the file as it is can be undone.
+	i := slices.IndexFunc(all, func(c store.SkillChange) bool { return c.UndoneAt.IsZero() && c.AfterSHA == skillSHA(m.file) })
+	if i < 0 {
+		return
+	}
+	// The probe's write fails, which takes the mark of a stopped Undo away: put it back.
+	marked := ""
+	if j := slices.IndexFunc(all, func(c store.SkillChange) bool { return c.Undoing }); j >= 0 {
+		marked = all[j].ID
+	}
+	m.fault = "probe"
+	err := m.undo(all[i].ID)
+	m.fault = ""
+	if err := m.st.SetUndoing(m.in.ID, marked); err != nil {
+		fail("mark: %v", err)
+	}
+	m.counts["probed"]++
+	if !errors.Is(err, errProbe) {
+		fail("%s made the file as it is, with nothing newer on it, and its Undo answers %v", m.name(all[i]), err)
+	}
+}
+
+func (m *model) outcome(what string, err error, stopped bool) {
+	switch {
+	case stopped:
+		m.counts[what+" stopped"]++
+	case err == nil:
+		m.counts[what+" done"]++
+	case errors.Is(err, ErrSkillNewerChange):
+		m.counts[what+" newer"]++
+	case errors.Is(err, ErrSkillNotNoted):
+		m.counts[what+" not noted"]++
+	default:
+		m.counts[what+" refused"]++
+	}
+}
+
+// rows are the changes and which of them are undone, to tell a refused press by.
+func (m *model) rows() (out []string) {
+	for _, c := range m.changes() {
+		out = append(out, fmt.Sprint(c.ID, " ", c.UndoneAt.IsZero()))
+	}
+	return out
+}
+
+func digest6(text string) string { return skillSHA(text)[:6] }
+
+func (m *model) name(c store.SkillChange) string {
+	return fmt.Sprintf("%s %s>%s", c.FindingID, c.BeforeSHA[:6], c.AfterSHA[:6])
+}
+
+func (m *model) table() (out string) {
+	for _, c := range m.changes() {
+		out += fmt.Sprintf("  %s undone=%v\n", m.name(c), !c.UndoneAt.IsZero())
+	}
+	return out
+}

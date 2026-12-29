@@ -177,7 +177,8 @@ CREATE INDEX IF NOT EXISTS told_findings_by_run ON told_findings(run_id);
 // (skillchanges.go). Like schemaFeedback it is no part of schemaV1 and the version
 // stays 1. at and undone_at are unix seconds, 0 = not undone. before_text is the
 // old file, whole and byte for byte. Rows are read in the order they were written
-// (rowid): the clock can give two the same second.
+// (rowid): the clock can give two the same second. undoing marks the one change of
+// an instance whose Undo was about to write and is not noted yet.
 const schemaSkillChanges = `
 CREATE TABLE IF NOT EXISTS skill_changes (
   id TEXT PRIMARY KEY,
@@ -193,7 +194,8 @@ CREATE TABLE IF NOT EXISTS skill_changes (
   actor TEXT NOT NULL,
   before_text BLOB NOT NULL,
   at INTEGER NOT NULL,
-  undone_at INTEGER NOT NULL DEFAULT 0
+  undone_at INTEGER NOT NULL DEFAULT 0,
+  undoing INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS skill_changes_by_instance ON skill_changes(instance_id);
 `

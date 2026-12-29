@@ -35,6 +35,25 @@ type useRig struct {
 	// afterFind runs when a file was found; replace, when set, is Replace's answer and nothing is written.
 	afterFind func()
 	replace   error
+	// stop, when set, ends the next Replace as a killed server would: "before the write" or "after the write".
+	stop string
+}
+
+// killed is the panic that stands for a server that was killed between two steps.
+type killed struct{}
+
+// stopped runs a press that a kill is armed for, and reports that the kill came.
+func (u *useRig) stopped(at string, press func() error) {
+	u.t.Helper()
+	u.stop = at
+	defer func() {
+		u.stop = ""
+		if r := recover(); r != (killed{}) {
+			u.t.Fatalf("the press was not stopped %s: %v", at, r)
+		}
+	}()
+	err := press()
+	u.t.Fatalf("the press was not stopped %s: it answered %v", at, err)
 }
 
 func newUseRig(t *testing.T) *useRig {
@@ -97,7 +116,13 @@ func (f useFile) Replace(text string) (string, error) {
 	if f.u.replace != nil {
 		return "", f.u.replace
 	}
+	if f.u.stop == "before the write" {
+		panic(killed{})
+	}
 	sha, err := f.f.Replace(text)
+	if f.u.stop == "after the write" {
+		panic(killed{})
+	}
 	return sha, useErr(err)
 }
 
@@ -578,14 +603,93 @@ func TestUseEditCutOff(t *testing.T) {
 			t.Fatalf("audit %v", got)
 		}
 	})
+	// Another change's row stays: the old file can be back for a while, and then its copy is the only one.
 	t.Run("a row of another finding and the old file", func(t *testing.T) {
 		u := newUseRig(t)
 		u.cutOff("aaaaaaaaaaaaaaaa")
 		u.mustUse(longer())
-		if rows := u.changes(); len(rows) != 1 || rows[0].FindingID != "f2" {
+		if rows := u.changes(); len(rows) != 2 || rows[0].FindingID != "f2" || rows[1].ID != "aaaaaaaaaaaaaaaa" {
 			t.Fatalf("changes %+v", rows)
 		}
 	})
+	// The row of the stopped press could not be removed after the write: the next press does it.
+	t.Run("two rows of one write", func(t *testing.T) {
+		u := newUseRig(t)
+		u.cutOff("aaaaaaaaaaaaaaaa")
+		heal := u.failStore("DELETE ON skill_changes")
+		u.mustUse(shorter())
+		if rows := u.changes(); u.read() != wantShort || len(rows) != 2 {
+			t.Fatalf("file %q, changes %+v", u.read(), rows)
+		}
+		heal()
+		u.mustUse(shorter())
+		if rows := u.changes(); len(rows) != 1 || rows[0].ID == "aaaaaaaaaaaaaaaa" || len(u.skillRows()) != 1 {
+			t.Fatalf("changes %+v, audit %v", rows, u.skillActions())
+		}
+	})
+}
+
+// A git switch or an editor's undo puts the old file there for a while. What is used then, and whether that write
+// works, takes nothing from the change that was made before.
+func TestUseEditKeepsTheRowOfAnotherChange(t *testing.T) {
+	for name, fails := range map[string]bool{"the other write fails": true, "the other write is made": false} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.mustUse(shorter())
+			id := u.changes()[0].ID
+			u.put(u.projectFile(), useText)
+			if fails {
+				u.replace = errors.New("disk full")
+				if err := u.use(longer()); !untold(err) {
+					t.Fatalf("error %v", err)
+				}
+				u.replace = nil
+			} else {
+				u.mustUse(longer())
+			}
+			u.put(u.projectFile(), wantShort) // and the first one's file is back
+			u.mustUse(shorter())
+			if u.read() != wantShort || u.answer("f1").Answer != "used" {
+				t.Fatalf("file %q, answer %+v", u.read(), u.answer("f1"))
+			}
+			if err := u.undo(id); err != nil {
+				t.Fatalf("Undo of the first: %v", err)
+			}
+			if u.read() != useText || u.answer("f1").Answer != "later" {
+				t.Fatalf("file %q, answer %+v", u.read(), u.answer("f1"))
+			}
+		})
+	}
+	// The row of the very same words goes only once their write is made.
+	t.Run("the same words fail", func(t *testing.T) {
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		id := u.changes()[0].ID
+		u.put(u.projectFile(), useText)
+		u.replace = errors.New("disk full")
+		if err := u.use(shorter()); !untold(err) {
+			t.Fatalf("error %v", err)
+		}
+		u.replace = nil
+		if rows := u.changes(); len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("changes %+v", rows)
+		}
+		u.put(u.projectFile(), wantShort)
+		u.mustUndo(id, useText)
+	})
+}
+
+// Words that were never in the report's own file are "copy only", also after another suggestion was used.
+func TestUseEditNeverFits(t *testing.T) {
+	u := newUseRig(t)
+	never := finding("f3", useText, "- Nothing of this.", "- Something.")
+	if err := u.use(never); !errors.Is(err, ErrSkillCopyOnly) {
+		t.Fatalf("on the report's file: %v", err)
+	}
+	u.mustUse(longer())
+	if err := u.use(never); !errors.Is(err, ErrSkillCopyOnly) {
+		t.Fatalf("after another one was used: %v", err)
+	}
 }
 
 // The words of a change that the person, or a later suggestion, took back are written again: they are not there.
@@ -889,6 +993,180 @@ func TestUndoEditRefuses(t *testing.T) {
 	})
 }
 
+// back takes shorter's words out again: the reverse suggestion, made from shorter's file.
+func back() ReportFinding {
+	return finding("f3", wantShort, "- Write five lines at most.", "- Write it short.")
+}
+
+// idOf is the newest change of a finding.
+func (u *useRig) idOf(findingID string) string {
+	u.t.Helper()
+	for _, c := range u.changes() {
+		if c.FindingID == findingID {
+			return c.ID
+		}
+	}
+	u.t.Fatalf("no change of %s", findingID)
+	return ""
+}
+
+// refusedForNewer: the Undo is refused, and the change, its old copy, the file and the answer are as they were.
+func (u *useRig) refusedForNewer(id, findingID string) {
+	u.t.Helper()
+	file, rows, a := u.read(), len(u.skillRows()), u.answer(findingID)
+	if err := u.undo(id); !errors.Is(err, ErrSkillNewerChange) {
+		u.t.Fatalf("Undo: %v, want the newer change first", err)
+	}
+	c, err := u.st.SkillChange(u.in.ID, id)
+	if err != nil || !c.UndoneAt.IsZero() || c.Before == "" || u.read() != file || len(u.skillRows()) != rows || u.answer(findingID) != a {
+		u.t.Fatalf("a refused Undo left %+v %v, file %q, answer %+v", c, err, u.read(), u.answer(findingID))
+	}
+}
+
+func (u *useRig) mustUndo(id, want string) {
+	u.t.Helper()
+	if err := u.undo(id); err != nil {
+		u.t.Fatalf("Undo: %v", err)
+	}
+	if got := u.read(); got != want {
+		u.t.Fatalf("file %q, want %q", got, want)
+	}
+}
+
+// An older change is not undone, nor marked, while a newer one stands on top of the file.
+func TestUndoEditUnderANewerChange(t *testing.T) {
+	// The newer one gives the file the older one's old words.
+	t.Run("a reverse suggestion", func(t *testing.T) {
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		u.mustUse(back())
+		first, second := u.idOf("f1"), u.idOf("f3")
+		u.refusedForNewer(first, "f1")
+		u.mustUndo(second, wantShort)
+		u.mustUndo(first, useText)
+	})
+	// The same file made twice, over different changes.
+	t.Run("the same words in another order", func(t *testing.T) {
+		u := newUseRig(t)
+		longOnly := strings.Replace(useText, "- Read the log.", "- Read the whole log.", 1)
+		u.mustUse(shorter())
+		u.mustUse(longer())
+		oldShort, oldLong := u.idOf("f1"), u.idOf("f2")
+		u.put(u.projectFile(), useText)
+		u.mustUse(longer())
+		u.mustUse(shorter())
+		newShort, newLong := u.idOf("f1"), u.idOf("f2")
+		if u.read() != wantBoth || len(u.changes()) != 4 {
+			t.Fatalf("file %q, %d changes", u.read(), len(u.changes()))
+		}
+		u.refusedForNewer(oldLong, "f2")
+		u.mustUndo(newShort, longOnly)
+		u.mustUndo(newLong, useText)
+		u.mustUndo(oldShort, useText) // its old words are there
+		if err := u.undo(oldLong); !errors.Is(err, ErrSkillChanged) {
+			t.Fatalf("the file is neither: %v", err)
+		}
+	})
+	// Another folder's file with the same bytes puts nothing on top of this one.
+	t.Run("a newer one at another place", func(t *testing.T) {
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		c := u.changes()[0]
+		other := c
+		other.ID, other.Place, other.BeforeSHA = "bbbbbbbbbbbbbbbb", "~/code/other/.claude/skills/release-notes", skillSHA("elsewhere")
+		if err := u.st.AddSkillChange(other); err != nil {
+			t.Fatal(err)
+		}
+		u.mustUndo(c.ID, useText)
+	})
+}
+
+// An Undo that was stopped after its write completes, though a newer change once left the file with the same words.
+func TestUndoEditStoppedWithANewerChangeBelow(t *testing.T) {
+	// shorter, then its reverse, then shorter's file is back: the Undo of the first is in order.
+	setup := func(t *testing.T) (*useRig, string) {
+		t.Helper()
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		u.mustUse(back())
+		u.put(u.projectFile(), wantShort)
+		return u, u.idOf("f1")
+	}
+	done := func(t *testing.T, u *useRig, id string) {
+		t.Helper()
+		u.mustUndo(id, useText)
+		c, err := u.st.SkillChange(u.in.ID, id)
+		if err != nil || c.UndoneAt.IsZero() || u.answer("f1").Answer != "later" {
+			t.Fatalf("change %+v %v, answer %+v", c, err, u.answer("f1"))
+		}
+	}
+	for name, on := range map[string]string{"not answered": "INSERT ON feedback", "not marked": "UPDATE OF undone_at ON skill_changes"} {
+		t.Run(name, func(t *testing.T) {
+			u, id := setup(t)
+			heal := u.failStore(on)
+			if err := u.undo(id); !errors.Is(err, ErrSkillNotNoted) || u.read() != useText {
+				t.Fatalf("error %v, file %q", err, u.read())
+			}
+			heal()
+			done(t, u, id)
+		})
+	}
+	t.Run("killed after the write", func(t *testing.T) {
+		u, id := setup(t)
+		u.stopped("after the write", func() error { return u.undo(id) })
+		done(t, u, id)
+	})
+	// Nothing was written by these two, so the old words are not the Undo's own when they come back.
+	t.Run("the write failed", func(t *testing.T) {
+		u, id := setup(t)
+		u.replace = errors.New("disk full")
+		if err := u.undo(id); !untold(err) {
+			t.Fatalf("error %v", err)
+		}
+		u.replace = nil
+		u.put(u.projectFile(), useText)
+		u.refusedForNewer(id, "f1")
+	})
+	t.Run("killed before the write, then another write", func(t *testing.T) {
+		u, id := setup(t)
+		u.stopped("before the write", func() error { return u.undo(id) })
+		u.mustUse(back())
+		u.refusedForNewer(id, "f1")
+	})
+	// The stopped Undo's mark speaks for its own old words only.
+	t.Run("killed before the write, then a newer change's file comes back", func(t *testing.T) {
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		u.mustUse(longer())
+		id := u.idOf("f1")
+		u.put(u.projectFile(), wantShort)
+		u.stopped("before the write", func() error { return u.undo(id) })
+		u.put(u.projectFile(), wantBoth)
+		u.refusedForNewer(id, "f1")
+	})
+}
+
+// An old copy that is not the one the change was made from is not written.
+func TestUndoEditDamagedCopy(t *testing.T) {
+	u := newUseRig(t)
+	u.mustUse(shorter())
+	id := u.idOf("f1")
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(u.data, "apps", "apps.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE skill_changes SET before_text = CAST('cut short' AS BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.undo(id); !untold(err) {
+		t.Fatalf("error %v", err)
+	}
+	if c, err := u.st.SkillChange(u.in.ID, id); err != nil || !c.UndoneAt.IsZero() || u.read() != wantShort || len(u.skillRows()) != 1 {
+		t.Fatalf("change %+v %v, file %q, audit %v", c, err, u.read(), u.skillActions())
+	}
+}
+
 func TestUndoEditCutOff(t *testing.T) {
 	used := func(t *testing.T) (*useRig, string) {
 		t.Helper()
@@ -914,7 +1192,7 @@ func TestUndoEditCutOff(t *testing.T) {
 			t.Fatalf("audit %v", got)
 		}
 	})
-	for name, on := range map[string]string{"written, not answered": "INSERT ON feedback", "answered, not marked": "UPDATE ON skill_changes"} {
+	for name, on := range map[string]string{"written, not answered": "INSERT ON feedback", "answered, not marked": "UPDATE OF undone_at ON skill_changes"} {
 		t.Run(name, func(t *testing.T) {
 			u, id := used(t)
 			heal := u.failStore(on)

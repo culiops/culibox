@@ -23,15 +23,18 @@ type SkillChange struct {
 	Actor               string
 	Before              string // the old file, whole
 	At, UndoneAt        time.Time
+	// Undoing: an Undo of this change was about to write, and no write of CuliBox's came after. See SetUndoing.
+	Undoing bool
 }
 
-const skillChangeCols = `id, instance_id, run_id, finding_id, grp, skill, whose, place, before_sha, after_sha, actor, at, undone_at`
+const skillChangeCols = `id, instance_id, run_id, finding_id, grp, skill, whose, place, before_sha, after_sha,
+  actor, at, undone_at, undoing`
 
 func scanSkillChange(r scanner, more ...any) (SkillChange, error) {
 	var c SkillChange
 	var at, undone int64
 	dest := append([]any{&c.ID, &c.InstanceID, &c.RunID, &c.FindingID, &c.Group, &c.Skill, &c.Whose, &c.Place,
-		&c.BeforeSHA, &c.AfterSHA, &c.Actor, &at, &undone}, more...)
+		&c.BeforeSHA, &c.AfterSHA, &c.Actor, &at, &undone, &c.Undoing}, more...)
 	if err := r.Scan(dest...); err != nil {
 		return SkillChange{}, err
 	}
@@ -42,17 +45,31 @@ func scanSkillChange(r scanner, more ...any) (SkillChange, error) {
 	return c, nil
 }
 
-// AddSkillChange stores c, not undone. ErrNotFound when its instance is gone: no copy of a skill outlives its app.
+// AddSkillChange stores c, not undone and not being undone, and takes the instance's Undoing mark away: a new write is
+// about to be made. ErrNotFound when its instance is gone: no copy of a skill outlives its app.
 func (s *Store) AddSkillChange(c SkillChange) error {
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO skill_changes (`+skillChangeCols+`, before_text)
-  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ? WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?)`,
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ? WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?)`,
 			c.ID, c.InstanceID, c.RunID, c.FindingID, c.Group, c.Skill, c.Whose, c.Place, c.BeforeSHA, c.AfterSHA, c.Actor,
 			c.At.Unix(), []byte(c.Before), c.InstanceID)
 		if err != nil {
 			return mapWrite(err)
 		}
-		return needOne(res)
+		if err := needOne(res); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE skill_changes SET undoing = 0 WHERE instance_id = ? AND undoing <> 0`, c.InstanceID)
+		return err
+	})
+}
+
+// SetUndoing marks change id as the one whose Undo is about to write, and no other of the instance; "" for none.
+func (s *Store) SetUndoing(instanceID, id string) error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE skill_changes SET undoing = (id = ?) WHERE instance_id = ? AND (undoing <> 0 OR id = ?)`,
+			id, instanceID, id)
+		return err
 	})
 }
 
