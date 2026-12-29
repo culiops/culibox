@@ -341,7 +341,7 @@ func (m *model) invariants(suggestions []ReportFinding, fail func(string, ...any
 		if !slices.Contains(acceptedSkill(rows, f.Edit.Apply.Base), skillSHA(m.file)) {
 			continue
 		}
-		by, _, err := m.e.tryEdit(rows, modelFile{m, m.file}, f)
+		by, _, err := m.e.tryEdit(rows, modelFile{m, m.file}, f, skillLooks{})
 		if by != nil && (err != nil || !m.holds(f)) {
 			fail("%s is called used and its words are not in the file (%v)", f.ID, err)
 		}

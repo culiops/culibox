@@ -51,6 +51,16 @@ var ErrDoesNotFit = errors.New("the words do not fit this text")
 // result is another text with the same header that runs nothing while it loads. A text with a BOM or a CR is not taken:
 // the words were shown without them. The rules are those of the app's check.py and, where they differ, stricter.
 func ApplyEdit(text string, changes []Change) (string, error) {
+	after, err := Splice(text, changes)
+	if err != nil || !Writable(text) || !Writable(after) {
+		return "", ErrDoesNotFit
+	}
+	return after, nil
+}
+
+// Splice is ApplyEdit without Writable, which is the long part on a long text: for one that asks Writable of text and of
+// the result itself, or that knows both were.
+func Splice(text string, changes []Change) (string, error) {
 	start := bodyStart(text)
 	if start < 0 {
 		return "", ErrDoesNotFit
@@ -91,15 +101,15 @@ func ApplyEdit(text string, changes []Change) (string, error) {
 	out.WriteString(text[done:])
 	after := out.String()
 	// No span starts before the body, so the header's bytes are kept; what is left is where an agent sees it end.
-	if bodyStart(after) != start || after == text || !writable(text) || !writable(after) {
+	if bodyStart(after) != start || after == text {
 		return "", ErrDoesNotFit
 	}
 	return after, nil
 }
 
-// writable: no BOM, no CR, and nothing that runs while it loads. Both sides of an edit must be: a reason code cannot tell
-// whether a command that was there before is still the same one.
-func writable(text string) bool {
+// Writable reports that text has no BOM, no CR and nothing that runs while it loads. Both sides of an edit must: a reason
+// code cannot tell whether a command that was there before is still the same one.
+func Writable(text string) bool {
 	return !strings.HasPrefix(text, "\ufeff") && !strings.Contains(text, "\r") && bundle.LoadCommand([]byte(text)) == ""
 }
 

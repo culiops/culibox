@@ -34,7 +34,6 @@ import (
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
-	"github.com/culiops/culibox/internal/bundle"
 	"github.com/culiops/culibox/internal/datacompat"
 )
 
@@ -144,7 +143,7 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 	defer file.Close()
 	sha := file.SHA()
 	written := changesIn(rows, sha)
-	by, text, err := e.tryEdit(rows, file, f)
+	by, text, err := e.tryEdit(rows, file, f, nil)
 	if err != nil {
 		return err
 	}
@@ -425,11 +424,39 @@ func acceptedSkill(rows []store.SkillChange, base string) []string {
 	return accept
 }
 
+// skillLooks remembers findings.Writable of the texts that a page's read tries suggestions on: several share a skill, and
+// that look is the long part on a long one. A press has none (nil) and asks findings.ApplyEdit anew.
+type skillLooks map[string]bool
+
+func (l skillLooks) writable(text string) bool {
+	ok, seen := l[text]
+	if !seen {
+		ok = findings.Writable(text)
+		if l != nil {
+			l[text] = ok
+		}
+	}
+	return ok
+}
+
+// apply is findings.ApplyEdit, with what was looked at before not looked at again.
+func (l skillLooks) apply(text string, changes []findings.Change) (string, error) {
+	if l == nil {
+		return findings.ApplyEdit(text, changes)
+	}
+	after, err := findings.Splice(text, changes)
+	if err != nil || !l.writable(text) || !l.writable(after) {
+		return "", findings.ErrDoesNotFit
+	}
+	return after, nil
+}
+
 // tryEdit is what a press of f comes to on file, a skill with the changes rows (skillChanges): by is the change by
 // which f's words are in the file already; else text is the file with them written in; else err says why they cannot be.
-func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportFinding) (by *store.SkillChange, text string, err error) {
+func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportFinding,
+	looks skillLooks) (by *store.SkillChange, text string, err error) {
 	sha := file.SHA()
-	text, unfit := findings.ApplyEdit(file.Text(), f.Edit.Changes)
+	text, unfit := looks.apply(file.Text(), f.Edit.Changes)
 	in, way := wordsIn(rows, sha), passedBy(rows, sha)
 	// swapped: these words are under later writes, and would fit their own result again.
 	swapped := false
@@ -449,7 +476,7 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 		}
 		// Under later writes. Words that fit their own result again cannot be told apart from words that were taken out:
 		// they are not called used, and never written again.
-		if _, err := findings.ApplyEdit(own, f.Edit.Changes); err == nil {
+		if _, err := findings.Splice(own, f.Edit.Changes); err == nil {
 			swapped = true
 			continue
 		}
@@ -466,7 +493,8 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 		return nil, "", ErrSkillChanged
 	}
 	if unfit != nil {
-		if bundle.LoadCommand([]byte(file.Text())) != "" {
+		// The finder gives no file with a BOM or a CR, so what cannot be written here runs a command.
+		if !looks.writable(file.Text()) {
 			return nil, "", errSkillLoads
 		}
 		return nil, "", e.wordsDoNotFit(rows, sha, f.Edit.Apply.Base, f.Edit.Changes)
@@ -590,7 +618,8 @@ func (e *AppsEngine) wroteWords(r store.SkillChange, changes []findings.Change) 
 	if err != nil {
 		return "", false, err
 	}
-	after, err = findings.ApplyEdit(full.Before, changes)
+	// Splice: a write's own text and result were looked at before it, and the digest says this is that result.
+	after, err = findings.Splice(full.Before, changes)
 	return after, err == nil && skillSHA(after) == r.AfterSHA, nil
 }
 
@@ -1000,9 +1029,10 @@ func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []
 		}})
 		of = append(of, f)
 	}
+	looks := skillLooks{} // the look's alone: its goroutine is the one that tries
 	told := lookAtSkills(ctx, e, in, "findings", asks, func(i int, rows []store.SkillChange, file SkillFile,
 		err error) findingUse {
-		return e.useOf(rows, file, err, of[i])
+		return e.useOf(rows, file, err, of[i], looks)
 	})
 	for i, use := range told {
 		*out[of[i].ID] = use
@@ -1036,14 +1066,14 @@ func (e *AppsEngine) wroteBefore(in store.Instance, f ReportFinding) bool {
 
 // useOf is f's button, on the file that was found for its skill, or the error of the search: what a press would come
 // to, told by the digest and a trial of the edit, never by the stored answer. rows are the skill's changes.
-func (e *AppsEngine) useOf(rows []store.SkillChange, file SkillFile, err error, f ReportFinding) findingUse {
+func (e *AppsEngine) useOf(rows []store.SkillChange, file SkillFile, err error, f ReportFinding, looks skillLooks) findingUse {
 	var by *store.SkillChange
 	// The file may have been found by another finding's digest: a press of this one would not take it.
 	if err == nil && !slices.Contains(acceptedSkill(rows, f.Edit.Apply.Base), file.SHA()) {
 		err = ErrSkillChanged
 	}
 	if err == nil {
-		by, _, err = e.tryEdit(rows, file, f)
+		by, _, err = e.tryEdit(rows, file, f, looks)
 	}
 	switch {
 	case errors.Is(err, ErrSkillChanged):

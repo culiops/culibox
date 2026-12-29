@@ -1426,6 +1426,41 @@ func TestUseNewWordsThatStandTwice(t *testing.T) {
 	}
 }
 
+// A page's read looks at a skill's text once for all its suggestions; its trials still say what ApplyEdit, which a
+// press asks, says.
+func TestSkillTrialsSayWhatApplyEditSays(t *testing.T) {
+	change := func(old, words string) []findings.Change { return []findings.Change{{Old: old, New: words}} }
+	const run = useText + "- Run `date` now.\n"
+	looks := skillLooks{} // one for all: what it remembers of a text is that text's alone
+	for name, c := range map[string]struct {
+		text    string
+		changes []findings.Change
+		fits    bool
+	}{
+		"fits":                 {useText, change("- Send it.", "- Send it today."), true},
+		"another of the text":  {useText, change("- Read the log.", "- Read it."), true},
+		"not there":            {useText, change("- Nothing of this.", "- Send."), false},
+		"loads a command":      {useText + "\n!`date`\n", change("- Send it.", "- Send it today."), false},
+		"would load a command": {run, change("Run ", "Run !"), false},
+		"the same, left alone": {run, change("- Send it.", "- Send it today."), true},
+		"a BOM":                {"\ufeff" + useText, change("- Send it.", "- Send it today."), false},
+		"CR":                   {useText + "\r\n", change("- Send it.", "- Send it today."), false},
+	} {
+		want, wantErr := findings.ApplyEdit(c.text, c.changes)
+		if (wantErr == nil) != c.fits {
+			t.Fatalf("%s: setup: ApplyEdit says %v", name, wantErr)
+		}
+		for range 2 {
+			if got, err := looks.apply(c.text, c.changes); got != want || !errors.Is(err, wantErr) {
+				t.Errorf("%s: %q, %v; want %q, %v", name, got, err, want, wantErr)
+			}
+		}
+		if got, err := skillLooks(nil).apply(c.text, c.changes); got != want || !errors.Is(err, wantErr) {
+			t.Errorf("%s, a press: %q, %v; want %q, %v", name, got, err, want, wantErr)
+		}
+	}
+}
+
 // --- the routes ---------------------------------------------------------------------------------------------------------
 
 const useBase = "/api/projects/proj/apps/fixture"
