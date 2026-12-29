@@ -395,6 +395,11 @@ def seconds(stamp):
     return datetime.datetime.fromisoformat(stamp).timestamp()
 
 
+def shown_from(now):
+    """The time of the oldest change "What happened since" still shows."""
+    return sk_io.iso(seconds(now) - sk_rules.KEEP_DAYS * 86400)
+
+
 def week_since(then, now):
     """Whether LOOK_DAYS have passed since then, less LOOK_SLACK; yes when there is no then."""
     return not then or seconds(now) - seconds(then) >= sk_rules.LOOK_DAYS * 86400 - sk_rules.LOOK_SLACK
@@ -543,11 +548,11 @@ def did_not_fit(then, *counts):
     return "%s did not fit%s." % (" and ".join(plural(n, word) for n, word in counts), then)
 
 
-def in_order(conn, skill, tier):
-    """The lessons of a look as `read` is to be given them: first those of a suggestion whose words are in the skill,
-    for "What happened since" asks whether they were said again, then the newest."""
+def in_order(conn, skill, tier, now):
+    """The lessons of a look as `read` is to be given them: first those of a suggestion whose change the report still
+    shows, for it says whether they were said again, then the newest."""
     changed = {r[0] for r in conn.execute("select e.lesson from change c join edit e on e.tier = c.tier and "
-                                          "e.id = c.edit where c.tier = ?", (tier,))}
+                                          "e.id = c.edit where c.tier = ? and c.at >= ?", (tier, shown_from(now)))}
     return sorted(sk_db.lessons(conn, skill, tier), key=lambda r: r["id"] not in changed)
 
 
@@ -565,7 +570,7 @@ def fitting(lessons):
 
 def known_lessons(conn, app_run, skill, tier, now):
     """fitting() of the lessons of the look; those left out are said, and marked as missed."""
-    lessons = in_order(conn, skill, tier)
+    lessons = in_order(conn, skill, tier, now)
     known = fitting(lessons)
     if len(known) < len(lessons):
         sk_db.say(conn, app_run, "%s (%s): %s" % (

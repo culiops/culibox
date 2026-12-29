@@ -1,7 +1,6 @@
 """What comes after a suggestion: which ones get CuliBox's button (`apply`), one that was undone, one tried again because
 the skill changed, and what happened since a change. All data is made up."""
 import json
-import json
 import os
 import sqlite3
 import unittest
@@ -27,6 +26,7 @@ UNSCORED = ["yes", "yes", "yes", None, None]
 CHANGED_SINCE = "The skill has changed since this was tested."
 LEFT_OUT = "Some of what was said since then was left out or could not be read."
 MISSED = "A look since then may have missed this lesson."
+CAME_IN = "A note about it came in after this change was noted, and may be about the new text:"
 
 
 def since_part(md):
@@ -806,13 +806,14 @@ class SinceTests(Case):
     def test_what_a_saved_note_says(self):
         seen = "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 1 run read since."
         nothing = seen + " Not seen again."
+        came = seen + "\n\n" + CAME_IN + "\n\n```\nIt asked again.\n```"
         noted = seen + "\n\nA note was saved about it again in a session of 30 Dec:\n\n```\nIt asked again.\n```"
         for name, first_seen, text_sha, said in (
                 ("saved before the change", 110, "new", nothing), ("of a run with the words", 122, "new", noted),
                 ("of a run with the old text", 122, "old", nothing + "\n\n1 more run still used the old text."),
-                ("of a run with a text not known", 122, "", seen + "\n\n1 other run used a text that is not known."),
-                ("of a session with no run", 122, None, seen),
-                ("of a session that had the words only after", 122, "both", seen),
+                ("of a run with a text not known", 122, "", came + "\n\n1 other run used a text that is not known."),
+                ("of a session with no run", 122, None, came),
+                ("of a session that had the words only after", 122, "both", came),
                 ("from before, of a session from before the offer", 100, "offered", nothing)):
             with self.subTest(name):
                 self.setUp()
@@ -1005,7 +1006,7 @@ class SinceSeenTests(DaysCase):
         c.world.note(self.NOTE, "session-1")
         self.note_read()
         c.day(8)
-        self.assert_since(c, "Changed 1 Sep. 5 runs read since.")
+        self.assert_since(c, "Changed 1 Sep. 5 runs read since.", CAME_IN, "```\n%s\n```" % self.NOTE)
 
     def test_a_correction_read_in_a_run_that_did_not_fit_whole(self):
         c = self.used()
@@ -1091,6 +1092,17 @@ class SinceEarlyTests(DaysCase):
                           "change was noted:", "```\n%s\n```" % self.NOTE)
 
 
+    def test_a_note_first_seen_after_it_was_noted_is_not_said_to_be_from_before(self):
+        c = self.pasted(False, correction=False)
+        c.world.note(self.NOTE, "s-new")
+        self.note_read()
+        self.runs(c, 8)
+        c.day(8)
+        self.assert_since(c, "Changed 3 Sep. 5 runs read since.",
+                          "A note was saved about it again in a session of 2 Sep that had the new text:",
+                          "```\n%s\n```" % self.NOTE)
+
+
 class SinceMissedTests(DaysCase):
     """`read` can tie a correction to a lesson only when it is given the lesson."""
 
@@ -1134,6 +1146,22 @@ class SinceMissedTests(DaysCase):
         c.day(8)
         self.assert_since(c, "Changed 1 Sep. 5 runs read since. Seen again on 9 Sep:",
                           "- the agent had said: Done?\\\n  typed, 2026-09-09: never ask me")
+
+    def test_a_change_the_report_no_longer_shows_has_no_first_place(self):
+        c = self.used()
+        self.fill(changed=True)  # changes of day 0
+        self.sql("insert into lesson(tier, id, skill, lesson, expected, first_seen) "
+                 "values ('host', 'lnew', ?, 'A new one.', 'E.', ?)", SKILL, when(99))
+        given = []
+
+        def read(files):
+            given.extend(x["id"] for x in json.loads(files["collect"]["known.json"])["lessons"])
+            return Agents().read(files)
+
+        self.agents.read = read
+        self.runs(c, 100)
+        c.day(100)
+        self.assertEqual(given[0], "lnew")
 
     def test_a_lesson_that_was_left_out_of_any_look_says_nothing_was_not_seen(self):
         c = self.used()
