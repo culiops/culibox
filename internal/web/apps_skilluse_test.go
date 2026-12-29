@@ -1902,9 +1902,13 @@ func TestFindingsSayTheButton(t *testing.T) {
 		"a second name": {func(u *useRig, _ *ReportFinding) {
 			must(u, os.Link(u.projectFile(), filepath.Join(u.folder, "other")))
 		}, copyFor(form)},
-		"a BOM":                       {func(u *useRig, f *ReportFinding) { is(u, f, "\ufeff"+useText) }, copyFor(form)},
-		"CRLF":                        {func(u *useRig, f *ReportFinding) { is(u, f, strings.ReplaceAll(useText, "\n", "\r\n")) }, copyFor(form)},
-		"too long":                    {func(u *useRig, f *ReportFinding) { is(u, f, useText+strings.Repeat("- More.\n", 40000)) }, copyFor(form)},
+		"a BOM": {func(u *useRig, f *ReportFinding) { is(u, f, "\ufeff"+useText) }, copyFor(form)},
+		"CRLF": {func(u *useRig, f *ReportFinding) {
+			is(u, f, strings.ReplaceAll(useText, "\n", "\r\n"))
+		}, copyFor(form)},
+		"too long": {func(u *useRig, f *ReportFinding) {
+			is(u, f, useText+strings.Repeat("- More.\n", 40000))
+		}, copyFor(form)},
 		"read-only":                   {func(u *useRig, _ *ReportFinding) { must(u, os.Chmod(u.projectFile(), 0o400)) }, copyFor(readOnly)},
 		"a read-only folder":          {func(u *useRig, _ *ReportFinding) { u.readOnlyFolder() }, copyFor(readOnly)},
 		"over 256 KiB with the words": {func(u *useRig, f *ReportFinding) { is(u, f, ofSize(256<<10-grows+1)) }, copyFor(tooLong)},
