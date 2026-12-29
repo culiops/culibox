@@ -1941,6 +1941,88 @@ func TestSkillChangesNewestTwenty(t *testing.T) {
 	}
 }
 
+// pressedInside runs press once, inside the next search for a skill: before its file is read, or right after.
+func (u *useRig) pressedInside(after bool, press func() error) {
+	find := u.e.FindSkill
+	var done atomic.Bool
+	run := func() {
+		if err := press(); err != nil {
+			u.t.Errorf("the press inside the search: %v", err)
+		}
+	}
+	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+		if done.Swap(true) {
+			return find(ctx, project, skill, whose, accept)
+		}
+		if !after {
+			run()
+		}
+		file, err := find(ctx, project, skill, whose, accept)
+		if after {
+			run()
+		}
+		return file, err
+	}
+}
+
+// A press that comes while the page's read looks at the skill: its write is CuliBox's own, not a change by someone else.
+func TestSkillLooksWithAPressInBetween(t *testing.T) {
+	for name, after := range map[string]bool{"before the file is read": false, "after the file is read": true} {
+		t.Run("findings, "+name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.report(shorter(), longer())
+			u.pressedInside(after, func() error { return u.use(shorter()) })
+			got := u.buttons()
+			if got["f1"].State != "used" || got["f2"].State != "can" {
+				t.Fatalf("f1 %+v, f2 %+v", got["f1"], got["f2"])
+			}
+		})
+		t.Run("skill-changes, "+name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.mustUse(shorter())
+			u.pressedInside(after, func() error { return u.use(longer()) })
+			got := u.listed()
+			if len(got) != 2 || got[0].FindingID != "f2" || !got[0].CanUndo || got[1].CanUndo || got[1].Why != skillNewerWhy {
+				t.Fatalf("%+v", got)
+			}
+		})
+	}
+}
+
+// A copy of the old text elsewhere makes the report's own file one of two. The one that CuliBox changed is told apart
+// by then, and it is the one a press writes.
+func TestUseWithACopyOfTheOldText(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter(), longer())
+	u.mustUse(shorter())
+	u.put(u.homeFile(), useText)
+	got := u.buttons()
+	if got["f1"].State != "used" || got["f2"].State != "can" {
+		t.Fatalf("f1 %+v, f2 %+v", got["f1"], got["f2"])
+	}
+	answered(t, u.pressUse("f2"), 200, "used")
+	if u.read() != wantBoth {
+		t.Fatalf("file %q", u.read())
+	}
+	if b, err := os.ReadFile(u.homeFile()); err != nil || string(b) != useText {
+		t.Fatalf("the copy: %q, %v", b, err)
+	}
+}
+
+// The same two files before anything was changed stay two files.
+func TestUseWithTwoFilesOfTheSameText(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.homeFile(), useText)
+	u.report(shorter())
+	if b := u.button("f1"); b.State != "copy" || b.Why != skillTwiceWhy {
+		t.Fatalf("%+v", b)
+	}
+	answered(t, u.pressUse("f1"), 409, "twice")
+	if u.read() != useText || len(u.changes()) != 0 {
+		t.Fatalf("file %q", u.read())
+	}
+}
+
 // hang makes the searches for a skill that hold reports as true wait, as a folder that stopped answering does, until the
 // test ends. calls counts every search.
 func (u *useRig) hang(hold func(call int) bool) (calls *atomic.Int32) {

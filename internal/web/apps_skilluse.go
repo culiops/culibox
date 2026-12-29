@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -125,7 +126,8 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 	if err != nil {
 		return err
 	}
-	file, err := e.findToWrite(ctx, in, to.Skill, to.Whose, acceptedSkill(rows, to.Base))
+	accept := acceptedSkill(rows, to.Base)
+	file, err := e.findNarrowed(ctx, in, to.Skill, to.Whose, accept, accept[1:])
 	if err != nil {
 		return err
 	}
@@ -378,6 +380,19 @@ func (e *AppsEngine) findToWrite(ctx context.Context, in store.Instance, skill, 
 		return nil, err
 	}
 	return file, nil
+}
+
+// findNarrowed is findToWrite with accept. When two files have one of those, the one that has one of narrow is taken,
+// when narrow finds one: what CuliBox made of a file tells it from a copy of the old text.
+func (e *AppsEngine) findNarrowed(ctx context.Context, in store.Instance, skill, whose string, accept,
+	narrow []string) (SkillFile, error) {
+	file, err := e.findToWrite(ctx, in, skill, whose, accept)
+	if errors.Is(err, ErrSkillTwice) && len(narrow) > 0 {
+		if one, oneErr := e.findToWrite(ctx, in, skill, whose, narrow); oneErr == nil {
+			return one, nil
+		}
+	}
+	return file, err
 }
 
 // skillChanges are the changes of one skill of one owner that were not undone, newest first.
@@ -774,11 +789,12 @@ type findingUse struct {
 	CanUndo *bool  `json:"can_undo,omitempty"`
 }
 
-// skillAsk is one thing to be told of a skill's file: accept are the digests it may have for it. narrow, when not nil,
-// are those to look again with when two files have one of accept: the ones a press would take.
+// skillAsk is one thing to be told of a skill's file.
 type skillAsk struct {
-	skill, whose   string
-	accept, narrow []string
+	skill, whose string
+	// digests are those the file may have for this ask, given the skill's changes (skillChanges); narrow are those a
+	// press would take when two files have one of accept.
+	digests func(rows []store.SkillChange) (accept, narrow []string)
 }
 
 // skillLookWait is how long one answer looks at skills, its trials of the edits with it: a folder can stop answering,
@@ -786,13 +802,15 @@ type skillAsk struct {
 var skillLookWait = 4500 * time.Millisecond
 
 // lookAtSkills looks for each skill of asks once, with every digest asked for it, and returns what tell says of each
-// ask, by its index. It does so off the request's goroutine: an ask that is not told within skillLookWait is left out,
-// and no more is looked at. A folder that does not answer keeps that goroutine, so there is one look at a time for an
-// app's kind of answer, and the next one gives up rather than leave another behind.
+// ask, by its index, with the skill's changes as they were at the look. It does so off the request's goroutine: an ask
+// that is not told within skillLookWait is left out, and no more is looked at. A folder that does not answer keeps that
+// goroutine, so there is one look at a time for an app's kind of answer, and the next one gives up rather than leave
+// another behind.
 func lookAtSkills[T any](ctx context.Context, e *AppsEngine, in store.Instance, kind string, asks []skillAsk,
-	tell func(i int, file SkillFile, err error) T) map[int]T {
+	tell func(i int, rows []store.SkillChange, file SkillFile, err error) T) map[int]T {
 	type key struct{ skill, whose string }
 	type found struct {
+		rows []store.SkillChange
 		file SkillFile
 		err  error
 	}
@@ -803,13 +821,39 @@ func lookAtSkills[T any](ctx context.Context, e *AppsEngine, in store.Instance, 
 	if len(asks) == 0 {
 		return nil // and no turn is waited for
 	}
-	accept, narrow := map[key][]string{}, map[key][]string{}
-	for _, a := range asks {
-		k := key{a.skill, a.whose}
-		accept[k], narrow[k] = append(accept[k], a.accept...), append(narrow[k], a.narrow...)
-	}
 	ctx, cancel := context.WithTimeout(ctx, skillLookWait)
 	defer cancel()
+	find := func(k key, rows []store.SkillChange) (SkillFile, error) {
+		var accept, narrow []string
+		for _, a := range asks {
+			if (key{a.skill, a.whose}) == k {
+				more, less := a.digests(rows)
+				accept, narrow = append(accept, more...), append(narrow, less...)
+			}
+		}
+		return e.findNarrowed(ctx, in, k.skill, k.whose, accept, narrow)
+	}
+	// look reads the changes and the file together. The changes are read here, with the turn taken, and once more after
+	// the file: a press can have come between, and its write must not be told as someone else's.
+	look := func(k key) (f found) {
+		if f.rows, f.err = e.skillChanges(in.ID, k.skill, k.whose); f.err != nil {
+			return f
+		}
+		f.file, f.err = find(k, f.rows)
+		now, err := e.skillChanges(in.ID, k.skill, k.whose)
+		if err == nil && slices.Equal(f.rows, now) {
+			return f
+		}
+		if f.file != nil {
+			f.file.Close()
+		}
+		if err != nil {
+			return found{err: err}
+		}
+		f.rows = now
+		f.file, f.err = find(k, now)
+		return f
+	}
 	v, _ := e.looks.LoadOrStore(in.ID+"/"+kind, make(chan struct{}, 1))
 	turn := v.(chan struct{})
 	answers := make(chan answer, len(asks)) // never full, so the look is not held by a reply that is gone
@@ -840,16 +884,13 @@ func lookAtSkills[T any](ctx context.Context, e *AppsEngine, in store.Instance, 
 			k := key{a.skill, a.whose}
 			f, ok := seen[k]
 			if !ok {
-				f.file, f.err = e.findToWrite(ctx, in, k.skill, k.whose, accept[k])
-				if errors.Is(f.err, ErrSkillTwice) && len(narrow[k]) > 0 {
-					f.file, f.err = e.findToWrite(ctx, in, k.skill, k.whose, narrow[k])
-				}
+				f = look(k)
 				if f.err != nil && !errors.Is(f.err, ErrSkillChanged) && skillWhy(f.err) == skillUnknownWhy {
 					log.Printf("apps: %s/%s: a skill could not be looked at: %s", in.Project, in.App, noPaths(f.err))
 				}
 				seen[k] = f
 			}
-			answers <- answer{i, tell(i, f.file, f.err)}
+			answers <- answer{i, tell(i, f.rows, f.file, f.err)}
 		}
 	}()
 	out := map[int]T{}
@@ -904,8 +945,7 @@ func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []
 	out := map[string]*findingUse{}
 	var (
 		asks []skillAsk
-		of   []ReportFinding       // of each ask
-		rows [][]store.SkillChange // of each ask's skill
+		of   []ReportFinding // of each ask
 	)
 	for _, f := range list {
 		if f.Edit == nil {
@@ -924,16 +964,19 @@ func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []
 		}
 		// Until it is told.
 		use.Why = skillUnknownWhy
-		changes, cerr := e.skillChanges(in.ID, to.Skill, to.Whose)
-		if err != nil || cerr != nil {
-			log.Printf("apps: %s/%s: the button of a finding could not be told: %s", in.Project, in.App, noPaths(errors.Join(err, cerr)))
+		if err != nil {
+			log.Printf("apps: %s/%s: the button of a finding could not be told: %s", in.Project, in.App, noPaths(err))
 			continue
 		}
-		asks = append(asks, skillAsk{skill: to.Skill, whose: to.Whose, accept: acceptedSkill(changes, to.Base)})
-		of, rows = append(of, f), append(rows, changes)
+		asks = append(asks, skillAsk{skill: to.Skill, whose: to.Whose, digests: func(rows []store.SkillChange) ([]string, []string) {
+			accept := acceptedSkill(rows, to.Base)
+			return accept, accept[1:]
+		}})
+		of = append(of, f)
 	}
-	told := lookAtSkills(ctx, e, in, "findings", asks, func(i int, file SkillFile, err error) findingUse {
-		return e.useOf(rows[i], file, err, of[i])
+	told := lookAtSkills(ctx, e, in, "findings", asks, func(i int, rows []store.SkillChange, file SkillFile,
+		err error) findingUse {
+		return e.useOf(rows, file, err, of[i])
 	})
 	for i, use := range told {
 		*out[of[i].ID] = use
@@ -980,6 +1023,33 @@ type listedChange struct {
 	Why       string    `json:"why"`
 }
 
+// listedSays is what a look says of one change: why it cannot be undone, "" when it can, or that the file holds the old
+// words (old), which the stored answer then decides.
+type listedSays struct {
+	why string
+	old bool
+}
+
+// listedOf is listedSays of c, on the file that was found for its skill, or the error of the search. newer are the
+// skill's changes made after c.
+func listedOf(newer []store.SkillChange, c store.SkillChange, file SkillFile, err error) listedSays {
+	switch {
+	case errors.Is(err, ErrSkillChanged):
+		return listedSays{why: skillSinceWhy}
+	case err != nil:
+		return listedSays{why: skillWhy(err)}
+	case file.Place() != c.Place:
+		return listedSays{why: skillSinceWhy}
+	case underNewer(newer, c, file.SHA()):
+		return listedSays{why: skillNewerWhy}
+	case file.SHA() == c.AfterSHA:
+		return listedSays{}
+	case file.SHA() == c.BeforeSHA:
+		return listedSays{old: true}
+	}
+	return listedSays{why: skillSinceWhy}
+}
+
 // skillChangesGet serves GET …/skill-changes: the newest changes of the app that were not undone, each with whether an
 // Undo press would be taken.
 func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter, rt appsRoute) {
@@ -988,7 +1058,41 @@ func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter,
 		writeAppsErr(w, err)
 		return
 	}
-	all, err := e.Store.SkillChanges(in.ID)
+	standing := func() ([]store.SkillChange, error) {
+		all, err := e.Store.SkillChanges(in.ID)
+		return slices.DeleteFunc(all, func(c store.SkillChange) bool { return !c.UndoneAt.IsZero() }), err
+	}
+	all, err := standing()
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	var asks []skillAsk // one of each skill with a change
+	for _, c := range all {
+		if slices.ContainsFunc(asks, func(a skillAsk) bool { return a.skill == c.Skill && a.whose == c.Whose }) {
+			continue
+		}
+		asks = append(asks, skillAsk{skill: c.Skill, whose: c.Whose, digests: func(rows []store.SkillChange) (accept, narrow []string) {
+			for _, r := range rows {
+				accept, narrow = append(accept, r.AfterSHA, r.BeforeSHA), append(narrow, r.AfterSHA)
+			}
+			return accept, narrow
+		}})
+	}
+	told := lookAtSkills(ctx, e, in, "changes", asks, func(_ int, rows []store.SkillChange, file SkillFile,
+		err error) map[string]listedSays {
+		says := map[string]listedSays{}
+		for i, c := range rows {
+			says[c.ID] = listedOf(rows[:i], c, file, err)
+		}
+		return says
+	})
+	says := map[string]listedSays{}
+	for _, of := range told {
+		maps.Copy(says, of)
+	}
+	// Read again: a press can have come since the list above, and a change it made or took back is told as it is now.
+	all, err = standing()
 	if err != nil {
 		writeAppsErr(w, err)
 		return
@@ -1004,50 +1108,21 @@ func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter,
 			stillUsed[a.FindingID] = a.Answer == answerUsed
 		}
 	}
-	all = slices.DeleteFunc(all, func(c store.SkillChange) bool { return !c.UndoneAt.IsZero() })
-	var asks []skillAsk
-	newer := make([][]store.SkillChange, len(all)) // of each row's skill, made after it
-	for i, c := range all {
-		ask := skillAsk{skill: c.Skill, whose: c.Whose, accept: []string{c.AfterSHA, c.BeforeSHA}, narrow: []string{c.AfterSHA}}
-		asks = append(asks, ask)
-		for _, r := range all[:i] {
-			if r.Skill == c.Skill && r.Whose == c.Whose {
-				newer[i] = append(newer[i], r)
-			}
-		}
-	}
-	// nil: a row that is not shown.
-	told := lookAtSkills(ctx, e, in, "changes", asks, func(i int, file SkillFile, err error) *listedChange {
-		c := all[i]
+	out := []listedChange{}
+	for _, c := range all {
 		row := listedChange{ID: c.ID, FindingID: c.FindingID, Skill: c.Skill, Place: c.Place, At: c.At.UTC()}
-		switch {
-		case errors.Is(err, ErrSkillChanged):
-			row.Why = skillSinceWhy
-		case err != nil:
-			row.Why = skillWhy(err)
-		case file.Place() != c.Place:
-			row.Why = skillSinceWhy
-		case underNewer(newer[i], c, file.SHA()):
-			row.Why = skillNewerWhy
-		case file.SHA() == c.AfterSHA:
-			row.CanUndo = true
-		case file.SHA() != c.BeforeSHA:
-			row.Why = skillSinceWhy
+		switch said, ok := says[c.ID]; {
+		case !ok:
+			row.Why = skillUnknownWhy
+		case !said.old:
+			row.CanUndo, row.Why = said.why == "", said.why
 		case stillUsed[c.FindingID]:
 			row.CanUndo = true // one press completes it
 		default:
-			return nil // the write never happened
+			continue // the write never happened
 		}
-		return &row
-	})
-	out := []listedChange{}
-	for i, c := range all {
-		row, ok := told[i]
-		if !ok {
-			row = &listedChange{ID: c.ID, FindingID: c.FindingID, Skill: c.Skill, Place: c.Place, At: c.At.UTC(), Why: skillUnknownWhy}
-		}
-		if row != nil && len(out) < maxListedChanges {
-			out = append(out, *row)
+		if len(out) < maxListedChanges {
+			out = append(out, row)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"changes": out})
