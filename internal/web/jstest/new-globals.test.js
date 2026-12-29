@@ -122,6 +122,9 @@ const NEW_GLOBALS = {
   "unattended.js": { unattViews: "object", unattRead: "function", unattOpen: "function", unattLoadCreds: "function", unattRowNode: "function", unattSetupsNode: "function" },
   // F2: profilepage.js (pfvInputs, pfvDrawBlock, pfvShow), app.js's editProfile and librarypage.js call these bare; F3/F4 register their hooks.
   "pfv-apps.js": { pfappInput: "function", pfappReload: "function", pfappDrawRead: "function", pfappRepaint: "function", pfappRegisterHook: "function", pfappOpenFromLibrary: "function" },
+  // appsenable.js reads the picks bare, pfv-appsenable.js asks for the list and draws it.
+  "appsskills.js": { appsSkillsPicked: "function", appsSkillsNew: "function", appsSkillsAgain: "function", appsSkillsTake: "function",
+    appsSkillsFail: "function", appsSkillsTick: "function", appsSkillsNode: "function", APPS_SKILLS_PICK: "string" },
   // F3: pfv-appsenable.js reads the dialog's model bare; librarypage.js calls pfappenLibraryOffer bare; pfv-apps.js's hooks open pfappenOpen.
   "appsenable.js": { appsEnNew: "function", appsEnAsk: "function", appsEnTake: "function", appsEnFail: "function", appsEnReady: "function",
     appsEnConfirmBody: "function", appsEnView: "function", appsEnTick: "function", appsEnPick: "function", appsEnParam: "function",
@@ -135,6 +138,10 @@ const NEW_GLOBALS = {
     appRunHistory: "function", appRunRow: "function", appRunDuration: "function", appRunNodes: "function", appRunMeasures: "function", appRunHead: "function",
     appRunCanApprove: "function", appRunOutputText: "function" },
   "apprun.js": { apprunOpen: "function" },
+  // apprun.js draws a finding's edit through it.
+  "apprunedit.js": { apprunEditBlock: "function" },
+  // And the edit's buttons and "Changed by you" through this one.
+  "apprunuse.js": { apprunUseNew: "function", apprunUseParts: "function", apprunUseOptions: "function", apprunUseChanges: "function", apprunUseRead: "function" },
   // F5: pfv-appsdelete.js reads the dialog's model bare; pfv-apps.js's delete hook opens pfappdelOpen.
   "appsdelete.js": { appsDelNew: "function", appsDelAsk: "function", appsDelTake: "function", appsDelFail: "function", appsDelReady: "function",
     appsDelView: "function", appsDelExported: "function", appsDelSkip: "function", appsDelConfirmBody: "function", appsDelRefused: "function",

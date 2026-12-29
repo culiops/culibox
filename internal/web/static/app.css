@@ -3250,6 +3250,23 @@
     #app-enable-modal .appen-term legend { padding: 0; margin: 0 0 4px; }
     #app-enable-modal .appen-term label { align-items: center; padding: 2px 0; cursor: pointer; }
     #app-enable-modal .appen-term label input { margin: 0; }
+    /* The picker of skills (appsskills.js): the list scrolls in itself, so the line under it stays beside it however long it is, and the wheel
+       at either end of it moves nothing behind. A row is one label: the name and its runs, and whose it is under them. */
+    #app-enable-modal .appsk { min-width: 0; padding: 0; border: 0; }
+    #app-enable-modal .appsk legend { padding: 0; margin: 0 0 6px; }
+    #app-enable-modal .appsk > :is(p, input, button) { margin: 0 0 6px; }
+    #app-enable-modal .appsk > :last-child { margin-bottom: 0; }
+    #app-enable-modal .appsk-filter { width: 100%; }
+    #app-enable-modal .appsk-head { text-align: right; }
+    #app-enable-modal .appsk-list { max-height: min(320px, 40vh); margin: 0 0 6px; padding: 0; list-style: none; overflow-y: auto;
+      overscroll-behavior: contain; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-enable-modal .appsk-item + .appsk-item { border-top: 1px solid var(--line); }
+    #app-enable-modal .appsk-row { flex-wrap: wrap; align-content: center; padding: 6px 10px; cursor: pointer; }
+    #app-enable-modal .appsk-text { display: grid; flex: 1; min-width: 0; }
+    #app-enable-modal .appsk-top { display: flex; align-items: baseline; gap: 8px; }
+    #app-enable-modal .appsk-name { flex: 1; min-width: 0; }
+    #app-enable-modal .appsk-runs { flex: none; }
+    #app-enable-modal .dbd.pad { overscroll-behavior: contain; }
     /* The part of an app that reads GitHub (appsgithub.js): a line with its press at its end, under the text where there is no room beside it. */
     #app-enable-modal .appgh { display: grid; gap: 12px; min-width: 0; }
     #app-enable-modal .appgh-top { gap: 6px; }
@@ -3408,6 +3425,8 @@
     #app-runs-page .apprun-approve { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
     /* contain: paint makes the report the containing block of anything fixed or absolute it still carries, and clips it to its box. */
     #app-runs-page .apprun-report { max-width: none; padding: 0; overflow: auto; contain: paint; position: relative; isolation: isolate; }
+    /* A report's blocks often hold prose to be read before it is copied (a skill's words, a saved note): they wrap, as the findings' do. */
+    #app-runs-page .apprun-report pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     #app-runs-page .apprun-big { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     /* The findings under the report (apprun.js): a row each, the buttons wrapping below the title when the width is short. */
     #app-runs-page .apprun-finding { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
@@ -3416,6 +3435,28 @@
     #app-runs-page .apprun-finding-title { font-weight: 500; }
     #app-runs-page .apprun-finding-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; }
     #app-runs-page .apprun-finding-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+    /* The words a finding would change (apprunedit.js): what goes, then what comes, each named in a word and tinted as a diff is (the
+       viewer's .vd-del / .vd-add). The words wrap and are never cut or scrolled in a box of their own: all that Copy takes is on screen. */
+    #app-runs-page .apprun-edit { display: grid; gap: 6px; min-width: 0; margin: 4px 0; }
+    #app-runs-page .apprun-edit-change { display: grid; gap: 2px; min-width: 0; }
+    /* Wide apart: a removal with nothing added, then an addition, must not read as one replacement. */
+    #app-runs-page .apprun-edit-change + .apprun-edit-change { margin-top: 10px; }
+    #app-runs-page :is(.apprun-edit-del, .apprun-edit-add) { min-width: 0; padding: 4px 10px 6px 12px; border-radius: var(--r-ctl); }
+    #app-runs-page .apprun-edit-del { background: color-mix(in srgb, var(--red) 9%, var(--bg)); box-shadow: inset 3px 0 0 var(--red); }
+    #app-runs-page .apprun-edit-add { background: color-mix(in srgb, var(--ok) 9%, var(--bg)); box-shadow: inset 3px 0 0 var(--ok); }
+    #app-runs-page .apprun-edit-label { font-size: var(--t-xs); font-weight: var(--w-semibold); color: var(--muted); }
+    #app-runs-page .apprun-edit-text { margin: 0; font-family: var(--font-mono); font-size: var(--t-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-edit-lines { display: grid; gap: 2px; }
+    #app-runs-page .apprun-edit-copy { justify-self: start; }
+    #app-runs-page .apprun-use-btn { justify-self: start; }
+    /* "Changed by you" (apprunuse.js): a ringed row for each change, its button or the reason at the end, wrapping under a long name. */
+    #app-runs-page .apprun-use-change { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 8px 12px; border-radius: var(--r-ctl); box-shadow: inset 0 0 0 1px var(--line); }
+    #app-runs-page .apprun-use-skill { min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-use-change > .btn { margin-left: auto; }
+    /* The title is read before the button and drawn under it; why and a refusal stay below the title. */
+    #app-runs-page .apprun-use-title { order: 1; flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-use-why { order: 2; flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+    #app-runs-page .apprun-use-change > .apprun-err { order: 3; flex: 1 1 100%; min-width: 0; }
     /* The kit's .btn is --raise, and so was the row: the row is now a ringed panel (as .apprun-panel) so the buttons stand out. The current
        answer (aria-pressed) gets an accent ring and accent text on the kit's pressed fill: the kit's own pressed ring is faint, and this
        id rule outranks it. Not a filled primary: the page keeps the kit's one primary look. */

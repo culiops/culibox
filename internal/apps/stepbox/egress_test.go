@@ -200,3 +200,43 @@ func TestStartWaitsAreBounded(t *testing.T) {
 		}
 	}
 }
+
+// A step that is one of many under one time limit counts the wait for its box in
+// that time: the wait stops with it, and the box gets what the wait left.
+func TestStartWaitCountsAgainstTheTimeout(t *testing.T) {
+	const slow = 200 * time.Millisecond
+	run := func(wait func(ctx context.Context) error, st stepbox.Step) (*fakeDocker, error) {
+		t.Helper()
+		f := &fakeDocker{}
+		r, _ := newRunner(t, f, func(o *stepbox.Options) {
+			o.StartWait = time.Minute
+			o.MemoryCap = func(ctx context.Context) (string, error) { return "2g", wait(ctx) }
+		})
+		fo, err := r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Network, st.Argv = testNet, []string{"/usr/bin/python3", "app/scripts/collect.py"}
+		_, err = r.Run(context.Background(), fo, st)
+		return f, err
+	}
+	block := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	start := time.Now()
+	f, err := run(block, stepbox.Step{Timeout: 50 * time.Millisecond, WaitInTimeout: true})
+	if !errors.Is(err, stepbox.ErrNoTime) || errors.Is(err, stepbox.ErrBusy) || time.Since(start) > 5*time.Second || len(f.byCmd("run")) != 0 {
+		t.Errorf("err %v after %v, runs %d; want ErrNoTime and no box", err, time.Since(start), len(f.byCmd("run")))
+	}
+	for counted, most := range map[bool]time.Duration{true: 10 * time.Second, false: 10*time.Second + slow} {
+		var began time.Time
+		f, err := run(func(context.Context) error { began = time.Now(); time.Sleep(slow); return nil },
+			stepbox.Step{Timeout: 10 * time.Second, WaitInTimeout: counted})
+		runs := f.byCmd("run")
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("counted %v: %v, %d runs", counted, err, len(runs))
+		}
+		// began is a moment after Run read its clock: a little slack.
+		if got := runs[0].deadline.Sub(began); got > most+50*time.Millisecond || got < most-slow/2 {
+			t.Errorf("counted %v: the box's limit ends %v after the wait began, want about %v", counted, got, most)
+		}
+	}
+}

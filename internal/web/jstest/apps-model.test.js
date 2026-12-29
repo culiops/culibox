@@ -88,12 +88,13 @@ test("each problem kind maps to one fix (or words only)", () => {
     { kind: "app_missing", text: "This CuliBox no longer has this app, so it does not run; delete it to remove its data" },
     { kind: "project_unreadable", text: "The project of this app could not be read; the CuliBox log has the reason" },
     { kind: "stored_choices", text: "x" },
+    { kind: "folder", text: "This project has no folder, so there are no past conversations to read. Choose a folder in the project's settings.", fix: "choose_folder" },
   ] }));
   assert.deepStrictEqual(fixes(m), [
     ["egress", "add_host"], ["account", "open_accounts"], ["connection", "confirm"], ["connection", "add_connection"], ["account_unread", "check_aws_config"],
-    ["app_missing", null], ["project_unreadable", null], ["stored_choices", null],
+    ["app_missing", null], ["project_unreadable", null], ["stored_choices", null], ["folder", "choose_folder"],
   ]);
-  assert.deepStrictEqual(m.problems.map((p) => p.fix && p.fix.label), ["Add to Websites", "Open Accounts", "Choose a connection", "Add AWS access", "Open Credentials", null, null, null]);
+  assert.deepStrictEqual(m.problems.map((p) => p.fix && p.fix.label), ["Add to Websites", "Open Accounts", "Choose a connection", "Add AWS access", "Open Credentials", null, null, null, "Choose a folder"]);
   assert.strictEqual(m.problems[0].fix.host, "ce.us-east-1.amazonaws.com");
   // The words are the server's, first letter up.
   assert.strictEqual(m.problems[0].text, "This project does not allow ce.us-east-1.amazonaws.com");

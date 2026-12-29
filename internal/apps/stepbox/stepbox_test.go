@@ -827,16 +827,17 @@ func TestStderrKeepsTheTail(t *testing.T) {
 	})
 }
 
-// The two inputs that are not step ids: the run's feedback snapshot and the list
-// of repositories, by their exact names. Every other name that is not a step id
-// stays refused.
+// The inputs that are not step ids: the run's feedback snapshot, the list of
+// repositories and the records of past skill runs, by their exact names. Every
+// other name that is not a step id stays refused.
 func TestPrepareAllowsTheEnginesInputsOnly(t *testing.T) {
 	r, _ := newRunner(t, &fakeDocker{}, nil)
 	mk := func(name string) (*stepbox.Folder, error) {
 		return r.Prepare(stepbox.Spec{RunID: runID, StepID: "collect", AppInstance: appInst, App: appFiles(),
 			Inputs: map[string]fs.FS{name: fstest.MapFS{"doc.json": {Data: []byte(`{"version":1}`)}}}})
 	}
-	for input, folder := range map[string]string{stepbox.FeedbackInput: "_feedback", stepbox.GitHubInput: "_github"} {
+	for input, folder := range map[string]string{stepbox.FeedbackInput: "_feedback", stepbox.GitHubInput: "_github",
+		stepbox.SkillRunsInput: "_skill_runs"} {
 		fo, err := mk(input)
 		if err != nil {
 			t.Fatalf("the %s input: %v", input, err)
@@ -849,7 +850,8 @@ func TestPrepareAllowsTheEnginesInputsOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, bad := range []string{"_other", "_feedback2", "_Feedback", "_feedback/x", "../_feedback", "_", "_GitHub", "_github2", "_github/x"} {
+	for _, bad := range []string{"_other", "_feedback2", "_Feedback", "_feedback/x", "../_feedback", "_", "_GitHub", "_github2", "_github/x",
+		"_skill_runs2", "_skill_runs/x", "_skillruns"} {
 		if fo, err := mk(bad); err == nil {
 			r.Remove(fo)
 			t.Errorf("input name %q was accepted", bad)

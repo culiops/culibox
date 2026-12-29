@@ -1576,3 +1576,19 @@ func TestCeilingOverrideOnlyThisMonth(t *testing.T) {
 		}
 	})
 }
+
+// The picked skills are not put in the environment: the step reads them from in/_skill_runs/index.json. The declared type decides, not the
+// shape of the stored value.
+func TestStepEnvLeavesSkillsOut(t *testing.T) {
+	declared := map[string]manifest.Param{"watched": {Type: manifest.ParamSkills}, "note": {Type: "string"}}
+	for name, row := range map[string]string{
+		"a list":   `{"note":"hi","watched":["a","plugin:b"]}`,
+		"a string": `{"note":"hi","watched":"a"}`,
+		"too long": `{"note":"hi","watched":"` + strings.Repeat("a", 2000) + `"}`,
+	} {
+		env, err := stepEnv(row, declared, nil)
+		if err != nil || !slices.Equal(env, []string{"APP_PARAM_NOTE=hi"}) {
+			t.Errorf("%s: env %.200q, err %v", name, env, err)
+		}
+	}
+}

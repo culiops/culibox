@@ -1,10 +1,12 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -485,6 +487,30 @@ func TestFindingsGetCarriesCurrentAnswer(t *testing.T) {
 	}
 }
 
+// A finding's edit reaches the run page as the app wrote it; a finding without one has no "edit" key at all.
+func TestFindingsGetCarriesTheEdit(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	edit := `{"target":"review-notes","changes":[{"old":"a\n<b>","new":"c"}],"lines":["Seen in: 2 runs"],"warn":"Removes a line."}`
+	run := endedWithFindings(g, in, `{"findings":[`+
+		`{"id":"f1","group":"g","title":"t","options":[{"id":"ok","label":"OK"}],"edit":`+edit+`},`+
+		`{"id":"f2","group":"g","title":"t","options":[{"id":"ok","label":"OK"}]}]}`)
+	var v struct {
+		Findings []map[string]any `json:"findings"`
+	}
+	g.decode(g.call("GET", fbBase+run.ID+"/findings", ""), &v)
+	var want any
+	if err := json.Unmarshal([]byte(edit), &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Findings) != 2 || !reflect.DeepEqual(v.Findings[0]["edit"], want) {
+		t.Fatalf("with an edit: %+v", v.Findings)
+	}
+	if _, has := v.Findings[1]["edit"]; has {
+		t.Fatalf("without an edit: %+v", v.Findings[1])
+	}
+}
+
 func TestOpenFindingsCountsOnlyNotCollapsed(t *testing.T) {
 	g := newAppsRig(t)
 	in := g.enable("proj")
@@ -525,5 +551,23 @@ func TestAppsCardRemembersAnUnreadableFindingsList(t *testing.T) {
 	endedWithFindings(g, in, findingsDoc(2, 0))
 	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 2 {
 		t.Fatalf("newer run: %+v", c)
+	}
+}
+
+// An app that reads no past runs, and a finding with no edit, are answered byte for byte as before, with no search.
+func TestFindingsGetWithoutPastRunsHasNoButton(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	doc := `{"findings":[{"id":"f1","group":"g","title":"t","options":[{"id":"later","label":"Later"}],"edit":{"target":"s",` +
+		`"changes":[{"old":"a","new":"b"}],"apply":{"skill":"s","whose":"project","base":"` + strings.Repeat("a", 64) + `"}}}]}`
+	run := endedWithFindings(g, in, doc)
+	before := g.call("GET", fbBase+run.ID+"/findings", "").Body.String()
+	g.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+		t.Error("a skill was looked for")
+		return nil, ErrSkillChanged
+	}
+	after := g.call("GET", fbBase+run.ID+"/findings", "").Body.String()
+	if after != before || strings.Contains(after, `"use"`) || !strings.Contains(after, `"apply"`) {
+		t.Errorf("before %s\nafter %s", before, after)
 	}
 }

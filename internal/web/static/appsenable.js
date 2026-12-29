@@ -14,9 +14,10 @@
 // A4 (plan §8, founder 2026-12-18): a full-access sso_direct connection is refused for the app's steps until the person ticks its box, per
 // connection and per instance; the box is never ticked for them. With no acknowledgement on Credentials yet, the box is off and points there.
 // An app that reads GitHub has a part of its own there: appsgithub.js, with its state in `gh`.
-// pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
-// appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles, and appsgithub.js's appsGhNew, appsGhBlocked, appsGhTrim and appsGhOwn are
-// read bare.
+// A setting of type skills is a list of names, picked from a list of its own (appsskills.js); a required one with none picked is nothing
+// to confirm. pfv-appsenable.js draws it. Classic script: no require in the page; appsmodel.js's APPS_SSO_NOTE, appsTermField, appsIsTerm,
+// appsWaitNew, appsSignsLine, appsSigningLines and appsOwnTroubles, appsgithub.js's appsGhNew, appsGhBlocked, appsGhTrim and appsGhOwn, and
+// appsskills.js's appsSkillsPicked and APPS_SKILLS_PICK are read bare.
 
 const APPS_EN_READING = "Reading what it asks for…";
 // After a preview that failed nothing is being read: the confirm waits for Try again (F3 fix round 1, M1).
@@ -185,6 +186,9 @@ function appsEnReady(st) {
   if (appsEnArr(r.picks).length > 0) return { ok: false, why: APPS_EN_PICK_FIRST };
   const blocked = appsGhBlocked(r);
   if (blocked) return { ok: false, why: blocked };
+  // A required list is never sent empty: there is nothing to watch.
+  const unpicked = (f) => f.type === "skills" && !f.optional && appsSkillsPicked(f.value).length === 0;
+  if (appsEnParamFields(st, r).some(unpicked)) return { ok: false, why: APPS_SKILLS_PICK };
   return { ok: true, why: "" };
 }
 
@@ -220,7 +224,7 @@ function appsEnParamFields(st, r) {
     if (Object.prototype.hasOwnProperty.call(st.params, p.name)) value = st.params[p.name];
     else if (p.value !== undefined && p.value !== null) value = p.value;
     else if (p.default !== undefined && p.default !== null) value = p.default;
-    else value = type === "bool" ? false : "";
+    else value = type === "bool" ? false : type === "skills" ? [] : "";
     return { name: p.name, label: appsEnStr(p.label) || p.name, type, optional: p.optional === true, value };
   });
 }
@@ -233,6 +237,12 @@ function appsEnParamValues(st) {
   for (const f of appsEnParamFields(st, r)) {
     const v = f.value;
     if (f.type === "bool") { out[f.name] = v === true; continue; }
+    if (f.type === "skills") {
+      const names = appsSkillsPicked(v);
+      // An optional one is sent empty too: left out, the server would keep the old list.
+      if (names.length || f.optional) out[f.name] = names;
+      continue;
+    }
     if (v === "" || v === null || v === undefined) continue;
     if (f.type === "number") {
       const n = typeof v === "number" ? v : Number(String(v).trim());
@@ -389,6 +399,10 @@ if (typeof module !== "undefined" && module.exports) {
   if (typeof APPS_SSO_NOTE === "undefined") {
     const { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles } = require("./appsmodel.js");
     Object.assign(globalThis, { APPS_SSO_NOTE, appsTermField, appsIsTerm, appsWaitNew, appsSignsLine, appsSigningLines, appsOwnTroubles });
+  }
+  if (typeof appsSkillsPicked === "undefined") {
+    const { appsSkillsPicked, APPS_SKILLS_PICK } = require("./appsskills.js");
+    Object.assign(globalThis, { appsSkillsPicked, APPS_SKILLS_PICK });
   }
   if (typeof appsGhNew === "undefined") {
     const { appsGhNew, appsGhBlocked, appsGhTrim, appsGhOwn } = require("./appsgithub.js");

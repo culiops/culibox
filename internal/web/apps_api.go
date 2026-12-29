@@ -77,12 +77,15 @@ const (
 	// AppsSkippedStepText is a step whose `when` was false (slice E m1).
 	AppsSkippedStepText = "did not run: its condition was false"
 
-	appsBodyMax      = 16 << 10
-	appsFindingsMax  = findings.MaxBytes // report.json read for the open-finding count
-	appsRunsDefault  = 50
-	appsRunsMax      = 200
-	appsFindingsRuns = 20  // ended runs looked at for the newest report.json
-	appsMintsMax     = 500 // credential rows read for one run
+	appsBodyMax = 16 << 10
+	// appsChoicesBodyMax is for enable and reconfirm, which post the settings:
+	// manifest.MaxSkillNames names of 100 characters are over appsBodyMax.
+	appsChoicesBodyMax = 64 << 10
+	appsFindingsMax    = findings.MaxBytes // report.json read for the open-finding count
+	appsRunsDefault    = 50
+	appsRunsMax        = 200
+	appsFindingsRuns   = 20  // ended runs looked at for the newest report.json
+	appsMintsMax       = 500 // credential rows read for one run
 	// appsOutputMax is the most of a step's output.json served: the runner
 	// keeps no more (runner.MaxOutputJSON, pinned by TestAppsStepOutput).
 	appsOutputMax   = 1 << 20
@@ -135,10 +138,17 @@ type AppsEngine struct {
 	Location *time.Location
 	// Now is the clock; nil = time.Now.
 	Now func() time.Time
+	// Skills are the skills that ran in a project, with what could not be read
+	// (apps_skills.go). Nil: the list is not available.
+	Skills func(ctx context.Context, project string) ([]AppSkill, []string, error)
 	// OpenSession starts the interactive session of Open session (F6) over
 	// the fresh copy of a run's conversation the request carries. Nil: the
 	// button is not offered and the endpoint answers "not available".
 	OpenSession func(ctx context.Context, req AppOpenRequest) (any, error)
+	// FindSkill finds the file of a skill by the digests it may have, for the owner whose, to write it
+	// (apps_skilluse.go). Its errors are ErrSkillChanged, ErrSkillTwice, ErrSkillCopyOnly, else it could not be told.
+	// Nil: no skill is written.
+	FindSkill func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error)
 
 	vm       vmStateCache
 	refuseMu sync.Mutex
@@ -160,6 +170,17 @@ type AppsEngine struct {
 	// too-large file or a read error, and never a run that is running.
 	absentMu sync.Mutex
 	absent   map[string]map[string]uint8
+
+	// skillsOut is the reading of a project's skills that is out now, nil for none.
+	skillsMu  sync.Mutex
+	skillsOut *appsSkillsRead
+
+	// looks holds, by app and kind of answer, the turn to look for its skills (lookAtSkills).
+	looks sync.Map
+
+	// skillWrite holds one token while a skill is used or undone (lockSkillWrites).
+	skillWriteOnce sync.Once
+	skillWrite     chan struct{}
 }
 
 const (
@@ -230,14 +251,14 @@ func (e *AppsEngine) loc() *time.Location {
 // appsRoute is one path under /api/projects/{project}/apps.
 type appsRoute struct {
 	project, app, op, run, file string
-	// sub is "findings" or "feedback" for …/runs/{run}/findings and …/feedback.
+	// sub is "findings", "feedback" or "use" for …/runs/{run}/findings, …/feedback and …/use.
 	sub string
 	// step is the step of …/runs/{run}/output/{step} (file "output.json").
 	step string
 }
 
 // parseAppsRoute splits
-// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /output/{step} | /steps/{step}/open]]]].
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /use | /output/{step} | /steps/{step}/open]]]].
 // A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
@@ -272,7 +293,7 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 		switch parts[5] {
 		case "report.md":
 			rt.file = parts[5]
-		case appsFindingsSub, appsFeedbackSub:
+		case appsFindingsSub, appsFeedbackSub, appsUseSub:
 			rt.sub = parts[5]
 		default:
 			return appsRoute{}, false
@@ -319,10 +340,12 @@ var appsPostOps = map[string]string{
 	appsAllowGitHubOp: "let apps read more on GitHub",
 	appsAddReposOp:    "add repositories to the project",
 	appsGitHubCheckOp: "ask GitHub what is missing",
+
+	appsUndoOp: "undo a change of a skill",
 }
 
 // appsGetOps are the GETs below an app.
-var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true}
+var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true, "skills": true, appsChangesOp: true}
 
 // handleAppsCatalog serves GET /api/apps: the apps this CuliBox has.
 func (s *Server) handleAppsCatalog(w http.ResponseWriter, r *http.Request) {
@@ -395,6 +418,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			what, ok = appsOpenWhat, rt.run != "" && rt.step != ""
 		} else if rt.sub == appsFeedbackSub {
 			what, ok = appsFeedbackWhat, rt.op == "runs"
+		} else if rt.sub == appsUseSub {
+			what, ok = appsUseWhat, rt.op == "runs"
 		} else if rt.run != "" {
 			ok = false
 		}
@@ -408,7 +433,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case http.MethodGet:
-		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || (rt.app == "" && rt.op != "") {
+		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || rt.sub == appsUseSub ||
+			(rt.app == "" && rt.op != "") {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -436,7 +462,7 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	case rt.app == "":
 		e.list(w, r, rt.project)
 	case rt.sub == appsFindingsSub:
-		e.runFindingsGet(w, rt)
+		e.runFindingsGet(r.Context(), w, rt)
 	case rt.step != "":
 		e.output(w, rt)
 	case rt.file != "":
@@ -447,6 +473,10 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		e.runs(w, r, rt)
 	case rt.op == "export":
 		e.export(w, rt)
+	case rt.op == "skills":
+		e.skills(w, r, rt)
+	case rt.op == appsChangesOp:
+		e.skillChangesGet(r.Context(), w, rt)
 	case rt.op == "delete-facts":
 		e.deleteFacts(w, rt)
 	default:
@@ -545,11 +575,18 @@ func decodeAppsBodyOf(w http.ResponseWriter, r *http.Request, v any, max int64) 
 
 func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	svc := e.Svc
-	if rt.sub == appsFeedbackSub {
+	switch rt.sub {
+	case appsFeedbackSub:
 		e.feedback(w, r, rt)
+		return
+	case appsUseSub:
+		e.use(w, r, rt)
 		return
 	}
 	switch rt.op {
+	case appsUndoOp:
+		e.undo(w, r, rt)
+		return
 	case appsOpenOp:
 		e.openSession(w, r, rt)
 		return
@@ -605,7 +642,7 @@ func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) 
 		return
 	case "reconfirm":
 		var req appsConfirmReq
-		if !decodeAppsBody(w, r, &req) {
+		if !decodeAppsBodyOf(w, r, &req, appsChoicesBodyMax) {
 			return
 		}
 		if err := svc.ReconfirmShown(rt.project, rt.app, req.Picks, req.Acked, req.Params, req.shown(), appsActor); err != nil {
@@ -1173,6 +1210,10 @@ func (e *AppsEngine) card(ctx context.Context, in store.Instance, p needs.Projec
 			c.Problems = append(c.Problems, AppsProblem{Kind: "drifted", Text: appsDriftedText, Fix: "reconfirm"})
 		}
 		c.SSOConnections = e.ssoConns(ctx, in.Project, res, record)
+		// Only what was confirmed: a folder nobody confirmed is never named.
+		if c.Approval != nil && same {
+			c.Approval.PastConversations = pastView(m, res)
+		}
 	}
 	c.SignIn = e.signInView(ctx, in)
 	open, why := apps.ApprovalDecision(in, lv)
@@ -2067,6 +2108,8 @@ type appSourceView struct {
 	Actions []string     `json:"aws_actions"`
 	Egress  []string     `json:"egress"`
 	PaidAPI *appPaidView `json:"paid_api,omitempty"`
+	// SkillRuns: the source is records of past skill runs.
+	SkillRuns bool `json:"skill_runs,omitempty"`
 }
 
 type appCatalogView struct {
@@ -2097,7 +2140,8 @@ func catalogView(name, version string, m *manifest.Manifest, loc *time.Location,
 	v := appCatalogView{App: name, Version: version, Summary: m.Summary, Schedule: scheduleView(m.Schedule, "", loc, now),
 		Sources: []appSourceView{}, Steps: []appMapStep{}, Params: paramsView(m, ""), Fits: []string{}}
 	for n, src := range m.Sources {
-		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...)}
+		sv := appSourceView{Name: n, Label: src.Label, Actions: []string{}, Egress: append([]string{}, src.Egress...),
+			SkillRuns: src.SkillRuns != nil}
 		if src.AWS != nil {
 			sv.Actions = append(sv.Actions, src.AWS.Actions...)
 		}
@@ -2202,14 +2246,18 @@ func (e *AppsEngine) previewView(ctx context.Context, rt appsRoute, res *needs.R
 		v.Unmet = append(v.Unmet, unmetProblem(u, at.rev))
 	}
 	stored, hhmm := "", ""
+	var confirmed store.Instance
 	if in, err := e.Store.FindInstance(rt.project, rt.app); err == nil {
 		stored, hhmm, v.Enabled, v.Paused = in.Params, in.ScheduleHHMM, in.Enabled, in.Paused
-		v.Existing = true
+		v.Existing, confirmed = true, in
 	}
 	if cat := e.Svc.Catalog(); cat != nil {
 		if a, ok := cat.Get(rt.app); ok {
 			v.Version = a.Version
 			v.Params = paramsView(a.Manifest, stored)
+			if old, err := apps.ConfirmedManifest(confirmed); err == nil {
+				v.Summary = needs.AddWidenedTools(v.Summary, old, a.Manifest)
+			}
 			v.Schedule = scheduleView(a.Manifest.Schedule, hhmm, e.loc(), e.now())
 			if want := gitHubReads(a.Manifest); len(want) > 0 {
 				v.GitHub = e.gitHubView(rt.project, res, want, at)

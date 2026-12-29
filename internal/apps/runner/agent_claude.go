@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/stepbox"
 )
 
@@ -27,8 +28,9 @@ const (
 	headlessMCPFile      = "mcp.json"
 )
 
-// claudeTools are the only built-in tools the agent is offered (--tools) and
-// the pinned permissions.allow, the same list (R8, amended in C4 fix round 1).
+// claudeTools are the most built-in tools an agent is offered (--tools) and
+// allowed by the pinned permissions.allow, the same list (R8, amended in C4 fix
+// round 1); a step may ask for fewer (toolsFor).
 // A tool never offered cannot be attempted, so WebFetch and WebSearch never
 // become denied_tool (WebSearch runs server-side through the API host, so it
 // must stay off). Bash is allowed whole: the agent reads the inputs and the
@@ -38,16 +40,34 @@ const (
 // box is the fence: no credentials, API-only egress, a state copy thrown away.
 var claudeTools = []string{"Read", "Glob", "Grep", "Bash", "Write", "Edit"}
 
+// claudeReadTools are claudeTools without the ones that run or write.
+var claudeReadTools = []string{"Read", "Glob", "Grep"}
+
+// toolsFor is what a step that asks for kind (manifest.Step.Tools) is offered
+// and allowed: "" all of claudeTools, "read" claudeReadTools, anything else
+// nothing (a stored manifest is not validated again). Never nil: nothing is
+// written as [] in the settings, not null.
+func toolsFor(kind string) []string {
+	switch kind {
+	case "":
+		return claudeTools
+	case manifest.ToolsRead:
+		return claudeReadTools
+	}
+	return []string{}
+}
+
 // claudeTrafficEnv keeps Claude Code to its API host (H1: with it, -p needs
 // only api.anthropic.com, needs.AgentHosts).
 const claudeTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
 
 // headlessArgv is the agent's argv: one unattended prompt read from stdin (R9:
 // the prompt never goes into argv), a known session id, the result stream, the
-// output schema, the step's money cap, the model, only the claudeTools, and the
-// pinned config with only user settings (the fresh step home has none) and no
-// MCP server. An empty model leaves the account's default.
-func headlessArgv(sessionID string, schema []byte, usd float64, model string) []string {
+// output schema, the step's money cap, the model, only the step's tools
+// (toolsFor; --tools "" offers none), and the pinned config with only user
+// settings (the fresh step home has none) and no MCP server. An empty model
+// leaves the account's default.
+func headlessArgv(sessionID string, schema []byte, usd float64, model, tools string) []string {
 	argv := []string{
 		claudeBin, "-p",
 		"--session-id", sessionID,
@@ -59,7 +79,7 @@ func headlessArgv(sessionID string, schema []byte, usd float64, model string) []
 		argv = append(argv, "--model", model)
 	}
 	return append(argv,
-		"--tools", strings.Join(claudeTools, ","),
+		"--tools", strings.Join(toolsFor(tools), ","),
 		"--settings", stepbox.AgentDir+"/"+headlessSettingsFile,
 		"--setting-sources", "user",
 		"--strict-mcp-config",
@@ -79,10 +99,10 @@ type claudeSettings struct {
 }
 
 // headlessConfig is the content of the pinned config files, by file name.
-func headlessConfig(model string) (map[string][]byte, error) {
+func headlessConfig(model, tools string) (map[string][]byte, error) {
 	var s claudeSettings
 	s.Model = model
-	s.Permissions.Allow = claudeTools
+	s.Permissions.Allow = toolsFor(tools)
 	settings, err := json.Marshal(s)
 	if err != nil {
 		return nil, err

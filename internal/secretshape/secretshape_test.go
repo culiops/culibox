@@ -59,3 +59,29 @@ func TestFind(t *testing.T) {
 		t.Error("zeros hit")
 	}
 }
+
+// TokenAt looks for a stem first: no shape of the rule may be lost to that.
+func TestTokenAt(t *testing.T) {
+	long := strings.Repeat("a1B2", 10)
+	for _, s := range []string{
+		"s" + "k-" + long[:16], "s" + "k_live_" + long[:16], "s" + "k_test_" + long[:16],
+		"gh" + "p_" + long[:30], "gh" + "o_" + long[:30], "gh" + "u_" + long[:30], "gh" + "s_" + long[:30], "gh" + "r_" + long[:30],
+		"git" + "hub_pat_" + long[:20], "xo" + "xa-" + long[:10], "xo" + "xs-" + long[:10],
+		"gl" + "pat-" + long[:20], "AI" + "za" + long[:35], "f" + "c-" + strings.Repeat("0a", 12), "tv" + "ly-" + long[:16],
+	} {
+		if got := TokenAt([]byte(s + " and more")); string(got) != s {
+			t.Errorf("TokenAt(%q) = %q", s, got)
+		}
+		if got := TokenAt([]byte(" " + s)); got != nil {
+			t.Errorf("behind a space %q: %q", s, got)
+		}
+		if got := TokenAt([]byte(s[:len(s)-1])); got != nil {
+			t.Errorf("a byte short %q: %q", s, got)
+		}
+	}
+	for _, s := range []string{"", "s", "gh", "sk-SK", "plain words here and there"} {
+		if got := TokenAt([]byte(s)); got != nil {
+			t.Errorf("TokenAt(%q) = %q", s, got)
+		}
+	}
+}

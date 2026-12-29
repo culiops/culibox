@@ -134,7 +134,7 @@ func startUnattended(d unattendedDeps) *unattendedWire {
 // use gives the setup the apps service. Without one no press writes a record.
 func (w *unattendedWire) use(svc *apps.Service, pj appsProjects) {
 	if w != nil {
-		w.engine.Store(&unattendedApps{svc, appsProject(pj, nil)})
+		w.engine.Store(&unattendedApps{svc, appsProject(pj, "", nil)})
 	}
 }
 

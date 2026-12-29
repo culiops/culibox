@@ -520,7 +520,7 @@ function pfappSeeBox(see) {
   const box = pfvMk("div", "appsee");
   for (const g of see.groups) {
     const el = pfvMk("div", "appsee-group");
-    const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" || g.kind === "github" ? "" : " mono"));
+    const ul = pfvMk("ul", "appsee-list t-sm" + (g.kind === "paid" || g.kind === "github" || g.kind === "past" ? "" : " mono"));
     for (const item of g.items) ul.append(pfvMk("li", null, item));
     el.append(pfvMk("p", "appsee-head t-sm", g.head));
     if (g.signs) {
@@ -534,7 +534,7 @@ function pfappSeeBox(see) {
       for (const n of g.repos.items) names.append(pfvMk("li", null, n));
       el.append(pfvMk("p", "appsee-head t-sm", g.repos.head), names);
     }
-    if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited ? "muted" : "pfapp-warn"), g.note));
+    if (g.note) el.append(pfvMk("p", "appsee-note t-sm " + (g.limited === false ? "pfapp-warn" : "muted"), g.note));
     box.append(el);
   }
   if (see.approved) box.append(pfvMk("p", "appsee-when t-sm muted", see.approved));
@@ -600,6 +600,9 @@ function pfappFixButton(c, p, phone, busy) {
     case "add_connection":
       if (!phone) go = () => pfappAddConnection(c);
       break;
+    case "choose_folder":
+      if (!phone) go = () => pfappChooseFolder(c);
+      break;
     case "confirm":
       if (pfappHooks.confirm) go = () => pfappHooks.confirm(c, p);
       break;
@@ -662,6 +665,12 @@ async function pfappLeaveTo(tab, phone) {
 function pfappAddConnection(c) {
   if (typeof pfvState !== "undefined" && pfvState.name === c.project && typeof pfvOpenAdd === "function") pfvOpenAdd("access");
   else if (typeof pfvOpenAccessFor === "function") pfvOpenAccessFor(c.project);
+}
+
+// pfappChooseFolder: the Folder block open, for the project on screen (another project: its Folder block).
+function pfappChooseFolder(c) {
+  if (typeof pfvState !== "undefined" && pfvState.name === c.project && typeof pfvOpenBlock === "function") pfvOpenBlock("folder");
+  else if (typeof pfvOpenAccessFor === "function") pfvOpenAccessFor(c.project, "folder");
 }
 
 // --- the actions -------------------------------------------------------------------------------------------------------------------------

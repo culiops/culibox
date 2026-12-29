@@ -20,8 +20,9 @@
 // as text in a <pre>. The recreate command of a failed step lives only in the log (Outcome.Err): a step shows its reason, nothing to copy.
 //
 // Classic script: every top-level name starts with apprun/APPRUN_ (apprunmodel.js's are appRun/APP_RUN_). Read bare at call time:
-// apprunmodel.js, appsmodel.js, mdsafe.js's mdRenderFragment, the vendored marked and DOMPurify, app.js's api and sysNoteSignedOut,
-// shell.js's openDialog, pagehost.js's currentPage and pfv-apps.js's pfappRegisterHook, pfappOpenFromLibrary and pfappReload.
+// apprunmodel.js, apprunedit.js's apprunEditBlock, apprunuse.js, appsmodel.js, mdsafe.js's mdRenderFragment, the vendored marked and DOMPurify,
+// app.js's api and sysNoteSignedOut, shell.js's openDialog, pagehost.js's currentPage and pfv-apps.js's pfappRegisterHook,
+// pfappOpenFromLibrary and pfappReload.
 
 const APPRUN_ID = "app-runs-page";
 const APPRUN_TOO_LARGE = "This report is too large to show here.";
@@ -37,7 +38,10 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   another run and back (F6 review m4); openErr ({step, msg} of the last refusal, null when none);
 //   wantReport (Latest report: scroll to the report and focus it once it is drawn),
 //   findings (null | {state: "none" | "loading" | "err" | "ok", msg, error, open, setAside, asideOpen, busy (finding ids being saved), errs (id -> refusal line)}:
-//   the findings of the run's report.json and the buttons that mark them).
+//   the findings of the run's report.json and the buttons that mark them),
+//   use (null | apprunuse.js apprunUseNew: what CuliBox wrote into skills for this app; the writes under way are apprunUseUnder's, outside
+//   the view), findingsAsk (the latest findings read asked for), looked (null | {run, end}: how Look again ended while run was being read),
+//   histWarn (the warning of a run Look again started that no row on screen says, said on All runs).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -101,7 +105,7 @@ function apprunOpen(card, run, opts) {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "", see: false,
     pollTimer: null, polling: false, opening: "", openingRun: "", openErr: null, wantReport: !!(opts && opts.focus === "report"),
-    findings: null,
+    findings: null, use: null, looked: null, histWarn: "",
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -189,7 +193,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", see: false, openErr: null, findings: null });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", see: false, openErr: null, findings: null, use: null, histWarn: "" });
   apprunPaint();
   let d;
   try {
@@ -333,18 +337,26 @@ async function apprunReport(st, run) {
 async function apprunFindings(st, run) {
   if (!appRunWantsFindings(st.detail)) return;
   st.findings = { state: "loading" };
+  const looked = st.looked && st.looked.run === run ? st.looked.end : null;
+  const use = apprunUseNew();
+  st.use = use;
+  st.looked = null;
+  apprunUseRead(st, run, false).then(() => apprunPaint()); // not one with the findings: neither waits for the other
   let r;
   try {
-    r = await apprunAsk(appRunFindingsPath(st.project, st.app, run));
+    st.findingsAsk = apprunAsk(appRunFindingsPath(st.project, st.app, run)); // a write that ends meanwhile waits on it (apprunUseSend)
+    r = await st.findingsAsk;
   } catch (e) {
-    if (st !== apprunSt || st.run !== run) return;
+    // st.use !== use: the run was read anew, or another one opened, since this read was asked: its answer is old.
+    if (st !== apprunSt || st.use !== use) return;
     st.findings = e && e.status === 404 ? { state: "none" } : { state: "err", msg: apprunErr(e, "The findings could not be read") };
     apprunPaint();
     return;
   }
-  if (st !== apprunSt || st.run !== run) return;
+  if (st !== apprunSt || st.use !== use) return;
   const rows = appRunFindingsRows(r);
   st.findings = { state: "ok", error: rows.error, open: rows.open, setAside: rows.setAside, asideOpen: false, busy: new Set(), errs: new Map() };
+  if (looked) apprunUseEnd(st, looked);
   apprunPaint();
 }
 
@@ -356,6 +368,7 @@ async function apprunMark(row, answer, key) {
   const run = st.run;
   f.busy.add(row.id);
   f.errs.delete(row.id);
+  st.use.rowErrs.delete(row.id);
   apprunPaint();
   let r = null;
   let fail = "";
@@ -373,6 +386,7 @@ async function apprunMark(row, answer, key) {
   else {
     const opt = row.options.find((x) => x.id === answer);
     row.answer = { id: answer, label: opt ? opt.label : answer, at: appRunStr(appRunObj(r).at) };
+    st.use.acted.delete(row.id); // this answer is newer than any a read after a write could still owe the row
   }
   apprunPaint();
   const again = apprunKeyed.get(key);
@@ -630,6 +644,11 @@ function apprunAlert(text) {
 function apprunHistoryNodes(st) {
   const h = st.hist;
   const out = [apprunTools(apprunBtn("Read again", "btn btn-sm", () => apprunAgain(), "again"))];
+  if (st.histWarn) {
+    const warn = apprunMk("p", "apprun-warn t-sm", st.histWarn);
+    warn.setAttribute("role", "alert");
+    out.push(warn);
+  }
   if (h.err) out.push(apprunAlert(h.err));
   if (!h.loaded && h.loading) out.push(apprunMk("p", "apprun-wait t-sm muted", "Reading the runs…"));
   else if (h.loaded && !h.rows.length) out.push(apprunMk("p", "apprun-empty t-sm muted", "No runs yet"));
@@ -675,6 +694,7 @@ function apprunDetailNodes(st) {
   out.push(apprunReportSection(st, d));
   const fsec = apprunFindingsSection(st);
   if (fsec) out.push(fsec);
+  out.push(...apprunUseChanges(st));
   return out;
 }
 
@@ -898,9 +918,11 @@ function apprunFindingRow(f, row) {
   if (row.group) meta.append(apprunMk("span", "apprun-finding-group", row.group));
   if (row.answer) meta.append(apprunMk("span", "apprun-finding-mark", "Marked: " + row.answer.label));
   if (meta.children.length > 0) box.append(meta);
+  // Before the answers: the person judges the words, then answers.
+  if (row.edit) box.append(apprunEditBlock(row.edit, "edit:" + row.id, apprunUseParts(row)));
   const btns = apprunMk("div", "apprun-finding-btns");
-  const busy = f.busy.has(row.id);
-  for (const o of row.options) {
+  const busy = f.busy.has(row.id) || apprunUseWriting(row.id);
+  for (const o of apprunUseOptions(row)) {
     const key = "finding:" + row.id + ":" + o.id;
     const on = !!(row.answer && row.answer.id === o.id); // the current answer: pressed (an accent ring, app.css), apart from focus
     const b = apprunBtn(o.label, "btn btn-sm", () => apprunMark(row, o.id, key), key);
@@ -908,7 +930,7 @@ function apprunFindingRow(f, row) {
     b.setAttribute("aria-pressed", on ? "true" : "false");
     btns.append(b);
   }
-  box.append(btns);
+  if (btns.children.length > 0) box.append(btns);
   const err = f.errs.get(row.id);
   if (err) box.append(apprunAlert(err));
   return box;

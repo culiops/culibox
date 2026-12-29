@@ -14,6 +14,7 @@ package main
 // Sched from serve (appsEng in main.go).
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,7 +41,9 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/egress"
+	"github.com/culiops/culibox/internal/library"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/skillruns"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -103,8 +106,9 @@ func appsProjectsReadable(pj appsProjects) error {
 // (policyFor: unbound or egress_open is open, else egress.Effective);
 // headless says whether the project's account can run an agent unattended
 // (launcher.HeadlessReady: HeadlessAuth's rules as a presence check, so the
-// cards and the Library's fits decrypt nothing).
-func appsProject(pj appsProjects, headless func(project string) error) func(string) (needs.Project, error) {
+// cards and the Library's fits decrypt nothing). home is the person's home, only
+// to show the skill folder as ~/…; "" from a caller that shows none of it.
+func appsProject(pj appsProjects, home string, headless func(project string) error) func(string) (needs.Project, error) {
 	return func(name string) (needs.Project, error) {
 		if err := appsProjectsReadable(pj); err != nil {
 			return needs.Project{}, err
@@ -113,7 +117,7 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		if !ok {
 			return needs.Project{}, apps.ErrNoProject
 		}
-		out := needs.Project{Account: p.Account}
+		out := needs.Project{Account: p.Account, SkillFolder: appsSkillFolder(p), Home: home, SkillBoxes: p.DefaultCwd != ""}
 		for _, c := range bs.AWSConns {
 			out.AWSConnections = append(out.AWSConnections, appsNeedsConn(c))
 		}
@@ -129,6 +133,252 @@ func appsProject(pj appsProjects, headless func(project string) error) func(stri
 		}
 		return out, nil
 	}
+}
+
+// appsSkillFolder is the folder of the Host whose past conversations are a
+// project's: the repository it copies, else its default folder; "" for none.
+// Never the copy: a box writes there. The summary a person confirms, its hash
+// and the records collected are all of this one folder.
+func appsSkillFolder(p config.AgentConfig) string {
+	dir := cmp.Or(p.CloneOf, p.DefaultCwd)
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
+// appsSkillProject is what skillruns is told of a project, read from the config
+// now: the one for the step's input and the picker's list alike.
+func appsSkillProject(d appsDeps) func(name string) (skillruns.Project, error) {
+	var keyFor func(workspace, account, profile string) string
+	if d.layer != nil && d.layer.boxes != nil {
+		keyFor = d.layer.boxes.ConversationsKeyFor
+	}
+	var other func(string) string
+	if d.canonical != nil {
+		other = otherAccountName(d.canonical)
+	}
+	return func(name string) (skillruns.Project, error) {
+		if err := appsProjectsReadable(d.projects); err != nil {
+			return skillruns.Project{}, err
+		}
+		p, _, ok := d.projects.GetWithBindings(name)
+		if !ok {
+			return skillruns.Project{}, apps.ErrNoProject
+		}
+		out := skillruns.Project{Name: name, Folder: appsSkillFolder(p)}
+		// What a box's work comes home into, of whatever project: by it the
+		// texts a box can write are marked.
+		for _, o := range d.projects.All() {
+			if o.CloneOf != "" {
+				out.CopiedFrom = append(out.CopiedFrom, o.CloneOf)
+			}
+		}
+		if keyFor != nil {
+			var accounts []string
+			if d.accounts != nil {
+				accounts = d.accounts()
+			}
+			// Its boxes start in the default folder: the copy, for a project
+			// that works on one.
+			out.BoxKeys = skillruns.ConversationKeys(keyFor, p.DefaultCwd, name, accounts, other)
+		}
+		return out, nil
+	}
+}
+
+// accountNames is the names of the agent accounts, as list gives them now.
+func accountNames(list func() []account.Resolved) func() []string {
+	return func() []string {
+		var out []string
+		for _, a := range list() {
+			out = append(out, a.Name)
+		}
+		return out
+	}
+}
+
+// appsSkillWhose is whose a skill is, as an app is told it. Only a Library skill
+// that is a copy from this machine has a source the person edits; any other
+// entry, and one the Library cannot be asked about, is told as a plugin's, so
+// that a suggestion becomes a rule of the project.
+func appsSkillWhose(d appsDeps, name, whose string) string {
+	if whose != skillruns.WhoseLibrary {
+		return whose
+	}
+	// The entry's name is what follows the plugin's in "<plugin>:<skill>".
+	_, skill, _ := strings.Cut(name, ":")
+	if d.libraryCopy != nil && d.libraryCopy(skill) {
+		return whose
+	}
+	return skillruns.WhosePlugin
+}
+
+// appsLibraryEntries is what appsCopyOf asks of the Library's store.
+type appsLibraryEntries interface {
+	LoadErr() error
+	Get(library.Kind, string) (library.Entry, bool)
+}
+
+// appsLibraryCopy is appsDeps.libraryCopy for the Library's store; nil when the
+// Library is off.
+func appsLibraryCopy(st *library.Store) func(string) bool {
+	if st == nil {
+		return nil
+	}
+	return appsCopyOf(st)
+}
+
+// appsCopyOf says whether the Library's skill of that name is a copy from this
+// machine. A list that was not read whole answers no.
+func appsCopyOf(lib appsLibraryEntries) func(string) bool {
+	return func(name string) bool {
+		if lib.LoadErr() != nil {
+			return false
+		}
+		e, ok := lib.Get(library.KindSkill, name)
+		return ok && e.Source.Type == library.SourceHost
+	}
+}
+
+// appsLibrarySource is appsDeps.librarySource for the Library's store; nil when
+// the Library is off.
+func appsLibrarySource(st *library.Store) func(bool, string) (string, bool) {
+	if st == nil {
+		return nil
+	}
+	return appsSourceOf(st)
+}
+
+// appsSourceOf says where the Library's entry of a skill, or (plugin) of a
+// plugin, was made from, as skillruns.Collector.LibrarySource asks it: the path
+// on this machine of a copy from here, "" for one of a repository or shipped
+// with CuliBox. Anything else, and a list that was not read whole, is not known.
+func appsSourceOf(lib appsLibraryEntries) func(bool, string) (string, bool) {
+	return func(plugin bool, name string) (string, bool) {
+		kind := library.KindSkill
+		if plugin {
+			kind = library.KindPlugin
+		}
+		if lib.LoadErr() != nil {
+			return "", false
+		}
+		e, ok := lib.Get(kind, name)
+		switch {
+		case !ok:
+			return "", false
+		case e.Origin == library.OriginShipped || e.Source.Type == "git":
+			return "", true
+		case e.Source.Type == library.SourceHost:
+			return e.Source.Path, e.Source.Path != ""
+		}
+		return "", false
+	}
+}
+
+// appsReadTime is what a step's reading of past runs may take. Nobody waits for it, and a month of conversations takes
+// over a minute on a busy machine. The skills picker, which a person waits for, keeps the collector's default. A variable so that a test can lower it.
+var appsReadTime = 5 * time.Minute
+
+// appsSkillRuns is the runner's collector of past skill runs
+// (runner.Config.SkillRuns). It says which folder of the Host it read.
+func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, string, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir, LibrarySource: d.librarySource,
+		Clock: skillruns.Limits{Time: appsReadTime}}
+	return func(ctx context.Context, name string, skills []string) (skillruns.Input, string, error) {
+		p, err := project(name)
+		if err != nil {
+			return skillruns.Input{}, "", err
+		}
+		in, err := c.Collect(ctx, p, skills)
+		for i, s := range in.Skills {
+			in.Skills[i].Whose = appsSkillWhose(d, s.Name, s.Whose)
+		}
+		return in, p.Folder, err
+	}
+}
+
+// appsSeenSkills is the list the skills picker offers (web.AppsEngine.Skills).
+// The web shows and logs nothing of an error, so its class is logged here.
+func appsSeenSkills(d appsDeps) func(context.Context, string) ([]web.AppSkill, []string, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	return func(ctx context.Context, name string) ([]web.AppSkill, []string, error) {
+		var seen []skillruns.SeenSkill
+		var notRead []string
+		p, err := project(name)
+		if err == nil {
+			// The unmet need's words: an empty list alone would read as no runs.
+			if cfg, _, ok := d.projects.GetWithBindings(name); ok && cfg.DefaultCwd == "" && p.Folder == "" {
+				return []web.AppSkill{}, []string{needs.NoFolderText}, nil
+			}
+			seen, notRead, err = c.Seen(ctx, p)
+		}
+		if err != nil {
+			if d.logf != nil {
+				d.logf("apps: your past runs could not be read: %s", runner.SkillRunsErrClass(err))
+			}
+			return nil, nil, err
+		}
+		out := make([]web.AppSkill, len(seen))
+		for i, s := range seen {
+			out[i] = web.AppSkill{Name: s.Name, Whose: appsSkillWhose(d, s.Name, s.Whose), Place: s.Place, Runs: s.Runs}
+		}
+		return out, notRead, nil
+	}
+}
+
+// appsFindSkill is what writes a skill on the person's click (web.AppsEngine.FindSkill): the collector's finder, over
+// the project as the config has it now, with the errors the page words for itself. A skill of neither the project nor
+// the person (a Library's, a plugin's) is not one it finds.
+func appsFindSkill(d appsDeps) func(context.Context, string, string, string, []string) (web.SkillFile, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	return func(ctx context.Context, name, skill, whose string, accept []string) (web.SkillFile, error) {
+		p, err := project(name)
+		if err != nil {
+			return nil, err
+		}
+		f, err := c.FindSkill(ctx, p, skill, whose, accept)
+		if err != nil {
+			return nil, appsSkillErr(err)
+		}
+		return appsSkillFile{f}, nil
+	}
+}
+
+// appsSkillErr is an error of skillruns' finder as the web layer knows it. Any other says nothing of the skill and
+// stays as it is.
+func appsSkillErr(err error) error {
+	switch {
+	case errors.Is(err, skillruns.ErrSkillChanged):
+		return web.ErrSkillChanged
+	case errors.Is(err, skillruns.ErrSkillTwice):
+		return web.ErrSkillTwice
+	case errors.Is(err, skillruns.ErrSkillReadOnly):
+		return web.ErrSkillReadOnly
+	case errors.Is(err, skillruns.ErrSkillTooLong):
+		return web.ErrSkillTooLong
+	case errors.Is(err, skillruns.ErrSkillNotWritable):
+		return web.ErrSkillCopyOnly
+	}
+	return err
+}
+
+// appsSkillFile is a found skill's file as web.SkillFile.
+type appsSkillFile struct{ f *skillruns.SkillFile }
+
+func (s appsSkillFile) Text() string             { return s.f.Text }
+func (s appsSkillFile) SHA() string              { return s.f.SHA }
+func (s appsSkillFile) Place() string            { return s.f.Place }
+func (s appsSkillFile) PathSHA() string          { return s.f.PathSHA }
+func (s appsSkillFile) Close() error             { return s.f.Close() }
+func (s appsSkillFile) Writes(text string) error { return appsSkillErr(s.f.Writes(text)) }
+
+func (s appsSkillFile) Replace(text string) (string, error) {
+	sha, err := s.f.Replace(text)
+	return sha, appsSkillErr(err)
 }
 
 // appsNeedsConn is one connection as needs sees it. AccountID is
@@ -226,6 +476,17 @@ type appsDeps struct {
 	broker   *brokerService
 	projects appsProjects
 	headless func(project string) error // launcher.HeadlessReady: a presence check, nothing decrypted
+	// home is the person's home: the records of past skill runs are read under
+	// it, and a summary shows a folder under it as ~/….
+	home string
+	// libraryCopy says whether the Library's skill of that name is a copy from
+	// this machine (appsLibraryCopy); nil = it cannot be asked.
+	libraryCopy func(name string) bool
+	// librarySource says where a Library copy was made from
+	// (appsLibrarySource); nil = it cannot be asked.
+	librarySource func(plugin bool, name string) (string, bool)
+	// accounts names the agent accounts (account.Store.List); nil = none named.
+	accounts func() []string
 	// canonical is account.Store.Canonical, for the account the summary shows;
 	// nil = the name as stored.
 	canonical func(name string) string
@@ -257,7 +518,7 @@ type appsParts struct {
 }
 
 func appsWiring(d appsDeps) appsParts {
-	stored := appsProject(d.projects, d.headless)
+	stored := appsProject(d.projects, d.home, d.headless)
 	project := func(name string) (needs.Project, error) {
 		out, err := stored(name)
 		out.OnDefault = err == nil && d.canonical != nil && d.canonical(out.Account) == account.Default
@@ -277,6 +538,8 @@ func appsWiring(d appsDeps) appsParts {
 		Project: project,
 		Audit:   d.audit,
 		DataDir: d.dataDir,
+		// The records of past skill runs, for the step whose source asks.
+		SkillRuns: appsSkillRuns(d),
 	}
 	if d.layer != nil {
 		p.run.Ready = appsReady(d.layer.appsPrepare, d.layer.vmOffByHand, d.logf)
@@ -297,7 +560,7 @@ func appsWiring(d appsDeps) appsParts {
 // hang. The scheduler calls it without its lock; apps.ApprovalDecision, the
 // gate itself, only compares under it.
 func appsApprovalLive(pj appsProjects, un *unattendedWire, latest func(instanceID string) (permission.Request, error), now func() time.Time) func(store.Instance) apps.Live {
-	project := appsProject(pj, nil)
+	project := appsProject(pj, "", nil)
 	if now == nil {
 		now = time.Now
 	}
@@ -324,7 +587,7 @@ func appsScheduleConfig(st *store.Store, rn schedule.Runner, svc *apps.Service, 
 		// connections are the instance's own from the live project, and the
 		// renew is the SDK's refresh of the host's cached SSO token.
 		SignInLead:  d.cfg.AppsSignInLead(),
-		SignInConns: appsSignInConns(appsProject(d.projects, d.headless), appsConns(d.projects), st.LatestRequest),
+		SignInConns: appsSignInConns(appsProject(d.projects, "", d.headless), appsConns(d.projects), st.LatestRequest),
 		SignInRenew: func(ctx context.Context, c config.AWSConnection) error {
 			return broker.RenewSSO(ctx, c.SourceProfile)
 		},
@@ -376,7 +639,7 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 // appsWeb is the apps API's view of the engine (slice F1): its handles (nil
 // when the store could not be opened, and then every apps endpoint answers
 // "apps unavailable"), the one project adapter with the headless token read
-// (R13; the card's problems), the VM-off mark (F5), the credential rows of
+// (R13; the card's problems), the finder that a skill is written with, the VM-off mark (F5), the credential rows of
 // the step principals (mints, broker.Audit.StepRows), the names of the
 // connections that sign in through IAM Identity Center (founder F2 line), and the
 // projects themselves for the GitHub presses.
@@ -385,9 +648,9 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 		return &web.AppsEngine{}
 	}
 	d := e.deps
-	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.headless),
+	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.home, d.headless),
 		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn),
-		Projects: d.projects, ReposElsewhere: webReposElsewhere}
+		Projects: d.projects, ReposElsewhere: webReposElsewhere, Skills: appsSeenSkills(d), FindSkill: appsFindSkill(d)}
 	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
 	if e.Svc != nil {
 		w.Store = e.Store

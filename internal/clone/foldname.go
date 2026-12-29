@@ -43,6 +43,10 @@ func foldKey(s string) string {
 	}, norm.NFD.String(cases.Fold().String(norm.NFD.String(s))))
 }
 
+// FoldKey is foldKey, for a caller that asks whether two paths can be one
+// folder.
+func FoldKey(s string) string { return foldKey(s) }
+
 // skippedInNames is a superset of Unicode's Default_Ignorable_Code_Point: format
 // characters (zero width joiners, direction marks, soft hyphen, BOM) and variation
 // selectors.

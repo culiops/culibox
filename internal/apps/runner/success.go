@@ -60,8 +60,11 @@ type AgentResult struct {
 	PermissionDenials int
 	StructuredOutput  json.RawMessage
 	CostUSD           float64
-	NumTurns          int
-	SessionID         string
+	// CostKnown: the stream reported CostUSD. A step with each counts an
+	// estimate for a conversation that did not.
+	CostKnown bool
+	NumTurns  int
+	SessionID string
 	// Model is the model the agent says it ran with (the provider's own word),
 	// "" when the stream did not say.
 	Model string

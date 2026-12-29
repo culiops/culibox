@@ -183,6 +183,7 @@ function page(over, o) {
       if (box.apiFail && box.apiFail.test(p)) throw Object.assign(new Error("the server said no"), { status: 500 });
       if (box.apiThrow) { const e = box.apiThrow(p); if (e) throw e; }
       if (p === P) return { app: box.card };
+      if (p === P + "/skill-changes") return { changes: [] }; // nothing written into a skill (apprunuse.test.js has the list)
       const m = /^\/api\/projects\/infra-prod\/apps\/cost-watch\/runs\?limit=50(?:&before=([0-9a-f]+))?$/.exec(p);
       if (m) return JSON.parse(JSON.stringify(box.runsPages[m[1] || ""] || { runs: [] }));
       if (/\/runs\/[0-9a-f]{16}\/findings$/.test(p)) {
@@ -208,7 +209,7 @@ function page(over, o) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "apprunmodel.js", "mdsafe.js", "apprunedit.js", "apprunuse.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   const fireTimers = () => { const due = [...timers.values()]; timers.clear(); for (const t of due) t.fn(); };
   return { box, els, doc, body: els["apprun-body"], fireTimers, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
@@ -244,7 +245,7 @@ test("the real pfv-apps.js takes both hooks (runs is a hook name it knows)", () 
   const box = { document: { addEventListener() {} }, console, Set, Map, Object, Array, String, JSON, Promise, Date, Math, Error };
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "pfv-apps.js", "apprunmodel.js", "mdsafe.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "pfv-apps.js", "apprunmodel.js", "mdsafe.js", "apprunedit.js", "apprunuse.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   assert.strictEqual(new vm.Script('typeof pfappHooks.runDetail + " " + typeof pfappHooks.runs').runInContext(ctx), "function function");
 });
 
@@ -1558,6 +1559,33 @@ test("findings: a running run that ends is asked for its findings once it has en
   await tick();
   assert.ok(sectionOf(t), "drawn once the run has ended");
   assert.strictEqual(t.box.gets.filter(([p]) => p.endsWith("/findings")).length, 1);
+});
+
+test("findings: an edit stands between the finding's words and its answers, set aside or not; a finding without one is drawn as before", async () => {
+  const f = FINDINGS();
+  const edit = (target) => ({ target, changes: [{ old: "a", new: "b" }], warn: "Removes a line." });
+  f.findings[0].edit = edit("review-notes");
+  f.findings[2].edit = edit("set-aside-notes");
+  const copied = [];
+  const t = await openDetail({ findings: f, copyText: (text, done) => { copied.push(text); done(true); }, setTimeout: () => 0 });
+  const parts = (title) => rowOf(t, title).children.map((n) => n.className);
+  assert.deepStrictEqual(parts("Two instances are untagged"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-edit", "apprun-finding-btns"]);
+  assert.deepStrictEqual(parts("A NAT gateway moved 3 GB"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-finding-btns"]);
+  assert.deepStrictEqual(parts("A tiny thing"), ["apprun-finding-head", "apprun-finding-meta t-sm muted", "apprun-edit", "apprun-finding-btns"]);
+  btn(rowOf(t, "A tiny thing"), "Copy").click();
+  assert.deepStrictEqual(copied, ["Removes a line.\n\nIn set-aside-notes, replace:\na\n\nwith:\nb"]);
+});
+
+test("findings: a repaint keeps the keyboard on the Copy of the same finding", async () => {
+  const f = FINDINGS();
+  for (const i of [0, 1]) f.findings[i].edit = { target: "review-notes", changes: [{ old: "a", new: "b" }] };
+  const t = await openDetail({ findings: f });
+  const copy = () => btn(rowOf(t, "A NAT gateway moved 3 GB"), "Copy");
+  const before = copy();
+  before.focus();
+  t.run("apprunPaint()");
+  assert.ok(copy() !== before, "the row was drawn again");
+  assert.ok(t.box.document.activeElement === copy(), "the new Copy of that row has the focus");
 });
 
 // ---- an app that reads GitHub ----------------------------------------------------------------------------------------------------------

@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/hidden"
 )
 
 // summarize builds the one plain-words summary a person confirms (spec §5.2).
@@ -47,6 +49,9 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 	}
 
 	parts := make([]string, 0, 8)
+	if past := skillRunsReads(m, p, r); past != "" {
+		parts = append(parts, past)
+	}
 	if len(reads) == 0 {
 		parts = append(parts, "Reads no cloud account")
 	} else {
@@ -79,11 +84,7 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 
 	when, per := describeSchedule(m.Schedule.Default)
 	if r.Agent {
-		acct := "the default account"
-		if p.Account != "" && !p.OnDefault {
-			acct = "account " + p.Account
-		}
-		when += " under " + acct
+		when += " under " + accountWords(p, "account ")
 	}
 	parts = append(parts, when)
 
@@ -111,19 +112,17 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		parts = append(parts, firsts...)
 	}
 
-	n := 0
-	for _, s := range m.Steps {
-		if s.Kind == "agent" {
-			n++
-		}
-	}
-	switch n {
-	case 0:
+	steps, lists := agentSteps(m)
+	switch n := steps - lists; {
+	case steps == 0:
 		parts = append(parts, "no agent run")
-	case 1:
+	case n == 1:
 		parts = append(parts, "one agent run "+per)
-	default:
+	case n > 1:
 		parts = append(parts, fmt.Sprintf("%d agent runs %s", n, per))
+	}
+	if lists > 0 {
+		parts = append(parts, fmt.Sprintf("up to %d short agent answers %s", lists*manifest.MaxListItems, per))
 	}
 
 	// One warning per connection known to be wider than read-only, accepted
@@ -136,6 +135,41 @@ func summarize(m *manifest.Manifest, p Project, r *Resolution) string {
 		}
 	}
 	return strings.Join(parts, " · ")
+}
+
+// What an agent step's tools let it do, by toolsRank: as the new version has it,
+// and as it was.
+var (
+	toolsNow = [...]string{1: "read files", 2: "read and change files and run commands"}
+	toolsWas = [...]string{0: "no tool", 1: "only read files"}
+)
+
+// AddWidenedTools adds to the summary of a confirm-again each agent step that
+// gets more tools than old, the confirmed manifest, gave it: that alone changes
+// nothing else the summary says. It is shown, and no part of NeedsHash.
+func AddWidenedTools(summary string, old, next *manifest.Manifest) string {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		if was, known := oldSteps[st.ID]; known && toolsWider(was, st) {
+			summary += fmt.Sprintf(" · the agent step %s may now %s (before: %s)",
+				st.ID, toolsNow[toolsRank(st.Tools)], toolsWas[toolsRank(was.Tools)])
+		}
+	}
+	return summary
+}
+
+// agentSteps counts the agent steps, and among them those with each.
+func agentSteps(m *manifest.Manifest) (steps, lists int) {
+	for _, s := range m.Steps {
+		if s.Kind != "agent" {
+			continue
+		}
+		steps++
+		if s.Each != "" {
+			lists++
+		}
+	}
+	return steps, lists
 }
 
 // githubReads words what the GitHub sources read, and which owners they leave
@@ -176,6 +210,51 @@ func githubReads(sources []SourceState) (reads, notCovered string) {
 		notCovered = "does not cover " + joinWords(project.Skipped) + ": they use personal access tokens"
 	}
 	return reads, notCovered
+}
+
+// skillRunsReads words what a source with skill_runs that is on reads, "" for
+// none and for a project with no folder, where nothing is read (that is an
+// unmet need). It says only what is read: without a folder of the Host there are
+// no Host conversations, notes or rules files, and without an agent step nothing
+// goes to an AI service.
+func skillRunsReads(m *manifest.Manifest, p Project, r *Resolution) string {
+	if p.noFolder() || !slices.ContainsFunc(r.Sources, func(st SourceState) bool { return st.On && m.Sources[st.Name].SkillRuns != nil }) {
+		return ""
+	}
+	text := "Reads your past conversations in this project's boxes and the skills you pick."
+	if r.SkillFolderShown != "" {
+		text = "Reads your past conversations in " + r.SkillFolderShown +
+			" and below it (on the Host: also ones started in a plain terminal, and those of your other agent accounts)" +
+			" and in this project's boxes, the skills you pick, notes agents saved here, and this project's rules files."
+	}
+	if !r.Agent {
+		return text
+	}
+	return text + " They go to the AI service of " + accountWords(p, "the account ") + "."
+}
+
+// accountWords is the agent account as the summary names it: named is what goes
+// before the name of one that is not the default.
+func accountWords(p Project, named string) string {
+	if p.Account != "" && !p.OnDefault {
+		return named + p.Account
+	}
+	return "the default account"
+}
+
+// shownFolder is a folder as the person is shown it: under home as ~/…, as they
+// write it; "" for none. It is in words they confirm, so a name with what cannot
+// be seen, what turns the text around, or a middle dot, which parts the
+// summary's line, is shown quoted and escaped.
+func shownFolder(dir, home string) string {
+	home = strings.TrimSuffix(home, "/")
+	if rest, ok := strings.CutPrefix(dir, home); ok && home != "" && (rest == "" || rest[0] == '/') {
+		dir = "~" + rest
+	}
+	if !utf8.ValidString(dir) || hidden.In(dir, "") || strings.Contains(dir, "·") {
+		return strconv.QuoteToASCII(dir)
+	}
+	return dir
 }
 
 // FullAccessWarning is the warning of an sso_direct connection known to be

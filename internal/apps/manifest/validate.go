@@ -50,6 +50,40 @@ var (
 // runner uses it on the model a stream names, which the agent can forge.
 func ValidModel(s string) bool { return modelRE.MatchString(s) }
 
+// MaxSkillNames is the most names a setting of type skills holds: a bound on
+// input, not a rule for the person.
+const MaxSkillNames = 500
+
+var skillNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$`)
+
+// SkillNames is the one rule for a list of skill names, as JSON or YAML decodes
+// it: at most MaxSkillNames names of skills, none twice. An empty list passes:
+// whether nothing picked is enough is the caller's question. The error never
+// repeats what was given.
+func SkillNames(v any) ([]string, error) {
+	list, ok := v.([]any)
+	if !ok {
+		return nil, errors.New("is not a list of skill names")
+	}
+	if len(list) > MaxSkillNames {
+		return nil, fmt.Errorf("has %d names; at most %d are allowed", len(list), MaxSkillNames)
+	}
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for i, x := range list {
+		s, ok := x.(string)
+		if !ok || !skillNameRE.MatchString(s) {
+			return nil, fmt.Errorf("item %d is not a skill name", i+1)
+		}
+		if seen[s] {
+			return nil, fmt.Errorf("item %d names a skill that is already in the list", i+1)
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out, nil
+}
+
 // Bounds on what the enable dialog and the Library show.
 const (
 	maxSummaryRunes = 300
@@ -201,6 +235,7 @@ func (v *validator) params() {
 	}
 	sort.Strings(names)
 	var req []string
+	skills := ""                 // the first param of type skills
 	envOf := map[string]string{} // APP_PARAM_ spelling -> the first param that has it
 	for _, name := range names {
 		p := v.m.Params[name]
@@ -221,8 +256,19 @@ func (v *validator) params() {
 			if p.Default != nil && !defaultMatches(p.Type, p.Default) {
 				v.add(where, "default", "%v does not fit type %s", p.Default, p.Type)
 			}
+		case ParamSkills:
+			// A step reads the picked names from one file, with no name of the
+			// setting they came from, so there is one such setting.
+			if skills != "" {
+				v.add(where, "type", "%q is already the type of param %q: an app has at most one", p.Type, skills)
+			} else {
+				skills = name
+			}
+			if p.Default != nil && !defaultMatches(p.Type, p.Default) {
+				v.add(where, "default", "does not fit type skills: a list of 1 to %d skill names, none twice", MaxSkillNames)
+			}
 		default:
-			v.add(where, "type", "%q must be number, string or bool", p.Type)
+			v.add(where, "type", "%q must be number, string, bool or skills", p.Type)
 		}
 		if n := utf8.RuneCountInString(p.Label); n > maxLabelRunes {
 			v.add(where, "label", "is %d characters; at most %d are allowed", n, maxLabelRunes)
@@ -245,6 +291,10 @@ func defaultMatches(typ string, d any) bool {
 	case "bool":
 		_, ok := d.(bool)
 		return ok
+	case ParamSkills:
+		// An empty default would answer the setting with nothing picked.
+		names, err := SkillNames(d)
+		return err == nil && len(names) > 0
 	case "number":
 		switch d.(type) {
 		case int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
@@ -266,6 +316,7 @@ func (v *validator) sources() {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	skillRuns := "" // the first source with skill_runs
 	for _, name := range names {
 		src := v.m.Sources[name]
 		where := fmt.Sprintf("source %q", name)
@@ -299,6 +350,15 @@ func (v *validator) sources() {
 		if src.GitHub != nil {
 			v.githubSource(where, src)
 		}
+		if src.SkillRuns != nil {
+			// A step gets the records in one folder, so there is one such source.
+			if skillRuns != "" {
+				v.add(where, "skill_runs", "is already in source %q: an app has at most one", skillRuns)
+			} else {
+				skillRuns = name
+			}
+			v.skillRunsSource(where, src)
+		}
 		for i, h := range src.Egress {
 			field := fmt.Sprintf("egress[%d]", i)
 			if why := checkHost(h); why != "" {
@@ -327,6 +387,60 @@ func (v *validator) sources() {
 			if p.TypicalRequests != 0 && (p.TypicalRequests < 0 || p.TypicalRequests > p.PerRunRequests) {
 				v.add(where, "paid_api.typical_requests", "%d must be above 0 and at most per_run_requests (%d), or left out", p.TypicalRequests, p.PerRunRequests)
 			}
+		}
+	}
+}
+
+// skillRunsSource checks a source of past skill runs: it has nothing else, so
+// that the step given what the person said reaches no one with it, and it names
+// the setting that picks the skills.
+func (v *validator) skillRunsSource(where string, src Source) {
+	for _, other := range []struct {
+		field string
+		set   bool
+	}{{"aws", src.AWS != nil}, {"github", src.GitHub != nil}, {"egress", len(src.Egress) > 0}, {"paid_api", src.PaidAPI != nil}} {
+		if other.set {
+			v.add(where, "skill_runs", "cannot be in the same source as %s: it reaches nothing", other.field)
+		}
+	}
+	name := src.SkillRuns.Param
+	if p, ok := v.m.Params[name]; !ok || p.Type != ParamSkills {
+		v.add(where, "skill_runs.param", "%q must name a setting of this app with type skills", name)
+	}
+}
+
+// skillRunsSteps checks who gets the records: one code step at most, and one
+// that reaches no host and holds no credential through another source.
+func (v *validator) skillRunsSteps() {
+	var name string
+	for n, src := range v.m.Sources {
+		if src.SkillRuns != nil && (name == "" || n < name) {
+			name = n
+		}
+	}
+	if name == "" {
+		return
+	}
+	first := ""
+	for _, s := range v.m.Steps {
+		if !s.Uses(name) {
+			continue
+		}
+		where := fmt.Sprintf("step %q", s.ID)
+		if first != "" {
+			v.add(where, "sources", "only one code step may take source %q, and step %q does", name, first)
+			continue
+		}
+		first = s.ID
+		var others []string
+		for n, src := range v.m.Sources {
+			if n != name && s.Uses(n) && (src.AWS != nil || src.GitHub != nil || len(src.Egress) > 0 || src.PaidAPI != nil) {
+				others = append(others, n)
+			}
+		}
+		sort.Strings(others)
+		for _, n := range others {
+			v.add(where, "sources", "the step that takes source %q reaches no host: it cannot also take %q", name, n)
 		}
 	}
 }
@@ -516,10 +630,13 @@ func (v *validator) steps() {
 				v.add(where, "retry_agent.step", "%q %s", r.Step, why)
 			} else if kind[r.Step] != "agent" {
 				v.add(where, "retry_agent.step", "%q must be an agent step", r.Step)
+			} else if v.m.Steps[idx[r.Step]].Each != "" {
+				v.add(where, "retry_agent.step", "%q has each: a list of answers cannot be sent back", r.Step)
 			}
 		}
 	}
 	v.readAfterChecker()
+	v.skillRunsSteps()
 }
 
 // readAfterChecker: a step that takes a checked agent step as input, or names
@@ -598,6 +715,12 @@ func (v *validator) codeStep(where string, s *Step) {
 	if s.Model != "" {
 		v.add(where, "model", "is for agent steps only")
 	}
+	if s.Tools != "" {
+		v.add(where, "tools", "is for agent steps only")
+	}
+	if s.Each != "" {
+		v.add(where, "each", "is for agent steps only")
+	}
 	if s.Limits.USD != 0 {
 		v.add(where, "limits.usd", "%v: only an agent step has a money limit", s.Limits.USD)
 	}
@@ -645,6 +768,18 @@ func (v *validator) agentStep(where string, s *Step) {
 	} else if why := v.checkSchema(s.OutputSchema); why != "" {
 		v.add(where, "output_schema", "%q %s", s.OutputSchema, why)
 	}
+	switch s.Tools {
+	case "":
+	case ToolsRead, ToolsNone:
+		if len(s.Files) > 0 {
+			v.add(where, "files", "an agent with tools %s cannot write a file: leave tools out, or drop files", s.Tools)
+		}
+	default:
+		v.add(where, "tools", "%q must be read or none, or left out", s.Tools)
+	}
+	if s.Each != "" {
+		v.each(where, s)
+	}
 	if s.Model != "" && !modelRE.MatchString(s.Model) {
 		v.add(where, "model", "%q must be 1-64 lowercase letters, digits, . - [ ], starting with a letter or digit", s.Model)
 	}
@@ -653,6 +788,38 @@ func (v *validator) agentStep(where string, s *Step) {
 	}
 	if m := s.Limits.Minutes; m < 1 || m > 60 {
 		v.add(where, "limits.minutes", "%d must be between 1 and 60", m)
+	}
+}
+
+// each checks the list an agent step answers item by item: a declared file of
+// one of its inputs. Such a step writes no file of its own: its output.json is
+// the engine's, and no one conversation could write the others. Nor does it read
+// any: the inputs hold the whole list and the state what other steps wrote, and
+// an item's box is to see that item only.
+func (v *validator) each(where string, s *Step) {
+	if s.Tools != ToolsNone {
+		v.add(where, "tools", "must be none with each: an item's box sees only its item")
+	}
+	if s.State != "none" {
+		v.add(where, "state", "must be none with each: an item's box sees only its item")
+	}
+	if len(s.Files) > 0 {
+		v.add(where, "files", "cannot go with each: the step's one output is the list of answers")
+	}
+	from, file, ok := strings.Cut(s.Each, "/")
+	if !ok || from == "" || file == "" {
+		v.add(where, "each", "%q must be <input step>/<declared file>, like cast/prompts.json", s.Each)
+		return
+	}
+	// That the input is an earlier step is checked with the inputs.
+	if !slices.Contains(s.Inputs, from) {
+		v.add(where, "each", "%q is not in this step's inputs", from)
+		return
+	}
+	for _, in := range v.m.Steps {
+		if in.ID == from && !slices.Contains(in.Files, file) {
+			v.add(where, "each", "%q is not in the files of step %q", file, from)
+		}
 	}
 }
 

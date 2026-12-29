@@ -80,7 +80,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, els, dlg, dom, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 

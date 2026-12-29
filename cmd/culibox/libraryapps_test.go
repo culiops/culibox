@@ -22,8 +22,11 @@ func TestLibraryAppsFromCatalog(t *testing.T) {
 	}
 }
 
-// patchApp is the second shipped app.
-const patchApp = "1patch"
+// patchApp is the second shipped app, skillApp the third.
+const (
+	patchApp = "1patch"
+	skillApp = "1skill"
+)
 
 func TestNewLibraryListsTheShippedApps(t *testing.T) {
 	st, _, _, err := newLibrary(t.TempDir(), t.TempDir(), nil, nil)
@@ -37,7 +40,7 @@ func TestNewLibraryListsTheShippedApps(t *testing.T) {
 		}
 	}
 	slices.Sort(apps)
-	if !slices.Equal(apps, []string{"1cost", patchApp}) {
-		t.Fatalf("apps listed in the Library = %v, want 1cost and %s", apps, patchApp)
+	if !slices.Equal(apps, []string{"1cost", patchApp, skillApp}) {
+		t.Fatalf("apps listed in the Library = %v, want 1cost, %s and %s", apps, patchApp, skillApp)
 	}
 }

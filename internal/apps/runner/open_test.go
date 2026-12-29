@@ -219,7 +219,7 @@ func TestOpenArgvHasNoHeadlessFlags(t *testing.T) {
 			t.Errorf("resume id %q: something was asked before it was refused: egress %v", sid, r.eg.callList())
 		}
 	}
-	if _, err := openArgv("-p", ""); err == nil {
+	if _, err := openArgv("-p", "", ""); err == nil {
 		t.Error("openArgv accepted -p as an id")
 	}
 	if !launcher.ValidResumeID(openSID) {
@@ -600,5 +600,30 @@ func TestOpenCancelledMidOpenRemovesThePrincipal(t *testing.T) {
 	}
 	if !exists(filepath.Dir(r.copy.Dir)) {
 		t.Error("PrepareOpen removed the copy, which the caller owns")
+	}
+}
+
+// An Open session continues a step's conversation with that step's tools, never
+// more: a step that had none must not gain a shell when a person opens it.
+func TestOpenKeepsTheStepsTools(t *testing.T) {
+	for _, c := range []struct{ tools, offered, allow string }{
+		{"none", "", `"allow":[]`},
+		{"read", "Read,Glob,Grep", `"allow":["Read","Glob","Grep"]`},
+	} {
+		r := newOpenRig(t, nil)
+		req := r.req("m")
+		req.Tools = c.tools
+		b, err := r.agent.PrepareOpen(context.Background(), req)
+		if err != nil {
+			t.Fatalf("PrepareOpen: %v", err)
+		}
+		tail := argvFrom(b.Argv, claudeBin)
+		if i := slices.Index(tail, "--tools"); i < 0 || tail[i+1] != c.offered {
+			t.Errorf("tools %q: argv %q, want --tools %q", c.tools, tail, c.offered)
+		}
+		settings, err := os.ReadFile(filepath.Join(filepath.Dir(r.copy.Dir), "agent", "settings.json"))
+		if err != nil || !strings.Contains(string(settings), c.allow) {
+			t.Errorf("tools %q: settings %s, %v; want %s", c.tools, settings, err, c.allow)
+		}
 	}
 }

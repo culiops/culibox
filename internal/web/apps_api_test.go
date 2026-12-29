@@ -22,6 +22,7 @@ import (
 
 	"github.com/culiops/culibox/internal/apps"
 	"github.com/culiops/culibox/internal/apps/catalog"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/needs"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/schedule"
@@ -1190,6 +1191,94 @@ func TestAppsCatalog(t *testing.T) {
 	}
 }
 
+// The catalog says which source of an app reads past skill runs: without it
+// such a source looks like one that takes nothing.
+func TestAppsCatalogSkillRunsSource(t *testing.T) {
+	m := &manifest.Manifest{App: "past", Sources: map[string]manifest.Source{
+		"past": {Label: "Past runs", SkillRuns: &manifest.SkillRunsNeed{Param: "skills"}},
+		"web":  {Label: "Web", Egress: []string{"feed.example.com"}},
+	}}
+	b, err := json.Marshal(catalogView("past", "1.0.0", m, time.UTC, time.Now()).Sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `[{"name":"past","label":"Past runs","aws_actions":[],"egress":[],"skill_runs":true},` +
+		`{"name":"web","label":"Web","aws_actions":[],"egress":["feed.example.com"]}]`
+	if string(b) != want {
+		t.Fatalf("sources = %s\nwant %s", b, want)
+	}
+}
+
+// pastRunsRig is the web rig with the fixture app as one that reads past skill
+// runs: its checker step takes the source.
+func pastRunsRig(t *testing.T) *appsRig {
+	t.Helper()
+	return newAppsRigOf(t, appsFixtureWith(t, func(y string) string {
+		for old, next := range map[string]string{
+			"state:\n": "  skills:\n    type: skills\n    optional: true\n    label: Skills to watch\nstate:\n",
+			"steps:\n": "  past:\n    label: Past runs\n    skill_runs:\n      param: skills\nsteps:\n",
+			"    inputs: [think]\n    sources: none\n": "    inputs: [think]\n    sources: past\n",
+		} {
+			if strings.Count(y, old) != 1 {
+				t.Fatalf("the fixture has %q %d times", old, strings.Count(y, old))
+			}
+			y = strings.Replace(y, old, next, 1)
+		}
+		return y
+	}))
+}
+
+func (g *appsRig) pastFolder(project, folder string, boxes bool) {
+	g.pmu.Lock()
+	defer g.pmu.Unlock()
+	p := g.projs[project]
+	p.Home, p.SkillFolder, p.SkillBoxes = "/home/u", folder, boxes
+	g.projs[project] = p
+}
+
+// The card's approval names past conversations and their folder, for the list
+// behind See and for the card's line. An app that reads none keeps its view.
+func TestAppsApprovalNamesPastConversations(t *testing.T) {
+	raw := func(g *appsRig) string { return g.call("GET", "/api/projects/proj/apps", "").Body.String() }
+	g := pastRunsRig(t)
+	g.pastFolder("proj", "/home/u/code/shop", true)
+	want := appPastView{Source: "past", Folder: "~/code/shop"}
+	in := g.enable("proj")
+	if got := g.card("proj").Approval.PastConversations; got == nil || *got != want {
+		t.Fatalf("on trial: %+v", got)
+	}
+	g.approve(in)
+	c := g.card("proj")
+	if got := c.Approval.PastConversations; c.State != "approved" || got == nil || *got != want {
+		t.Fatalf("%s: %+v", c.State, got)
+	}
+	if !strings.Contains(raw(g), `"past_conversations":{"source":"past","folder":"~/code/shop"}`) {
+		t.Errorf("card %s", raw(g))
+	}
+	// A folder nobody confirmed is not named: the card waits for a confirm.
+	g.pastFolder("proj", "/home/u/code/other", true)
+	if got := g.card("proj").Approval.PastConversations; got != nil {
+		t.Errorf("after the folder changed: %+v", got)
+	}
+
+	plain := newAppsRig(t)
+	plain.pastFolder("proj", "/home/u/code/shop", true)
+	plain.approved()
+	if strings.Contains(raw(plain), "past_conversations") {
+		t.Errorf("an app without the source: %s", raw(plain))
+	}
+}
+
+// With no folder the preview says what is missing and what fixes it.
+func TestAppsPreviewNoFolderForPastRuns(t *testing.T) {
+	g := pastRunsRig(t)
+	got := g.preview("proj").Unmet
+	want := []AppsProblem{{Kind: "folder", Text: needs.NoFolderText, Fix: "choose_folder", Source: "past"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unmet %+v, want %+v", got, want)
+	}
+}
+
 // Every API text a person reads says "project", never "profile".
 func TestAppsWordsSayProject(t *testing.T) {
 	src, err := os.ReadFile("apps_api.go")
@@ -1285,5 +1374,23 @@ func TestAppsExportByAnAnchorClick(t *testing.T) {
 	}
 	if w := get("cross-site"); w.Code == 200 {
 		t.Fatalf("a cross-site export was served: %d", w.Code)
+	}
+}
+
+func TestAppsRouteSkillUse(t *testing.T) {
+	const base, run = "/api/projects/p/apps/a/", "0123456789abcdef"
+	for path, want := range map[string]appsRoute{
+		base + "runs/" + run + "/use": {project: "p", app: "a", op: "runs", run: run, sub: "use"},
+		base + "undo":                 {project: "p", app: "a", op: "undo"},
+		base + "skill-changes":        {project: "p", app: "a", op: "skill-changes"},
+	} {
+		if got, ok := parseAppsRoute(path); !ok || got != want {
+			t.Errorf("%s: %+v %v", path, got, ok)
+		}
+	}
+	for _, path := range []string{base + "runs/nothex/use", base + "runs/" + run + "/use/x", base + "undo/" + run + "/use"} {
+		if got, ok := parseAppsRoute(path); ok {
+			t.Errorf("%s parsed: %+v", path, got)
+		}
 	}
 }

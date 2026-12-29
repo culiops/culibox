@@ -105,6 +105,10 @@ var ErrNoNetwork = errors.New("the box layer's egress network is not available")
 // memory limit) did not answer within StartWait; no box was started.
 var ErrBusy = errors.New("the box layer is busy")
 
+// ErrNoTime: the same wait, ended by the step's own time limit (WaitInTimeout),
+// which was nearer than StartWait; no box was started.
+var ErrNoTime = errors.New("the step ran past its time limit")
+
 // ErrNotStarted is what a Docker returns when the docker CLI was not started:
 // the context was already done, or the process could not be started. Nothing
 // else may claim it: Result.NeverStarted comes only from this error, so a CLI
@@ -252,8 +256,9 @@ type Spec struct {
 	App fs.FS
 	// Inputs are earlier steps' outputs by step id, each copied into in/<id>
 	// (mounted read-only at InDir/<id>), the run's feedback snapshot as
-	// FeedbackInput and the list of repositories as GitHubInput, the two names
-	// that are not step ids. Regular files and folders only.
+	// FeedbackInput, the list of repositories as GitHubInput and the records of
+	// past skill runs as SkillRunsInput, the names that are not step ids.
+	// Regular files and folders only.
 	Inputs map[string]fs.FS
 	// State makes state/ (mounted read-write at StateDir). The caller fills it
 	// with state.CopyIn(instanceDir, Folder.Base(), Folder.StateRel()).
@@ -296,11 +301,13 @@ var (
 
 // FeedbackInput is the input name of the run's feedback snapshot
 // (in/_feedback/feedback.json), GitHubInput that of the list of repositories
-// (in/_github/repos.json). A step id starts with [a-z0-9], so neither can collide
-// with one; Prepare allows exactly these names besides step ids.
+// (in/_github/repos.json) and SkillRunsInput that of the records of past skill
+// runs (in/_skill_runs/index.json). A step id starts with [a-z0-9], so none can
+// collide with one; Prepare allows exactly these names besides step ids.
 const (
-	FeedbackInput = "_feedback"
-	GitHubInput   = "_github"
+	FeedbackInput  = "_feedback"
+	GitHubInput    = "_github"
+	SkillRunsInput = "_skill_runs"
 )
 
 // Prepare makes the step folder <data>/boxstate/.appsteps/<run>/<step>/ with
@@ -324,7 +331,7 @@ func (r *Runner) Prepare(s Spec) (*Folder, error) {
 	}
 	var inputs []string
 	for dep := range s.Inputs {
-		if !idRE.MatchString(dep) && dep != FeedbackInput && dep != GitHubInput {
+		if !idRE.MatchString(dep) && dep != FeedbackInput && dep != GitHubInput && dep != SkillRunsInput {
 			return nil, fmt.Errorf("stepbox: bad input step id %q", dep)
 		}
 		inputs = append(inputs, dep)
@@ -570,6 +577,10 @@ type Step struct {
 	Mounts []box.Mount
 	// Timeout is the step's limit; 0 or more than MaxStepTime = MaxStepTime.
 	Timeout time.Duration
+	// WaitInTimeout counts the waits before docker starts in Timeout, for a box
+	// that is one of many under one limit: the waits stop with it, and the box
+	// gets what they left.
+	WaitInTimeout bool
 	// Broker is a code step's way to the credential broker (D4), what the
 	// broker's StepAccess gave the step's own principal; nil = none. An agent
 	// step never takes one.
@@ -691,8 +702,18 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if s.Broker != nil {
 		brokerEnv = s.Broker.Env
 	}
+	timeout := s.Timeout
+	if timeout <= 0 || timeout > MaxStepTime {
+		timeout = MaxStepTime
+	}
+	var within time.Duration
+	if s.WaitInTimeout {
+		within = timeout
+	}
+	began := time.Now()
 	pl, err := r.plan(ctx, f, planInput{
-		env: s.Env, egress: s.Egress, brokerEnv: brokerEnv, homeExtra: s.Mounts,
+		within: within,
+		env:    s.Env, egress: s.Egress, brokerEnv: brokerEnv, homeExtra: s.Mounts,
 		mounts: func(caPath string) ([]mount, error) { return r.mounts(f, s.Mounts, brokerMs, caPath) },
 	})
 	if err != nil {
@@ -701,9 +722,8 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	args := append(slices.Clone(r.opts.DockerArgs),
 		r.runArgs(name, s.Network, f.spec.AppInstance, pl.memory, pl.mounts, pl.names, s.Stdin != nil, pl.runtime, s.Argv)...)
 
-	timeout := s.Timeout
-	if timeout <= 0 || timeout > MaxStepTime {
-		timeout = MaxStepTime
+	if s.WaitInTimeout {
+		timeout -= time.Since(began) // nothing left: the limit has passed at once
 	}
 	limitCtx, cancelLimit := context.WithTimeout(ctx, timeout)
 	defer cancelLimit()
@@ -797,6 +817,8 @@ func checkNetwork(n string) error {
 // planInput is what differs between the boxes that share plan: Run's step box
 // and OpenArgs' interactive box.
 type planInput struct {
+	// within, when set, bounds the waits too, when it is nearer than StartWait.
+	within time.Duration
 	// env, egress and brokerEnv go through stepEnv as they are.
 	env, egress, brokerEnv []string
 	// homeExtra are the extra binds whose mountpoints are made in the box home
@@ -826,11 +848,15 @@ func (r *Runner) plan(ctx context.Context, f *Folder, in planInput) (startPlan, 
 	if wait <= 0 {
 		wait = DefaultStartWait
 	}
+	over := ErrBusy
+	if in.within > 0 && in.within < wait {
+		wait, over = in.within, ErrNoTime
+	}
 	wctx, wcancel := context.WithTimeout(ctx, wait)
 	defer wcancel()
 	busy := func(err error) error {
 		if ctx.Err() == nil && errors.Is(wctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("stepbox: %w (%v)", ErrBusy, err)
+			return fmt.Errorf("stepbox: %w (%v)", over, err)
 		}
 		return err
 	}

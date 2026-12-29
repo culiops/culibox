@@ -1,0 +1,27 @@
+app: 1skill
+version: 1.0.0
+summary: Once a day it reads how one of your picked skills really ran, suggests small word changes and tries them. It changes nothing by itself.
+workspace: none
+notify: needs_you
+schedule: { default: "0 6 * * *", timezone: host, missed: catch_up_once }
+params:
+  skills: { type: skills, label: Skills to watch }
+state: { migrate: [python3, -B, scripts/migrate.py] }
+sources:
+  runs:
+    label: Past runs of the picked skills
+    skill_runs: { param: skills }
+# A step sees every declared file of its inputs. `read` and `scenes` must not see the procedure or the edits, so
+# what they must not see is never in a file of the steps before them: it stays in the state.
+steps:
+  - { id: collect, kind: code, command: [python3, -B, scripts/collect.py], sources: runs, state: write, files: [words-1.txt, words-2.txt, words-3.txt, words-4.txt, words-5.txt, words-6.txt, known.json] }
+  - { id: read, kind: agent, inputs: [collect], when: "collect.fresh > 0", sources: none, state: none, tools: read, prompt: prompts/read.md, output_schema: schemas/read.json, model: sonnet, limits: { usd: 1.00, minutes: 15 } }
+  - { id: pick, kind: code, command: [python3, -B, scripts/pick.py], inputs: [collect, read], when: "collect.due > 0", sources: none, state: write, files: [lessons.json, skill.md, rules.md] }
+  - { id: suggest, kind: agent, inputs: [pick], when: "pick.lessons > 0", sources: none, state: none, tools: read, prompt: prompts/suggest.md, output_schema: schemas/suggest.json, model: sonnet, limits: { usd: 0.50, minutes: 15 } }
+  - { id: check, kind: code, command: [python3, -B, scripts/check.py], inputs: [pick, suggest], when: "collect.due > 0", sources: none, state: write, files: [tries.json], retry_agent: { step: suggest, max: 1 } }
+  - { id: scenes, kind: agent, inputs: [check], when: "check.tries > 0", sources: none, state: none, tools: read, prompt: prompts/scenes.md, output_schema: schemas/scenes.json, model: sonnet, limits: { usd: 0.20, minutes: 10 } }
+  - { id: cast, kind: code, command: [python3, -B, scripts/cast.py], inputs: [scenes], when: "check.tries > 0", sources: none, state: write, files: [prompts.json] }
+  - { id: try, kind: agent, inputs: [cast], when: "cast.count > 0", each: cast/prompts.json, sources: none, state: none, tools: none, prompt: prompts/try.md, output_schema: schemas/try.json, model: sonnet, limits: { usd: 2.00, minutes: 45 } }
+  - { id: deal, kind: code, command: [python3, -B, scripts/deal.py], inputs: [try], when: "cast.count > 0", sources: none, state: write, files: [prompts.json] }
+  - { id: compare, kind: agent, inputs: [deal], when: "deal.count > 0", each: deal/prompts.json, sources: none, state: none, tools: none, prompt: prompts/compare.md, output_schema: schemas/compare.json, model: sonnet, limits: { usd: 0.50, minutes: 20 } }
+  - { id: report, kind: code, command: [python3, -B, scripts/report.py], inputs: [collect, compare], sources: none, state: write, files: [report.md, report.json] }

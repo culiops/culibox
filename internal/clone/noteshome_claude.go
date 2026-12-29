@@ -405,3 +405,106 @@ func notesHomeRecord(dataDir, stateRoot, key string, rec memRecord, dir, old str
 	}
 	return firstErr
 }
+
+// cloneDirsName is the daemon's list of every folder it made a clone in, under
+// its data folder (cmd/culibox writes it).
+const cloneDirsName = "clone-dirs"
+
+// boxNamesMax bounds the records, and the files of one box's memory folder,
+// that BoxNoteNames lists.
+const boxNamesMax = 10000
+
+// BoxNoteNames is every note file name a box may have brought into the Host's
+// memory: every name of every record in memory-home, the box's and the Host's,
+// whatever its repository, and what lies in the memory folder of each record's
+// box now (a record that was started again knows nothing of it). Each also as a
+// merge of an account's memory folder into the person's would name it. sure is
+// false when some name may be missing: then any note may be a box's.
+func BoxNoteNames(dataDir string, stop func() bool) (names map[string]bool, sure bool) {
+	names = map[string]bool{}
+	root, err := os.OpenRoot(dataDir)
+	if err != nil {
+		return names, false
+	}
+	defer root.Close()
+	ents, more, ok := boxread.ReadDirIn(root, memRecordDir, boxNamesMax)
+	if !ok {
+		// No record at all is right only where there never was a clone.
+		return names, absentIn(root, memRecordDir) && absentIn(root, cloneDirsName)
+	}
+	sure = !more
+	// boxstate itself may be a link: its parent is the Host's alone.
+	state, err := os.OpenRoot(filepath.Join(dataDir, "boxstate"))
+	switch {
+	case err == nil:
+		defer state.Close()
+	case !errors.Is(err, fs.ErrNotExist):
+		sure = false
+	}
+	known, accounts := map[string]bool{}, map[string]bool{}
+	if dirs, _, ok := boxread.ReadDirIn(root, "accounts", boxNamesMax); ok {
+		for _, d := range dirs {
+			accounts[d.Name] = d.Mode.IsDir()
+		}
+	}
+	for _, e := range ents {
+		if stop() {
+			return names, false
+		}
+		key, isRecord := strings.CutSuffix(e.Name, ".json")
+		if !isRecord || strings.HasPrefix(key, ".tmp-") { // a record being written
+			continue
+		}
+		rec, err := readMemRecord(dataDir, key) // refuses a name that is no key
+		if err != nil || !e.Mode.IsRegular() {
+			sure = false
+			continue
+		}
+		accounts[rec.Account] = true
+		for boxName, n := range rec.Notes {
+			known[boxName], known[n.Host] = true, true
+		}
+		if state == nil || !slugOK(rec.Slug) {
+			continue
+		}
+		memory := ".conversations/" + key + "/" + rec.Slug + "/memory"
+		files, more, ok := boxread.ReadDirIn(state, memory, boxNamesMax)
+		if more || !ok && !absentIn(state, memory) {
+			sure = false
+		}
+		for _, f := range files {
+			if strings.HasSuffix(strings.ToLower(f.Name), ".md") && !strings.EqualFold(f.Name, "MEMORY.md") {
+				known[f.Name] = true
+			}
+		}
+	}
+	delete(known, "") // a note that owns no Host file
+	for n := range known {
+		names[n] = true
+		for account, is := range accounts {
+			if is && account != "" {
+				for _, merged := range memhome.ClashNames(n, account) {
+					names[merged] = true
+				}
+			}
+		}
+	}
+	return names, sure
+}
+
+// absentIn reports that rel, a slash path under root, is not there: nothing is
+// at it, and no link or file stands in its way.
+func absentIn(root *os.Root, rel string) bool {
+	for i := 0; i <= len(rel); i++ {
+		if i < len(rel) && rel[i] != '/' {
+			continue
+		}
+		switch fi, err := root.Lstat(rel[:i]); {
+		case errors.Is(err, fs.ErrNotExist):
+			return true
+		case err != nil || i < len(rel) && !fi.IsDir():
+			return false
+		}
+	}
+	return false
+}

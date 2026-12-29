@@ -19,8 +19,11 @@ import (
 	"github.com/culiops/culibox/internal/awsprobe"
 )
 
-// patchApp is the second shipped app.
-const patchApp = "1patch"
+// patchApp is the second shipped app, skillApp the third.
+const (
+	patchApp = "1patch"
+	skillApp = "1skill"
+)
 
 func TestCatalogShipsItsApps(t *testing.T) {
 	c := Default()
@@ -32,8 +35,8 @@ func TestCatalogShipsItsApps(t *testing.T) {
 	for _, a := range apps {
 		names = append(names, a.Name)
 	}
-	if !slices.Equal(names, []string{"1cost", patchApp}) {
-		t.Fatalf("the shipped catalog lists %v, want 1cost and %s", names, patchApp)
+	if !slices.Equal(names, []string{"1cost", patchApp, skillApp}) {
+		t.Fatalf("the shipped catalog lists %v, want 1cost, %s and %s", names, patchApp, skillApp)
 	}
 	if e := c.Errors(); len(e) != 0 {
 		t.Fatalf("shipped apps did not load: %v", e)
@@ -52,6 +55,13 @@ func TestCatalogShipsItsApps(t *testing.T) {
 	p, ok := c.Get(patchApp)
 	if !ok || p.Version != "1.0.0" {
 		t.Fatalf("Get(%s): found %v", patchApp, ok)
+	}
+	sk, ok := c.Get(skillApp)
+	if !ok || sk.Version != "1.0.0" {
+		t.Fatalf("Get(%s): found %v", skillApp, ok)
+	}
+	if err := manifest.Validate(sk.Manifest, sk.Files()); err != nil {
+		t.Fatalf("%s does not validate: %v", skillApp, err)
 	}
 }
 

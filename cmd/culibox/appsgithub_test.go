@@ -83,7 +83,7 @@ func githubFixture(t *testing.T) *catalog.Catalog {
 func TestAppsProjectGitHub(t *testing.T) {
 	shop := ghProject("shop", ghApp("acme", "main", "shop-web", "docs-site"), ghApp("acme-labs", "removed", "old-tool"), ghToken("acme-old", "old-tool"))
 	pj := ghProjects(shop, config.AgentConfig{Name: "plain"})
-	p, err := appsProject(pj, nil)("shop")
+	p, err := appsProject(pj, "", nil)("shop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestAppsProjectGitHub(t *testing.T) {
 	// The way every other reader gets the project, too: what an owner whose App is
 	// gone means is said by needs.
 	app, _ := githubFixture(t).Get("fixture")
-	p, _ = appsProject(pj, nil)("shop")
+	p, _ = appsProject(pj, "", nil)("shop")
 	res, err := needs.Resolve(app.Manifest, p, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestAppsProjectGitHub(t *testing.T) {
 	if !slices.ContainsFunc(res.Unmet, func(u needs.Unmet) bool { return u.Kind == needs.UnmetGitHub && strings.Contains(u.Text, "removed") }) {
 		t.Errorf("unmet %+v; want the App that is gone", res.Unmet)
 	}
-	if p, err := appsProject(pj, nil)("plain"); err != nil || p.GitHub.Owners != nil || p.GitHub.Ceiling != nil {
+	if p, err := appsProject(pj, "", nil)("plain"); err != nil || p.GitHub.Owners != nil || p.GitHub.Ceiling != nil {
 		t.Errorf("a project without GitHub: %+v, %v", p.GitHub, err)
 	}
 }

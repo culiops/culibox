@@ -29,6 +29,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/stepbox"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/skillruns"
 )
 
 // StepBox is what a code step needs of internal/apps/stepbox. *stepbox.Runner
@@ -77,14 +78,16 @@ var (
 // if a caller ever runs two steps of one instance at once. state.BeginRun (the
 // once-per-run snapshot) is the run loop's call, not made here.
 type CodeExecutor struct {
-	box     StepBox
-	store   StepStore
-	egress  StepEgress
-	broker  StepBroker
-	repos   func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
-	dataDir string
-	now     func() time.Time
-	locks   instanceLocks
+	box    StepBox
+	store  StepStore
+	egress StepEgress
+	broker StepBroker
+	repos  func(project, app string) (GitHubRepos, error) // Config.GitHubRepos
+	// skillRuns is Config.SkillRuns.
+	skillRuns func(ctx context.Context, project string, skills []string) (in skillruns.Input, folder string, err error)
+	dataDir   string
+	now       func() time.Time
+	locks     instanceLocks
 }
 
 // NewCodeExecutor returns an executor over a step box runner, the store and
@@ -140,6 +143,9 @@ type CodeStep struct {
 	// GitHub is what that principal may read on GitHub: the owners its source
 	// resolved to. None = no token; with no AWS either, no broker principal.
 	GitHub []StepGitHub
+	// SkillFolder is the folder of the Host the person confirmed, for a step that
+	// takes past skill runs: records read from another one are not handed over.
+	SkillFolder string
 	// Approval is what the run was claimed under: the broker checks every
 	// credential of the step against it.
 	Approval broker.StepApproval
@@ -330,7 +336,7 @@ func (e *CodeExecutor) paidSources(cs CodeStep, now time.Time) ([]paidSource, fl
 // envName makes a source or param name into its env spelling.
 func envName(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-", "_")) }
 
-// stepEnv is the step's env: APP_PARAM_<NAME> per param and
+// stepEnv is the step's env: APP_PARAM_<NAME> per param (but not of type skills) and
 // APP_PAID_<SOURCE>_PER_RUN per paid source. Two sources whose names spell the
 // same env name share the smaller cap.
 func stepEnv(params string, declared map[string]manifest.Param, srcs []paidSource) ([]string, error) {
@@ -351,8 +357,15 @@ func stepEnv(params string, declared map[string]manifest.Param, srcs []paidSourc
 	for _, k := range keys {
 		// Only what the app declared: the stored row is data, not a way to add env.
 		// (The manifest check keeps two declared names from spelling one env name.)
-		if _, ok := declared[k]; !ok || !names.MatchString(k) {
+		p, ok := declared[k]
+		if !ok || !names.MatchString(k) {
 			return nil, errors.New("a stored setting is not one the app declares")
+		}
+		// The picked skills are not put in the environment: a list of up to 500
+		// names is no env value, and the step reads them from
+		// in/_skill_runs/index.json.
+		if p.Type == manifest.ParamSkills {
+			continue
 		}
 		var v string
 		switch x := have[k].(type) {
@@ -440,6 +453,19 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		return crash(reasonReposUnread, err)
 	} else if ok {
 		inputs[stepbox.GitHubInput] = repos
+	}
+	switch past, ok, err := e.skillRunsInput(ctx, cs); {
+	case errors.Is(err, errStoredSkills):
+		return crash("the app's settings could not be read", nil)
+	case errors.Is(err, errRunsStopped):
+		return crash("CuliBox stopped", ctx.Err())
+	case errors.Is(err, errOtherFolder):
+		return CodeResult{Outcome: Outcome{Class: ClassNeedUnmet, Reason: apps.ReasonProjectChanged}}, nil
+	case err != nil:
+		// The class only goes to the log: an error here can name files.
+		return crash(reasonRunsUnread, errors.New(SkillRunsErrClass(err)))
+	case ok:
+		inputs[stepbox.SkillRunsInput] = past
 	}
 	usesState := cs.Step.State == "read" || cs.Step.State == "write"
 	folder, err := e.box.Prepare(stepbox.Spec{

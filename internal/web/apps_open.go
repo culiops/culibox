@@ -19,8 +19,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/manifest"
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/state"
 	"github.com/culiops/culibox/internal/apps/stepbox"
@@ -59,6 +61,9 @@ type AppOpenRequest struct {
 	// Model is the step's model from the manifest, "" for the account's own
 	// default: the session continues the conversation on the model it ran on.
 	Model string
+	// Tools is the step's tools from the manifest (manifest.Step.Tools): the
+	// session is offered no more than the step was.
+	Tools string
 	// Cwd is the working folder the conversation was made in (stepbox.Workdir):
 	// Claude Code names a conversation's folder after it, so a session opened
 	// anywhere else cannot find it.
@@ -159,6 +164,28 @@ func openStepRefusal(st store.Step, kind string) (msg, code string, refused bool
 	return "", "", false
 }
 
+// unknownStepTools is what a step is opened with when the manifest of its run's
+// version is gone, so its own tools cannot be read: none if the app, as
+// confirmed or as shipped, narrows any agent step (this one may have been
+// narrowed), else all, which such an app's steps had.
+func (e *AppsEngine) unknownStepTools(in store.Instance) string {
+	var known []*manifest.Manifest
+	if m, err := apps.ConfirmedManifest(in); err == nil {
+		known = append(known, m)
+	}
+	if cat := e.Svc.Catalog(); cat != nil {
+		if a, ok := cat.Get(in.App); ok {
+			known = append(known, a.Manifest)
+		}
+	}
+	for _, m := range known {
+		if slices.ContainsFunc(m.Steps, func(s manifest.Step) bool { return s.Tools != "" }) {
+			return manifest.ToolsNone
+		}
+	}
+	return ""
+}
+
 // lastAttempt is the step's last attempt row in rows (ListSteps' order).
 func lastAttempt(rows []store.Step, step string) (store.Step, bool) {
 	var out store.Step
@@ -191,17 +218,19 @@ func (e *AppsEngine) openSession(w http.ResponseWriter, r *http.Request, rt apps
 		writeErrCode(w, http.StatusNotFound, openNoStepMsg, "no_step")
 		return
 	}
-	kind, model := "", ""
+	kind, model, tools := "", "", ""
 	if m := e.runManifest(in, run); m != nil {
 		for _, ms := range m.Steps {
 			if ms.ID == rt.step {
-				kind, model = ms.Kind, ms.Model
+				kind, model, tools = ms.Kind, ms.Model, ms.Tools
 			}
 		}
 		if kind == "" {
 			writeErrCode(w, http.StatusNotFound, openNoStepMsg, "no_step")
 			return
 		}
+	} else {
+		tools = e.unknownStepTools(in)
 	}
 	if msg, code, refused := openStepRefusal(st, kind); refused {
 		writeErrCode(w, http.StatusConflict, msg, code)
@@ -248,7 +277,7 @@ func (e *AppsEngine) openSession(w http.ResponseWriter, r *http.Request, rt apps
 	}
 	res, err := e.OpenSession(r.Context(), AppOpenRequest{
 		Project: rt.project, App: rt.app, Instance: in.ID, Run: run.ID, Step: rt.step,
-		SessionID: st.AgentSessionID, ConvDir: cp.Dir, Copy: cp, Model: model, Cwd: stepbox.Workdir, Release: cp.Remove,
+		SessionID: st.AgentSessionID, ConvDir: cp.Dir, Copy: cp, Model: model, Tools: tools, Cwd: stepbox.Workdir, Release: cp.Remove,
 	})
 	if err != nil {
 		if rerr := cp.Remove(); rerr != nil {

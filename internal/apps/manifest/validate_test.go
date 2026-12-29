@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"encoding/json"
+	"fmt"
 	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/library"
@@ -717,6 +719,116 @@ func TestValidateModel(t *testing.T) {
 	}
 }
 
+// skillNames is n different skill names of 100 characters, as JSON and YAML decode a list.
+func skillNames(n int) []any {
+	out := []any{}
+	for i := range n {
+		out = append(out, fmt.Sprintf("s%03d", i)+strings.Repeat("x", 96))
+	}
+	return out
+}
+
+func TestSkillNames(t *testing.T) {
+	good := []any{"a", "A9", "my-skill", "my_skill.v2", "plugin:skill", strings.Repeat("a", 100)}
+	got, err := SkillNames(good)
+	if err != nil || len(got) != len(good) || got[0] != "a" || got[4] != "plugin:skill" {
+		t.Fatalf("good names: %v %v", got, err)
+	}
+	if got, err := SkillNames(skillNames(500)); err != nil || len(got) != 500 {
+		t.Errorf("500 names: %d %v", len(got), err)
+	}
+	// Whether nothing picked is enough is the caller's question, not the rule's.
+	if got, err := SkillNames([]any{}); err != nil || len(got) != 0 {
+		t.Errorf("empty list: %v %v", got, err)
+	}
+	bad := map[string]any{
+		"not a list":       "a",
+		"nil":              nil,
+		"a number in it":   []any{"a", 1},
+		"a list in it":     []any{[]any{"a"}},
+		"empty name":       []any{""},
+		"101 characters":   []any{strings.Repeat("a", 101)},
+		"starts with -":    []any{"-a"},
+		"starts with .":    []any{".a"},
+		"starts with _":    []any{"_a"},
+		"starts with :":    []any{":a"},
+		"a path":           []any{"a/b"},
+		"a space":          []any{"a b"},
+		"a line break":     []any{"a\n"},
+		"a non-ASCII char": []any{"caf\u00e9"},
+		"twice":            []any{"a", "b", "a"},
+		"501 names":        skillNames(501),
+	}
+	for name, v := range bad {
+		if got, err := SkillNames(v); err == nil || got != nil {
+			t.Errorf("%s: %v %v, want refused", name, got, err)
+		}
+	}
+	// The error never repeats what was given.
+	if _, err := SkillNames([]any{"zz top"}); err == nil || strings.Contains(err.Error(), "zz") {
+		t.Errorf("error %v", err)
+	}
+}
+
+func TestValidateSkillsParam(t *testing.T) {
+	skills := func(d any) func(m *Manifest) {
+		return func(m *Manifest) { m.Params["k"] = Param{Type: "skills", Default: d, Label: "K"} }
+	}
+	refused := []string{`param "k"`, "default", "skills"}
+	cases := []struct {
+		name string
+		edit func(m *Manifest)
+		want []string // empty: must be accepted
+	}{
+		{"no default", skills(nil), nil},
+		{"default names", skills([]any{"a", "plugin:b"}), nil},
+		{"default 500", skills(skillNames(500)), nil},
+		{"default 501", skills(skillNames(501)), refused},
+		{"default a string", skills("a"), refused},
+		{"default bad name", skills([]any{"a/b"}), refused},
+		{"default twice", skills([]any{"a", "a"}), refused},
+		// It would fill a setting that must be answered with nothing.
+		{"default empty", skills([]any{}), refused},
+		{"two of the type", func(m *Manifest) {
+			m.Params["k"] = Param{Type: "skills", Optional: true, Label: "K"}
+			m.Params["l"] = Param{Type: "skills", Optional: true, Label: "L"}
+		}, []string{`param "l"`, "type", `param "k"`, "at most one"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m, files := loadFixture(t)
+			c.edit(m)
+			err := Validate(m, files)
+			if len(c.want) == 0 {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			for _, w := range c.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("error %q lacks %q", err, w)
+				}
+			}
+		})
+	}
+}
+
+// A default written in app.yaml decodes to the list the rule reads.
+func TestParseSkillsDefault(t *testing.T) {
+	m, err := Parse([]byte("params:\n  k:\n    type: skills\n    default: [a, plugin:b]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SkillNames(m.Params["k"].Default)
+	if err != nil || len(got) != 2 || got[1] != "plugin:b" {
+		t.Errorf("default %v: %v %v", m.Params["k"].Default, got, err)
+	}
+}
+
 func TestValidateParamsAndSummary(t *testing.T) {
 	long := func(n int) string { return strings.Repeat("a", n) }
 	cases := []struct {
@@ -734,7 +846,7 @@ func TestValidateParamsAndSummary(t *testing.T) {
 		{"summary 300 runes", func(m *Manifest) { m.Summary = strings.Repeat("\u00e9", 300) }, nil},
 		{"name uppercase", func(m *Manifest) { m.Params["Bad"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"Bad"`}},
 		{"name dot", func(m *Manifest) { m.Params["a.b"] = Param{Type: "string", Optional: true, Label: "x"} }, []string{"param", `"a.b"`}},
-		{"type int", func(m *Manifest) { m.Params["n"] = Param{Type: "int", Optional: true, Label: "x"} }, []string{`param "n"`, "type", "number, string or bool"}},
+		{"type int", func(m *Manifest) { m.Params["n"] = Param{Type: "int", Optional: true, Label: "x"} }, []string{`param "n"`, "type", "number, string, bool or skills"}},
 		{"type empty", func(m *Manifest) { m.Params["n"] = Param{Optional: true, Label: "x"} }, []string{`param "n"`, "type"}},
 		{"default string for number", func(m *Manifest) { m.Params["n"] = Param{Type: "number", Default: "3", Label: "x"} }, []string{`param "n"`, "default", "number"}},
 		{"default number for string", func(m *Manifest) { m.Params["n"] = Param{Type: "string", Default: 3, Label: "x"} }, []string{`param "n"`, "default", "string"}},
@@ -914,6 +1026,150 @@ func TestValidateAcceptsHourlyCron(t *testing.T) {
 		m.Schedule.Default = line
 		if err := Validate(m, files); err != nil {
 			t.Errorf("%q: %v", line, err)
+		}
+	}
+}
+
+// An agent step may ask for fewer tools than all of them; a code step runs its
+// command and has no tools to ask about.
+func TestAgentStepTools(t *testing.T) {
+	for _, tools := range []string{"", "read", "none"} {
+		m, files := loadFixture(t)
+		step(t, m, "think").Tools = tools
+		if err := Validate(m, files); err != nil {
+			t.Errorf("agent step, tools %q: %v", tools, err)
+		}
+	}
+	for _, c := range []struct{ step, tools, want string }{
+		{"think", "shell", "must be read or none"},
+		{"think", "Read", "must be read or none"},
+		{"think", "all", "must be read or none"},
+		{"collect", "read", "is for agent steps only"},
+		{"collect", "none", "is for agent steps only"},
+		{"collect", "shell", "is for agent steps only"},
+	} {
+		m, files := loadFixture(t)
+		step(t, m, c.step).Tools = c.tools
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("step %s, tools %q: accepted", c.step, c.tools)
+			continue
+		}
+		for _, w := range []string{`step "` + c.step + `"`, "tools", c.want} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("step %s, tools %q: %q does not say %q", c.step, c.tools, err, w)
+			}
+		}
+	}
+
+	m, err := Parse([]byte("app: a\nsteps:\n  - {id: think, kind: agent, tools: none}\n"))
+	if err != nil || m.Steps[0].Tools != "none" {
+		t.Fatalf("tools in app.yaml: %+v, %v", m, err)
+	}
+	// A confirmed manifest is stored as JSON: a step without the field keeps
+	// the form it had.
+	b, err := json.Marshal(Step{ID: "think", Kind: "agent"})
+	if err != nil || strings.Contains(string(b), "Tools") {
+		t.Errorf("a step with no tools is stored as %s, %v", b, err)
+	}
+}
+
+// eachFixture is the fixture with its agent step answering a list the collect
+// step wrote. The checker may not send such a step back, so it loses its
+// retry_agent.
+func eachFixture(t *testing.T) (*Manifest, fstest.MapFS) {
+	t.Helper()
+	m, files := loadFixture(t)
+	step(t, m, "collect").Files = []string{"prompts.json", "sub/list.json"}
+	think := step(t, m, "think")
+	think.Each, think.Tools, think.State = "collect/prompts.json", "none", "none"
+	step(t, m, "check").RetryAgent = nil
+	return m, files
+}
+
+func TestEachField(t *testing.T) {
+	for _, each := range []string{"collect/prompts.json", "collect/sub/list.json"} {
+		m, files := eachFixture(t)
+		step(t, m, "think").Each = each
+		if err := Validate(m, files); err != nil {
+			t.Errorf("each %q: %v", each, err)
+		}
+	}
+	cases := []struct {
+		name string
+		edit func(m *Manifest)
+		want []string
+	}{
+		{"on a code step", func(m *Manifest) { step(t, m, "report").Each = "collect/prompts.json" },
+			[]string{`step "report"`, "each", "is for agent steps only"}},
+		{"no file", func(m *Manifest) { step(t, m, "think").Each = "collect" },
+			[]string{`step "think"`, "each", "<input step>/<declared file>"}},
+		{"no step", func(m *Manifest) { step(t, m, "think").Each = "/prompts.json" },
+			[]string{`step "think"`, "each", "<input step>/<declared file>"}},
+		{"not an input", func(m *Manifest) { step(t, m, "think").Inputs = nil },
+			[]string{`step "think"`, "each", `"collect" is not in this step's inputs`}},
+		{"no such step", func(m *Manifest) { step(t, m, "think").Each = "ghost/prompts.json" },
+			[]string{`step "think"`, "each", `"ghost" is not in this step's inputs`}},
+		{"missing file", func(m *Manifest) { step(t, m, "think").Each = "collect/other.json" },
+			[]string{`step "think"`, "each", `"other.json" is not in the files of step "collect"`}},
+		// An item's box sees its own item and nothing else.
+		{"all tools", func(m *Manifest) { step(t, m, "think").Tools = "" },
+			[]string{`step "think"`, "tools", "must be none with each"}},
+		{"reading tools", func(m *Manifest) { step(t, m, "think").Tools = "read" },
+			[]string{`step "think"`, "tools", "must be none with each"}},
+		{"the state", func(m *Manifest) { step(t, m, "think").State = "read" },
+			[]string{`step "think"`, "state", "must be none with each"}},
+		{"with files", func(m *Manifest) { step(t, m, "think").Files = []string{"notes.md"} },
+			[]string{`step "think"`, "files", "each"}},
+		{"target of retry_agent", func(m *Manifest) { step(t, m, "check").RetryAgent = &Retry{Step: "think", Max: 1} },
+			[]string{`step "check"`, "retry_agent.step", "each"}},
+	}
+	for _, c := range cases {
+		m, files := eachFixture(t)
+		c.edit(m)
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("%s: accepted", c.name)
+			continue
+		}
+		for _, w := range c.want {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("%s: %q does not say %q", c.name, err, w)
+			}
+		}
+	}
+
+	m, err := Parse([]byte("app: a\nsteps:\n  - {id: try, kind: agent, each: cast/prompts.json}\n"))
+	if err != nil || m.Steps[0].Each != "cast/prompts.json" {
+		t.Fatalf("each in app.yaml: %+v, %v", m, err)
+	}
+	// A step without the field keeps the form it had when a confirmed manifest
+	// is stored as JSON.
+	b, err := json.Marshal(Step{ID: "think", Kind: "agent"})
+	if err != nil || strings.Contains(string(b), "Each") {
+		t.Errorf("a step with no each is stored as %s, %v", b, err)
+	}
+}
+
+// A declared file is written by the agent's conversation: one with only the
+// reading tools, or none, cannot write it.
+func TestAgentFilesNeedAllTools(t *testing.T) {
+	m, files := loadFixture(t)
+	step(t, m, "think").Files = []string{"notes.md"}
+	if err := Validate(m, files); err != nil {
+		t.Fatalf("all tools and files: %v", err)
+	}
+	for _, tools := range []string{"read", "none"} {
+		step(t, m, "think").Tools = tools
+		err := Validate(m, files)
+		if err == nil {
+			t.Errorf("tools %q with files: accepted", tools)
+			continue
+		}
+		for _, w := range []string{`step "think"`, "files", "cannot write"} {
+			if !strings.Contains(err.Error(), w) {
+				t.Errorf("tools %q: %q does not say %q", tools, err, w)
+			}
 		}
 	}
 }

@@ -408,6 +408,8 @@
   #app-runs-page .apprun-node { max-width: none; min-height: var(--tap); }
   #app-runs-page .apprun-run { min-height: var(--tap); }
   #app-runs-page .apprun-finding-btns .btn { min-height: var(--tap); }
+  #app-runs-page .apprun-edit-copy { min-height: var(--tap); }
+  #app-runs-page .apprun-use-btn { min-height: var(--tap); }
   #app-runs-page .apprun-aside-sum { box-sizing: border-box; min-height: var(--tap); padding: 13px 0; }
   #app-runs-page :is(.apprun-notice, .apprun-approve) .btn { min-height: var(--tap); }
   #app-runs-page .apprun-approve > p:has(> .btn) { display: flex; align-items: center; gap: 8px; }

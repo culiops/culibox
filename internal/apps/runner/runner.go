@@ -33,6 +33,7 @@ import (
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/permission"
+	"github.com/culiops/culibox/internal/skillruns"
 )
 
 // RunStore is what a run needs of the apps store. *store.Store is the real one.
@@ -104,6 +105,10 @@ type Config struct {
 	// does not, read before each attempt of a step that uses a GitHub source. Its
 	// error, nil here, and a list that covers nothing fail that step.
 	GitHubRepos func(project, app string) (GitHubRepos, error)
+	// SkillRuns collects the records of past runs of the picked skills in a
+	// project, read before each attempt of the step whose source has
+	// skill_runs. Its error, and nil here, fail that step.
+	SkillRuns func(ctx context.Context, project string, skills []string) (in skillruns.Input, folder string, err error)
 }
 
 var (
@@ -165,6 +170,7 @@ func New(cfg Config) *Runner {
 	code := NewCodeExecutor(cfg.Box, cfg.Store, cfg.Egress, cfg.DataDir, cfg.Now)
 	code.broker = cfg.Broker
 	code.repos = cfg.GitHubRepos
+	code.skillRuns = cfg.SkillRuns
 	return &Runner{cfg: cfg, code: code, agent: NewAgentExecutor(code, cfg.Auth), askTimeout: askTimeout}
 }
 
@@ -549,14 +555,9 @@ func (x *run) endCode(st manifest.Step, o Outcome) {
 // claimed under still lets it start (Config.BeforeStep). When not, the attempt is
 // recorded as refused and o says why; nothing was started for it.
 func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
-	no := x.askApproval()
-	switch {
-	case no == nil:
-		return Outcome{}, true, nil
-	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
-		o = Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}
-	default:
-		o = approvalError(no, x.approval.Ends).outcome()
+	o, ok = x.mayGoOn()
+	if ok {
+		return o, true, nil
 	}
 	if st.Kind == "agent" && x.attempts[st.ID] > 0 {
 		// The answer before this attempt was refused, and none takes its place.
@@ -564,6 +565,19 @@ func (x *run) mayStart(st manifest.Step) (o Outcome, ok bool, err error) {
 	}
 	log.Printf("apps: run %s: step %s was not started: %v", x.row.ID, st.ID, o.Err)
 	return o, false, x.record(st, store.StateFailed, o.Class, o.Reason)
+}
+
+// mayGoOn asks the same of a step that is already running (each): nothing is
+// recorded here, the step's own row ends with the answer.
+func (x *run) mayGoOn() (o Outcome, ok bool) {
+	no := x.askApproval()
+	switch {
+	case no == nil:
+		return Outcome{}, true
+	case errors.Is(no, errAskClosing): // R19: a stop is not a refusal
+		return Outcome{Class: ClassCrash, Reason: "CuliBox stopped", Err: no}, false
+	}
+	return approvalError(no, x.approval.Ends).outcome(), false
 }
 
 // askApproval is the question of mayStart. No answer is a refusal: BeforeStep
@@ -619,6 +633,7 @@ func (x *run) runCode(st manifest.Step) (CodeResult, error) {
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID],
 		PaidSoFar: soFar, Charged: x.charged, Trial: x.row.Trigger == store.TriggerTrial,
 		Hosts: gets.hosts, AWS: gets.aws, GitHub: gets.github, Containment: x.containment, Approval: x.approval,
+		SkillFolder: gets.skillFolder,
 	})
 	for k, n := range res.Paid {
 		x.paid[k] += n
@@ -725,7 +740,7 @@ func (x *run) runAgent(st manifest.Step, msg string) (Outcome, error) {
 	}
 	res, err := x.r.agent.Run(x.ctx, AgentStep{
 		Instance: x.in, App: x.app, RunID: x.row.ID, Step: st, Attempt: x.attempts[st.ID], RetryMessage: msg,
-		Schema: x.schemas[st.ID], Containment: x.containment,
+		Schema: x.schemas[st.ID], Containment: x.containment, MayGoOn: x.mayGoOn,
 	})
 	x.cost += res.CostUSD
 	x.lastRow[st.ID] = res.row
@@ -918,6 +933,8 @@ type stepNeeds struct {
 	hosts  []string
 	aws    []StepAWS
 	github []StepGitHub
+	// skillFolder is the confirmed folder of past skill runs (CodeStep.SkillFolder).
+	skillFolder string
 }
 
 // unmet checks, just before the step, that the project still provides what
@@ -973,6 +990,7 @@ func (x *run) unmet(st manifest.Step) (reason string, gets stepNeeds, err error)
 	}
 	slices.Sort(gets.hosts)
 	gets.aws, gets.github = stepAWS(x.app.Manifest, res, used), stepGitHub(res, used)
+	gets.skillFolder = res.SkillFolder // confirmed: same held
 	return "", gets, nil
 }
 
@@ -1032,7 +1050,7 @@ func unmetFor(m *manifest.Manifest, st manifest.Step, used []string, u needs.Unm
 		return true
 	case needs.UnmetAccount:
 		return st.Kind == "agent"
-	case needs.UnmetConnection, needs.UnmetGitHub, needs.UnmetGitHubToken, needs.UnmetGitHubPermission:
+	case needs.UnmetConnection, needs.UnmetGitHub, needs.UnmetGitHubToken, needs.UnmetGitHubPermission, needs.UnmetFolder:
 		return slices.Contains(used, u.Source)
 	case needs.UnmetEgress:
 		if st.Kind == "agent" {

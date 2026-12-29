@@ -51,6 +51,9 @@ const (
 	UnmetGitHub           = "github"
 	UnmetGitHubToken      = "github_token"
 	UnmetGitHubPermission = "github_permission"
+	// UnmetFolder: a source of past skill runs in a project with no folder, so
+	// there is nothing to read.
+	UnmetFolder = "folder"
 
 	FixAddHost          = "add_host"          // add Host to this project's allowed hosts
 	FixOpenAccounts     = "open_accounts"     // open Accounts to give this project's account a token
@@ -60,7 +63,12 @@ const (
 	FixAddGitHub        = "add_github"        // add a GitHub App connection to this project
 	FixUseGitHubApp     = "use_github_app"    // use a GitHub App connection in place of the token
 	FixAllowGitHub      = "allow_github"      // let apps of this project have the permissions
+	FixChooseFolder     = "choose_folder"     // give this project a folder
 )
+
+// NoFolderText says why a project with no folder has no past conversations, and
+// what to do: the unmet need's words, and the skills picker's.
+const NoFolderText = "This project has no folder, so there are no past conversations to read. Choose a folder in the project's settings."
 
 // AWSConn is one named AWS connection of the project, as config has it. The
 // adapter maps config's empty mode to KindAssumeRole. A legacy inline aws
@@ -162,7 +170,20 @@ type Project struct {
 	AccountHasToken bool
 	EffectiveEgress Egress
 	GitHub          GitHubAccess
+	// SkillFolder is the folder of the Host whose past conversations are the
+	// project's, absolute and clean: the one it copies, else its default
+	// folder; "" for none. It is the folder skillruns.Collect is given. Home is
+	// the person's home, only to show that folder as ~/…
+	SkillFolder, Home string
+	// SkillBoxes says the project's boxes start in a folder (default_cwd), which
+	// is what their conversations are found by. A default_cwd that is not a full
+	// path gives this and no SkillFolder.
+	SkillBoxes bool
 }
+
+// noFolder says the project names no folder at all, so it has no past
+// conversations, on the Host or in its boxes.
+func (p Project) noFolder() bool { return p.SkillFolder == "" && !p.SkillBoxes }
 
 // SourceState is one manifest source after resolution.
 type SourceState struct {
@@ -233,6 +254,10 @@ type Resolution struct {
 	Hosts   []string // hosts reached (sources that are on, plus AgentHosts), sorted
 	Agent   bool     // the app has an agent step
 	Summary string   // what the person confirms
+	// SkillFolder is the project's (Project.SkillFolder) when a source with
+	// skill_runs is on, else "". SkillFolderShown is that folder as a person is
+	// shown it (see shownFolder).
+	SkillFolder, SkillFolderShown string
 	// Acks is the instance's acceptances that hold now: connection name to
 	// the digest of the connection's full-access acknowledgement, for each
 	// source that is Acked. What a confirm stores.
@@ -318,6 +343,12 @@ func resolve(m *manifest.Manifest, p Project, choices map[string]string, only ma
 		if src.AWS != nil {
 			for _, a := range src.AWS.Actions {
 				actions[a] = true
+			}
+		}
+		if src.SkillRuns != nil {
+			r.SkillFolder, r.SkillFolderShown = p.SkillFolder, shownFolder(p.SkillFolder, p.Home)
+			if p.noFolder() {
+				r.Unmet = append(r.Unmet, Unmet{Kind: UnmetFolder, Source: name, Fix: FixChooseFolder, Text: NoFolderText})
 			}
 		}
 		for _, h := range src.Egress {
@@ -564,6 +595,19 @@ type hashSource struct {
 	// GitHub is nil, and so absent, for every source without GitHub, so their
 	// hashes are as before.
 	GitHub *hashGitHub `json:"github,omitempty"`
+	// SkillRuns is nil, and so absent, for every source without skill_runs.
+	SkillRuns *hashSkillRuns `json:"skill_runs,omitempty"`
+}
+
+// hashSkillRuns is what the person confirms of a source of past skill runs:
+// whose conversations, and the account whose AI service gets them. Which skills
+// are picked is a setting, so picking another one asks nobody.
+type hashSkillRuns struct {
+	Folder  string `json:"folder"`
+	Account string `json:"account"`
+	// NoFolder tells a project with nothing to read from one whose boxes alone
+	// have conversations: both have no folder of the Host.
+	NoFolder bool `json:"no_folder,omitempty"`
 }
 
 // hashGitHub is what the person confirms of a GitHub source: whose repositories,
@@ -607,6 +651,9 @@ type hashAgent struct {
 	Hosts   []string `json:"hosts"`
 	Account string   `json:"account"`
 	Steps   int      `json:"steps"`
+	// Lists is how many of them have each, which the summary words apart.
+	// Absent without one, so the other hashes are as before.
+	Lists int `json:"lists,omitempty"`
 }
 
 func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
@@ -631,6 +678,9 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 				}
 				hs.Acked = st.Acked
 			}
+			if src.SkillRuns != nil {
+				hs.SkillRuns = &hashSkillRuns{Folder: p.SkillFolder, Account: p.Account, NoFolder: p.noFolder()}
+			}
 			if pa := src.PaidAPI; pa != nil {
 				hs.Paid = &hashPaid{Name: pa.Name, USDPer: pa.USDPerRequest, PerRun: pa.PerRunRequests, PerMonth: pa.PerMonthUSD, Typical: pa.TypicalRequests, Backfill: pa.BackfillRequests}
 			}
@@ -638,13 +688,8 @@ func needsHash(m *manifest.Manifest, p Project, r *Resolution) string {
 		doc.Sources = append(doc.Sources, hs)
 	}
 	if r.Agent {
-		n := 0
-		for _, s := range m.Steps {
-			if s.Kind == "agent" {
-				n++
-			}
-		}
-		doc.Agent = &hashAgent{Hosts: sortedUnique(AgentHosts), Account: p.Account, Steps: n}
+		steps, lists := agentSteps(m)
+		doc.Agent = &hashAgent{Hosts: sortedUnique(AgentHosts), Account: p.Account, Steps: steps, Lists: lists}
 	}
 	b, err := json.Marshal(doc)
 	if err != nil {
@@ -665,9 +710,11 @@ func sortedUnique(in []string) []string {
 // Grows reports whether next asks for more than old already had confirmed: an
 // action, a GitHub permission, a host (not already covered by a wildcard old
 // held), a source, a credential kind (AWS access, GitHub access or a paid API on
-// a source that had none, a first agent step), a source on a step that did not
+// a source that had none, a first agent step), past skill runs on a source that
+// had none or picked by another setting, a source on a step that did not
 // use it (see sourceUseGrows), a new input to a step that holds a credential
-// (see credInputsGrow), a schedule that fires more often (see
+// (see credInputsGrow), more tools for an agent step (see toolsGrow), a
+// schedule that fires more often (see
 // scheduleGrows), or more money or time: a higher paid-API price or cap
 // (per_month_usd, per_run_requests, usd_per_request, backfill_requests) or step
 // limit (usd, minutes).
@@ -704,6 +751,10 @@ func Grows(old, next *manifest.Manifest) bool {
 				}
 			}
 		}
+		// Another setting can hold skills the person never picked.
+		if ns.SkillRuns != nil && (os.SkillRuns == nil || os.SkillRuns.Param != ns.SkillRuns.Param) {
+			return true
+		}
 		if ns.GitHub != nil {
 			if os.GitHub == nil {
 				return true
@@ -727,7 +778,7 @@ func Grows(old, next *manifest.Manifest) bool {
 			return true
 		}
 	}
-	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) {
+	if stepLimitsGrow(old, next) || sourceUseGrows(old, next) || credInputsGrow(old, next) || toolsGrow(old, next) {
 		return true
 	}
 	if hasAgent(next) && !hasAgent(old) {
@@ -745,6 +796,36 @@ func Grows(old, next *manifest.Manifest) bool {
 func paidGrows(old, next manifest.PaidAPI) bool {
 	return next.PerMonthUSD > old.PerMonthUSD || next.PerRunRequests > old.PerRunRequests ||
 		next.USDPerRequest > old.USDPerRequest || next.BackfillRequests > old.BackfillRequests
+}
+
+// toolsGrow reports whether an agent step is offered tools it was not: none,
+// then the reading ones, then all (""). A step the old manifest did not have is
+// growth already, by its money limit (stepLimitsGrow).
+func toolsGrow(old, next *manifest.Manifest) bool {
+	oldSteps := stepsByID(old)
+	for _, st := range next.Steps {
+		if was, known := oldSteps[st.ID]; known && toolsWider(was, st) {
+			return true
+		}
+	}
+	return false
+}
+
+// toolsWider reports that the agent step st is offered tools that was was not.
+func toolsWider(was, st manifest.Step) bool {
+	return st.Kind == "agent" && toolsRank(st.Tools) > toolsRank(was.Tools)
+}
+
+// toolsRank orders manifest.Step.Tools by power. An unknown word of a stored
+// manifest is offered nothing by the runner, so it ranks with none.
+func toolsRank(tools string) int {
+	switch tools {
+	case "":
+		return 2
+	case manifest.ToolsRead:
+		return 1
+	}
+	return 0
 }
 
 // longestStepMinutes is how long a code step that names no limit may run

@@ -209,7 +209,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsenable.js", "appsgithub.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -553,6 +553,25 @@ test("add_connection opens the Access block's picker", async () => {
   btn(cardOf(t, "cost-watch"), "Add AWS access").click();
   await tick();
   assert.strictEqual(t.run("pfvState.openBlock"), "access");
+});
+
+test("Choose a folder opens the Folder block", async () => {
+  const c = card({ problems: [{ kind: "folder", text: "This project has no folder, so there are no past conversations to read. Choose a folder in the project's settings.", fix: "choose_folder" }] });
+  const t = await show({ appsList: list(c) });
+  btn(cardOf(t, "cost-watch"), "Choose a folder").click();
+  await tick();
+  assert.strictEqual(t.run("pfvState.openBlock"), "folder");
+});
+
+test("See: past conversations are a plain note, not a warning", async () => {
+  const approval = { id: "a1", state: "approved", term: "until_stopped", ends: "", renew: false, approved_at: "2026-12-24T10:00:00+07:00", approved_where: "CuliBox",
+    power_digest: "d1", targets: [], live_targets: [], hosts: [], paid: [], past_conversations: { source: "past", folder: "~/code/shop" } };
+  const t = await show({ appsList: list(card({ state: "approved", state_text: "Approved", approved: true, approval })) });
+  btn(byCls(cardOf(t, "cost-watch"), "pfapp-k-approval")[0], "See").click();
+  const see = byCls(cardOf(t, "cost-watch"), "appsee")[0];
+  assert.deepStrictEqual(texts(see, "appsee-head"), ["Past conversations"]);
+  assert.strictEqual(byCls(see, "appsee-note")[0].classList.contains("pfapp-warn"), false);
+  assert.strictEqual(byCls(see, "appsee-note")[0].classList.contains("muted"), true);
 });
 
 test("Add to Websites on a project from config.json: when the editor refuses, the card says why and points to Duplicate; nothing is saved", async () => {

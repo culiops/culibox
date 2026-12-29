@@ -149,12 +149,14 @@ func (r *seamRig) gone(id string) bool {
 	return true
 }
 
-// The seam asks the runner for the step's model and the conversation, lists the
+// The seam asks the runner for the step's model, tools and conversation, lists the
 // session under the project with its words, and hands the session layer the
 // runner's argv and env.
 func TestOpenSeamSpawnsUnderProject(t *testing.T) {
 	r := newSeamRig(t)
-	v, err := r.open()
+	req := r.req()
+	req.Tools = "read"
+	v, err := r.eng.openSession(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +171,7 @@ func TestOpenSeamSpawnsUnderProject(t *testing.T) {
 		t.Fatalf("prepare called %d times", len(r.boxes.reqs))
 	}
 	q := r.boxes.reqs[0]
-	if q.Instance.ID != "00ff00ff00ff00ff" || q.Instance.Project != "proj" || q.Model != "sonnet" || q.SessionID != r.req().SessionID {
+	if q.Instance.ID != "00ff00ff00ff00ff" || q.Instance.Project != "proj" || q.Model != "sonnet" || q.Tools != "read" || q.SessionID != r.req().SessionID {
 		t.Errorf("prepare asked %+v", q)
 	}
 	var listed bool

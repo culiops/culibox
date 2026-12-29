@@ -478,7 +478,7 @@ func TestAppsFixtureHostsModeHasAnAddHostProblem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p, err := appsProject(eng.deps.projects, eng.deps.headless)(project)
+		p, err := appsProject(eng.deps.projects, "", eng.deps.headless)(project)
 		if err != nil {
 			t.Fatal(err)
 		}

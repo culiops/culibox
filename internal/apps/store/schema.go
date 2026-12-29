@@ -172,3 +172,31 @@ CREATE TABLE IF NOT EXISTS told_findings (
 );
 CREATE INDEX IF NOT EXISTS told_findings_by_run ON told_findings(run_id);
 `
+
+// schemaSkillChanges is the writes CuliBox made to a skill on the person's click
+// (skillchanges.go). Like schemaFeedback it is no part of schemaV1 and the version
+// stays 1. at and undone_at are unix seconds, 0 = not undone. before_text is the
+// old file, whole and byte for byte. Rows are read in the order they were written
+// (rowid): the clock can give two the same second. undoing marks the one change of
+// an instance whose Undo was about to write and is not noted yet.
+const schemaSkillChanges = `
+CREATE TABLE IF NOT EXISTS skill_changes (
+  id TEXT PRIMARY KEY,
+  instance_id TEXT NOT NULL,
+  run_id TEXT NOT NULL,
+  finding_id TEXT NOT NULL,
+  grp TEXT NOT NULL,
+  skill TEXT NOT NULL,
+  whose TEXT NOT NULL,                        -- project | person
+  place TEXT NOT NULL,
+  path_sha TEXT NOT NULL,                     -- SHA-256 of the written file's path, never the path
+  before_sha TEXT NOT NULL,
+  after_sha TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  before_text BLOB NOT NULL,
+  at INTEGER NOT NULL,
+  undone_at INTEGER NOT NULL DEFAULT 0,
+  undoing INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS skill_changes_by_instance ON skill_changes(instance_id);
+`

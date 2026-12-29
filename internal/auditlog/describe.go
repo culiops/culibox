@@ -1155,8 +1155,8 @@ const appKind = "app"
 // appParts: "Turned on app cost-watch in project infra-prod · v1.0.0 · ...", and
 // the same shape for confirm, upgrade, turn off, delete, ceiling raise, pause,
 // Run now, Run trial, the approval of a trial and how that approval goes on, the
-// life of a request for one change, a changed run time and a change
-// the API refused.
+// life of a request for one change, a changed run time, a skill written or put
+// back on the person's click, and a change the API refused.
 // nil for any other row (an app action this build does not know falls back to
 // the generic line).
 func appParts(r rawRow) []Part {
@@ -1221,6 +1221,12 @@ func appParts(r rawRow) []Part {
 		head = "Open session from a run of app " // the detail names the step and run, and says if it did not start
 	case "app_feedback":
 		head = "Marked a finding of app " // the detail names the finding and the answer
+	case "app_skill_write":
+		head = "Wrote a suggestion into a skill with app " // of all three the detail names the finding, the skill and both digests
+	case "app_skill_undo":
+		head = "Undid a change of a skill made with app "
+	case "app_skill_failed":
+		head = "Could not change a skill with app " // the row before it says what was about to be written
 	case "app_refused":
 		head = "Refused a change to app " // the API: not from this page's signed-in browser; the detail says what and why
 	default:

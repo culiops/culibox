@@ -682,7 +682,13 @@ func resolveParams(m *manifest.Manifest, stored string, given map[string]any) (s
 		if !ok {
 			return "", fmt.Errorf("%w: %q is not a setting of this app", ErrBadParam, k)
 		}
-		if !paramFits(p.Type, v) {
+		if p.Type == manifest.ParamSkills {
+			// A list: the rule bounds it by count and name length, not by
+			// maxParamBytes below.
+			if _, err := manifest.SkillNames(v); err != nil {
+				return "", fmt.Errorf("%w: %q %v", ErrBadParam, k, err)
+			}
+		} else if !paramFits(p.Type, v) {
 			return "", fmt.Errorf("%w: %q must be a %s", ErrBadParam, k, p.Type)
 		}
 		if str, ok := v.(string); ok {
@@ -704,7 +710,7 @@ func resolveParams(m *manifest.Manifest, stored string, given map[string]any) (s
 	for _, n := range names {
 		p := m.Params[n]
 		switch v, ok := have[n]; {
-		case ok && paramFits(p.Type, v):
+		case ok && paramFits(p.Type, v) && !nothingPicked(p.Type, v):
 			out[n] = v
 		case p.Default != nil:
 			out[n] = p.Default
@@ -716,8 +722,18 @@ func resolveParams(m *manifest.Manifest, stored string, given map[string]any) (s
 	return string(b), err
 }
 
+// nothingPicked reports whether v is a list of skills with no name in it, which
+// is the same as no answer: the default, nothing, or "needs a value".
+func nothingPicked(typ string, v any) bool {
+	list, ok := v.([]any)
+	return typ == manifest.ParamSkills && ok && len(list) == 0
+}
+
 func paramFits(typ string, v any) bool {
 	switch typ {
+	case manifest.ParamSkills:
+		_, err := manifest.SkillNames(v)
+		return err == nil
 	case "string":
 		_, ok := v.(string)
 		return ok

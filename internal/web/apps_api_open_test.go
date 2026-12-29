@@ -64,15 +64,26 @@ type openRig struct {
 
 func newOpenRig(t *testing.T) *openRig {
 	t.Helper()
-	g := newAppsRig(t)
+	return newOpenRigOn(t, newAppsRig(t))
+}
+
+// newOpenRigOn is newOpenRig over g, whose fixture app a test may have edited.
+func newOpenRigOn(t *testing.T, g *appsRig) *openRig {
+	t.Helper()
 	in := g.enable("proj")
 	run := g.trialRun(in, store.StateSucceeded, "ok", nil)
 	o := &openRig{appsRig: g, in: in, run: run, fake: &openFake{}}
-	o.setSession("think", openSID)
-	o.conv = filepath.Join(g.data, "apps", in.ID, "runs", run.ID, "think", "conv")
-	o.plant("-work/"+openSID+".jsonl", `{"type":"user","message":"hi"}`)
+	o.keepConversation()
 	g.e.OpenSession = o.fake.open
 	return o
+}
+
+// keepConversation gives "think" of o.run a session id and a kept conversation.
+func (o *openRig) keepConversation() {
+	o.t.Helper()
+	o.setSession("think", openSID)
+	o.conv = filepath.Join(o.data, "apps", o.in.ID, "runs", o.run.ID, "think", "conv")
+	o.plant("-work/"+openSID+".jsonl", `{"type":"user","message":"hi"}`)
 }
 
 func (o *openRig) setSession(step, id string) {
@@ -648,5 +659,47 @@ func TestOpenSpawnRefusalWords(t *testing.T) {
 	ref = OpenSpawnRefusal(fmt.Errorf("x: %w", box.ErrBoxUnavailable))
 	if ref == nil || ref.Code != "box_unavailable" {
 		t.Fatalf("containment: %+v", ref)
+	}
+}
+
+// The seam is told the tools of the step's own manifest.
+func TestAppsOpenSessionPassesTheStepsTools(t *testing.T) {
+	narrowed := func(y string) string {
+		out := strings.Replace(y, "model: sonnet", "model: sonnet\n    tools: none", 1)
+		if out == y {
+			t.Fatal("the fixture's agent step was not edited")
+		}
+		return out
+	}
+	// opened is the tools asked for when "think" of a run of version ("" the
+	// instance's own) is opened.
+	opened := func(edit func(string) string, version string) string {
+		t.Helper()
+		o := newOpenRigOn(t, newAppsRigOf(t, appsFixtureWith(t, edit)))
+		if version != "" {
+			old := o.in
+			old.Version = version
+			o.run = o.trialRun(old, store.StateSucceeded, "ok", nil)
+			o.keepConversation()
+		}
+		if w := o.call("POST", o.path("think"), ""); w.Code != 201 {
+			t.Fatalf("open: %d %s", w.Code, w.Body)
+		}
+		return o.fake.reqs[0].Tools
+	}
+	if got := opened(narrowed, ""); got != "none" {
+		t.Errorf("a step with no tools is opened with %q", got)
+	}
+	if got := opened(nil, ""); got != "" {
+		t.Errorf("a step with all tools is opened with %q", got)
+	}
+	// A run of a version whose manifest is gone: the step's tools cannot be
+	// read, so an app that narrows any agent step gets none, and an app that
+	// never did keeps what such a step had.
+	if got := opened(narrowed, "0.9.0"); got != "none" {
+		t.Errorf("an old run of an app that narrows its agent is opened with %q", got)
+	}
+	if got := opened(nil, "0.9.0"); got != "" {
+		t.Errorf("an old run of an app that narrows nothing is opened with %q", got)
 	}
 }

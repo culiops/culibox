@@ -120,7 +120,7 @@ func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
 			{Name: "role-acked", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::111122223333:role/x", Region: "us-east-1"}, FullAccessAck: ack},
 		},
 	}
-	p, err := appsProject(pj, func(string) error { return nil })("proj")
+	p, err := appsProject(pj, "", func(string) error { return nil })("proj")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestAppsProjectAccountIDLikeTheRunner(t *testing.T) {
 		t.Fatalf("connections:\n got %+v\nwant %+v", p.AWSConnections, want)
 	}
 	pj.projects["proj"] = config.AgentConfig{Name: "proj", AWSConnections: []string{"role-acked"}}
-	p, err = appsProject(pj, func(string) error { return nil })("proj")
+	p, err = appsProject(pj, "", func(string) error { return nil })("proj")
 	if err != nil || len(p.AWSConnections) != 1 || p.AWSConnections[0].FullAccessAck != "" || p.AWSConnections[0].AccountID != "111122223333" {
 		t.Fatalf("assume_role with an ack: %+v, %v", p.AWSConnections, err)
 	}
@@ -178,7 +178,7 @@ func TestAppsProjectCeilingAndAccount(t *testing.T) {
 		conns: []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1", EgressAllow: []string{"conn.example.com"}}}},
 	}
 	tokens := map[string]bool{"open": true}
-	project := appsProject(pj, func(name string) error {
+	project := appsProject(pj, "", func(name string) error {
 		if tokens[name] {
 			return nil
 		}
@@ -205,7 +205,7 @@ func TestAppsProjectCeilingAndAccount(t *testing.T) {
 		t.Fatalf("inline binding: %+v, %v", p, err)
 	}
 	// No launcher: no token.
-	if p, _ := appsProject(pj, nil)("open"); p.AccountHasToken {
+	if p, _ := appsProject(pj, "", nil)("open"); p.AccountHasToken {
 		t.Error("a nil headless check counts as a token")
 	}
 }
@@ -216,7 +216,7 @@ func TestAppsProjectCeilingAndAccount(t *testing.T) {
 func TestAppsProjectMissing(t *testing.T) {
 	pj := &fakeAppsProjects{projects: map[string]config.AgentConfig{"proj": {Name: "proj", AWSConnections: []string{"main"}}},
 		conns: []config.AWSConnection{{Name: "main", AWSBinding: config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1"}}}}
-	if _, err := appsProject(pj, nil)("gone"); !errors.Is(err, apps.ErrNoProject) {
+	if _, err := appsProject(pj, "", nil)("gone"); !errors.Is(err, apps.ErrNoProject) {
 		t.Fatalf("project: %v", err)
 	}
 	if _, err := appsConns(pj)("gone"); !errors.Is(err, apps.ErrNoProject) {
