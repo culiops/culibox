@@ -2,6 +2,7 @@
 edit of a skill would do, and the lines a suggestion carries when a box may be behind it."""
 import functools
 import itertools
+import os
 import re
 import unicodedata
 
@@ -215,6 +216,42 @@ def made(changes, text):
         return apply(text, spans_of(changes, text))
     except Refused:
         return None
+
+
+# Whether words stand in a text.
+#
+# The same rule as CuliBox's wordsPut and shownIn (internal/web/apps_skilluse.go), tested against one table of cases,
+# internal/apps/findings/testdata/words_in.json: keep the two alike. Words can be parted from those they were put
+# beside, by a second change after the same old words, so the whole new words are not all that can show them.
+
+def only_takes_out(old, new):
+    """Whether new is old with words cut out of it and none put in."""
+    if len(new) >= len(old):
+        return False
+    head = len(os.path.commonprefix([old, new]))
+    tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    return new in old or head + tail == len(new)
+
+
+def stands_beside(old, new, body):
+    """For words put around the old ones: whether each added part stands in body. A part counts when a line break parts
+    it from the old words, or when it has 3 words or more: a shorter one stands in any text, so it shows nothing."""
+    at = 0 if new.startswith(old) else len(new) - len(old) if new.endswith(old) else new.find(old)
+    if not old or at < 0:
+        return False
+    before, after = new[:at], new[at + len(old):]
+    added = [(part.strip(), lines) for part, lines in ((before, before.endswith("\n") or old.startswith("\n")),
+                                                       (after, after.startswith("\n") or old.endswith("\n")))
+             if part.strip()]
+    return bool(added) and all((lines or len(part.split()) >= 3) and part in body for part, lines in added)
+
+
+def stands(old, new, body):
+    """Whether what one replacement put in stands in body; for one that only takes words out, whether the old ones are
+    gone. False also when it cannot be told."""
+    if only_takes_out(old, new):
+        return old not in body
+    return new in body or stands_beside(old, new, body)
 
 
 # Sentences.

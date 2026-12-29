@@ -1321,6 +1321,97 @@ class SinceMissedTests(DaysCase):
         self.assert_since(c, "Changed 1 Sep. 5 runs read since.", LEFT_OUT)
 
 
+# ---- the words stand in the text ----
+
+CASES = os.path.join(helpers.HERE, "..", "..", "..", "findings", "testdata", "words_in.json")
+
+
+class WordsInTests(unittest.TestCase):
+    def test_the_shared_cases(self):
+        """The same table as Go's test of wordsPut and shownIn reads."""
+        with open(CASES, encoding="utf-8") as f:
+            cases = json.load(f)
+        self.assertGreaterEqual(len(cases), 14)
+        for case in cases:
+            with self.subTest(case["name"]):
+                changes = [{"old": case["old"], "new": case["new"]}]
+                self.assertEqual(collect.words_in(changes, case["body"], ""), case["in"])
+
+    def test_the_header_is_not_the_body(self):
+        text = "---\ndescription: Ask before you publish.\n---\nRead the log.\n"
+        removed = [{"old": "Ask before you publish.", "new": ""}]
+        self.assertTrue(collect.words_in(removed, text, ""))
+
+
+class SharedAnchorTests(DaysCase):
+    """Two suggestions add their words after the same old words: the second one used stands between the first's."""
+    MINE, OTHERS = "- release-notes (Host): Publish without asking.", "- release-notes (Host): Skip merges."
+
+    def two(self, gap):
+        add, other = ASK + gap + "Name the version.", ASK + gap + "Skip merge commits."
+        self.agents.changes, self.agents.marker = [(ASK, add)], "version"
+        c = self.chain().day(0)
+        first = c.edit()["id"]
+        self.one, self.both = TEXT.replace(ASK, add), TEXT.replace(ASK, add).replace(ASK, other)
+        return c, first, other
+
+    def used(self, gap):
+        c, first, other = self.two(gap)
+        c.world.skill(SKILL, self.one)
+        c.day(1, answers=[(first, "used", when(0, 30))])
+        second = self.work.suggestion(changes=((ASK, other),), lesson="Skip merges.", day=1)
+        c.world.skill(SKILL, self.both)
+        c.day(2, answers=[(first, "used", when(0, 30)), (second, "used", when(1, 30))])
+        return c, first, second
+
+    def changed(self, c):
+        """{the head of each block of "What happened since": its line about the change}"""
+        blocks = since_part(c.md()).split("\n\n")
+        return {head: blocks[i + 1] for i, head in enumerate(blocks) if head.startswith("- release-notes")}
+
+    def test_use_both_then_undo_the_second_then_the_first(self):
+        for name, gap in (("lines", "\n"), ("sentences", " ")):
+            with self.subTest(name):
+                self.setUp()
+                c, first, second = self.used(gap)
+                self.runs(c, 8)
+                answers = [(first, "used", when(0, 30)), (second, "used", when(1, 30))]
+                c.day(8, answers=answers)
+                self.assertEqual(self.changed(c), {
+                    self.MINE: "Changed 1 Sep. 5 runs read since. Not seen again.",
+                    self.OTHERS: "Changed 2 Sep. 5 runs read since. Not seen again."})
+                c.world.skill(SKILL, self.one)
+                answers = [(first, "used", when(0, 30)), (second, "later", when(8, 30))]
+                c.day(9, answers=answers)
+                self.assertEqual(list(self.changed(c)), [self.MINE])
+                self.assertTrue(self.changed(c)[self.MINE].startswith("Changed 1 Sep."))
+                c.world.skill(SKILL, TEXT)
+                c.day(10, answers=[(first, "later", when(9, 30))] + answers[1:])
+                self.assertEqual(since_part(c.md()), "")
+
+    def test_both_pasted_by_hand_between_two_days(self):
+        for name, gap in (("lines", "\n"), ("sentences", " ")):
+            with self.subTest(name):
+                self.setUp()
+                c, first, other = self.two(gap)
+                second = self.work.suggestion(changes=((ASK, other),), lesson="Skip merges.", day=0)
+                c.world.skill(SKILL, self.both)
+                c.day(1)
+                self.assertEqual(self.rows("select state, why from edit where id in (?, ?)", first, second),
+                                 [("withdrawn", sk_db.IN_SKILL)] * 2)
+                self.assertEqual(list(self.changed(c)), [self.MINE, self.OTHERS])
+
+    def test_an_added_line_that_stood_already_closes_nothing(self):
+        said = TEXT.replace("Read the changes.", "Name the version.\nRead the changes.")  # said above, long ago
+        self.world.skill(SKILL, said)
+        self.work.collect(self.world, 0)
+        edit = self.work.suggestion(changes=((ASK, ASK + "\nName the version."),))
+        self.world.skill(SKILL, said + "More.\n")
+        self.work.collect(self.world, 1)
+        self.assertEqual(self.rows("select why from edit where id = ? and state <> 'withdrawn'", edit), [("",)])
+        self.assertEqual(self.rows("select edit from change"), [])
+
+
 class SinceSidesTests(DaysCase):
     def test_boxes_beside_a_host_change(self):
         c = self.used()

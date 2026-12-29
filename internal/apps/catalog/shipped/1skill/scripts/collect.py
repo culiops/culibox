@@ -157,10 +157,14 @@ def store_notes(conn, index, sessions, now):
 def change_state(old, new, body, base):
     """One replacement against today's text. base is the text the suggestion was made from, None when not kept.
 
-    "done": it is in the text. "lost": the old words are gone, and whether the person took it cannot be told (a
-    removal, or no base to say that the new words came since). "there": the new words are in the text and nothing is
-    gone, with no base to say that they came since. "gone": the old words are gone and the new ones did not come.
-    "twice": the old words are there more than once. "open": still to do, the old words there once."""
+    "done": it is in the text, as it was put or, for words added around the old ones, with its added parts apart from
+    them (sk_text.stands_beside) and not there when it was made. "lost": the old words are gone, and whether the person
+    took it cannot be told (a removal, or no base to say that the new words came since). "there": the new words are in
+    the text and nothing is gone, with no base to say that they came since. "gone": the old words are gone and the new
+    ones did not come. "twice": the old words are there more than once. "open": still to do, the old words there once."""
+    if base is not None and sk_text.stands_beside(old, new, body_of(body)) \
+            and not sk_text.stands_beside(old, new, body_of(base)):
+        return "done"
     if new:
         # New words that were there before, away from the old ones, say nothing.
         done = body.count(new) > (base or "").replace(old, "").count(new)
@@ -220,10 +224,12 @@ def close_changed(conn):
 
 def words_in(changes, body, base):
     """Whether every change is made in body. base is the text the words were made from, None when not kept, and "" to
-    ask only whether they are there: the person said they took them, or it was seen before. A removal leaves no words,
-    so that its old ones are gone counts with "" alone."""
-    states = [(change_state(c["old"], c["new"], body, base), c["new"]) for c in changes]
-    return bool(states) and all(state == "done" or state == "lost" and not new and base == "" for state, new in states)
+    ask only whether they are there (sk_text.stands): the person said they took them, or it was seen before. A removal
+    leaves no words, so that its old ones are gone counts with "" alone."""
+    if base == "":
+        return bool(changes) and all(sk_text.stands(c["old"], c["new"], body_of(body)) for c in changes)
+    states = [change_state(c["old"], c["new"], body, base) for c in changes]
+    return bool(states) and all(state == "done" for state in states)
 
 
 def note_changes(conn, before, now):
