@@ -66,6 +66,7 @@ class World:
 
     def __init__(self, *skills):
         self.skills, self.runs, self.notes, self.rules, self.not_read = {}, [], [], [], []
+        self.late = {}  # {tier: conversation files left when the time for reading ran out}
         for name in skills or (SKILL,):
             self.skill(name)
 
@@ -119,7 +120,7 @@ class World:
             "version": 1, "picked": list(self.skills), "runs": self.runs, "texts": [], "notes": self.notes,
             "skills": skills,
             "rules": [marked({"n": n, "name": name}, mark) for n, (name, _, mark) in enumerate(self.rules, 1)],
-            "not_read": self.not_read})
+            "not_read": self.not_read, "late": self.late})
         return files
 
 

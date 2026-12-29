@@ -179,6 +179,14 @@ func TestAppsWiringSkillRuns(t *testing.T) {
 	}
 }
 
+// Nobody waits for the step's reading, and a month of conversations takes over a minute on a busy machine.
+func TestAppsStepReadsFiveMinutes(t *testing.T) {
+	d, _, _, _ := skillDeps(t)
+	if got := appsStepCollector(d).Clock.Time; got != 5*time.Minute {
+		t.Errorf("the step's reading has %s", got)
+	}
+}
+
 // The picker's list is what ran in that same project.
 func TestAppsWebSkills(t *testing.T) {
 	d, _, repo, _ := skillDeps(t)

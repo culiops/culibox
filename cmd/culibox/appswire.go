@@ -276,11 +276,20 @@ func appsSourceOf(lib appsLibraryEntries) func(bool, string) (string, bool) {
 	}
 }
 
+// appsReadTime is what a step's reading of past runs may take. Nobody waits for it, and a month of conversations takes
+// over a minute on a busy machine. The skills picker, which a person waits for, keeps the collector's default.
+const appsReadTime = 5 * time.Minute
+
+func appsStepCollector(d appsDeps) skillruns.Collector {
+	return skillruns.Collector{Home: d.home, DataDir: d.dataDir, LibrarySource: d.librarySource,
+		Clock: skillruns.Limits{Time: appsReadTime}}
+}
+
 // appsSkillRuns is the runner's collector of past skill runs
 // (runner.Config.SkillRuns). It says which folder of the Host it read.
 func appsSkillRuns(d appsDeps) func(context.Context, string, []string) (skillruns.Input, string, error) {
 	project := appsSkillProject(d)
-	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir, LibrarySource: d.librarySource}
+	c := appsStepCollector(d)
 	return func(ctx context.Context, name string, skills []string) (skillruns.Input, string, error) {
 		p, err := project(name)
 		if err != nil {

@@ -8,7 +8,9 @@ meta: the schema version, and for each skill and side the time of the newest lin
   whose the skill was and the sha of the text, as it was last offered. For "What happened since" and what goes with
   it: for a suggestion whose words were not in the skill, when that was last read; for one the person took back,
   when; for each skill and side the time of the newest message dropped over the cap before any look read it; for a
-  lesson, when a look last may have missed something said of it; and since when that is kept.
+  lesson, when a look last may have missed something said of it; and since when that is kept. For each skill and
+  side how many looks in a row had not all of its records, because the time for reading ran out; and each suggestion
+  that was closed and that no report has said yet.
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
   a box can write its file, or has. A skill no longer picked stays, with picked 0.
 skill_file: CuliBox's digest of the bytes of each skill's file of today, as it came.
@@ -54,7 +56,7 @@ TOO_LONG, TOO_LONG_SAID = "too long to be tried", "too long to be tried, and sai
 USED, NOT_USEFUL, LATER, GO_ON = "used", "no", "later", "go_on"
 
 # Why an open suggestion was closed by `collect`. Those in NOT_UNUSED do not count towards stopping a look: the
-# person took it without saying so, or may have.
+# person took it without saying so, or may have, or changed the skill, which is no word about the suggestion.
 SKILL_CHANGED = "the skill changed since"
 IN_SKILL = "its words are in the skill now"
 IN_RULES = "its words are in the project's rules now"
@@ -62,7 +64,7 @@ PART_IN_SKILL = "part of it is in the skill now"
 WORDS_GONE = "the words it wanted to change are gone"  # taken or not cannot be told
 # The text it was made from is no longer kept: what it adds may always have been there.
 WORDS_THERE = "its words are there, but whether it was taken cannot be told"
-NOT_UNUSED = (IN_SKILL, IN_RULES, PART_IN_SKILL, WORDS_GONE, WORDS_THERE)
+NOT_UNUSED = (SKILL_CHANGED, IN_SKILL, IN_RULES, PART_IN_SKILL, WORDS_GONE, WORDS_THERE)
 
 _TIER = "tier text not null check(tier in ('host', 'box'))"
 
@@ -459,6 +461,26 @@ def say_too_long(conn):
     return [{"id": r["id"], "tier": r["tier"], "skill": r["skill"]} for r in rows]
 
 
+def close_edit(conn, tier, edit_id, why):
+    """Close an open edit that today's files have overtaken, to be said by the next report. When the skill changed and
+    nothing of the edit came into it, its lesson waits for words again: they are then written for today's text."""
+    conn.execute("update edit set state = ?, why = ? where tier = ? and id = ?", (WITHDRAWN, why, tier, edit_id))
+    conn.execute("insert or replace into meta(key, value) values (?, '')", ("closed %s %s" % (tier, edit_id),))
+    if why == SKILL_CHANGED:
+        conn.execute("update lesson set pending = 1 where tier = ? and id = (select lesson from edit where tier = ? and "
+                     "id = ?)", (tier, tier, edit_id))
+
+
+def say_closed(conn):
+    """[{"id", "tier"}] of the closed edits that no report has said yet, marked as said: as say_too_long. One that was
+    opened again since is not among them, nor one whose words are in the skill: "What happened since" tells of it."""
+    rows = conn.execute(_EDITS + "join meta m on m.key = 'closed ' || e.tier || ' ' || e.id where e.state = ? and not "
+                        "exists(select 1 from change c where c.tier = e.tier and c.edit = e.id) order by e.rowid",
+                        (WITHDRAWN,)).fetchall()
+    conn.execute("delete from meta where key like 'closed %'")
+    return [{"id": r["id"], "tier": r["tier"]} for r in rows]
+
+
 def _offered_key(tier, edit_id):
     return "offered %s %s" % (tier, edit_id)
 
@@ -544,6 +566,25 @@ def stop_unused(conn, now):
                                key + (max(r["went_on"], used or ""),) + NOT_UNUSED).fetchone()[0]
         if offered >= sk_rules.STOP_AFTER:
             conn.execute("update look set stopped = ? where skill = ? and tier = ?", (now,) + key)
+
+
+# A look that had not all records of its side, because the time for reading ran out.
+
+def _late_key(skill, tier):
+    return "late %s %s" % (tier, skill)
+
+
+def late_looks(conn, skill, tier):
+    """How many looks in a row were late, up to the last one."""
+    row = conn.execute("select value from meta where key = ?", (_late_key(skill, tier),)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def set_late_looks(conn, skill, tier, count):
+    if count:
+        conn.execute("insert or replace into meta(key, value) values (?, ?)", (_late_key(skill, tier), str(count)))
+    else:
+        conn.execute("delete from meta where key = ?", (_late_key(skill, tier),))
 
 
 # The end of a look.

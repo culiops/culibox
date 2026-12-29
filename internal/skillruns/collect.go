@@ -71,6 +71,11 @@ type Input struct {
 	Rules  []Rule            `json:"rules"`
 	// NotRead says what was not read, without a path.
 	NotRead []string `json:"not_read"`
+	// Late has an entry for each side whose records were not all read because
+	// the time for reading ran out: how many of its conversation files were left,
+	// 0 when that is not known or only its notes are missing. Whose project the
+	// files left are about was not looked at yet.
+	Late map[Tier]int `json:"late"`
 }
 
 // Collector reads the records of this machine. It reads only.
@@ -100,7 +105,7 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 	}
 	got := r.readRuns(p, func(skill string) bool { return slices.Contains(picked, skill) }, false)
 
-	in := Input{Runs: merge(got, r.gone), Texts: map[string]string{}, Skills: []Skill{}}
+	in := Input{Runs: merge(got, r.gone), Texts: map[string]string{}, Skills: []Skill{}, Late: map[Tier]int{}}
 	host, boxes := map[string]bool{}, map[string]bool{}
 	saved := map[SavedNote]bool{}
 	for _, f := range got {
@@ -121,7 +126,15 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 		}
 	}
 	r.deadline = r.until.Add(-r.reserve)
+	late := r.gaps.late
+	r.gaps.late = false
 	in.Notes = r.claudeNotes(host, boxes, saved)
+	for tier, left := range r.left {
+		if left > 0 || r.unlisted || r.gaps.late { // the notes' own time, or the caller left
+			in.Late[tier] = left
+		}
+	}
+	r.gaps.late = r.gaps.late || late
 	r.deadline = r.until
 	newest := loadedFrom(in.Runs)
 	for _, name := range picked {
@@ -299,6 +312,7 @@ type side struct {
 func (r *reading) readRuns(p Project, want func(string) bool, startsOnly bool) []fileRuns {
 	host, boxes, done := r.claudeTranscripts(p)
 	defer done()
+	r.unlisted = r.gaps.late
 	sides := [2]*side{{queue: host}, {queue: boxes}}
 	for _, s := range sides {
 		slices.SortFunc(s.queue, func(a, b transcript) int { return cmp.Or(b.mod.Compare(a.mod), strings.Compare(a.rel, b.rel)) })
@@ -376,6 +390,7 @@ func (r *reading) readRuns(p Project, want func(string) bool, startsOnly bool) [
 	for _, s := range sides { // the Host's first
 		read(s, true)
 	}
+	r.left = map[Tier]int{TierHost: len(sides[0].queue), TierBox: len(sides[1].queue)}
 	return out
 }
 

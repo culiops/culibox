@@ -30,7 +30,8 @@ package runner
 //	 "skills": [{"n": 1, "name": "release-notes", "sha": "<sha>", "file_sha": "<sha>", "whose": "project"},
 //	            {"n": 2, "name": "gone-skill", "sha": "", "file_sha": "", "whose": "missing"}],
 //	 "rules": [{"n": 1, "name": "AGENTS.md"}],
-//	 "not_read": ["1 conversation file could not be read"]}
+//	 "not_read": ["1 conversation file could not be read"],
+//	 "late": {"host": 140}}
 //
 // "tier" is host or box; "how" is typed, queued, accepted, picked or unknown;
 // "ended" is next_skill, clear, messages or session_end; "whose" is project,
@@ -41,7 +42,9 @@ package runner
 // of, has written there, or could have chosen it by a link on the way to it
 // (skillruns.Skill.BoxMayWrite); it is left out otherwise. Such a text may be a
 // box agent's words. Where a skill is on the Host (skillruns.Skill.Place) is
-// not handed over: an app gets no path of the Host.
+// not handed over: an app gets no path of the Host. "late" names each tier whose
+// records were not all read because the time for reading ran out, with how many of
+// its conversation files were left (skillruns.Input.Late).
 
 import (
 	"bytes"
@@ -88,6 +91,8 @@ type skillRunsIndex struct {
 	Skills  []indexSkill     `json:"skills"`
 	Rules   []indexRule      `json:"rules"`
 	NotRead []string         `json:"not_read"`
+	// Late is skillruns.Input's: {} when the time for reading was enough.
+	Late map[skillruns.Tier]int `json:"late"`
 }
 
 type indexSkill struct {
@@ -170,7 +175,8 @@ func skillRunsFiles(picked []string, got skillruns.Input) (fstest.MapFS, error) 
 	index := skillRunsIndex{Version: 1, Picked: picked,
 		Runs: append([]skillruns.Run{}, got.Runs...), Texts: append([]string{}, slices.Sorted(maps.Keys(got.Texts))...),
 		Notes: append([]skillruns.Note{}, got.Notes...), Skills: []indexSkill{}, Rules: []indexRule{},
-		NotRead: append([]string{}, got.NotRead...)}
+		NotRead: append([]string{}, got.NotRead...), Late: map[skillruns.Tier]int{}}
+	maps.Copy(index.Late, got.Late)
 	files := fstest.MapFS{}
 	size := 0
 	add := func(name string, data []byte) {

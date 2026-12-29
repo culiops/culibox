@@ -68,6 +68,8 @@ def end_of_look(conn, app_run, look, now):
     if read is None:
         read = before - sk_db.new_runs(conn, *key)
         sk_db.set_value(conn, app_run, "read", read)
+        late = look["tier"] in sk_db.get_value(conn, app_run, "late", {})
+        sk_db.set_late_looks(conn, *key, sk_db.late_looks(conn, *key) + 1 if late else 0)
     return read
 
 
@@ -357,6 +359,17 @@ def untested_lines(shown):
     return out
 
 
+def closed_lines(conn, closed):
+    """The suggestions that today's files closed: each is said once."""
+    out = []
+    for x in closed:
+        edit = sk_db.edit_row(conn, x["tier"], x["id"])
+        out.append(lesson_line(edit, "It is closed: the skill changed and it no longer fits. The lesson may be suggested "
+                                     "again." if edit["why"] == sk_db.SKILL_CHANGED else
+                                     "It is closed: %s." % edit["why"]))
+    return out
+
+
 _DID = {sk_db.NO_EFFECT: "It made no difference in the test", sk_db.WORSE: "It made things worse in the test"}
 UNCAST = {sk_verdict.FEW: "too few test situations were written for it",
           sk_verdict.WORDS: "its words did not fit the skill"}
@@ -593,9 +606,17 @@ def note_line(conn, line):
     return _ID_RE.sub(lambda m: words_of(conn, m.group()), md(line))
 
 
+def ran_out(left):
+    """That the time for reading ran out, with how many conversation files left; 0 for not known."""
+    return "time for reading ran out" + (" with %s left" % counted(left, "conversation file", "conversation files")
+                                         if left else "")
+
+
 def today_line(conn, app_run, look, read, done):
+    late = sk_db.get_value(conn, app_run, "late", {})
     if not look or not look["due"]:
-        return "No look was due today."
+        return ("No look was due in what was read today: the %s." % ran_out(sum(late.values())) if late else
+                "No look was due today.")
     where = md_side(look["skill"], look["tier"])
     if read is None:
         return ("The look at %s did not get to its end: not everything was judged. It is taken again on a later run."
@@ -612,10 +633,16 @@ def today_line(conn, app_run, look, read, done):
         what = "%s read" % counted(read, "run", "runs")
     else:  # due only for an edit to try or to write again
         what = "no new run to read; a suggestion was tried or written again"
-    return "Looked today at %s: %s.%s" % (where, what, " No change worth making." if nothing else "")
+    after = " No change worth making." if nothing else ""
+    if look["tier"] in late:  # what was left may hold more
+        times = sk_db.late_looks(conn, look["skill"], look["tier"])
+        after = " The %s, %s." % (ran_out(late[look["tier"]]),
+                                 "so it is looked at again on a later run" if times < sk_rules.MAX_LATE else
+                                 "%d looks in a row, so the next look waits %d days" % (times, sk_rules.LOOK_DAYS))
+    return "Looked today at %s: %s.%s" % (where, what, after)
 
 
-def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now):
+def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now, closed=()):
     """report.md, within MD_LIMIT. left holds the ids of the findings the list has no room for."""
     head = ["# Skill review", ""]
     last = last_look(conn)
@@ -644,6 +671,7 @@ def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, n
             parts.append("%d more are not written here:\n\n%s" % (more, "\n".join(named(missing))))
     shown = sk_db.shown_edits(conn)
     sections = [("What happened since", since_blocks(conn, now), "\n\n"),
+                ("Closed", closed_lines(conn, closed), "\n"),
                 ("Not tested yet", untested_lines(shown), "\n"),
                 ("Tried and not offered", tried_lines(conn, look["tier"] if look else "", shown, done), "\n"),
                 ("Heard once, not enough", heard_blocks(conn, app_run, look["tier"]) if look and look["due"] else [],
@@ -688,6 +716,10 @@ def main(clock=time.time):
         if long is None:
             long = sk_db.say_too_long(conn)
             sk_db.set_value(conn, app_run, "long_said", long)
+        closed = sk_db.get_value(conn, app_run, "closed_said")
+        if closed is None:
+            closed = sk_db.say_closed(conn)
+            sk_db.set_value(conn, app_run, "closed_said", closed)
         done = (uncast or []) + (done or []) + [dict(x, what=sk_db.FOLDED, why=LONG) for x in long]
         read = end_of_look(conn, app_run, look, now)
         sk_db.stop_unused(conn, now)
@@ -707,7 +739,8 @@ def main(clock=time.time):
         last = last_look(conn)
         summary = {"at": now, "last_look": last["last_look"][:10] if last else "", "waiting": len(offered),
                    "needs_you": len(listed), "findings": len(found), "listed": len(listed)}
-        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now))
+        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now,
+                                               closed))
         sk_io.write_file("report.json", '{"findings":[\n%s\n],\n"summary":%s}\n' % (",\n".join(listed),
                                                                                   sk_io.to_json(summary)))
         sk_io.write_output({"version": 1, "waiting": len(offered), "needs_you": len(listed)})

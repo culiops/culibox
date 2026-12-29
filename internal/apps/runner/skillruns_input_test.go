@@ -49,6 +49,7 @@ func someRuns() skillruns.Input {
 		},
 		Rules:   []skillruns.Rule{{Name: "AGENTS.md", Text: said + " rules\n"}},
 		NotRead: []string{"1 conversation file could not be read"},
+		Late:    map[skillruns.Tier]int{skillruns.TierHost: 140},
 	}
 }
 
@@ -155,7 +156,7 @@ const someIndex = `{"version":1,"picked":["release-notes","gone-skill"],` +
 	`"skills":[{"n":1,"name":"release-notes","sha":"%SHA%","file_sha":"%FILE%","whose":"linked"},` +
 	`{"n":2,"name":"gone-skill","sha":"","file_sha":"","whose":"missing"}],` +
 	`"rules":[{"n":1,"name":"AGENTS.md"}],` +
-	`"not_read":["1 conversation file could not be read"]}`
+	`"not_read":["1 conversation file could not be read"],"late":{"host":140}}`
 
 func TestSkillRunsInputOnlyForItsStep(t *testing.T) {
 	r := newRunRig(t)
@@ -211,7 +212,7 @@ func TestSkillRunsInputEmptyLists(t *testing.T) {
 	}
 	saw := r.seeSkillRuns()
 	wantRun(t, r.runNow(), store.StateSucceeded, ClassOK)
-	const want = `{"version":1,"picked":[],"runs":[],"texts":[],"notes":[],"skills":[],"rules":[],"not_read":[]}`
+	const want = `{"version":1,"picked":[],"runs":[],"texts":[],"notes":[],"skills":[],"rules":[],"not_read":[],"late":{}}`
 	if got := saw["collect"]["index.json"]; got != want {
 		t.Errorf("index.json = %s\nwant %s", got, want)
 	}

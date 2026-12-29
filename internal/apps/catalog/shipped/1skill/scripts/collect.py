@@ -215,8 +215,7 @@ def close_changed(conn):
             else:
                 why = ""
             if why:
-                conn.execute("update edit set state = ?, why = ? where tier = ? and id = ?",
-                             (sk_db.WITHDRAWN, why, e["tier"], e["id"]))
+                sk_db.close_edit(conn, e["tier"], e["id"], why)
 
 
 # What became of the words.
@@ -418,8 +417,25 @@ def week_since(then, now):
 def is_due(conn, skill, tier, last_look, now):
     if sk_db.rework(conn, skill, tier) or sk_db.untested(conn, skill, tier):
         return True
-    enough = sk_db.new_runs(conn, skill, tier) >= sk_rules.NEW_RUNS or bool(sk_db.new_notes(conn, skill, tier))
-    return enough and week_since(last_look, now)
+    runs, notes = sk_db.new_runs(conn, skill, tier), bool(sk_db.new_notes(conn, skill, tier))
+    if (runs or notes) and 0 < sk_db.late_looks(conn, skill, tier) < sk_rules.MAX_LATE:
+        return True
+    return (runs >= sk_rules.NEW_RUNS or notes) and week_since(last_look, now)
+
+
+def late_sides(index):
+    """{tier: conversation files left} of the sides that were not all read, because CuliBox's time for it ran out."""
+    late = index.get("late")
+    return {tier: max(n, 0) if type(n) is int else 0 for tier, n in late.items() if tier in sk_db.SIDES} \
+        if isinstance(late, dict) else {}
+
+
+def forget_late(conn, late):
+    """A late look is over once all was read and nothing new came of it."""
+    for r in conn.execute("select skill, tier from look").fetchall():
+        key = (r["skill"], r["tier"])
+        if r["tier"] not in late and not sk_db.new_runs(conn, *key) and not sk_db.new_notes(conn, *key):
+            sk_db.set_late_looks(conn, *key, 0)
 
 
 def too_long_skills(conn, app_run):
@@ -636,6 +652,9 @@ def main(clock=time.time):
         drop_changed_keys(conn)
         prune(conn, app_run, today_notes, cutoff)
         say_not_read(conn, app_run, index["not_read"])
+        late = late_sides(index)
+        sk_db.set_value(conn, app_run, "late", late)
+        forget_late(conn, late)
         look = sk_db.chosen(conn, app_run)
         if look is None:
             look = choose(conn, app_run, now)

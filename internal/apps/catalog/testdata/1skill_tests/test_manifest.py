@@ -72,7 +72,7 @@ class ChainTests(unittest.TestCase):
     def test_the_money_and_the_time(self):
         got = {i: (float(s["limits"]["usd"]), int(s["limits"]["minutes"]), s["model"])
                for i, s in steps().items() if s["kind"] == "agent"}
-        self.assertEqual(got, {"read": (0.5, 15, "sonnet"), "suggest": (0.5, 15, "sonnet"),
+        self.assertEqual(got, {"read": (1.0, 15, "sonnet"), "suggest": (0.5, 15, "sonnet"),
                                "scenes": (0.2, 10, "sonnet"), "try": (2.0, 45, "sonnet"),
                                "compare": (0.5, 20, "sonnet")})
 

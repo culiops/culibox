@@ -15,7 +15,7 @@ sources:
 # what they must not see is never in a file of the steps before them: it stays in the state.
 steps:
   - { id: collect, kind: code, command: [python3, -B, scripts/collect.py], sources: runs, state: write, files: [words-1.txt, words-2.txt, words-3.txt, words-4.txt, words-5.txt, words-6.txt, known.json] }
-  - { id: read, kind: agent, inputs: [collect], when: "collect.fresh > 0", sources: none, state: none, tools: read, prompt: prompts/read.md, output_schema: schemas/read.json, model: sonnet, limits: { usd: 0.50, minutes: 15 } }
+  - { id: read, kind: agent, inputs: [collect], when: "collect.fresh > 0", sources: none, state: none, tools: read, prompt: prompts/read.md, output_schema: schemas/read.json, model: sonnet, limits: { usd: 1.00, minutes: 15 } }
   - { id: pick, kind: code, command: [python3, -B, scripts/pick.py], inputs: [collect, read], when: "collect.due > 0", sources: none, state: write, files: [lessons.json, skill.md, rules.md] }
   - { id: suggest, kind: agent, inputs: [pick], when: "pick.lessons > 0", sources: none, state: none, tools: read, prompt: prompts/suggest.md, output_schema: schemas/suggest.json, model: sonnet, limits: { usd: 0.50, minutes: 15 } }
   - { id: check, kind: code, command: [python3, -B, scripts/check.py], inputs: [pick, suggest], when: "collect.due > 0", sources: none, state: write, files: [tries.json], retry_agent: { step: suggest, max: 1 } }

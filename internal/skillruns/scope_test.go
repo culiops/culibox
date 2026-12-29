@@ -3,6 +3,7 @@ package skillruns
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -786,5 +787,80 @@ func TestTheReadersClockIsTheReadings(t *testing.T) {
 	}
 	if one, all := asked(1), asked(16); all-one < 15 {
 		t.Errorf("the clock was asked %d times for one answer, %d for sixteen", one, all)
+	}
+}
+
+// Which side the time ran out for, and how many of its files were left.
+func TestLateIsToldOfEachSide(t *testing.T) {
+	many := func(w *world) {
+		for i := range 6 {
+			name := fmt.Sprintf("host%d", i)
+			w.age(w.host(w.proj, name, w.run(name, sidA, w.proj, "ship", name)), time.Duration(i+2)*time.Hour)
+		}
+		w.box(keyA, "-w", "s1", w.run("box", sidB, "/w", "ship", "box"))
+	}
+	t.Run("enough time", func(t *testing.T) {
+		w := newWorld(t)
+		many(w)
+		if in := w.collect(w.project(), "ship"); in.Late == nil || len(in.Late) != 0 {
+			t.Errorf("late %v", in.Late)
+		}
+	})
+	t.Run("files of the Host are left", func(t *testing.T) {
+		w := newWorld(t)
+		many(w)
+		if err := os.RemoveAll(w.boxDir(keyA)); err != nil {
+			t.Fatal(err)
+		}
+		// Past the transcripts' time, and within the notes'.
+		w.clock(40, 135*time.Second)
+		w.c.Clock = Limits{Time: 150 * time.Second}
+		in := w.collect(w.project(), "ship")
+		read := len(sideSaid(in, TierHost))
+		if read == 0 || read == 6 {
+			t.Fatalf("the clock of this test: %d Host runs", read)
+		}
+		if want := map[Tier]int{TierHost: 6 - read}; !maps.Equal(in.Late, want) {
+			t.Errorf("late %v, want %v", in.Late, want)
+		}
+		wantLine(t, in, "time")
+	})
+	t.Run("the notes are left", func(t *testing.T) {
+		w := newWorld(t)
+		many(w)
+		w.write(w.memoryFile("mine.md"), note(sidA, "Ask first."))
+		// How often the clock is asked until the transcripts are read.
+		calls := 0
+		w.c.Now = func() time.Time { calls++; return w.now }
+		r, err := w.c.newReading(context.Background(), w.project())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.readRuns(w.project(), func(string) bool { return true }, false)
+		w.clock(calls, 145*time.Second)
+		w.c.Clock = Limits{Time: 150 * time.Second}
+		in := w.collect(w.project(), "ship")
+		if len(sideSaid(in, TierHost)) != 6 || len(in.Notes) != 0 {
+			t.Fatalf("the clock of this test: %q, notes %+v", sideSaid(in, TierHost), in.Notes)
+		}
+		if !maps.Equal(in.Late, map[Tier]int{TierHost: 0, TierBox: 0}) {
+			t.Errorf("late %v", in.Late)
+		}
+	})
+	t.Run("nothing was listed", func(t *testing.T) {
+		w := newWorld(t)
+		many(w)
+		w.clock(1, 151*time.Second)
+		w.c.Clock = Limits{Time: 150 * time.Second}
+		if in := w.collect(w.project(), "ship"); !maps.Equal(in.Late, map[Tier]int{TierHost: 0, TierBox: 0}) {
+			t.Errorf("late %v", in.Late)
+		}
+	})
+}
+
+// A person waits for the picker, which has the default.
+func TestThePickerKeepsItsTime(t *testing.T) {
+	if got := (Limits{}).withDefaults().Time; got != 45*time.Second {
+		t.Errorf("the default is %s", got)
 	}
 }

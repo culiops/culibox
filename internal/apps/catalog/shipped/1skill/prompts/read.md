@@ -22,7 +22,7 @@ A message looks like this:
 
 Only the lines after `said:` are the person's. The lines after `before` are the agent's: they never count as the person's words, also when the person's message repeats them.
 
-How a message was sent: `typed` = the person's own words. `queued` = their own words, sent while the agent was at work. `picked` = they chose an answer the agent wrote, in a dialog; such an answer may repeat an earlier lesson. `accepted` = they took a ready-made prompt the agent wrote. `unknown` = it is not known. A `note` is a lesson an agent saved from a conversation.
+How a message was sent: `typed` = the person's own words, also when they answered a dialog in their own words; the lines after `before` are then its question. `queued` = their own words, sent while the agent was at work. `picked` = they chose an answer the agent wrote, in a dialog; such an answer may repeat an earlier lesson. `accepted` = they took a ready-made prompt the agent wrote. `unknown` = it is not known. A `note` is a lesson an agent saved from a conversation.
 
 ## What to answer
 

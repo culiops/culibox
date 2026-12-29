@@ -68,7 +68,7 @@ type Limits struct {
 	Age   time.Duration // a transcript changed longer ago than this is left out
 	Files int           // transcripts read
 	Bytes int64         // of the transcripts read
-	Time  time.Duration // for the whole reading
+	Time  time.Duration // for the whole reading; the default is for one a person waits for
 	Words int           // bytes of the runs kept from one side, Host or box
 }
 
@@ -199,6 +199,10 @@ type reading struct {
 	// refusal says nothing of a box.
 	accountsUnlisted, untold bool
 	gaps                     gaps
+	// left is how many transcripts of each side the time ran out for; unlisted
+	// says that it ran out before all of them were listed.
+	left     map[Tier]int
+	unlisted bool
 }
 
 func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) {
