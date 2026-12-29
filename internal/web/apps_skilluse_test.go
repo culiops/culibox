@@ -1321,6 +1321,97 @@ func TestUseEditSwapPressedTwice(t *testing.T) {
 	}
 }
 
+// twoLines is useText with two lines more, for words that swap them.
+const twoLines = useText + "- Tag it.\n- Ship it.\n"
+
+// swapped swaps those two lines.
+func swapped() ReportFinding {
+	f := finding("f1", twoLines, "- Tag it.", "- Ship it.")
+	f.Edit.Changes = append(f.Edit.Changes, findings.Change{Old: "- Ship it.", New: "- Tag it."})
+	return f
+}
+
+// Words that swap fit their own result again, so under a later write nothing tells them apart from words taken out:
+// they are never called used there, and never offered or written again.
+func TestUseSwapUnderALaterWrite(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.projectFile(), twoLines)
+	other := finding("f2", twoLines, "- Read the log.", "- Read the whole log.")
+	u.report(swapped(), other)
+	u.mustUse(swapped())
+	if b := u.button("f1"); b.State != "used" {
+		t.Fatalf("right after: %+v", b)
+	}
+	u.mustUse(other)
+	file, rows := u.read(), len(u.changes())
+	if b := u.button("f1"); b.State != "changed" {
+		t.Fatalf("under a later write: %+v", b)
+	}
+	answered(t, u.pressUse("f1"), 409, "changed")
+	if u.read() != file || len(u.changes()) != rows {
+		t.Fatalf("a refused press wrote: %q", u.read())
+	}
+}
+
+// The file as the swap left it, reached again by another write and an Undo: the swap is in, and a second press keeps
+// its row.
+func TestUseSwapReachedAnotherWay(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.projectFile(), twoLines)
+	u.mustUse(swapped())
+	after := u.read()
+	line := finding("f2", after, "- Write it short.", "- Write five lines at most.")
+	u.mustUse(line)
+	longer := u.read()
+	u.mustUse(finding("f3", longer, "- Read the log.", "- Read the whole log."))
+	under := u.idOf("f3")
+	u.mustUse(finding("f5", u.read(), "- Write five lines at most.", "- Write it short."))
+	u.mustUse(finding("f6", u.read(), "- Read the whole log.", "- Read the log."))
+	if u.read() != after {
+		t.Fatalf("setup: %q and %s", u.read(), under)
+	}
+	u.report(swapped())
+	if b := u.button("f1"); b.State != "used" {
+		t.Fatalf("button %+v", b)
+	}
+	rows := len(u.changes())
+	u.mustUse(swapped())
+	if u.read() != after || len(u.changes()) != rows {
+		t.Fatalf("a second press wrote %q, %d rows of %d", u.read(), len(u.changes()), rows)
+	}
+}
+
+// New words that stand in the file twice: the other one does not stand for a line that was written over, also when a
+// later write makes their number what it was.
+func TestUseNewWordsThatStandTwice(t *testing.T) {
+	u := newUseRig(t)
+	first := finding("f1", useText, "- Write it short.", "- Send it.")
+	afterFirst := strings.Replace(useText, "- Write it short.", "- Send it.", 1)
+	over := finding("f2", afterFirst, "- Read the log.\n- Send it.", "- Read the log.\n- Check it.")
+	afterOver := strings.Replace(afterFirst, "- Read the log.\n- Send it.", "- Read the log.\n- Check it.", 1)
+	again := finding("f3", afterOver, "- Read the log.", "- Send it.")
+	u.report(first, over, again)
+	u.mustUse(first)
+	// Under a later write of another line the words are still counted as they were.
+	other := finding("f4", afterFirst, "# Notes", "# Release notes")
+	u.mustUse(other)
+	if b := u.button("f1"); b.State != "used" {
+		t.Fatalf("under a write of another line: %+v", b)
+	}
+	u.mustUndo(u.idOf("f4"), afterFirst)
+	for i, later := range []ReportFinding{over, again} {
+		u.mustUse(later)
+		file := u.read()
+		if b := u.button("f1"); b.State != "changed" {
+			t.Fatalf("after write %d: %+v of %q", i, b, file)
+		}
+		answered(t, u.pressUse("f1"), 409, "changed")
+		if u.read() != file {
+			t.Fatalf("a refused press wrote: %q", u.read())
+		}
+	}
+}
+
 // --- the routes ---------------------------------------------------------------------------------------------------------
 
 const useBase = "/api/projects/proj/apps/fixture"

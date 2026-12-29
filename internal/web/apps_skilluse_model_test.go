@@ -16,8 +16,8 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 )
 
-// The model: random presses, stops, failures and changes of the file by others, over three suggestions of one skill
-// (the third takes the first one's words out again), on the real store and a fake file. After every step it checks
+// The model: random presses, stops, failures and changes of the file by others, over six suggestions of one skill
+// (modelSuggestions), on the real store and a fake file. After every step it checks
 // what must hold whatever came before. A fixed seed, so a failure repeats.
 const (
 	modelSequences = 60
@@ -25,6 +25,34 @@ const (
 )
 
 var errProbe = errors.New("probe: the write was reached")
+
+// Every suggestion puts whole lines where whole lines stand, and what others add by hand goes to the end: each line
+// keeps its number, so the model can say whether words are in without searching for them.
+const modelText = twoLines
+
+// modelSuggestions are f1 to f6 as made from modelText: two lines, the first one's words taken out again, two lines
+// swapped, words that then stand twice, and two lines of which the second is written over.
+func modelSuggestions() []ReportFinding {
+	list := []ReportFinding{shorter(), longer(), back(), swapped(),
+		finding("f5", modelText, "- Write it short.", "- Send it."),
+		finding("f6", modelText, "- Read the log.\n- Send it.", "- Read the log.\n- Check it.")}
+	list[3].ID = "f4"
+	list[2].ID = "f3"
+	for _, f := range list {
+		f.Edit.Apply.Base = digestOf(modelText)
+	}
+	return list
+}
+
+// modelLines are, by suggestion, the lines that hold its words once they are in (0 is the first line of the file).
+var modelLines = map[string]map[int]string{
+	"f1": {6: "- Write five lines at most."},
+	"f2": {5: "- Read the whole log."},
+	"f3": {6: "- Write it short."},
+	"f4": {8: "- Ship it.", 9: "- Tag it."},
+	"f5": {6: "- Send it."},
+	"f6": {5: "- Read the log.", 6: "- Check it."},
+}
 
 // model is the fake file, the faults that are armed and what was written.
 type model struct {
@@ -139,9 +167,8 @@ func TestSkillUseModel(t *testing.T) {
 		exec(`DELETE FROM skill_changes`)
 		exec(`DELETE FROM feedback`)
 		m.texts, m.seen, m.written, m.log = map[string]string{}, nil, map[[2]string]bool{}, nil
-		m.set(useText)
-		suggestions := []ReportFinding{shorter(), longer(), back()}
-		suggestions[2].ID = "f3"
+		m.set(modelText)
+		suggestions := modelSuggestions()
 		for step := range modelSteps {
 			m.fault, audit.armed = "", false
 			trigger := ""
@@ -259,6 +286,10 @@ func TestSkillUseModel(t *testing.T) {
 				say("an older file comes back")
 			default:
 				i := m.rnd.IntN(len(suggestions))
+				// Not the swap: made anew from a swapped file, it asks for the two lines to be swapped back.
+				if suggestions[i].ID == "f4" {
+					continue
+				}
 				suggestions[i].Edit.Apply.Base = skillSHA(m.file)
 				say("a new report has " + suggestions[i].ID)
 			}
@@ -285,24 +316,39 @@ func TestSkillUseModel(t *testing.T) {
 	}
 }
 
-// holds reports that f's words are in the file: each suggestion here has words of its own, or those of the file it
-// started from.
+// holds reports that f's words are in the file, by the lines they belong on.
 func (m *model) holds(f ReportFinding) bool {
-	return !slices.ContainsFunc(f.Edit.Changes, func(c findings.Change) bool { return !strings.Contains(m.file, c.New) })
+	lines := strings.Split(m.file, "\n")
+	for at, want := range modelLines[f.ID] {
+		if at >= len(lines) || lines[at] != want {
+			return false
+		}
+	}
+	return true
 }
 
 // invariants hold after every step.
 func (m *model) invariants(suggestions []ReportFinding, fail func(string, ...any)) {
 	all := m.changes()
-	// What the page calls used is in the file. A press and the page ask the same (tryEdit).
+	// What the page calls used is in the file, and what it offers to write is not. A press and the page ask the same
+	// (tryEdit), of a file that is accepted for them.
 	for _, f := range suggestions {
 		rows, err := m.e.skillChanges(m.in.ID, useSkill, "project")
 		if err != nil {
 			fail("read: %v", err)
 		}
+		if !slices.Contains(acceptedSkill(rows, f.Edit.Apply.Base), skillSHA(m.file)) {
+			continue
+		}
 		by, _, err := m.e.tryEdit(rows, modelFile{m, m.file}, f)
 		if by != nil && (err != nil || !m.holds(f)) {
 			fail("%s is called used and its words are not in the file (%v)", f.ID, err)
+		}
+		if by == nil && err == nil {
+			m.counts["can"]++
+			if m.holds(f) {
+				fail("%s is offered and its words are in the file already", f.ID)
+			}
 		}
 	}
 	// No write loses its row: an old copy goes only with an Undo.

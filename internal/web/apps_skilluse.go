@@ -405,19 +405,40 @@ func acceptedSkill(rows []store.SkillChange, base string) []string {
 func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportFinding) (by *store.SkillChange, text string, err error) {
 	sha := file.SHA()
 	text, unfit := findings.ApplyEdit(file.Text(), f.Edit.Changes)
-	// The file as a write of these words left it holds them, though changes that swap words would fit it again. Under
-	// later writes they are in it only when each new words are there and the edit does not fit.
-	held := unfit != nil && holdsNew(file.Text(), f.Edit.Changes)
-	in := wordsIn(rows, sha)
+	in, way := wordsIn(rows, sha), passedBy(rows, sha)
+	// swapped: these words are under later writes, and would fit their own result again.
+	swapped := false
 	for i, r := range rows {
-		if r.FindingID != f.ID || !in[r.ID] || r.Place != file.Place() || r.AfterSHA != sha && !held {
+		// A file that was as their write left it held these words, whichever way it got there.
+		if r.FindingID != f.ID || r.Place != file.Place() || !in[r.ID] && !slices.Contains(way, r.AfterSHA) {
 			continue
 		}
-		if same, err := e.wroteWords(r, f.Edit.Changes); err != nil {
+		own, same, err := e.wroteWords(r, f.Edit.Changes)
+		switch {
+		case err != nil:
 			return nil, "", err
-		} else if same {
+		case !same:
+			continue
+		case r.AfterSHA == sha:
+			return &rows[i], "", nil // also when the changes swap words and would fit again
+		}
+		// Under later writes. Words that fit their own result again cannot be told apart from words that were taken out:
+		// they are not called used, and never written again.
+		if _, err := findings.ApplyEdit(own, f.Edit.Changes); err == nil {
+			swapped = true
+			continue
+		}
+		if unfit == nil {
+			continue
+		}
+		if stands, err := e.stillStand(rows[:i], in, file.Text(), own, f.Edit.Changes); err != nil {
+			return nil, "", err
+		} else if stands {
 			return &rows[i], "", nil
 		}
+	}
+	if swapped {
+		return nil, "", ErrSkillChanged
 	}
 	if unfit != nil {
 		if bundle.LoadCommand([]byte(file.Text())) != "" {
@@ -428,9 +449,31 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 	return nil, text, nil
 }
 
-// holdsNew reports that the new words of every change are in text: a later write can have written over them.
-func holdsNew(text string, changes []findings.Change) bool {
-	return !slices.ContainsFunc(changes, func(c findings.Change) bool { return !strings.Contains(text, c.New) })
+// stillStand reports that the new words of every change stand in now as often as in own, what their write left, and did
+// after every write since (newer, those of them in): a later write can have written over them, and the same words can
+// stand elsewhere, or come back there.
+func (e *AppsEngine) stillStand(newer []store.SkillChange, in map[string]bool, now, own string, changes []findings.Change) (bool, error) {
+	texts := []string{now}
+	for _, r := range newer {
+		if !in[r.ID] {
+			continue
+		}
+		full, err := e.Store.SkillChange(r.InstanceID, r.ID)
+		if err != nil {
+			return false, err
+		}
+		texts = append(texts, full.Before)
+	}
+	for _, c := range changes {
+		if c.New == "" {
+			continue // words that were only taken out: the way of the digests alone says
+		}
+		n := strings.Count(own, c.New)
+		if slices.ContainsFunc(texts, func(text string) bool { return strings.Count(text, c.New) < n }) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // wordsIn is changesIn without the changes that were taken back since: on the way from the file down to such a change,
@@ -447,6 +490,24 @@ func wordsIn(rows []store.SkillChange, sha string) map[string]bool {
 		}
 	}
 	return in
+}
+
+// passedBy is the digests that the file went through on its way to sha, sha with them: what was taken back on the way
+// is left out.
+func passedBy(rows []store.SkillChange, sha string) []string {
+	way := []string{sha}
+	for _, r := range rows {
+		if r.AfterSHA != sha {
+			continue
+		}
+		sha = r.BeforeSHA
+		if at := slices.Index(way, sha); at >= 0 {
+			way = way[:at+1]
+		} else {
+			way = append(way, sha)
+		}
+	}
+	return way
 }
 
 // changesIn is the ids of the changes in rows (skillChanges) that led to a file with the digest sha, those that were
@@ -485,20 +546,21 @@ func (e *AppsEngine) wordsDoNotFit(rows []store.SkillChange, sha, base string, c
 // a change that is not in the file now may still be written.
 func (e *AppsEngine) dropRepeats(rows []store.SkillChange, written map[string]bool, c store.SkillChange) {
 	for _, r := range rows {
-		if !written[r.ID] && r.BeforeSHA == c.BeforeSHA && r.AfterSHA == c.AfterSHA {
+		if r.ID != c.ID && !written[r.ID] && r.BeforeSHA == c.BeforeSHA && r.AfterSHA == c.AfterSHA {
 			e.dropSkillChange(c.InstanceID, r.ID)
 		}
 	}
 }
 
-// wroteWords reports that change r wrote exactly changes: an app may use a finding's id again with other words.
-func (e *AppsEngine) wroteWords(r store.SkillChange, changes []findings.Change) (bool, error) {
+// wroteWords reports that change r wrote exactly changes, and what it left: an app may use a finding's id again with
+// other words.
+func (e *AppsEngine) wroteWords(r store.SkillChange, changes []findings.Change) (after string, same bool, err error) {
 	full, err := e.Store.SkillChange(r.InstanceID, r.ID)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
-	text, err := findings.ApplyEdit(full.Before, changes)
-	return err == nil && skillSHA(text) == r.AfterSHA, nil
+	after, err = findings.ApplyEdit(full.Before, changes)
+	return after, err == nil && skillSHA(after) == r.AfterSHA, nil
 }
 
 // skillRow writes the audit row of a change of a skill: who, which suggestion and both digests.
