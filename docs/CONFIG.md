@@ -144,6 +144,15 @@ Links an agent shows open after a confirm dialog (see [Security](SECURITY.md#wha
 
 How each conversation was started is kept in `past-sessions.json` in the data root, for [Past sessions](FEATURES.md#run-and-steer). There is nothing to edit in it. It holds up to 2,000 conversations, and 300 for one project, folder and account (on Host, for one account); a conversation past that is still listed while Claude Code keeps it, and opens the form.
 
+## Other servers
+
+The machines in the sidebar's Servers block have no key in `config.json`. You add and remove them in Settings › Servers (see [Two machines](REMOTE-ACCESS.md#two-machines)), and CuliBox keeps them in two files in the data root, both mode 0600:
+
+- `servers.json`: the other machines, at most 10, each with its address, its key, and the name and colour it gave when it was added. CuliBox reads it again on each request. A file it cannot parse, or one with an address or a key it would refuse, shows no machine, and nothing can be changed until you fix or delete it. A file written by a newer CuliBox is not damaged: update CuliBox.
+- `status-tokens.json`: the links this machine made, as hashes. When CuliBox cannot read it at start, Settings › Servers says so, and CuliBox makes and accepts no link until you fix or delete the file and restart.
+
+The name and the colour that other machines show for this one are `env_label` and `env_color`; without a label it is the host name. The colour reaches them only when it is written as `#rrggbb`.
+
 ## Telegram
 
 [Telegram](TELEGRAM.md) has no key in `config.json`. You set it up in Settings › Telegram, and CuliBox keeps the settings in `channels.db` in the data root: who is connected, the level of each project, the apps that may tell you something, and how long you must be away. It is not made to be edited by hand. The bot's token is not in that file: it is in the [store](STORE.md), under the id `channel-telegram`.

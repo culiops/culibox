@@ -430,7 +430,7 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
   const root = el("body");
   const dlg = root.appendChild(el("dialog", "settings-modal", page ? "as-page" : ""));
   const panels = {};
-  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust", "health", "channels", "library"]) { // library: Library tab, design 2026-12-10 §5
+  for (const id of ["manage", "creds", "settings", "tokens", "accounts", "about", "vmfolders", "wsroots", "linktrust", "health", "channels", "servers-page", "library"]) { // library: Library tab, design 2026-12-10 §5
     panels[id] = dlg.appendChild(el("div", id, "dbd"));
     if (id !== "manage") panels[id].appendChild(el("div", null, "set-head"));
   }
@@ -464,8 +464,8 @@ function makeDom({ page = true, version = "CuliBox v0.24.2 · commit abc1234", a
   return { ctx, dlg, panels, calls, hint, ver, reset, doc, slot: (tab) => panels[tab].children[0] };
 }
 
-const HEAD_TABS = ["creds", "tokens", "settings", "accounts", "about", "vmfolders", "wsroots", "library"]; // library: Library tab, design 2026-12-10 §5
-// Every page that has a head: the eight above (each with its one action), and Trusted hosts (#348), Health (#256) and
+const HEAD_TABS = ["creds", "tokens", "servers-page", "settings", "accounts", "about", "vmfolders", "wsroots", "library"]; // library: Library tab, design 2026-12-10 §5
+// Every page that has a head: the nine above (each with its one action), and Trusted hosts (#348), Health (#256) and
 // Telegram (channels.js), which have none.
 const HEAD_PAGES = [...HEAD_TABS, "linktrust", "health", "channels"];
 const INFO = { version: "CuliBox v0.24.2 · commit abc1234", accountsLead: ACCOUNTS_LEAD };
@@ -550,12 +550,12 @@ test("the first sentence of the accounts hint is the lead", () => {
   assert.deepStrictEqual(accountsLead(undefined), { lead: "", rest: "" });
 });
 
-// Eleven pages, Library (design 2026-12-10 §5) and Telegram among them, and eleven slots.
-test("each of the eleven pages (HEAD_PAGES, Library included) starts with one empty .set-head slot", () => {
+// Twelve pages, Library (design 2026-12-10 §5), Telegram and Servers among them, and twelve slots.
+test("each of the twelve pages (HEAD_PAGES, Library included) starts with one empty .set-head slot", () => {
   for (const id of HEAD_PAGES) {
     const m = new RegExp('<div class="dbd pad" id="' + id + '"[^>]*>\\s*<div class="set-head"></div>').exec(HTML);
     assert.ok(m, "#" + id + " has the slot as its first child, empty (the phone's DOM carries nothing the head would draw)");
-    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 11, "eleven slots, none on Profiles");
+    assert.strictEqual((HTML.match(/class="set-head"/g) || []).length, 12, "twelve slots, none on Profiles");
   }
   assert.doesNotMatch(HTML.slice(HTML.indexOf('id="manage"'), HTML.indexOf('id="pfv"')), /set-head/);
 });

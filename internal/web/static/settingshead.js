@@ -54,6 +54,12 @@ function settingsHeadSpec(tab, info) {
         mono: ["Authorization: Bearer …"],
         action: { id: "set-act-tokens", label: "New device token" },
       };
+    case "servers-page":
+      return {
+        title: "Servers",
+        desc: "Other CuliBox machines you work on. They show in the sidebar with what needs you.",
+        action: { id: "set-act-servers-page", label: "Add server" },
+      };
     case "vmfolders":
       return {
         title: "VM folders",
@@ -100,6 +106,7 @@ function settingsHeadSpec(tab, info) {
 const SETTINGS_HEAD_RUN = {
   "set-act-accounts": () => acctNew(),
   "set-act-tokens": () => createToken(),
+  "set-act-servers-page": () => serversPageAdd(),
   "set-act-library": () => libpAddStart(),
   "set-act-library-host": () => libhAddStart(),
   "set-act-vmfolders": () => openVMFoldersAdd("", "rw", ""),

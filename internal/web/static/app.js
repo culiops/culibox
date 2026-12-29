@@ -4379,6 +4379,8 @@ if (typeof imageBannerStart === "function") imageBannerStart();
 if (typeof stoppedBannerStart === "function") stoppedBannerStart();
 // Each session row's CPU and memory line (#130): its own 30 s poll of /api/resources (resline.js).
 if (typeof resStart === "function") resStart();
+// The person's other CuliBox machines above the list: asked every 10 s while the page shows (servers.js).
+if (typeof srvStart === "function") srvStart();
 
 // signalAttention pushes the blocked/done state to the tab title and favicon: the part of the
 // signal you see without looking at the page (titleState, notifymodel.js). Runs on every
@@ -4797,6 +4799,7 @@ async function refreshSessionsRun() {
   // The review bars say "Paste to <session>" and may or may not act on the session's state, which this list just changed.
   if (typeof reviewBarRender === "function") reviewBarRender();
   if (typeof pageBarRender === "function") pageBarRender(); // the answer bar of an agent's page, for the same reason
+  if (typeof srvPaintSelf === "function") srvPaintSelf(lastSessions); // this machine's own row in the Servers block
   refreshEmptyState();
   // The Files drawer reads the list (box tier, workspace): at a boot restore
   // it opened before the list was here.
@@ -10587,6 +10590,8 @@ initMobileShell();
     const badge = $("env-badge"), strip = $("env-strip");
     badge.textContent = meta.env_label;
     window.__envLabel = meta.env_label; // the status line's lowercase copy reads this
+    window.__envColor = meta.env_color; // with the label, this machine's row in the Servers block
+    if (typeof srvPaintSelf === "function") srvPaintSelf();
     if (meta.env_color) { badge.style.background = meta.env_color; strip.style.background = meta.env_color; }
     badge.hidden = false;
     const sideEnv = $("side-env");

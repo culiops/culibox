@@ -711,6 +711,15 @@
       display: flex; align-items: center; gap: .5ch;
       color: var(--muted); font-size: 10.5px; text-transform: none; letter-spacing: .5px;
     }
+    /* The person's CuliBox machines (servers.js); sizes per width in desktop.css and in the phone block below. */
+    .srv-row { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; color: var(--fg); text-decoration: none; min-width: 0; }
+    .srv-row[aria-current="true"] { background: var(--raise, var(--panel)); }
+    a.srv-row:hover { background: var(--hover, var(--panel)); }
+    .srv-dot { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--muted); }
+    .srv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .srv-state { flex: none; margin-left: auto; color: var(--muted); white-space: nowrap; }
+    .srv-row.is-waiting .srv-state { color: var(--warn-fg); }
+    .srv-row.is-off .srv-name { color: var(--muted); }
     #sessions-pane { flex: 0 1 var(--sidebar-split); display: flex; flex-direction: column; min-height: 76px; }
     #files-pane { flex: 1 1 0; display: flex; flex-direction: column; min-height: 76px; }
     /* A collapsed pane is its header bar and nothing else: the flex basis and
@@ -2349,9 +2358,15 @@
       html.mobile-screen-sessions #grid,
       html.mobile-screen-sessions #steer-rail { display: none; }
       html.mobile-screen-sessions #sessions-pane { flex: 1 1 auto; min-height: 0; }
+      /* The person's CuliBox machines (servers.js) above the list, each row a full tap target. */
+      #servers { flex: none; padding: 8px; border-bottom: 1px solid var(--border); }
+      #servers .srv-h { padding: 4px 8px; font-size: 13px; color: var(--muted); }
+      #servers .srv-row { min-height: 44px; font-size: 15px; }
+      #servers .srv-state { font-size: 13px; }
 
       /* Files screen: the tree fills the screen; grid + sessions hidden. */
       html.mobile-screen-files #sessions-pane,
+      html.mobile-screen-files #servers,
       html.mobile-screen-files #grid,
       html.mobile-screen-files #steer-rail { display: none; }
       html.mobile-screen-files #files-pane { flex: 1 1 auto; min-height: 0; }

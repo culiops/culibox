@@ -24,6 +24,7 @@ import (
 	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/servers"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/tokendetect"
 	"github.com/culiops/culibox/internal/wsroots"
@@ -56,6 +57,22 @@ type Server struct {
 	// access tokens. Together they back authGuard, which replaces basic-auth.
 	Session *auth.Session
 	Tokens  *auth.TokenStore
+	// StatusKeys holds the keys that let another CuliBox read this one's three
+	// counts at /api/server-status, in a file of their own. authGuard never sees
+	// this store, so such a key opens nothing else. nil = no routes.
+	StatusKeys *auth.TokenStore
+	// StatusLinksOff: StatusKeys is nil because its file could not be read. The
+	// Servers page then says so.
+	StatusLinksOff bool
+	// StatusAudit records each status key made or removed; an error means no change.
+	StatusAudit CredRecorder
+	// statusLinksMu makes "check, audit, save" of one status key atomic.
+	statusLinksMu sync.Mutex
+	// HostName is the machine's own name, sent to another CuliBox while EnvLabel is empty.
+	HostName string
+	// Servers is the list of the person's other CuliBox machines behind
+	// /api/servers. nil = no route.
+	Servers *servers.Service
 	// Password is the master password checked at /login (single operator; sourced
 	// from the env var named by config's password_env). Never logged.
 	Password string
@@ -447,10 +464,11 @@ func (s *Server) quickShell() string {
 	return s.ShellProfile
 }
 
-// Handler builds the root handler. Every route except /login sits behind
+// Handler builds the root handler. Every route not named below sits behind
 // authGuard, which accepts EITHER a valid session cookie OR a valid bearer
 // token. /ws/ uses the same guard (browsers present the cookie; native clients
-// present a bearer token). /login is the only public route.
+// present a bearer token). /login and its files are public; /api/server-status
+// takes a status key and nothing else.
 func (s *Server) Handler() http.Handler {
 	protected := http.NewServeMux()
 	protected.HandleFunc("/api/sessions", s.API.handleSessions)
@@ -661,6 +679,16 @@ func (s *Server) Handler() http.Handler {
 	if s.LinkTrust != nil {
 		protected.HandleFunc("/api/link-trust", s.handleLinkTrust)
 	}
+	if s.Servers != nil {
+		protected.HandleFunc(serversPath, s.handleServers)
+	}
+	if s.StatusKeys != nil {
+		protected.HandleFunc(statusLinksPath, s.handleStatusLinks)
+		protected.HandleFunc(statusLinksPath+"/", s.handleStatusLink)
+	} else if s.StatusLinksOff {
+		protected.HandleFunc(statusLinksPath, handleStatusLinksOff)
+		protected.HandleFunc(statusLinksPath+"/", handleStatusLinksOff)
+	}
 	if s.Saved != nil {
 		protected.HandleFunc("/api/saved", s.handleSaved)
 		protected.HandleFunc("/api/saved/", s.handleSaved)
@@ -798,6 +826,11 @@ func (s *Server) Handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, staticFS, "static/"+name)
 		})
+	}
+	// Outside authGuard: another CuliBox's page asks here with a status key, which
+	// is no login and no access token. The handler checks that key itself.
+	if s.StatusKeys != nil {
+		root.HandleFunc(serverStatusPath, s.handleServerStatus)
 	}
 	root.Handle("/ws/", s.authGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.Terminal.ServeHTTP(w, r)
