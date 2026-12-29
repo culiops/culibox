@@ -36,3 +36,56 @@ func TestTheAppsCommandSamples(t *testing.T) {
 		}
 	}
 }
+
+// LoadCommand is read before CuliBox writes a skill. Over the same list it refuses all that the app refuses, what the
+// Host's rule says with the names included though it takes none, and nothing for what no one takes for a command.
+func TestLoadCommandOverTheAppsSamples(t *testing.T) {
+	raw, err := os.ReadFile("../apps/catalog/testdata/1skill_tests/command_samples.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var list struct {
+		Samples []struct {
+			Text    string `json:"text"`
+			Refused string `json:"refused"`
+		} `json:"samples"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Samples) < 90 {
+		t.Fatalf("%d samples", len(list.Samples))
+	}
+	for _, s := range list.Samples {
+		why := LoadCommand([]byte(s.Text))
+		if (why != "") != (s.Refused != "neither") {
+			t.Errorf("%+q: %q, the list says %q", s.Text, why, s.Refused)
+		}
+	}
+}
+
+func TestLoadCommand(t *testing.T) {
+	for text, want := range map[string]string{
+		"Ask first.\n":                      "",
+		"Run `make $TARGET` in $HOME.\n":    "",
+		"```sh\necho \"${name}\" $1\n```\n": "",
+		"Run !`date`\n":                     HostActsInline,
+		"x$]!`y`\n":                         HostActsInline,      // as written, which the wider readings do not say
+		" ```a${x_y}~~~":                    HostActsPlaceholder, // only with "~~~" left as it is
+		"``${CLAUDE_X}``~$what\n":           HostActsPlaceholder, // only with the session value gone
+		"~${CLAUDE_X}~~$0":                  HostActsPlaceholder, // that, and "~~~" read as "```"
+		"Run !$what`x`\n":                   HostActsPlaceholder, // a name a header may declare
+		"Run !${x_y}`x`\n":                  HostActsPlaceholder, // a session value of another agent
+		"~~~$ARGUMENTS\nls\n~~~\n":          HostActsPlaceholder, // the value may be "!"
+		"~~~~$ARGUMENTS `x`\n":              HostActsPlaceholder, // a longer fence, the whole run of it
+		"Say $$$$a.\n":                      HostActsPlaceholder,
+		"Say $$$a.\n":                       "",
+		"Read\x00 it.\n":                    HostActsPlaceholder,
+		"Read\ufffe it.\n":                  HostActsPlaceholder,
+		"Read\uffff it.\n":                  HostActsPlaceholder,
+	} {
+		if got := LoadCommand([]byte(text)); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}

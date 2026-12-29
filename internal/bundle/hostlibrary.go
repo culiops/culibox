@@ -24,6 +24,54 @@ var claudeInline = []*regexp.Regexp{
 	regexp.MustCompile("(?m)(```|~~~)[ \t]*!"),
 }
 
+// filledWide is a "$" with all that may belong to its name, in whatever convention: whatever an agent fills in lies inside
+// one of these, however it is nested and whatever names a header declares. The app's sk_text reads a text the same way.
+var filledWide = regexp.MustCompile(`\$[\p{L}\p{N}_$\[\]{}.\-]+`)
+
+// sessionWide is a ${PREFIX_name}, which some agent may fill in without an argument.
+var sessionWide = regexp.MustCompile(`\$\{(?:user_config|[A-Za-z0-9]+_)[A-Za-z0-9_.\-]*\}`)
+
+// tildeFence is a run of "~" that opens or closes a fence.
+var tildeFence = regexp.MustCompile(`~{3,}`)
+
+// filledNested: a name with more "$" than this is not followed.
+const filledNested = 3
+
+// LoadCommand is what in text, a SKILL.md, an agent could run while it loads the skill (HostActs…), "" for nothing. It is
+// wider than a Host session's look at a Library skill, for a text that CuliBox is about to write: the Inline rule of each
+// agent's HostRefusals reads it as written, then with every $name a placeholder and "~~~" a fence as "```" is, and both
+// again with the session values gone, which can join what stands around them.
+func LoadCommand(text []byte) string {
+	// What an agent marks its work with and takes out at the end: no header or body should hold one.
+	if bytes.ContainsAny(text, "\x00\ufffe\uffff") {
+		return HostActsPlaceholder
+	}
+	for _, name := range filledWide.FindAll(text, -1) {
+		if bytes.Count(name, []byte("$")) > filledNested {
+			return HostActsPlaceholder
+		}
+	}
+	readings := [][]byte{text}
+	for _, t := range [][]byte{text, sessionWide.ReplaceAllLiteral(text, nil)} {
+		wide := filledWide.ReplaceAllLiteral(t, []byte("$0"))
+		// A fence of "~" is read as one of backquotes, which changes how the backquotes pair: both ways.
+		fenced := tildeFence.ReplaceAllFunc(wide, func(run []byte) []byte { return bytes.Repeat([]byte("`"), len(run)) })
+		readings = append(readings, wide, fenced)
+	}
+	// Most texts read the same several ways over.
+	readings = slices.CompactFunc(readings, bytes.Equal)
+	for _, l := range layouts {
+		if r := l.LibraryHostRefuses; r != nil && r.Inline != nil {
+			for _, t := range readings {
+				if why := r.Inline(t, nil); why != "" {
+					return why
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // claudeTouched is a placeholder beside the characters of a marker, in a text where
 // each placeholder is a NUL. Filled in with nothing or with backticks it completes
 // one: next to the "!" (backticks may stand between them), after a command that is

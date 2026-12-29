@@ -58,13 +58,15 @@ type Finding struct {
 	Edit *Edit `json:"edit,omitempty"`
 }
 
-// Edit is shown to the person to copy: CuliBox writes nothing to the target.
+// Edit is shown to the person, to copy. CuliBox writes it only with Apply, and only on the person's click.
 type Edit struct {
 	Target  string   `json:"target"`
 	Changes []Change `json:"changes"`
 	Lines   []string `json:"lines,omitempty"`
 	// Warn stands above the Copy button and leads what it copies.
 	Warn string `json:"warn,omitempty"`
+	// Apply names the file the words are for; nil: they are only shown.
+	Apply *Apply `json:"apply,omitempty"`
 }
 
 // Change replaces Old with New. An empty Old: New is an addition.
@@ -124,15 +126,16 @@ type streamEdit struct{ edit *Edit }
 
 func (e *streamEdit) UnmarshalJSON(b []byte) error {
 	var x struct {
-		Target  string     `json:"target"`
-		Changes changeList `json:"changes"`
-		Lines   lineList   `json:"lines"`
-		Warn    string     `json:"warn"`
+		Target  string      `json:"target"`
+		Changes changeList  `json:"changes"`
+		Lines   lineList    `json:"lines"`
+		Warn    string      `json:"warn"`
+		Apply   streamApply `json:"apply"`
 	}
 	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &x) != nil {
 		return ErrBad
 	}
-	e.edit = &Edit{Target: x.Target, Changes: x.Changes, Lines: x.Lines, Warn: x.Warn}
+	e.edit = &Edit{Target: x.Target, Changes: x.Changes, Lines: x.Lines, Warn: x.Warn, Apply: x.Apply.apply}
 	return nil
 }
 
@@ -259,7 +262,7 @@ func validEdit(e *Edit) bool {
 			return false
 		}
 	}
-	return true
+	return e.Apply == nil || validApply(e.Apply, e.Changes)
 }
 
 // blank: nothing but white space.
