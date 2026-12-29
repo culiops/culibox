@@ -1461,6 +1461,112 @@ func TestSkillTrialsSayWhatApplyEditSays(t *testing.T) {
 	}
 }
 
+// lateFile is a file that a search gives after its press has given up.
+type lateFile struct {
+	SkillFile
+	writes atomic.Int32
+	closed chan struct{}
+}
+
+func (f *lateFile) Replace(text string) (string, error) {
+	f.writes.Add(1)
+	return f.SkillFile.Replace(text)
+}
+
+func (f *lateFile) Close() error {
+	defer close(f.closed)
+	return f.SkillFile.Close()
+}
+
+// hangsOnce makes the next search find its file and then not come back until release, whatever its context says, as a
+// folder that stops answering does.
+func (u *useRig) hangsOnce() (late *lateFile, release func()) {
+	find := u.e.FindSkill
+	late = &lateFile{closed: make(chan struct{})}
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() { close(held) })
+	u.t.Cleanup(release)
+	var done atomic.Bool
+	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+		if done.Swap(true) {
+			return find(ctx, project, skill, whose, accept)
+		}
+		file, err := find(ctx, project, skill, whose, accept)
+		if err != nil {
+			return nil, err
+		}
+		late.SkillFile = file
+		<-held
+		return late, nil
+	}
+	return late, release
+}
+
+// A press holds the lock of every press: a search that does not come back must not keep it.
+func TestPressOfAFolderThatDoesNotAnswer(t *testing.T) {
+	was := skillPressWait
+	skillPressWait = 500 * time.Millisecond
+	t.Cleanup(func() { skillPressWait = was })
+	within := func(t *testing.T, press func() error) error {
+		t.Helper()
+		got := make(chan error, 1)
+		go func() { got <- press() }()
+		select {
+		case err := <-got:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatal("the press did not come back")
+			return nil
+		}
+	}
+	gone := func(t *testing.T, late *lateFile) {
+		t.Helper()
+		select {
+		case <-late.closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the file that was found late was not closed")
+		}
+		if n := late.writes.Load(); n != 0 {
+			t.Fatalf("it was written %d times", n)
+		}
+	}
+	t.Run("use", func(t *testing.T) {
+		u := newUseRig(t)
+		late, release := u.hangsOnce()
+		if err := within(t, func() error { return u.use(shorter()) }); !untold(err) {
+			t.Fatalf("error %v", err)
+		}
+		if u.read() != useText || len(u.changes()) != 0 || len(u.skillRows()) != 0 {
+			t.Fatalf("file %q, rows %v", u.read(), u.skillRows())
+		}
+		if err := within(t, func() error { return u.use(longer()) }); err != nil {
+			t.Fatalf("the next press: %v", err)
+		}
+		release()
+		gone(t, late)
+		if len(u.changes()) != 1 || u.answer("f1").Answer != "" {
+			t.Fatalf("changes %v", u.changes())
+		}
+	})
+	t.Run("undo", func(t *testing.T) {
+		u := newUseRig(t)
+		u.mustUse(shorter())
+		id := u.changes()[0].ID
+		late, release := u.hangsOnce()
+		if err := within(t, func() error { return u.undo(id) }); !untold(err) {
+			t.Fatalf("error %v", err)
+		}
+		if u.read() != wantShort || len(u.skillRows()) != 1 {
+			t.Fatalf("file %q, rows %v", u.read(), u.skillRows())
+		}
+		if err := within(t, func() error { return u.undo(id) }); err != nil || u.read() != useText {
+			t.Fatalf("the next press: %v, file %q", err, u.read())
+		}
+		release()
+		gone(t, late)
+	})
+}
+
 // --- the routes ---------------------------------------------------------------------------------------------------------
 
 const useBase = "/api/projects/proj/apps/fixture"

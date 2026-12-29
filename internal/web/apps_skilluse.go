@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"maps"
@@ -136,7 +137,11 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		return err
 	}
 	accept := acceptedSkill(rows, to.Base)
-	file, err := e.findNarrowed(ctx, in, to.Skill, to.Whose, accept, accept[1:])
+	searching, done := context.WithTimeout(ctx, skillPressWait)
+	defer done()
+	file, err := offPress(searching, func() (SkillFile, error) {
+		return e.findNarrowed(searching, in, to.Skill, to.Whose, accept, accept[1:])
+	})
 	if err != nil {
 		return err
 	}
@@ -205,11 +210,16 @@ func (e *AppsEngine) undoEdit(ctx context.Context, in store.Instance, changeID s
 	for _, r := range newer {
 		accept = append(accept, r.AfterSHA)
 	}
-	file, err := e.findChanged(ctx, in, c, accept)
-	if errors.Is(err, ErrSkillChanged) {
-		// The old words may be there already: an Undo that was stopped after its write, or the person's own hand.
-		file, err = e.findChanged(ctx, in, c, []string{c.BeforeSHA})
-	}
+	searching, done := context.WithTimeout(ctx, skillPressWait)
+	defer done()
+	file, err := offPress(searching, func() (SkillFile, error) {
+		file, err := e.findChanged(searching, in, c, accept)
+		if errors.Is(err, ErrSkillChanged) {
+			// The old words may be there already: an Undo that was stopped after its write, or the person's own hand.
+			file, err = e.findChanged(searching, in, c, []string{c.BeforeSHA})
+		}
+		return file, err
+	})
 	if err != nil {
 		return err
 	}
@@ -223,6 +233,45 @@ func (e *AppsEngine) undoEdit(ctx context.Context, in store.Instance, changeID s
 		return e.noteUndone(in, c)
 	}
 	return ErrSkillChanged
+}
+
+// skillPressWait is how long a press looks for its skill's file while it holds the lock of every press. A test shortens
+// it.
+var skillPressWait = 60 * time.Second
+
+// offPress runs search apart from the press, which gives up when ctx ends: a folder that stops answering does not come
+// back, and would keep the lock. A file that is found too late for its press is closed, and no one writes it.
+func offPress(ctx context.Context, search func() (SkillFile, error)) (SkillFile, error) {
+	type found struct {
+		file SkillFile
+		err  error
+	}
+	got := make(chan found) // unbuffered: what the press does not take is closed here
+	go func() {
+		f := found{err: errors.New("apps: a skill could not be looked at")}
+		func() {
+			// Off the request's goroutine, where net/http no longer catches it. What it panicked with can name a file.
+			defer func() {
+				if recover() != nil {
+					log.Print("apps: a skill could not be looked at for a press")
+				}
+			}()
+			f.file, f.err = search()
+		}()
+		select {
+		case got <- f:
+		case <-ctx.Done():
+			if f.file != nil {
+				f.file.Close()
+			}
+		}
+	}()
+	select {
+	case f := <-got:
+		return f.file, f.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("apps: a skill could not be looked at in time: %w", ctx.Err())
+	}
 }
 
 // findChanged is findToWrite for the file that c was made to: one at another place is ErrSkillChanged.
