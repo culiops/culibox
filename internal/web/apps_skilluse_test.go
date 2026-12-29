@@ -2726,11 +2726,13 @@ func TestNoPathsOfSystemErrors(t *testing.T) {
 		err  error
 		want string
 	}{
-		"a path":      {&fs.PathError{Op: "openat", Path: from, Err: syscall.EIO}, "openat: input/output error"},
-		"two paths":   {&os.LinkError{Op: "renameat", Old: from, New: to, Err: syscall.ENOSPC}, "renameat: no space left on device"},
-		"a call":      {os.NewSyscallError("fstatfs", syscall.EACCES), "fstatfs: permission denied"},
-		"wrapped":     {fmt.Errorf("read %s: %w", from, &fs.PathError{Op: "open", Path: from, Err: syscall.EIO}), "open: input/output error"},
-		"one in one":  {&fs.PathError{Op: "read", Path: from, Err: &fs.PathError{Op: "open", Path: to, Err: syscall.EIO}}, "read: open: input/output error"},
+		"a path":    {&fs.PathError{Op: "openat", Path: from, Err: syscall.EIO}, "openat: input/output error"},
+		"two paths": {&os.LinkError{Op: "renameat", Old: from, New: to, Err: syscall.ENOSPC}, "renameat: no space left on device"},
+		"a call":    {os.NewSyscallError("fstatfs", syscall.EACCES), "fstatfs: permission denied"},
+		"wrapped": {fmt.Errorf("read %s: %w", from, &fs.PathError{Op: "open", Path: from, Err: syscall.EIO}),
+			"open: input/output error"},
+		"one in one": {&fs.PathError{Op: "read", Path: from, Err: &fs.PathError{Op: "open", Path: to, Err: syscall.EIO}},
+			"read: open: input/output error"},
 		"other words": {errors.New(`the config "/etc/culibox/a.json" cannot be read`), `the config "<path>" cannot be read`},
 	} {
 		if got := noPaths(c.err); got != c.want {

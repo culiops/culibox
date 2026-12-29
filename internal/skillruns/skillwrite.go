@@ -321,7 +321,8 @@ func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 	}
 	folderPath := filepath.Join(base, filepath.Join(at.parts...))
 	return &SkillFile{Text: string(b), SHA: fileSHA(b), Place: r.place(folderPath, false),
-		PathSHA: fileSHA([]byte(filepath.Join(folderPath, claudeSkillFile))), base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm(), readOnly: !writable}, nil
+		PathSHA: fileSHA([]byte(filepath.Join(folderPath, claudeSkillFile))),
+		base:    base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm(), readOnly: !writable}, nil
 }
 
 // mayWrite asks the system whether we may write in dir, as a Replace must: the mode says nothing of a mount that is

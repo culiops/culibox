@@ -159,7 +159,8 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
 	}
 	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
-		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), PathSHA: file.PathSHA(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
+		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), PathSHA: file.PathSHA(),
+		BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
 		Before: file.Text(), At: e.now()}
 	if err := e.skillRow(in, skillWriteAction, c, c.BeforeSHA, c.AfterSHA, ""); err != nil {
 		return err
