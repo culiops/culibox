@@ -1,8 +1,8 @@
 "use strict";
 
 // The exact words a finding of an app's report would change (apps contract: a finding's "edit"), drawn in its row on the run page: each
-// change as what goes and what comes, the report's lines about it, and Copy. CuliBox writes nothing to the target: the person pastes the
-// words where they belong, or (apprunuse.js) has CuliBox write them.
+// change as what goes and what comes, the report's lines about it, and Copy. The person pastes the words where they belong, or
+// (apprunuse.js) has CuliBox write them.
 //
 // The words may have been written by an agent in a box. Each is a text node (apprunMk), never markup. The warn is the one safety line: it
 // stands directly above the button, whichever it is, and leads what Copy puts on the clipboard.

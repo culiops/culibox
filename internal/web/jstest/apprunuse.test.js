@@ -282,7 +282,8 @@ test("a refusal is said in the row, in the words for its code, and the button is
     copy_only: "CuliBox does not write this file. Copy the words instead.",
     newer_change: "Undo the newer change of this skill first.",
     running: "This run is still going.",
-    failed: "The file could not be written. Nothing was changed.",
+    // The server says why nothing was changed: a full disk, no permission, the audit log.
+    failed: "The words could not be used: server words",
     no_finding: "server words",
     constructor: "server words",
   };
@@ -437,9 +438,9 @@ test("refused after Read again: the new view says so and offers the button again
   btn(t.row(), "Use this").click();
   btn(t.body, "Read again").click();
   await tick();
-  d.no(refused("failed", "x", 500));
+  d.no(refused("failed", "Nothing was changed: the disk is full.", 500));
   await tick();
-  assert.deepStrictEqual(errs(t.row()), ["The file could not be written. Nothing was changed."]);
+  assert.deepStrictEqual(errs(t.row()), ["The words could not be used: Nothing was changed: the disk is full."]);
   assert.strictEqual(btn(t.row(), "Use this").disabled, false);
 });
 

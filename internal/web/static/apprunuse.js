@@ -24,7 +24,6 @@ const apprunUseWords = {
   copy_only: "CuliBox does not write this file. Copy the words instead.",
   newer_change: "Undo the newer change of this skill first.",
   running: "This run is still going.",
-  failed: "The file could not be written. Nothing was changed.",
   not_noted: "The skill was changed, but CuliBox could not note it.",
 };
 
