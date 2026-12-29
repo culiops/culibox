@@ -351,6 +351,10 @@ func appsSkillErr(err error) error {
 		return web.ErrSkillChanged
 	case errors.Is(err, skillruns.ErrSkillTwice):
 		return web.ErrSkillTwice
+	case errors.Is(err, skillruns.ErrSkillReadOnly):
+		return web.ErrSkillReadOnly
+	case errors.Is(err, skillruns.ErrSkillTooLong):
+		return web.ErrSkillTooLong
 	case errors.Is(err, skillruns.ErrSkillNotWritable):
 		return web.ErrSkillCopyOnly
 	}
@@ -360,10 +364,11 @@ func appsSkillErr(err error) error {
 // appsSkillFile is a found skill's file as web.SkillFile.
 type appsSkillFile struct{ f *skillruns.SkillFile }
 
-func (s appsSkillFile) Text() string  { return s.f.Text }
-func (s appsSkillFile) SHA() string   { return s.f.SHA }
-func (s appsSkillFile) Place() string { return s.f.Place }
-func (s appsSkillFile) Close() error  { return s.f.Close() }
+func (s appsSkillFile) Text() string             { return s.f.Text }
+func (s appsSkillFile) SHA() string              { return s.f.SHA }
+func (s appsSkillFile) Place() string            { return s.f.Place }
+func (s appsSkillFile) Close() error             { return s.f.Close() }
+func (s appsSkillFile) Writes(text string) error { return appsSkillErr(s.f.Writes(text)) }
 
 func (s appsSkillFile) Replace(text string) (string, error) {
 	sha, err := s.f.Replace(text)

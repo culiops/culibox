@@ -18,12 +18,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"maps"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -43,6 +45,8 @@ type SkillFile interface {
 	Place() string // where it is, as a person is shown it
 	// Replace puts text in the file's place, whole or not at all, and returns its digest. Errors as FindSkill's.
 	Replace(text string) (sha string, err error)
+	// Writes reports whether Replace would take text: nil, ErrSkillTooLong or ErrSkillCopyOnly. It writes nothing.
+	Writes(text string) error
 	Close() error
 }
 
@@ -56,6 +60,12 @@ var (
 	// ErrSkillNotNoted: the file holds what the press asked for, and the store did not take the whole record of it.
 	// The same press again completes it.
 	ErrSkillNotNoted = errors.New("the skill is written, but CuliBox could not note it")
+)
+
+// The ErrSkillCopyOnly that the finder and a trial of the words can tell apart.
+var (
+	ErrSkillReadOnly error = copyOnly("CuliBox does not write this file: it, or its folder, is read-only.")
+	ErrSkillTooLong  error = copyOnly("CuliBox does not write these words: the file would be over 256 KiB.")
 )
 
 // copyOnly is ErrSkillCopyOnly with a reason of its own, in the words the page shows. The plain one is the finder's:
@@ -461,6 +471,12 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 		}
 		return nil, "", e.wordsDoNotFit(rows, sha, f.Edit.Apply.Base, f.Edit.Changes)
 	}
+	switch err := file.Writes(text); {
+	case errors.Is(err, ErrSkillTooLong):
+		return nil, "", err
+	case err != nil:
+		return nil, "", errSkillWords // they would not be read back as shown
+	}
 	return nil, text, nil
 }
 
@@ -641,16 +657,17 @@ const (
 	appsUseRunning    = "this run is still running: its suggestions can be used once it has ended"
 	appsNoChange      = "this app has no such change"
 	appsSkillFailed   = "the skill could not be written, so nothing was changed; the CuliBox log has the reason"
-	appsSkillNotNoted = "The skill was changed, but CuliBox could not note it. Press again."
+	appsSkillNotNoted = "The skill was changed, but CuliBox could not note it."
 	appsUseChanged    = "The skill changed since this report."
 	appsUndoChanged   = "The skill changed since, so the change was not undone."
-	appsUndoCopyOnly  = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand."
+	appsUndoCopyOnly  = "CuliBox cannot write this skill now, so the change was not undone."
 
 	skillFormWhy    = "CuliBox does not write this file: it is a link, or not in a form it can write back unchanged."
 	skillTwiceWhy   = "This skill is in two places with the same text."
 	skillNewerWhy   = "Undo the newer change of this skill first."
 	skillSinceWhy   = "The skill changed since."
 	skillUnknownWhy = "CuliBox could not look at the skill just now."
+	skillWroteWhy   = "CuliBox wrote these words before, and cannot tell now whether they are still there. Look before you paste."
 
 	useCan     = "can"
 	useUsed    = "used"
@@ -767,6 +784,15 @@ func writeSkillErr(w http.ResponseWriter, err error, undo bool) {
 		return
 	default:
 		log.Printf("apps: a skill was not written: %s", noPaths(err))
+		// Said of what the system tells alone, and true of a read as of a write.
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			words = "Nothing was changed: the system does not let CuliBox use the skill's file or its folder."
+		case errors.Is(err, syscall.ENOSPC):
+			words = "Nothing was changed: the disk is full."
+		case errors.Is(err, syscall.EROFS):
+			words = "Nothing was changed: the disk is read-only."
+		}
 	}
 	writeErrCode(w, status, words, code)
 }
@@ -981,7 +1007,31 @@ func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []
 	for i, use := range told {
 		*out[of[i].ID] = use
 	}
+	// A copy beside "Used it" would have the person paste the words, also where CuliBox put them there itself. Not with
+	// no apply, whose warning says why it is a copy.
+	for _, f := range list {
+		if use := out[f.ID]; use != nil && use.State == useCopy && f.Edit != nil && f.Edit.Apply != nil && e.wroteBefore(in, f) {
+			use.Why = skillWroteWhy
+		}
+	}
 	return out
+}
+
+// wroteBefore reports that a change of f that was not undone is stored: CuliBox wrote these words, or was about to. It
+// says nothing of the file.
+func (e *AppsEngine) wroteBefore(in store.Instance, f ReportFinding) bool {
+	rows, err := e.skillChanges(in.ID, f.Edit.Apply.Skill, f.Edit.Apply.Whose)
+	if err != nil {
+		log.Printf("apps: %s/%s: the changes of a skill could not be read: %s", in.Project, in.App, noPaths(err))
+		return false
+	}
+	return slices.ContainsFunc(rows, func(r store.SkillChange) bool {
+		if r.FindingID != f.ID {
+			return false
+		}
+		_, same, err := e.wroteWords(r, f.Edit.Changes)
+		return err == nil && same
+	})
 }
 
 // useOf is f's button, on the file that was found for its skill, or the error of the search: what a press would come

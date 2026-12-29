@@ -309,6 +309,29 @@ func TestReplaceSkill(t *testing.T) {
 		wantBytes(t, path, old)
 	})
 
+	// Asked without writing: what Replace would say of the words.
+	t.Run("asked of new text", func(t *testing.T) {
+		w, path, old, f := found(t)
+		longest := strings.Repeat("y", maxLoadedBytes)
+		for name, c := range map[string]struct {
+			text string
+			want error
+		}{
+			"as it is": {newText, nil}, "the longest": {longest, nil}, "one byte longer": {longest + "y", ErrSkillTooLong},
+			"a BOM": {"\ufeff" + newText, ErrSkillNotWritable}, "CRLF": {"a\r\n", ErrSkillNotWritable},
+		} {
+			err := f.Writes(c.text)
+			if !errors.Is(err, c.want) || errors.Is(err, ErrSkillTooLong) != (c.want == ErrSkillTooLong) ||
+				c.want != nil && !errors.Is(err, ErrSkillNotWritable) {
+				t.Errorf("%s: %v, want %v", name, err, c.want)
+			}
+		}
+		if got := names(t, filepath.Dir(path)); !slices.Equal(got, []string{"SKILL.md"}) || w == nil {
+			t.Errorf("the folder holds %q", got)
+		}
+		wantBytes(t, path, old)
+	})
+
 	// What could not be read again would be a change that cannot be undone.
 	for name, text := range map[string]string{
 		"a BOM": "\ufeff" + newText, "CRLF": strings.ReplaceAll(newText, "\n", "\r\n"), "too long": strings.Repeat("y", maxLoadedBytes+1),

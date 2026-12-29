@@ -64,6 +64,16 @@ func TestAppsFindSkill(t *testing.T) {
 		t.Fatalf("found %q %s %q", f.Text(), f.SHA(), f.Place())
 	}
 	next := text + "- More.\n"
+	// Asked without writing.
+	if err := f.Writes(next); err != nil {
+		t.Errorf("Writes: %v", err)
+	}
+	if err := f.Writes(strings.Repeat("y", 256<<10+1)); !errors.Is(err, web.ErrSkillTooLong) {
+		t.Errorf("Writes of a long one: %v", err)
+	}
+	if err := f.Writes("\r\n"); !errors.Is(err, web.ErrSkillCopyOnly) || errors.Is(err, web.ErrSkillTooLong) {
+		t.Errorf("Writes with CRLF: %v", err)
+	}
 	got, err := f.Replace(next)
 	if b, _ := os.ReadFile(file(folder)); err != nil || string(b) != next || got == sha || len(got) != 64 {
 		t.Fatalf("Replace = %q, %v; file %q", got, err, b)
@@ -81,6 +91,15 @@ func TestAppsFindSkill(t *testing.T) {
 	}
 	if _, err := ask("proj", "linked", sha); !errors.Is(err, web.ErrSkillCopyOnly) {
 		t.Errorf("another owner: %v", err)
+	}
+	if err := os.Chmod(file(folder), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ask("proj", "project", got); !errors.Is(err, web.ErrSkillReadOnly) || !errors.Is(err, web.ErrSkillCopyOnly) {
+		t.Errorf("a read-only file: %v", err)
+	}
+	if err := os.Chmod(file(folder), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	put(file(d.home), next)
 	if _, err := ask("proj", "project", got); !errors.Is(err, web.ErrSkillTwice) {

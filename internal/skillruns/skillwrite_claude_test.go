@@ -51,6 +51,32 @@ func inHome(content string) func(w *world, p *Project, project, person string) {
 	}
 }
 
+// folderMode writes project's words to the project's skill and person's to the home's ("" for none; both, when
+// more is given, is the project's), and gives the folder of the first of them mode.
+func folderMode(mode os.FileMode, projects, persons string, more ...string) func(w *world, p *Project, project, person string) {
+	return func(w *world, _ *Project, project, person string) {
+		if os.Getuid() == 0 {
+			w.t.Skip("root writes it all the same")
+		}
+		if len(more) > 0 {
+			w.write(project, more[0])
+		}
+		var shut string
+		if projects != "" {
+			w.write(project, projects)
+			shut = filepath.Dir(project)
+		}
+		if persons != "" {
+			w.write(person, persons)
+			shut = filepath.Dir(person)
+		}
+		if err := os.Chmod(shut, mode); err != nil {
+			w.t.Fatal(err)
+		}
+		w.t.Cleanup(func() { _ = os.Chmod(shut, 0o700) })
+	}
+}
+
 // homeLinked is a project that keeps the home's skills, which are a link to it.
 func homeLinked(content string) func(w *world, p *Project, project, person string) {
 	return func(w *world, _ *Project, project, person string) {
@@ -241,12 +267,27 @@ func TestFindSkill(t *testing.T) {
 				w.t.Fatal(err)
 			}
 		}},
-		{name: "protected by its mode", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) {
+		{name: "protected by its mode", want: ErrSkillReadOnly, lay: func(w *world, _ *Project, project, _ string) {
 			w.write(project, body)
 			if err := os.Chmod(project, 0o444); err != nil {
 				w.t.Fatal(err)
 			}
 		}},
+		{name: "protected by its mode, other words", want: ErrSkillReadOnly, lay: func(w *world, _ *Project, project, _ string) {
+			w.write(project, other)
+			if err := os.Chmod(project, 0o444); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
+		{name: "its folder may not be written", want: ErrSkillReadOnly, lay: folderMode(0o500, body, "")},
+		// The owner may not, whatever the bits of the others say: the system is asked, not the bits.
+		{name: "its folder may not be written by us", want: ErrSkillReadOnly, lay: folderMode(0o577, body, "")},
+		{name: "a folder that may not be written, other words", want: ErrSkillChanged, lay: folderMode(0o500, other, "")},
+		{name: "the person's, its folder may not be written", whose: WhosePerson, want: ErrSkillReadOnly,
+			lay: folderMode(0o500, "", body)},
+		// Read by an agent all the same, so it is a second file.
+		{name: "the same bytes in the home's, its folder may not be written", want: ErrSkillTwice, lay: folderMode(0o500, "", body,
+			body)},
 		{name: "a folder named SKILL.md", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) { w.mkdir(project) }},
 		{name: "a BOM", text: "\ufeff" + body, want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) {
 			w.write(project, "\ufeff"+body)

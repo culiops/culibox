@@ -19,6 +19,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -28,10 +30,17 @@ var (
 	ErrSkillTwice = errors.New("skillruns: two files of the skill hold the same bytes")
 	// ErrSkillNotWritable says the skill is in a form that CuliBox does not write.
 	ErrSkillNotWritable = errors.New("skillruns: the skill's file is not one that is written")
+	// ErrSkillReadOnly is the ErrSkillNotWritable of a file, or a folder, that may not be written.
+	ErrSkillReadOnly = fmt.Errorf("%w: it, or its folder, is read only", ErrSkillNotWritable)
+	// ErrSkillTooLong is the ErrSkillNotWritable of new words with which the file would be longer than is written.
+	ErrSkillTooLong = fmt.Errorf("%w: the new text is too long", ErrSkillNotWritable)
 )
 
 // errNotPlain is a name that is not the real folder or the plain file it has to be.
 var errNotPlain = errors.New("skillruns: not a folder or a file of its own")
+
+// errReadOnly is a file that its owner may not write.
+var errReadOnly = fmt.Errorf("%w: read only", errNotPlain)
 
 // errBoxesUnread and errAccountsUnlisted stop a search: without the list of
 // what boxes can write no place can be judged, and without the accounts it is not
@@ -79,6 +88,8 @@ type SkillFile struct {
 	dir    *os.Root    // the skill's folder, as it was opened
 	folder fs.FileInfo // of dir
 	mode   fs.FileMode
+	// readOnly says that we may not write in the folder, so no Replace would be taken.
+	readOnly bool
 }
 
 // Close lets the skill's folder go.
@@ -116,7 +127,8 @@ type skillPlace struct {
 // alone decide: ErrSkillNotWritable when one holds the name in a form that is
 // refused (an account's link into a folder judged in the home is none),
 // ErrSkillChanged else. A plugin's skill, no skill's name or another whose is
-// ErrSkillNotWritable.
+// ErrSkillNotWritable. A file its owner may not write, and one that counts in a
+// folder we may not write, is ErrSkillReadOnly.
 //
 // Any other error says nothing of the skill: the time for reading ran out, the
 // caller left, or something could not be read: the list of box folders or of
@@ -146,6 +158,10 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 	}
 	r.deadline = r.until
 	places := r.claudeWritePlaces(p, name)
+	type refused struct {
+		at  skillPlace
+		why error
+	}
 	var (
 		found     *SkillFile
 		first     fs.FileInfo // the folder of the first file with a digest of accept
@@ -154,7 +170,7 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 		plain     []fs.FileInfo // the folders of the person's files in a form that is written
 		project   fs.FileInfo   // the folder of the project's, when it is in such a form
 		projectAt skillPlace
-		odd       []skillPlace // the places of whose that are refused
+		odd       []refused // the places of whose that are refused
 	)
 	for _, at := range places {
 		if r.late() {
@@ -165,7 +181,11 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 			if cannot, ok := cannotRead(err); ok {
 				unread = cannot
 			} else if !errors.Is(err, fs.ErrNotExist) && at.whose == whose {
-				odd = append(odd, at)
+				why := ErrSkillNotWritable
+				if errors.Is(err, errReadOnly) {
+					why = ErrSkillReadOnly
+				}
+				odd = append(odd, refused{at, why})
 			}
 			continue
 		}
@@ -193,7 +213,7 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 		unread = err
 	}
 	if whose == WhoseProject && project != nil && isOneOf(project, persons) {
-		odd = append(odd, projectAt) // reached as the project's, but the person's
+		odd = append(odd, refused{projectAt, ErrSkillNotWritable}) // reached as the project's, but the person's
 		if found != nil {
 			found.Close()
 			found = nil
@@ -208,12 +228,16 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 		err = unread
 	case twice:
 		err = ErrSkillTwice
+	case found != nil && found.readOnly:
+		err = ErrSkillReadOnly
 	case found != nil:
 		return found, nil
-	case slices.ContainsFunc(odd, func(at skillPlace) bool { return !at.account || !leadsToOneOf(at.file(), plain) }):
-		err = ErrSkillNotWritable
 	default:
 		err = ErrSkillChanged
+		refuses := func(o refused) bool { return !o.at.account || !leadsToOneOf(o.at.file(), plain) }
+		if i := slices.IndexFunc(odd, refuses); i >= 0 {
+			err = odd[i].why
+		}
 	}
 	if found != nil {
 		found.Close()
@@ -284,12 +308,31 @@ func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 	if err == nil {
 		folder, err = dir.Stat(".")
 	}
+	var writable bool
+	if err == nil {
+		writable, err = mayWrite(dir)
+	}
 	if err != nil {
 		dir.Close()
 		return nil, err
 	}
 	return &SkillFile{Text: string(b), SHA: fileSHA(b), Place: r.place(filepath.Join(base, filepath.Join(at.parts...)), false),
-		base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm()}, nil
+		base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm(), readOnly: !writable}, nil
+}
+
+// mayWrite asks the system whether we may write in dir, as a Replace must: the mode says nothing of a mount that is
+// read only, nor of whose the folder is.
+func mayWrite(dir *os.Root) (bool, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	err = unix.Faccessat(int(f.Fd()), ".", unix.W_OK, 0)
+	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // openPlace opens the skill's folder at a place, and says the base it was reached
@@ -424,7 +467,7 @@ func readSkill(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
 	// A file its owner may not write was protected, and a rename would replace it
 	// all the same.
 	if opened.Mode().Perm()&0o200 == 0 {
-		return nil, nil, errNotPlain
+		return nil, nil, errReadOnly
 	}
 	// A rename would part a file with two names in two.
 	if st, ok := opened.Sys().(*syscall.Stat_t); !ok || st.Nlink > 1 {
@@ -456,6 +499,17 @@ var (
 	lstatTemp   = (*os.Root).Lstat
 )
 
+// Writes reports whether text would be written in the file's place, as Replace asks it, and writes nothing.
+func (f *SkillFile) Writes(text string) error {
+	switch {
+	case len(text) > maxLoadedBytes:
+		return ErrSkillTooLong
+	case !writtenAsShown(text):
+		return ErrSkillNotWritable
+	}
+	return nil
+}
+
 // Replace puts text in the file's place, with the old mode, and returns its
 // digest. It writes a new file beside it and renames it over the old one, so the
 // old one stays whole when anything fails. It writes only when, just before the
@@ -470,8 +524,8 @@ var (
 //
 // f keeps what was found: find the file again for another Replace.
 func (f *SkillFile) Replace(text string) (sha string, err error) {
-	if !writtenAsShown(text) {
-		return "", ErrSkillNotWritable
+	if err := f.Writes(text); err != nil {
+		return "", err
 	}
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {

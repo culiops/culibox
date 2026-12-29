@@ -105,6 +105,10 @@ func useErr(err error) error {
 		return ErrSkillChanged
 	case errors.Is(err, skillruns.ErrSkillTwice):
 		return ErrSkillTwice
+	case errors.Is(err, skillruns.ErrSkillReadOnly):
+		return ErrSkillReadOnly
+	case errors.Is(err, skillruns.ErrSkillTooLong):
+		return ErrSkillTooLong
 	case errors.Is(err, skillruns.ErrSkillNotWritable):
 		return ErrSkillCopyOnly
 	}
@@ -120,6 +124,12 @@ func (f useFile) Text() string  { return f.f.Text }
 func (f useFile) SHA() string   { return f.f.SHA }
 func (f useFile) Place() string { return f.f.Place }
 func (f useFile) Close() error  { return f.f.Close() }
+func (f useFile) Writes(text string) error {
+	if err := f.f.Writes(text); err != nil {
+		return useErr(err)
+	}
+	return nil
+}
 func (f useFile) Replace(text string) (string, error) {
 	if f.u.replace != nil {
 		return "", f.u.replace
@@ -494,10 +504,12 @@ func TestUseEditFailedWrite(t *testing.T) {
 			t.Errorf("details %q, %q", rows[0].Detail, rows[1].Detail)
 		}
 	}
-	t.Run("a folder that is read-only", func(t *testing.T) {
+	t.Run("a folder that is read-only by the time of the write", func(t *testing.T) {
 		u := newUseRig(t)
-		heal := u.readOnlyFolder()
+		var heal func()
+		u.afterFind = func() { heal = u.readOnlyFolder() }
 		err := u.use(shorter())
+		u.afterFind = nil
 		if !untold(err) {
 			t.Fatalf("error %v", err)
 		}
@@ -958,12 +970,14 @@ func TestUndoEditRefuses(t *testing.T) {
 		u.rec.err = errors.New("disk full")
 		refused(t, u, id, nil)
 	})
-	t.Run("a folder that is read-only", func(t *testing.T) {
+	t.Run("a folder that is read-only by the time of the write", func(t *testing.T) {
 		u, id := used(t)
-		heal := u.readOnlyFolder()
+		var heal func()
+		u.afterFind = func() { heal = u.readOnlyFolder() }
 		if err := u.undo(id); !untold(err) {
 			t.Fatalf("error %v", err)
 		}
+		u.afterFind = nil
 		if c, err := u.st.SkillChange(u.in.ID, id); err != nil || c.Before != useText || !c.UndoneAt.IsZero() {
 			t.Fatalf("change %+v, %v", c, err)
 		}
@@ -1580,6 +1594,12 @@ func TestUseRouteRefusals(t *testing.T) {
 }
 
 // Each way a press can fail has its code and true words, and none that leaves the file written is "failed".
+// cannot is a write's error as the system gives it, with a path that no answer may hold.
+func (u *useRig) cannot(errno syscall.Errno) error {
+	return fmt.Errorf("skillruns: the skill's file could not be written: %w",
+		&fs.PathError{Op: "openat", Path: u.projectFile(), Err: errno})
+}
+
 func TestUseRouteFailures(t *testing.T) {
 	for name, c := range map[string]struct {
 		prepare func(u *useRig)
@@ -1588,7 +1608,7 @@ func TestUseRouteFailures(t *testing.T) {
 		written bool
 	}{
 		"two places":   {func(u *useRig) { u.put(u.homeFile(), useText) }, 409, "twice", false},
-		"read-only":    {func(u *useRig) { u.readOnlyFolder() }, 500, "failed", false},
+		"read-only":    {func(u *useRig) { u.readOnlyFolder() }, 422, "copy_only", false},
 		"no audit row": {func(u *useRig) { u.rec.err = errors.New("disk full") }, 500, "failed", false},
 		"not picked": {func(u *useRig) {
 			u.in.Params = `{}`
@@ -1597,6 +1617,9 @@ func TestUseRouteFailures(t *testing.T) {
 			}
 		}, 422, "copy_only", false},
 		"not noted":   {func(u *useRig) { u.failStore("INSERT ON feedback") }, 500, "not_noted", true},
+		"no right":    {func(u *useRig) { u.replace = u.cannot(syscall.EACCES) }, 500, "failed", false},
+		"disk full":   {func(u *useRig) { u.replace = u.cannot(syscall.ENOSPC) }, 500, "failed", false},
+		"disk locked": {func(u *useRig) { u.replace = u.cannot(syscall.EROFS) }, 500, "failed", false},
 		"store fails": {func(u *useRig) { u.failStore("INSERT ON skill_changes") }, 500, "failed", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1607,7 +1630,12 @@ func TestUseRouteFailures(t *testing.T) {
 			if strings.Contains(words, u.folder) || strings.Contains(words, "Write ") {
 				t.Errorf("the words: %q", words)
 			}
-			if c.code == "not_noted" && words != "The skill was changed, but CuliBox could not note it. Press again." {
+			said := map[string]string{
+				"not noted": "The skill was changed, but CuliBox could not note it.",
+				"no right":  "Nothing was changed: the system does not let CuliBox use the skill's file or its folder.",
+				"disk full": "Nothing was changed: the disk is full.", "disk locked": "Nothing was changed: the disk is read-only.",
+			}
+			if want := said[name]; want != "" && words != want {
 				t.Errorf("the words: %q", words)
 			}
 			if got := u.read() == wantShort; got != c.written {
@@ -1624,7 +1652,7 @@ func TestUndoRouteCopyOnly(t *testing.T) {
 	id := u.changes()[0].ID
 	u.pastFolder("proj", u.t.TempDir(), false)
 	words := answered(t, u.pressUndo(id), 422, "copy_only")
-	const want = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand."
+	const want = "CuliBox cannot write this skill now, so the change was not undone."
 	if words != want || u.read() != wantShort {
 		t.Fatalf("%q, file %q", words, u.read())
 	}
@@ -1698,7 +1726,14 @@ func TestFindingsSayTheButton(t *testing.T) {
 		unpicked = "This skill is not picked in the app's settings."
 		unknown  = "CuliBox could not look at the skill just now."
 		unfit    = "CuliBox cannot write these words into the skill as it is."
+		readOnly = "CuliBox does not write this file: it, or its folder, is read-only."
+		tooLong  = "CuliBox does not write these words: the file would be over 256 KiB."
 	)
+	// ofSize is useText with lines up to size bytes.
+	ofSize := func(size int) string {
+		return useText + strings.Repeat("y", size-len(useText)-1) + "\n"
+	}
+	grows := len(shorter().Edit.Changes[0].New) - len(shorter().Edit.Changes[0].Old)
 	copyFor := func(why string) useButton { return useButton{State: "copy", Why: why} }
 	// is makes the project's skill text, with f made from it.
 	is := func(u *useRig, f *ReportFinding, text string) {
@@ -1722,13 +1757,16 @@ func TestFindingsSayTheButton(t *testing.T) {
 		"a second name": {func(u *useRig, _ *ReportFinding) {
 			must(u, os.Link(u.projectFile(), filepath.Join(u.folder, "other")))
 		}, copyFor(form)},
-		"a BOM":           {func(u *useRig, f *ReportFinding) { is(u, f, "\ufeff"+useText) }, copyFor(form)},
-		"CRLF":            {func(u *useRig, f *ReportFinding) { is(u, f, strings.ReplaceAll(useText, "\n", "\r\n")) }, copyFor(form)},
-		"too long":        {func(u *useRig, f *ReportFinding) { is(u, f, useText+strings.Repeat("- More.\n", 40000)) }, copyFor(form)},
-		"read-only":       {func(u *useRig, _ *ReportFinding) { must(u, os.Chmod(u.projectFile(), 0o400)) }, copyFor(form)},
-		"two places":      {func(u *useRig, _ *ReportFinding) { u.put(u.homeFile(), useText) }, copyFor(twice)},
-		"no apply":        {func(_ *useRig, f *ReportFinding) { f.Edit.Apply = nil }, copyFor("")},
-		"loads a command": {func(u *useRig, f *ReportFinding) { is(u, f, useText+"\n!`date`\n") }, copyFor(loads)},
+		"a BOM":                       {func(u *useRig, f *ReportFinding) { is(u, f, "\ufeff"+useText) }, copyFor(form)},
+		"CRLF":                        {func(u *useRig, f *ReportFinding) { is(u, f, strings.ReplaceAll(useText, "\n", "\r\n")) }, copyFor(form)},
+		"too long":                    {func(u *useRig, f *ReportFinding) { is(u, f, useText+strings.Repeat("- More.\n", 40000)) }, copyFor(form)},
+		"read-only":                   {func(u *useRig, _ *ReportFinding) { must(u, os.Chmod(u.projectFile(), 0o400)) }, copyFor(readOnly)},
+		"a read-only folder":          {func(u *useRig, _ *ReportFinding) { u.readOnlyFolder() }, copyFor(readOnly)},
+		"over 256 KiB with the words": {func(u *useRig, f *ReportFinding) { is(u, f, ofSize(256<<10-grows+1)) }, copyFor(tooLong)},
+		"256 KiB with the words":      {func(u *useRig, f *ReportFinding) { is(u, f, ofSize(256<<10-grows)) }, useButton{State: "can"}},
+		"two places":                  {func(u *useRig, _ *ReportFinding) { u.put(u.homeFile(), useText) }, copyFor(twice)},
+		"no apply":                    {func(_ *useRig, f *ReportFinding) { f.Edit.Apply = nil }, copyFor("")},
+		"loads a command":             {func(u *useRig, f *ReportFinding) { is(u, f, useText+"\n!`date`\n") }, copyFor(loads)},
 		"not picked": {func(u *useRig, _ *ReportFinding) {
 			u.in.Params = `{}`
 			must(u, u.st.UpdateInstance(u.in))
@@ -1770,6 +1808,58 @@ func TestFindingsSayTheButton(t *testing.T) {
 			after, _ := os.ReadFile(u.projectFile())
 			if !bytes.Equal(before, after) || len(u.changes()) != 0 || u.answer("f1").Answer != "" || len(u.skillRows()) != 0 {
 				t.Errorf("a GET wrote")
+			}
+		})
+	}
+	// The words were written by a press, and now the file cannot be told: "Used it" beside a plain copy would have the
+	// person paste them a second time.
+	const wrote = "CuliBox wrote these words before, and cannot tell now whether they are still there. Look before you paste."
+	unpick := func(u *useRig) {
+		u.in.Params = `{}`
+		must(u, u.st.UpdateInstance(u.in))
+	}
+	lock := func(u *useRig) { u.readOnlyFolder() }
+	for name, c := range map[string]struct {
+		after  func(u *useRig, f *ReportFinding)
+		why    string
+		undone bool
+	}{
+		"then a read-only file":   {after: func(u *useRig, _ *ReportFinding) { must(u, os.Chmod(u.projectFile(), 0o400)) }, why: wrote},
+		"then a read-only folder": {after: func(u *useRig, _ *ReportFinding) { lock(u) }, why: wrote},
+		"then a link": {after: func(u *useRig, _ *ReportFinding) {
+			other := filepath.Join(u.t.TempDir(), "SKILL.md")
+			must(u, os.Rename(u.projectFile(), other))
+			must(u, os.Symlink(other, u.projectFile()))
+		}, why: wrote},
+		"then a folder that could not be told": {after: func(u *useRig, _ *ReportFinding) {
+			u.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+				return nil, errors.New("input/output error")
+			}
+		}, why: wrote},
+		"then not picked": {after: func(u *useRig, _ *ReportFinding) { unpick(u) }, why: wrote},
+		// The id is used again for other words, which CuliBox did not write.
+		"then other words under the id": {after: func(u *useRig, f *ReportFinding) {
+			f.Edit.Changes[0].New = "- Write it very short."
+			lock(u)
+		}, why: readOnly},
+		// Its warning line says it.
+		"then no apply": {after: func(u *useRig, f *ReportFinding) {
+			f.Edit.Apply = nil
+			lock(u)
+		}},
+		"undone, then a read-only folder": {after: func(u *useRig, _ *ReportFinding) { lock(u) }, why: readOnly, undone: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			f := shorter()
+			u.mustUse(f)
+			if c.undone {
+				u.mustUndo(u.idOf(f.ID), useText)
+			}
+			c.after(u, &f)
+			u.report(f)
+			if got := u.button("f1"); got != copyFor(c.why) {
+				t.Errorf("button %+v, want %+v", got, copyFor(c.why))
 			}
 		})
 	}
@@ -2167,7 +2257,7 @@ func TestSkillRoutesNameNoPath(t *testing.T) {
 	heal := u.failStore("INSERT ON feedback")
 	said += answered(t, u.pressUse("f1"), 500, "not_noted")
 	heal()
-	u.readOnlyFolder()
+	u.afterFind = func() { u.readOnlyFolder() }
 	said += answered(t, u.pressUndo(u.changes()[0].ID), 500, "failed")
 	if n := strings.Count(logged.String(), "\n"); n < 4 {
 		t.Fatalf("%d lines logged: %s", n, &logged)
