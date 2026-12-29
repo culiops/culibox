@@ -31,6 +31,9 @@ const skillFolder = "/home/u/shop"
 
 var someSHA = strings.Repeat("ab", 32)
 
+// someFileSHA is of a file's bytes, header and all: not the sha of the body.
+var someFileSHA = strings.Repeat("cd", 32)
+
 func someRuns() skillruns.Input {
 	at := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	return skillruns.Input{
@@ -41,7 +44,7 @@ func someRuns() skillruns.Input {
 		Texts: map[string]string{someSHA: said + " loaded text\n"},
 		Notes: []skillruns.Note{{Name: "n.md", Session: "s1", Text: said + " note", Tier: skillruns.TierBox}},
 		Skills: []skillruns.Skill{
-			{Name: "release-notes", Text: said + " skill text\n", SHA: someSHA, Whose: skillruns.WhoseLinked, Place: "~/dotfiles/release-notes"},
+			{Name: "release-notes", Text: said + " skill text\n", SHA: someSHA, FileSHA: someFileSHA, Whose: skillruns.WhoseLinked, Place: "~/dotfiles/release-notes"},
 			{Name: "gone-skill", Whose: skillruns.WhoseMissing},
 		},
 		Rules:   []skillruns.Rule{{Name: "AGENTS.md", Text: said + " rules\n"}},
@@ -149,7 +152,8 @@ const someIndex = `{"version":1,"picked":["release-notes","gone-skill"],` +
 	`"interrupts":0,"refused":0,"left_out":0,"unread":0}],` +
 	`"texts":["%SHA%"],` +
 	`"notes":[{"name":"n.md","session":"s1","text":"quietly-marked-words note","tier":"box"}],` +
-	`"skills":[{"n":1,"name":"release-notes","sha":"%SHA%","whose":"linked"},{"n":2,"name":"gone-skill","sha":"","whose":"missing"}],` +
+	`"skills":[{"n":1,"name":"release-notes","sha":"%SHA%","file_sha":"%FILE%","whose":"linked"},` +
+	`{"n":2,"name":"gone-skill","sha":"","file_sha":"","whose":"missing"}],` +
 	`"rules":[{"n":1,"name":"AGENTS.md"}],` +
 	`"not_read":["1 conversation file could not be read"]}`
 
@@ -165,7 +169,7 @@ func TestSkillRunsInputOnlyForItsStep(t *testing.T) {
 	wantRun(t, row, store.StateSucceeded, ClassOK)
 
 	want := map[string]string{
-		"index.json":               strings.ReplaceAll(someIndex, "%SHA%", someSHA),
+		"index.json":               strings.NewReplacer("%SHA%", someSHA, "%FILE%", someFileSHA).Replace(someIndex),
 		"texts/" + someSHA + ".md": said + " loaded text\n",
 		"skills/1.md":              said + " skill text\n",
 		"rules/1.md":               said + " rules\n",

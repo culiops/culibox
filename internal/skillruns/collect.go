@@ -38,9 +38,12 @@ type Skill struct {
 	// Input.NotRead. SHA is then "" too.
 	Text string `json:"text"`
 	// SHA is what Run.TextSHA of a run of this very text holds.
-	SHA   string `json:"sha"`
-	Whose string `json:"whose"` // project|person|linked|library|plugin|missing
-	Place string `json:"place"`
+	SHA string `json:"sha"`
+	// FileSHA is the SHA-256 (hex) of the file's bytes as they are, of the same
+	// read as Text; "" when Text is "". FindSkill finds the file again by it.
+	FileSHA string `json:"file_sha"`
+	Whose   string `json:"whose"` // project|person|linked|library|plugin|missing
+	Place   string `json:"place"`
 	// BoxMayWrite says a box can write the file Text is of, or has written
 	// there, or could have chosen it by a link on the way: see writtenBy and
 	// boxTurn.
@@ -128,7 +131,8 @@ func (c Collector) Collect(ctx context.Context, p Project, skills []string) (Inp
 			continue
 		}
 		at := r.claudeSkill(name, newest[name])
-		s := Skill{Name: name, Text: r.claudeText(name, at), Whose: at.whose, Place: at.place}
+		s := Skill{Name: name, Whose: at.whose, Place: at.place}
+		s.Text, s.FileSHA = r.claudeText(name, at)
 		if s.Text != "" {
 			s.BoxMayWrite = at.turned || at.copied || r.boxMayWrite(at.real)
 			var forms map[string]string

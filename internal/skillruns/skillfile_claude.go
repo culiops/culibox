@@ -182,9 +182,10 @@ func (r *reading) place(dir string, linked bool) string {
 	return out
 }
 
-// claudeText reads today's SKILL.md. A text with a credential, or with what
-// cannot be seen, is not handed over: it goes to an AI service.
-func (r *reading) claudeText(name string, at skillAt) string {
+// claudeText reads today's SKILL.md; sum is the digest of the bytes read. A text
+// with a credential, or with what cannot be seen, is not handed over: it goes to
+// an AI service.
+func (r *reading) claudeText(name string, at skillAt) (text, sum string) {
 	why := at.why
 	if at.real != "" {
 		b, ok := r.readReal(at.real, maxLoadedBytes)
@@ -195,13 +196,13 @@ func (r *reading) claudeText(name string, at skillAt) string {
 		case !safeReadText(text):
 			why = "is left out: it holds a credential or a character that cannot be seen"
 		default:
-			return text
+			return text, fileSHA(b)
 		}
 	}
 	if why != "" {
 		r.gaps.say("Skill %s: its SKILL.md %s", shownSkill(name), why)
 	}
-	return ""
+	return "", ""
 }
 
 // claudeHeader parts a file into the header between its --- lines and the body.

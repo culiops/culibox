@@ -27,19 +27,21 @@ package runner
 //	   "interrupts": 0, "refused": 0, "left_out": 0, "unread": 0}],
 //	 "texts": ["<sha>"],
 //	 "notes": [{"name": "n.md", "session": "s1", "text": "keep it short", "tier": "box"}],
-//	 "skills": [{"n": 1, "name": "release-notes", "sha": "<sha>", "whose": "project"},
-//	            {"n": 2, "name": "gone-skill", "sha": "", "whose": "missing"}],
+//	 "skills": [{"n": 1, "name": "release-notes", "sha": "<sha>", "file_sha": "<sha>", "whose": "project"},
+//	            {"n": 2, "name": "gone-skill", "sha": "", "file_sha": "", "whose": "missing"}],
 //	 "rules": [{"n": 1, "name": "AGENTS.md"}],
 //	 "not_read": ["1 conversation file could not be read"]}
 //
 // "tier" is host or box; "how" is typed, queued, accepted, picked or unknown;
 // "ended" is next_skill, clear, messages or session_end; "whose" is project,
-// person, linked, library, plugin or missing. An entry of "skills" and of
-// "rules" has "box_may_write": true when a box can write the file it is of, has
-// written there, or could have chosen it by a link on the way to it
-// (skillruns.Skill.BoxMayWrite); it is left out otherwise.
-// Such a text may be a box agent's words. Where a skill is on the Host
-// (skillruns.Skill.Place) is not handed over: an app gets no path of the Host.
+// person, linked, library, plugin or missing. A skill's "sha" is of the text a
+// run loads (its body); "file_sha" is skillruns.Skill.FileSHA, of the whole
+// file's bytes, by which CuliBox finds that file again. An entry of "skills"
+// and of "rules" has "box_may_write": true when a box can write the file it is
+// of, has written there, or could have chosen it by a link on the way to it
+// (skillruns.Skill.BoxMayWrite); it is left out otherwise. Such a text may be a
+// box agent's words. Where a skill is on the Host (skillruns.Skill.Place) is
+// not handed over: an app gets no path of the Host.
 
 import (
 	"bytes"
@@ -89,10 +91,11 @@ type skillRunsIndex struct {
 }
 
 type indexSkill struct {
-	N     int    `json:"n"`
-	Name  string `json:"name"`
-	SHA   string `json:"sha"`
-	Whose string `json:"whose"`
+	N       int    `json:"n"`
+	Name    string `json:"name"`
+	SHA     string `json:"sha"`
+	FileSHA string `json:"file_sha"`
+	Whose   string `json:"whose"`
 	// BoxMayWrite is skillruns.Skill's, as of a rules file.
 	BoxMayWrite bool `json:"box_may_write,omitempty"`
 }
@@ -178,7 +181,8 @@ func skillRunsFiles(picked []string, got skillruns.Input) (fstest.MapFS, error) 
 		add("texts/"+sha+".md", []byte(text))
 	}
 	for i, s := range got.Skills {
-		index.Skills = append(index.Skills, indexSkill{N: i + 1, Name: s.Name, SHA: s.SHA, Whose: s.Whose, BoxMayWrite: s.BoxMayWrite})
+		index.Skills = append(index.Skills, indexSkill{N: i + 1, Name: s.Name, SHA: s.SHA, FileSHA: s.FileSHA, Whose: s.Whose,
+			BoxMayWrite: s.BoxMayWrite})
 		if s.SHA != "" {
 			add("skills/"+strconv.Itoa(i+1)+".md", []byte(s.Text))
 		}
