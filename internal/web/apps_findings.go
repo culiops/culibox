@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -85,6 +86,8 @@ type findingAnswerView struct {
 type findingView struct {
 	ReportFinding
 	Answer *findingAnswerView `json:"answer"`
+	// Use is the button of a finding with an edit, in an app that reads past runs of skills; nil for every other one.
+	Use *findingUse `json:"use,omitempty"`
 }
 
 // feedbackLimit bounds the answers read for one list of findings: the
@@ -92,10 +95,10 @@ type findingView struct {
 const feedbackLimit = 5000
 
 // runFindingsGet serves GET …/runs/{run}/findings: the findings of an ended run's
-// report.json, each with the person's current answer for it. A run with no
+// report.json, each with the person's current answer for it and, with an edit, its button (findingUses). A run with no
 // report.json is 404 no_report; an unreadable one is 200 with an "error" line
 // and no findings.
-func (e *AppsEngine) runFindingsGet(w http.ResponseWriter, rt appsRoute) {
+func (e *AppsEngine) runFindingsGet(ctx context.Context, w http.ResponseWriter, rt appsRoute) {
 	in, run, ok := e.ownRun(w, rt)
 	if !ok {
 		return
@@ -129,15 +132,35 @@ func (e *AppsEngine) runFindingsGet(w http.ResponseWriter, rt appsRoute) {
 			byID[a.FindingID] = a
 		}
 	}
+	uses := e.findingUses(ctx, in, list)
 	out := make([]findingView, 0, len(list))
 	for _, f := range list {
-		v := findingView{ReportFinding: f}
+		v := findingView{ReportFinding: f, Use: uses[f.ID]}
 		if a, ok := byID[f.ID]; ok {
 			v.Answer = &findingAnswerView{Answer: a.Answer, At: a.At}
 		}
 		out = append(out, v)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"findings": out})
+}
+
+// namedFinding is the finding id of the run's own report, read and parsed again for a press; else it has answered.
+func (e *AppsEngine) namedFinding(w http.ResponseWriter, in store.Instance, run store.Run, id string) (ReportFinding, bool) {
+	list, err := e.runFindings(in, run)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, errBadFindings):
+		writeErrCode(w, http.StatusUnprocessableEntity, appsFindingsUnreadable, "findings_unreadable")
+		return ReportFinding{}, false
+	case err != nil:
+		writeAppsErr(w, err)
+		return ReportFinding{}, false
+	}
+	if i := slices.IndexFunc(list, func(f ReportFinding) bool { return f.ID == id }); i >= 0 {
+		return list[i], true
+	}
+	writeErrCode(w, http.StatusUnprocessableEntity, appsFeedbackNoFinding, "no_finding")
+	return ReportFinding{}, false
 }
 
 // feedback serves POST …/runs/{run}/feedback {"finding_id","answer"}. The
@@ -161,24 +184,10 @@ func (e *AppsEngine) feedback(w http.ResponseWriter, r *http.Request, rt appsRou
 		writeErrCode(w, http.StatusUnprocessableEntity, appsFeedbackRunning, "running")
 		return
 	}
-	list, err := e.runFindings(in, run)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		writeErrCode(w, http.StatusUnprocessableEntity, appsFeedbackNoFinding, "no_finding")
-		return
-	case errors.Is(err, errBadFindings):
-		writeErrCode(w, http.StatusUnprocessableEntity, appsFindingsUnreadable, "findings_unreadable")
-		return
-	case err != nil:
-		writeAppsErr(w, err)
+	f, ok := e.namedFinding(w, in, run, req.FindingID)
+	if !ok {
 		return
 	}
-	i := slices.IndexFunc(list, func(f ReportFinding) bool { return f.ID == req.FindingID })
-	if i < 0 {
-		writeErrCode(w, http.StatusUnprocessableEntity, appsFeedbackNoFinding, "no_finding")
-		return
-	}
-	f := list[i]
 	if !slices.ContainsFunc(f.Options, func(o ReportOption) bool { return o.ID == req.Answer }) {
 		writeErrCode(w, http.StatusUnprocessableEntity, appsFeedbackNoAnswer, "no_answer")
 		return

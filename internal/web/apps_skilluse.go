@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +31,8 @@ import (
 	"github.com/culiops/culibox/internal/apps/runner"
 	"github.com/culiops/culibox/internal/apps/store"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/bundle"
+	"github.com/culiops/culibox/internal/datacompat"
 )
 
 // SkillFile is a skill's file as FindSkill found it, held open for one Replace.
@@ -51,6 +55,21 @@ var (
 	// ErrSkillNotNoted: the file holds what the press asked for, and the store did not take the whole record of it.
 	// The same press again completes it.
 	ErrSkillNotNoted = errors.New("the skill is written, but CuliBox could not note it")
+)
+
+// copyOnly is ErrSkillCopyOnly with a reason of its own, in the words the page shows. The plain one is the finder's:
+// the file is in a form that is not written.
+type copyOnly string
+
+func (c copyOnly) Error() string        { return string(c) }
+func (c copyOnly) Is(target error) bool { return target == ErrSkillCopyOnly }
+
+const (
+	errSkillNoApply     copyOnly = "CuliBox does not write these words. Copy them instead."
+	errSkillNotPicked   copyOnly = "This skill is not picked in the app's settings."
+	errSkillUnconfirmed copyOnly = "Confirm this app again first: something it was confirmed with has changed."
+	errSkillLoads       copyOnly = "CuliBox does not write a skill that runs a command while it loads."
+	errSkillWords       copyOnly = "CuliBox cannot write these words into the skill as it is."
 )
 
 var (
@@ -82,7 +101,7 @@ const (
 // answer.
 func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.Run, f ReportFinding) error {
 	if f.Edit == nil || f.Edit.Apply == nil {
-		return ErrSkillCopyOnly
+		return errSkillNoApply
 	}
 	to := *f.Edit.Apply
 	if run.InstanceID != in.ID || run.State == store.StateRunning {
@@ -100,7 +119,7 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 	if picked, err := pickedSkill(in, to.Skill); err != nil {
 		return err
 	} else if !picked {
-		return ErrSkillCopyOnly
+		return errSkillNotPicked
 	}
 	rows, err := e.skillChanges(in.ID, to.Skill, to.Whose)
 	if err != nil {
@@ -340,7 +359,7 @@ func (e *AppsEngine) findToWrite(ctx context.Context, in store.Instance, skill, 
 		if _, same, err := apps.LiveNeeds(m, p, in); err != nil {
 			return err
 		} else if !same {
-			return ErrSkillCopyOnly
+			return errSkillUnconfirmed
 		}
 		return nil
 	}
@@ -401,6 +420,9 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 		}
 	}
 	if unfit != nil {
+		if bundle.LoadCommand([]byte(file.Text())) != "" {
+			return nil, "", errSkillLoads
+		}
 		return nil, "", e.wordsDoNotFit(rows, sha, f.Edit.Apply.Base, f.Edit.Changes)
 	}
 	return nil, text, nil
@@ -443,7 +465,7 @@ func changesIn(rows []store.SkillChange, sha string) map[string]bool {
 // by the changes in rows: CuliBox never writes them (copy only), or an earlier write took their old words away.
 func (e *AppsEngine) wordsDoNotFit(rows []store.SkillChange, sha, base string, changes []findings.Change) error {
 	if sha == base {
-		return ErrSkillCopyOnly
+		return errSkillWords
 	}
 	// The report's own file is the old copy of the first write made from it.
 	if i := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.BeforeSHA == base }); i >= 0 {
@@ -452,7 +474,7 @@ func (e *AppsEngine) wordsDoNotFit(rows []store.SkillChange, sha, base string, c
 			return err
 		}
 		if _, err := findings.ApplyEdit(first.Before, changes); err != nil {
-			return ErrSkillCopyOnly
+			return errSkillWords
 		}
 	}
 	return ErrSkillChanged
@@ -529,4 +551,442 @@ func newSkillChangeID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
 	return hex.EncodeToString(b[:])
+}
+
+// --- the routes ---------------------------------------------------------------------------------------------------------
+
+const (
+	appsUseSub    = "use"
+	appsUndoOp    = "undo"
+	appsChangesOp = "skill-changes"
+	appsUseWhat   = "use a suggestion"
+
+	appsUseRunning    = "this run is still running: its suggestions can be used once it has ended"
+	appsNoChange      = "this app has no such change"
+	appsSkillFailed   = "the skill could not be written, so nothing was changed; the CuliBox log has the reason"
+	appsSkillNotNoted = "The skill was changed, but CuliBox could not note it. Press again."
+	appsUseChanged    = "The skill changed since this report."
+	appsUndoChanged   = "The skill changed since, so the change was not undone."
+	appsUndoCopyOnly  = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand."
+
+	skillFormWhy    = "CuliBox does not write this file: it is a link, or not in a form it can write back unchanged."
+	skillTwiceWhy   = "This skill is in two places with the same text."
+	skillNewerWhy   = "Undo the newer change of this skill first."
+	skillSinceWhy   = "The skill changed since."
+	skillUnknownWhy = "CuliBox could not look at the skill just now."
+
+	useCan     = "can"
+	useUsed    = "used"
+	useChanged = "changed"
+	useCopy    = "copy"
+
+	// maxListedChanges is how many changes "Changed by you" shows.
+	maxListedChanges = 20
+)
+
+// skillWhy is why a skill is only copied, or could not be looked at, in the words the page shows.
+func skillWhy(err error) string {
+	var only copyOnly
+	switch {
+	case errors.As(err, &only):
+		return string(only)
+	case errors.Is(err, ErrSkillCopyOnly):
+		return skillFormWhy
+	case errors.Is(err, ErrSkillTwice):
+		return skillTwiceWhy
+	}
+	return skillUnknownWhy
+}
+
+// use serves POST …/runs/{run}/use {"finding_id"}: the person's click on the shown words. The words come from the run's
+// own report; the body is trusted for the id alone. An app that is off or paused takes it too: the click is the
+// person's, not the app's.
+func (e *AppsEngine) use(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	var req struct {
+		FindingID string `json:"finding_id"`
+	}
+	if !decodeAppsBody(w, r, &req) {
+		return
+	}
+	in, run, ok := e.ownRun(w, rt)
+	if !ok {
+		return
+	}
+	if run.State == store.StateRunning {
+		writeErrCode(w, http.StatusUnprocessableEntity, appsUseRunning, "running")
+		return
+	}
+	f, ok := e.namedFinding(w, in, run, req.FindingID)
+	if !ok {
+		return
+	}
+	if err := e.useEdit(r.Context(), in, run, f); err != nil {
+		writeSkillErr(w, err, false)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"finding_id": f.ID, "state": useUsed})
+}
+
+// undo serves POST …/undo {"change_id"}: a change of this app's taken back. A change that is undone already is answered
+// as done.
+func (e *AppsEngine) undo(w http.ResponseWriter, r *http.Request, rt appsRoute) {
+	var req struct {
+		ChangeID string `json:"change_id"`
+	}
+	if !decodeAppsBody(w, r, &req) {
+		return
+	}
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	c, err := e.Store.SkillChange(in.ID, req.ChangeID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeErrCode(w, http.StatusNotFound, appsNoChange, "no_finding")
+		return
+	}
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	if err := e.undoEdit(r.Context(), in, c.ID); err != nil {
+		writeSkillErr(w, err, true)
+		return
+	}
+	// What the finding's button is now, for a page that cannot read it again.
+	state := useCan
+	if picked, err := pickedSkill(in, c.Skill); err != nil || !picked {
+		state = useCopy
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"finding_id": c.FindingID, "state": state})
+}
+
+// writeSkillErr answers a press that was not done. "failed" says nothing was changed, so a skill that was written is
+// never answered with it.
+func writeSkillErr(w http.ResponseWriter, err error, undo bool) {
+	status, code, words := http.StatusInternalServerError, "failed", appsSkillFailed
+	switch {
+	case errors.Is(err, ErrSkillNotNoted):
+		code, words = "not_noted", appsSkillNotNoted
+	case errors.Is(err, ErrSkillChanged):
+		status, code, words = http.StatusConflict, "changed", appsUseChanged
+		if undo {
+			words = appsUndoChanged
+		}
+	case errors.Is(err, ErrSkillTwice):
+		status, code, words = http.StatusConflict, "twice", skillTwiceWhy
+	case errors.Is(err, ErrSkillNewerChange):
+		status, code, words = http.StatusConflict, "newer_change", skillNewerWhy
+	case errors.Is(err, ErrSkillCopyOnly):
+		status, code, words = http.StatusUnprocessableEntity, "copy_only", skillWhy(err)
+		if undo {
+			words = appsUndoCopyOnly
+		}
+	case errors.Is(err, errSkillAudit), errors.Is(err, errSkillCopy):
+		words = err.Error()
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, datacompat.ErrNewer):
+		writeAppsErr(w, err) // the app was deleted meanwhile, or its store is read only
+		return
+	default:
+		log.Printf("apps: a skill was not written: %s", noPaths(err))
+	}
+	writeErrCode(w, status, words, code)
+}
+
+var pathInLogRe = regexp.MustCompile(`(^|[\s"'(=])/[^\s"':)]+`)
+
+// noPaths is err for a log line, without the paths it may name: it can come from the config's reader or the disk's.
+func noPaths(err error) string { return pathInLogRe.ReplaceAllString(err.Error(), "${1}<path>") }
+
+// --- what the page shows: no lock is taken and nothing is written -------------------------------------------------------
+
+// findingUse is the button of a finding with an edit.
+type findingUse struct {
+	State string `json:"state"` // useCan, useUsed, useChanged or useCopy
+	// Place is the file that is written, as a person is shown it.
+	Place    string `json:"place"`
+	ChangeID string `json:"change_id"`
+	// Why stands for a copy, and for a used one that cannot be undone now.
+	Why     string `json:"why"`
+	CanUndo *bool  `json:"can_undo,omitempty"`
+}
+
+// skillAsk is one thing to be told of a skill's file: accept are the digests it may have for it. narrow, when not nil,
+// are those to look again with when two files have one of accept: the ones a press would take.
+type skillAsk struct {
+	skill, whose   string
+	accept, narrow []string
+}
+
+// skillLookWait is how long one answer looks at skills, its trials of the edits with it: a folder can stop answering,
+// and the rest of the answer does not wait for it. A test shortens it.
+var skillLookWait = 4500 * time.Millisecond
+
+// lookAtSkills looks for each skill of asks once, with every digest asked for it, and returns what tell says of each
+// ask, by its index. It does so off the request's goroutine: an ask that is not told within skillLookWait is left out,
+// and no more is looked at. A folder that does not answer keeps that goroutine, so there is one look at a time for an
+// app's kind of answer, and the next one gives up rather than leave another behind.
+func lookAtSkills[T any](ctx context.Context, e *AppsEngine, in store.Instance, kind string, asks []skillAsk,
+	tell func(i int, file SkillFile, err error) T) map[int]T {
+	type key struct{ skill, whose string }
+	type found struct {
+		file SkillFile
+		err  error
+	}
+	type answer struct {
+		i int
+		v T
+	}
+	if len(asks) == 0 {
+		return nil // and no turn is waited for
+	}
+	accept, narrow := map[key][]string{}, map[key][]string{}
+	for _, a := range asks {
+		k := key{a.skill, a.whose}
+		accept[k], narrow[k] = append(accept[k], a.accept...), append(narrow[k], a.narrow...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, skillLookWait)
+	defer cancel()
+	v, _ := e.looks.LoadOrStore(in.ID+"/"+kind, make(chan struct{}, 1))
+	turn := v.(chan struct{})
+	answers := make(chan answer, len(asks)) // never full, so the look is not held by a reply that is gone
+	go func() {
+		defer close(answers)
+		select {
+		case turn <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		seen := map[key]found{}
+		defer func() {
+			// Off the request's goroutine, where net/http no longer catches it. What it panicked with can name a file.
+			if recover() != nil {
+				log.Printf("apps: %s/%s: a skill could not be looked at", in.Project, in.App)
+			}
+			for _, f := range seen {
+				if f.file != nil {
+					f.file.Close()
+				}
+			}
+			<-turn
+		}()
+		for i, a := range asks {
+			if ctx.Err() != nil {
+				return
+			}
+			k := key{a.skill, a.whose}
+			f, ok := seen[k]
+			if !ok {
+				f.file, f.err = e.findToWrite(ctx, in, k.skill, k.whose, accept[k])
+				if errors.Is(f.err, ErrSkillTwice) && len(narrow[k]) > 0 {
+					f.file, f.err = e.findToWrite(ctx, in, k.skill, k.whose, narrow[k])
+				}
+				if f.err != nil && !errors.Is(f.err, ErrSkillChanged) && skillWhy(f.err) == skillUnknownWhy {
+					log.Printf("apps: %s/%s: a skill could not be looked at: %s", in.Project, in.App, noPaths(f.err))
+				}
+				seen[k] = f
+			}
+			answers <- answer{i, tell(i, f.file, f.err)}
+		}
+	}()
+	out := map[int]T{}
+	take := func(a answer, more bool) bool {
+		if more {
+			out[a.i] = a.v
+		}
+		return more
+	}
+	for {
+		select {
+		case a, more := <-answers:
+			if !take(a, more) {
+				return out
+			}
+		case <-ctx.Done():
+			// What was told in time is in the channel.
+			for {
+				select {
+				case a, more := <-answers:
+					if !take(a, more) {
+						return out
+					}
+				default:
+					return out
+				}
+			}
+		}
+	}
+}
+
+// readsSkillRuns reports that the confirmed manifest of in has a source of past runs of skills.
+func readsSkillRuns(in store.Instance) bool {
+	m, err := apps.ConfirmedManifest(in)
+	if err != nil {
+		return false
+	}
+	for _, s := range m.Sources {
+		if s.SkillRuns != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// findingUses is the button of each finding of list that has an edit, by its id; none for an app that reads no past
+// runs of skills.
+func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []ReportFinding) map[string]*findingUse {
+	if e.FindSkill == nil || !readsSkillRuns(in) {
+		return nil
+	}
+	out := map[string]*findingUse{}
+	var (
+		asks []skillAsk
+		of   []ReportFinding       // of each ask
+		rows [][]store.SkillChange // of each ask's skill
+	)
+	for _, f := range list {
+		if f.Edit == nil {
+			continue
+		}
+		use := &findingUse{State: useCopy}
+		out[f.ID] = use
+		to := f.Edit.Apply
+		if to == nil {
+			continue
+		}
+		picked, err := pickedSkill(in, to.Skill)
+		if err == nil && !picked {
+			use.Why = errSkillNotPicked.Error()
+			continue
+		}
+		// Until it is told.
+		use.Why = skillUnknownWhy
+		changes, cerr := e.skillChanges(in.ID, to.Skill, to.Whose)
+		if err != nil || cerr != nil {
+			log.Printf("apps: %s/%s: the button of a finding could not be told: %s", in.Project, in.App, noPaths(errors.Join(err, cerr)))
+			continue
+		}
+		asks = append(asks, skillAsk{skill: to.Skill, whose: to.Whose, accept: acceptedSkill(changes, to.Base)})
+		of, rows = append(of, f), append(rows, changes)
+	}
+	told := lookAtSkills(ctx, e, in, "findings", asks, func(i int, file SkillFile, err error) findingUse {
+		return e.useOf(rows[i], file, err, of[i])
+	})
+	for i, use := range told {
+		*out[of[i].ID] = use
+	}
+	return out
+}
+
+// useOf is f's button, on the file that was found for its skill, or the error of the search: what a press would come
+// to, told by the digest and a trial of the edit, never by the stored answer. rows are the skill's changes.
+func (e *AppsEngine) useOf(rows []store.SkillChange, file SkillFile, err error, f ReportFinding) findingUse {
+	var by *store.SkillChange
+	// The file may have been found by another finding's digest: a press of this one would not take it.
+	if err == nil && !slices.Contains(acceptedSkill(rows, f.Edit.Apply.Base), file.SHA()) {
+		err = ErrSkillChanged
+	}
+	if err == nil {
+		by, _, err = e.tryEdit(rows, file, f)
+	}
+	switch {
+	case errors.Is(err, ErrSkillChanged):
+		return findingUse{State: useChanged}
+	case err != nil:
+		return findingUse{State: useCopy, Why: skillWhy(err)}
+	case by == nil:
+		return findingUse{State: useCan, Place: file.Place()}
+	}
+	at := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.ID == by.ID })
+	can := by.AfterSHA == file.SHA() && !underNewer(rows[:at], *by, file.SHA())
+	use := findingUse{State: useUsed, Place: file.Place(), ChangeID: by.ID, CanUndo: &can}
+	if !can {
+		use.Why = skillNewerWhy
+	}
+	return use
+}
+
+// listedChange is one line of "Changed by you".
+type listedChange struct {
+	ID        string    `json:"id"`
+	FindingID string    `json:"finding_id"`
+	Skill     string    `json:"skill"`
+	Place     string    `json:"place"`
+	At        time.Time `json:"at"`
+	CanUndo   bool      `json:"can_undo"`
+	Why       string    `json:"why"`
+}
+
+// skillChangesGet serves GET …/skill-changes: the newest changes of the app that were not undone, each with whether an
+// Undo press would be taken.
+func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter, rt appsRoute) {
+	in, err := e.instance(rt)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	all, err := e.Store.SkillChanges(in.ID)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	answers, err := e.Store.FeedbackFor(in.ID, feedbackLimit)
+	if err != nil {
+		writeAppsErr(w, err)
+		return
+	}
+	stillUsed := map[string]bool{} // by finding, from its newest answer
+	for _, a := range answers {
+		if _, ok := stillUsed[a.FindingID]; !ok {
+			stillUsed[a.FindingID] = a.Answer == answerUsed
+		}
+	}
+	all = slices.DeleteFunc(all, func(c store.SkillChange) bool { return !c.UndoneAt.IsZero() })
+	var asks []skillAsk
+	newer := make([][]store.SkillChange, len(all)) // of each row's skill, made after it
+	for i, c := range all {
+		ask := skillAsk{skill: c.Skill, whose: c.Whose, accept: []string{c.AfterSHA, c.BeforeSHA}, narrow: []string{c.AfterSHA}}
+		asks = append(asks, ask)
+		for _, r := range all[:i] {
+			if r.Skill == c.Skill && r.Whose == c.Whose {
+				newer[i] = append(newer[i], r)
+			}
+		}
+	}
+	// nil: a row that is not shown.
+	told := lookAtSkills(ctx, e, in, "changes", asks, func(i int, file SkillFile, err error) *listedChange {
+		c := all[i]
+		row := listedChange{ID: c.ID, FindingID: c.FindingID, Skill: c.Skill, Place: c.Place, At: c.At.UTC()}
+		switch {
+		case errors.Is(err, ErrSkillChanged):
+			row.Why = skillSinceWhy
+		case err != nil:
+			row.Why = skillWhy(err)
+		case file.Place() != c.Place:
+			row.Why = skillSinceWhy
+		case underNewer(newer[i], c, file.SHA()):
+			row.Why = skillNewerWhy
+		case file.SHA() == c.AfterSHA:
+			row.CanUndo = true
+		case file.SHA() != c.BeforeSHA:
+			row.Why = skillSinceWhy
+		case stillUsed[c.FindingID]:
+			row.CanUndo = true // one press completes it
+		default:
+			return nil // the write never happened
+		}
+		return &row
+	})
+	out := []listedChange{}
+	for i, c := range all {
+		row, ok := told[i]
+		if !ok {
+			row = &listedChange{ID: c.ID, FindingID: c.FindingID, Skill: c.Skill, Place: c.Place, At: c.At.UTC(), Why: skillUnknownWhy}
+		}
+		if row != nil && len(out) < maxListedChanges {
+			out = append(out, *row)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"changes": out})
 }

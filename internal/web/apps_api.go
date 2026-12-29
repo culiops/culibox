@@ -175,6 +175,9 @@ type AppsEngine struct {
 	skillsMu  sync.Mutex
 	skillsOut *appsSkillsRead
 
+	// looks holds, by app and kind of answer, the turn to look for its skills (lookAtSkills).
+	looks sync.Map
+
 	// skillWrite holds one token while a skill is used or undone (lockSkillWrites).
 	skillWriteOnce sync.Once
 	skillWrite     chan struct{}
@@ -248,14 +251,14 @@ func (e *AppsEngine) loc() *time.Location {
 // appsRoute is one path under /api/projects/{project}/apps.
 type appsRoute struct {
 	project, app, op, run, file string
-	// sub is "findings" or "feedback" for …/runs/{run}/findings and …/feedback.
+	// sub is "findings", "feedback" or "use" for …/runs/{run}/findings, …/feedback and …/use.
 	sub string
 	// step is the step of …/runs/{run}/output/{step} (file "output.json").
 	step string
 }
 
 // parseAppsRoute splits
-// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /output/{step} | /steps/{step}/open]]]].
+// /api/projects/{p}/apps[/{app}[/{op}[/{run}[/report.md | /findings | /feedback | /use | /output/{step} | /steps/{step}/open]]]].
 // A project name has no "/". The app and the step must be names, the run 16 hex.
 func parseAppsRoute(path string) (appsRoute, bool) {
 	rest, ok := strings.CutPrefix(path, "/api/projects/")
@@ -290,7 +293,7 @@ func parseAppsRoute(path string) (appsRoute, bool) {
 		switch parts[5] {
 		case "report.md":
 			rt.file = parts[5]
-		case appsFindingsSub, appsFeedbackSub:
+		case appsFindingsSub, appsFeedbackSub, appsUseSub:
 			rt.sub = parts[5]
 		default:
 			return appsRoute{}, false
@@ -337,10 +340,12 @@ var appsPostOps = map[string]string{
 	appsAllowGitHubOp: "let apps read more on GitHub",
 	appsAddReposOp:    "add repositories to the project",
 	appsGitHubCheckOp: "ask GitHub what is missing",
+
+	appsUndoOp: "undo a change of a skill",
 }
 
 // appsGetOps are the GETs below an app.
-var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true, "skills": true}
+var appsGetOps = map[string]bool{"": true, "runs": true, "export": true, "delete-facts": true, "skills": true, appsChangesOp: true}
 
 // handleAppsCatalog serves GET /api/apps: the apps this CuliBox has.
 func (s *Server) handleAppsCatalog(w http.ResponseWriter, r *http.Request) {
@@ -413,6 +418,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			what, ok = appsOpenWhat, rt.run != "" && rt.step != ""
 		} else if rt.sub == appsFeedbackSub {
 			what, ok = appsFeedbackWhat, rt.op == "runs"
+		} else if rt.sub == appsUseSub {
+			what, ok = appsUseWhat, rt.op == "runs"
 		} else if rt.run != "" {
 			ok = false
 		}
@@ -426,7 +433,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case http.MethodGet:
-		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || (rt.app == "" && rt.op != "") {
+		if (rt.run == "" && !appsGetOps[rt.op]) || (rt.run != "" && rt.op != "runs") || rt.sub == appsFeedbackSub || rt.sub == appsUseSub ||
+			(rt.app == "" && rt.op != "") {
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
@@ -454,7 +462,7 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 	case rt.app == "":
 		e.list(w, r, rt.project)
 	case rt.sub == appsFindingsSub:
-		e.runFindingsGet(w, rt)
+		e.runFindingsGet(r.Context(), w, rt)
 	case rt.step != "":
 		e.output(w, rt)
 	case rt.file != "":
@@ -467,6 +475,8 @@ func (s *Server) handleProjectApps(w http.ResponseWriter, r *http.Request) {
 		e.export(w, rt)
 	case rt.op == "skills":
 		e.skills(w, r, rt)
+	case rt.op == appsChangesOp:
+		e.skillChangesGet(r.Context(), w, rt)
 	case rt.op == "delete-facts":
 		e.deleteFacts(w, rt)
 	default:
@@ -565,11 +575,18 @@ func decodeAppsBodyOf(w http.ResponseWriter, r *http.Request, v any, max int64) 
 
 func (e *AppsEngine) post(w http.ResponseWriter, r *http.Request, rt appsRoute) {
 	svc := e.Svc
-	if rt.sub == appsFeedbackSub {
+	switch rt.sub {
+	case appsFeedbackSub:
 		e.feedback(w, r, rt)
+		return
+	case appsUseSub:
+		e.use(w, r, rt)
 		return
 	}
 	switch rt.op {
+	case appsUndoOp:
+		e.undo(w, r, rt)
+		return
 	case appsOpenOp:
 		e.openSession(w, r, rt)
 		return

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -550,5 +551,23 @@ func TestAppsCardRemembersAnUnreadableFindingsList(t *testing.T) {
 	endedWithFindings(g, in, findingsDoc(2, 0))
 	if c := g.card("proj"); c.OpenFindings == nil || *c.OpenFindings != 2 {
 		t.Fatalf("newer run: %+v", c)
+	}
+}
+
+// An app that reads no past runs, and a finding with no edit, are answered byte for byte as before, with no search.
+func TestFindingsGetWithoutPastRunsHasNoButton(t *testing.T) {
+	g := newAppsRig(t)
+	in := g.enable("proj")
+	doc := `{"findings":[{"id":"f1","group":"g","title":"t","options":[{"id":"later","label":"Later"}],"edit":{"target":"s",` +
+		`"changes":[{"old":"a","new":"b"}],"apply":{"skill":"s","whose":"project","base":"` + strings.Repeat("a", 64) + `"}}}]}`
+	run := endedWithFindings(g, in, doc)
+	before := g.call("GET", fbBase+run.ID+"/findings", "").Body.String()
+	g.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+		t.Error("a skill was looked for")
+		return nil, ErrSkillChanged
+	}
+	after := g.call("GET", fbBase+run.ID+"/findings", "").Body.String()
+	if after != before || strings.Contains(after, `"use"`) || !strings.Contains(after, `"apply"`) {
+		t.Errorf("before %s\nafter %s", before, after)
 	}
 }

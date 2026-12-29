@@ -1,16 +1,24 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1311,4 +1319,744 @@ func TestUseEditSwapPressedTwice(t *testing.T) {
 	if u.read() != file || len(u.changes()) != 1 {
 		t.Fatalf("a second press wrote: %q", u.read())
 	}
+}
+
+// --- the routes ---------------------------------------------------------------------------------------------------------
+
+const useBase = "/api/projects/proj/apps/fixture"
+
+// report makes list the findings of the run's report.
+func (u *useRig) report(list ...ReportFinding) {
+	u.t.Helper()
+	b, err := json.Marshal(map[string]any{"findings": list})
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	u.keep(u.in, u.run.ID, "report", "report.json", string(b))
+}
+
+type useButton struct {
+	State    string `json:"state"`
+	Place    string `json:"place"`
+	ChangeID string `json:"change_id"`
+	Why      string `json:"why"`
+	CanUndo  *bool  `json:"can_undo"`
+}
+
+// buttons are the "use" of every finding the page reads, by finding id; nil for none.
+func (u *useRig) buttons() map[string]*useButton {
+	u.t.Helper()
+	var got struct {
+		Findings []struct {
+			ID  string     `json:"id"`
+			Use *useButton `json:"use"`
+		} `json:"findings"`
+	}
+	u.decode(u.call("GET", useBase+"/runs/"+u.run.ID+"/findings", ""), &got)
+	out := map[string]*useButton{}
+	for _, f := range got.Findings {
+		out[f.ID] = f.Use
+	}
+	return out
+}
+
+func (u *useRig) button(id string) useButton {
+	u.t.Helper()
+	b := u.buttons()[id]
+	if b == nil {
+		u.t.Fatalf("finding %s has no button", id)
+	}
+	return *b
+}
+
+func (u *useRig) pressUse(finding string) *httptest.ResponseRecorder {
+	return u.call("POST", useBase+"/runs/"+u.run.ID+"/use", `{"finding_id":"`+finding+`"}`)
+}
+
+func (u *useRig) pressUndo(change string) *httptest.ResponseRecorder {
+	return u.call("POST", useBase+"/undo", `{"change_id":"`+change+`"}`)
+}
+
+type changeRow struct {
+	ID        string `json:"id"`
+	FindingID string `json:"finding_id"`
+	Skill     string `json:"skill"`
+	Place     string `json:"place"`
+	At        string `json:"at"`
+	CanUndo   bool   `json:"can_undo"`
+	Why       string `json:"why"`
+}
+
+// listed is "Changed by you" as the page reads it.
+func (u *useRig) listed() []changeRow {
+	u.t.Helper()
+	var got struct {
+		Changes []changeRow `json:"changes"`
+	}
+	u.decode(u.call("GET", useBase+"/skill-changes", ""), &got)
+	return got.Changes
+}
+
+// answered checks the reply of a press: the state on 200, else the code.
+func answered(t *testing.T, w *httptest.ResponseRecorder, status int, want string) (words string) {
+	t.Helper()
+	var got struct{ State, Code, Error string }
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("%d %s: %v", w.Code, w.Body, err)
+	}
+	if w.Code != status || status == 200 && got.State != want || status != 200 && (got.Code != want || got.Error == "") {
+		t.Fatalf("got %d %s, want %d %q", w.Code, w.Body, status, want)
+	}
+	return got.Error
+}
+
+func TestUseRoute(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter(), longer())
+	place := u.button("f1").Place
+	if got := u.button("f1"); got.State != "can" || place == "" || strings.HasPrefix(place, "/") || got.CanUndo != nil {
+		t.Fatalf("before: %+v", got)
+	}
+	w := u.pressUse("f1")
+	answered(t, w, 200, "used")
+	if got := strings.TrimSpace(w.Body.String()); got != `{"finding_id":"f1","state":"used"}` || u.read() != wantShort {
+		t.Fatalf("%s, file %q", got, u.read())
+	}
+	id := u.changes()[0].ID
+	if got := u.button("f1"); got.State != "used" || got.ChangeID != id || got.CanUndo == nil || !*got.CanUndo || got.Why != "" ||
+		got.Place != place {
+		t.Fatalf("used: %+v", got)
+	}
+	if got := u.button("f2"); got.State != "can" {
+		t.Fatalf("the other: %+v", got)
+	}
+	answered(t, u.pressUse("f2"), 200, "used")
+	if got := u.button("f1"); got.State != "used" || got.CanUndo == nil || *got.CanUndo ||
+		got.Why != "Undo the newer change of this skill first." {
+		t.Fatalf("under a newer one: %+v", got)
+	}
+	answered(t, u.pressUndo(id), 409, "newer_change")
+	w = u.pressUndo(u.changes()[0].ID)
+	answered(t, w, 200, "can")
+	if got := strings.TrimSpace(w.Body.String()); got != `{"finding_id":"f2","state":"can"}` {
+		t.Fatal(got)
+	}
+	if got, a := u.button("f2"), u.answer("f2").Answer; got.State != "can" || a != "later" {
+		t.Fatalf("undone: %+v, answer %q", got, a)
+	}
+	answered(t, u.pressUndo(id), 200, "can")
+	// A second Undo of the same change is answered as done.
+	answered(t, u.pressUndo(id), 200, "can")
+	if u.read() != useText {
+		t.Fatalf("file %q", u.read())
+	}
+	u.put(u.projectFile(), useText+"- By hand.\n")
+	if got := u.button("f1"); got != (useButton{State: "changed"}) {
+		t.Fatalf("after a change by hand: %+v", got)
+	}
+	answered(t, u.pressUse("f1"), 409, "changed")
+}
+
+func TestUseRouteRefusals(t *testing.T) {
+	u := newUseRig(t)
+	noApply := shorter()
+	noApply.ID, noApply.Edit.Apply = "f9", nil
+	u.report(shorter(), noApply)
+	answered(t, u.pressUse("nope"), 422, "no_finding")
+	answered(t, u.pressUse("f9"), 422, "copy_only")
+	if words := answered(t, u.pressUndo("aaaaaaaaaaaaaaaa"), 404, "no_finding"); strings.Contains(words, "report") {
+		t.Errorf("an unknown change: %q", words)
+	}
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"words from the browser": u.call("POST", useBase+"/runs/"+u.run.ID+"/use", `{"finding_id":"f1","changes":[]}`),
+		"a field on an undo":     u.call("POST", useBase+"/undo", `{"change_id":"a","run":"b"}`),
+		"not JSON":               u.call("POST", useBase+"/undo", `x`),
+	} {
+		if w.Code != 400 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	answered(t, u.call("POST", useBase+"/runs/aaaaaaaaaaaaaaaa/use", `{"finding_id":"f1"}`), 404, "no_run")
+	running := u.trialRun(u.in, store.StateRunning, "", nil)
+	answered(t, u.call("POST", useBase+"/runs/"+running.ID+"/use", `{"finding_id":"f1"}`), 422, "running")
+	none := u.trialRun(u.in, store.StateSucceeded, "ok", nil)
+	answered(t, u.call("POST", useBase+"/runs/"+none.ID+"/use", `{"finding_id":"f1"}`), 422, "no_finding")
+	u.keep(u.in, none.ID, "report", "report.json", `{"findings":7}`)
+	answered(t, u.call("POST", useBase+"/runs/"+none.ID+"/use", `{"finding_id":"f1"}`), 422, "findings_unreadable")
+	if u.read() != useText || len(u.changes()) != 0 {
+		t.Fatalf("written: %q", u.read())
+	}
+}
+
+// Each way a press can fail has its code and true words, and none that leaves the file written is "failed".
+func TestUseRouteFailures(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(u *useRig)
+		status  int
+		code    string
+		written bool
+	}{
+		"two places":   {func(u *useRig) { u.put(u.homeFile(), useText) }, 409, "twice", false},
+		"read-only":    {func(u *useRig) { u.readOnlyFolder() }, 500, "failed", false},
+		"no audit row": {func(u *useRig) { u.rec.err = errors.New("disk full") }, 500, "failed", false},
+		"not picked": {func(u *useRig) {
+			u.in.Params = `{}`
+			if err := u.st.UpdateInstance(u.in); err != nil {
+				u.t.Fatal(err)
+			}
+		}, 422, "copy_only", false},
+		"not noted":   {func(u *useRig) { u.failStore("INSERT ON feedback") }, 500, "not_noted", true},
+		"store fails": {func(u *useRig) { u.failStore("INSERT ON skill_changes") }, 500, "failed", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.report(shorter())
+			c.prepare(u)
+			words := answered(t, u.pressUse("f1"), c.status, c.code)
+			if strings.Contains(words, u.folder) || strings.Contains(words, "Write ") {
+				t.Errorf("the words: %q", words)
+			}
+			if c.code == "not_noted" && words != "The skill was changed, but CuliBox could not note it. Press again." {
+				t.Errorf("the words: %q", words)
+			}
+			if got := u.read() == wantShort; got != c.written {
+				t.Errorf("written %v: %q", got, u.read())
+			}
+		})
+	}
+}
+
+func TestUndoRouteCopyOnly(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	answered(t, u.pressUse("f1"), 200, "used")
+	id := u.changes()[0].ID
+	u.pastFolder("proj", u.t.TempDir(), false)
+	words := answered(t, u.pressUndo(id), 422, "copy_only")
+	const want = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand."
+	if words != want || u.read() != wantShort {
+		t.Fatalf("%q, file %q", words, u.read())
+	}
+}
+
+// The click is the person's: an app that is off or paused takes it too.
+func TestUseRouteAppOff(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	if w := u.call("POST", useBase+"/disable", `{}`); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if got := u.button("f1"); got.State != "can" {
+		t.Fatalf("%+v", got)
+	}
+	answered(t, u.pressUse("f1"), 200, "used")
+	answered(t, u.pressUndo(u.changes()[0].ID), 200, "can")
+}
+
+func TestUseRouteBrowserOnly(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter(), longer())
+	answered(t, u.pressUse("f1"), 200, "used")
+	id := u.changes()[0].ID
+	for path, c := range map[string]struct{ body, what string }{
+		"/runs/" + u.run.ID + "/use": {`{"finding_id":"f2"}`, "use a suggestion"},
+		"/undo":                      {`{"change_id":"` + id + `"}`, "undo a change of a skill"},
+	} {
+		for name, from := range map[string]struct {
+			kind   credKind
+			origin string
+		}{
+			"a bearer token":   {credBearer, "http://" + host},
+			"a foreign Origin": {credCookie, "https://evil.example"},
+			"no Origin":        {credCookie, ""},
+			"no cookie":        {credNone, "http://" + host},
+		} {
+			u.now = u.now.Add(2 * appsRefuseEvery)
+			before := len(u.rec.events)
+			w := u.callAs("POST", useBase+path, c.body, from.kind, from.origin)
+			if w.Code != 403 {
+				t.Errorf("%s %s: %d %s", path, name, w.Code, w.Body)
+			}
+			if got := u.rec.events[before:]; len(got) != 1 || got[0].Action != "app_refused" || got[0].Name != "proj/fixture" ||
+				!strings.HasPrefix(got[0].Detail, c.what+":") {
+				t.Errorf("%s %s: rows %+v", path, name, got)
+			}
+		}
+		if w := u.call("GET", useBase+path, ""); w.Code != 404 {
+			t.Errorf("GET %s: %d %s", path, w.Code, w.Body)
+		}
+	}
+	if w := u.callAs("GET", useBase+"/skill-changes", "", credBearer, ""); w.Code != 403 {
+		t.Errorf("bearer GET skill-changes: %d", w.Code)
+	}
+	if w := u.call("POST", useBase+"/skill-changes", `{}`); w.Code != 404 {
+		t.Errorf("POST skill-changes: %d", w.Code)
+	}
+	if u.read() != wantShort || len(u.changes()) != 1 || !u.changes()[0].UndoneAt.IsZero() || u.answer("f2").Answer != "" {
+		t.Fatalf("a refused press did something: %q, %+v", u.read(), u.changes())
+	}
+}
+
+// One case for each line of the table of buttons.
+func TestFindingsSayTheButton(t *testing.T) {
+	const (
+		form     = "CuliBox does not write this file: it is a link, or not in a form it can write back unchanged."
+		twice    = "This skill is in two places with the same text."
+		loads    = "CuliBox does not write a skill that runs a command while it loads."
+		confirm  = "Confirm this app again first: something it was confirmed with has changed."
+		unpicked = "This skill is not picked in the app's settings."
+		unknown  = "CuliBox could not look at the skill just now."
+		unfit    = "CuliBox cannot write these words into the skill as it is."
+	)
+	copyFor := func(why string) useButton { return useButton{State: "copy", Why: why} }
+	// is makes the project's skill text, with f made from it.
+	is := func(u *useRig, f *ReportFinding, text string) {
+		u.put(u.projectFile(), text)
+		f.Edit.Apply.Base = digestOf(text)
+	}
+	must := func(u *useRig, err error) {
+		if err != nil {
+			u.t.Fatal(err)
+		}
+	}
+	for name, c := range map[string]struct {
+		prepare func(u *useRig, f *ReportFinding)
+		want    useButton
+	}{
+		"a link": {func(u *useRig, _ *ReportFinding) {
+			other := filepath.Join(u.t.TempDir(), "SKILL.md")
+			must(u, os.Rename(u.projectFile(), other))
+			must(u, os.Symlink(other, u.projectFile()))
+		}, copyFor(form)},
+		"a second name": {func(u *useRig, _ *ReportFinding) {
+			must(u, os.Link(u.projectFile(), filepath.Join(u.folder, "other")))
+		}, copyFor(form)},
+		"a BOM":           {func(u *useRig, f *ReportFinding) { is(u, f, "\ufeff"+useText) }, copyFor(form)},
+		"CRLF":            {func(u *useRig, f *ReportFinding) { is(u, f, strings.ReplaceAll(useText, "\n", "\r\n")) }, copyFor(form)},
+		"too long":        {func(u *useRig, f *ReportFinding) { is(u, f, useText+strings.Repeat("- More.\n", 40000)) }, copyFor(form)},
+		"read-only":       {func(u *useRig, _ *ReportFinding) { must(u, os.Chmod(u.projectFile(), 0o400)) }, copyFor(form)},
+		"two places":      {func(u *useRig, _ *ReportFinding) { u.put(u.homeFile(), useText) }, copyFor(twice)},
+		"no apply":        {func(_ *useRig, f *ReportFinding) { f.Edit.Apply = nil }, copyFor("")},
+		"loads a command": {func(u *useRig, f *ReportFinding) { is(u, f, useText+"\n!`date`\n") }, copyFor(loads)},
+		"not picked": {func(u *useRig, _ *ReportFinding) {
+			u.in.Params = `{}`
+			must(u, u.st.UpdateInstance(u.in))
+		}, copyFor(unpicked)},
+		"not as confirmed": {func(u *useRig, _ *ReportFinding) { u.pastFolder("proj", u.t.TempDir(), false) }, copyFor(confirm)},
+		"could not tell": {func(u *useRig, _ *ReportFinding) {
+			u.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+				return nil, errors.New("read " + u.folder + ": input/output error")
+			}
+		}, copyFor(unknown)},
+		"words that do not fit": {func(_ *useRig, f *ReportFinding) { f.Edit.Changes[0].Old = "- Nothing of this." }, copyFor(unfit)},
+		"changed":               {func(u *useRig, _ *ReportFinding) { u.put(u.projectFile(), useText+"- More.\n") }, useButton{State: "changed"}},
+		"no skill file":         {func(u *useRig, _ *ReportFinding) { must(u, os.Remove(u.projectFile())) }, useButton{State: "changed"}},
+		"can":                   {func(*useRig, *ReportFinding) {}, useButton{State: "can"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			f := shorter()
+			c.prepare(u, &f)
+			u.report(f)
+			before, _ := os.ReadFile(u.projectFile())
+			w := u.call("GET", useBase+"/runs/"+u.run.ID+"/findings", "")
+			got := u.button("f1")
+			if c.want.State == "can" {
+				if got.Place == "" || strings.HasPrefix(got.Place, "/") {
+					t.Errorf("place %q", got.Place)
+				}
+				got.Place = ""
+			}
+			if got != c.want {
+				t.Errorf("button %+v, want %+v", got, c.want)
+			}
+			// The words of the skill that no edit holds, and where it is.
+			for _, no := range []string{"Send it", u.folder, u.home, u.data} {
+				if strings.Contains(w.Body.String(), no) {
+					t.Errorf("the answer holds %q: %s", no, w.Body)
+				}
+			}
+			after, _ := os.ReadFile(u.projectFile())
+			if !bytes.Equal(before, after) || len(u.changes()) != 0 || u.answer("f1").Answer != "" || len(u.skillRows()) != 0 {
+				t.Errorf("a GET wrote")
+			}
+		})
+	}
+}
+
+// A GET writes nothing, also where a press was stopped before it stored the answer.
+func TestFindingsSayUsedWithoutAnAnswer(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	u.stopped("after the write", func() error { return u.use(shorter()) })
+	if got := u.button("f1"); got.State != "used" || got.ChangeID != u.changes()[0].ID {
+		t.Fatalf("%+v", got)
+	}
+	if a := u.answer("f1").Answer; a != "" {
+		t.Fatalf("the GET stored %q", a)
+	}
+}
+
+// The page asks what a press would find: taken back with others on top is not used, written over is not used.
+func TestFindingsAfterTakenBack(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter(), longer(), back())
+	for _, id := range []string{"f1", "f3", "f2"} {
+		answered(t, u.pressUse(id), 200, "used")
+	}
+	got := u.buttons()
+	if got["f1"].State != "can" || got["f2"].State != "used" {
+		t.Fatalf("f1 %+v, f2 %+v", got["f1"], got["f2"])
+	}
+	answered(t, u.pressUse("f1"), 200, "used")
+	if got := u.button("f1"); got.State != "used" || u.read() != wantBoth {
+		t.Fatalf("%+v, file %q", got, u.read())
+	}
+}
+
+func TestFindingsLookForEachSkillOnce(t *testing.T) {
+	u := newUseRig(t)
+	other := finding("f8", useText, "- Send it.", "- Send it now.")
+	other.Edit.Target, other.Edit.Apply.Skill = "other", "other"
+	bare := ReportFinding{ID: "f9", Group: "g", Title: "No edit", Options: []ReportOption{{ID: "later", Label: "Later"}}}
+	u.put(filepath.Join(u.folder, ".claude", "skills", "other", "SKILL.md"), useText+"- Other.\n")
+	other.Edit.Apply.Base = digestOf(useText + "- Other.\n")
+	u.report(shorter(), longer(), other, bare, back())
+	find, asked := u.e.FindSkill, map[string]int{}
+	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+		asked[skill+" "+whose]++
+		return find(ctx, project, skill, whose, accept)
+	}
+	got := u.buttons()
+	if len(asked) != 2 || asked[useSkill+" project"] != 1 || asked["other project"] != 1 {
+		t.Fatalf("looks %v", asked)
+	}
+	if got["f1"].State != "can" || got["f2"].State != "can" || got["f8"].State != "can" || got["f9"] != nil || got["f3"].State != "changed" {
+		t.Fatalf("%+v %+v %+v %+v", got["f1"], got["f2"], got["f8"], got["f3"])
+	}
+}
+
+func TestSkillChangesRoute(t *testing.T) {
+	const (
+		newer   = "Undo the newer change of this skill first."
+		changed = "The skill changed since."
+		unknown = "CuliBox could not look at the skill just now."
+		confirm = "Confirm this app again first: something it was confirmed with has changed."
+	)
+	u := newUseRig(t)
+	u.report(shorter(), longer())
+	if w := u.call("GET", useBase+"/skill-changes", ""); w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"changes":[]}` {
+		t.Fatalf("none: %d %s", w.Code, w.Body)
+	}
+	answered(t, u.pressUse("f1"), 200, "used")
+	u.now = u.now.Add(time.Hour)
+	answered(t, u.pressUse("f2"), 200, "used")
+	rows := u.changes()
+	at := func(r store.SkillChange) string { return r.At.UTC().Format(time.RFC3339) }
+	want := []changeRow{
+		{ID: rows[0].ID, FindingID: "f2", Skill: useSkill, Place: rows[0].Place, At: at(rows[0]), CanUndo: true},
+		{ID: rows[1].ID, FindingID: "f1", Skill: useSkill, Place: rows[1].Place, At: at(rows[1]), Why: newer},
+	}
+	if got := u.listed(); !slices.Equal(got, want) {
+		t.Fatalf("%+v, want %+v", got, want)
+	}
+	body := u.call("GET", useBase+"/skill-changes", "").Body.String()
+	for _, no := range []string{"Send it", "Read the", u.folder, u.home, u.data} {
+		if strings.Contains(body, no) {
+			t.Errorf("the list holds %q: %s", no, body)
+		}
+	}
+	whys := func() (out []string) {
+		for _, r := range u.listed() {
+			if r.CanUndo != (r.Why == "") {
+				t.Errorf("%+v", r)
+			}
+			out = append(out, r.FindingID+" "+r.Why)
+		}
+		return out
+	}
+	u.put(u.projectFile(), wantBoth+"- By hand.\n")
+	if got := whys(); !slices.Equal(got, []string{"f2 " + changed, "f1 " + changed}) {
+		t.Errorf("by hand: %q", got)
+	}
+	u.put(u.projectFile(), wantBoth)
+	find := u.e.FindSkill
+	u.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+		return nil, errors.New("input/output error")
+	}
+	if got := whys(); !slices.Equal(got, []string{"f2 " + unknown, "f1 " + unknown}) {
+		t.Errorf("unreadable: %q", got)
+	}
+	u.e.FindSkill = find
+	u.pastFolder("proj", u.t.TempDir(), false)
+	if got := whys(); !slices.Equal(got, []string{"f2 " + confirm, "f1 " + confirm}) {
+		t.Errorf("not as confirmed: %q", got)
+	}
+}
+
+// A row whose write never happened is left out, unless the answer is still "used": then one press completes it.
+func TestSkillChangesStopped(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter(), longer())
+	u.stopped("before the write", func() error { return u.use(shorter()) })
+	if got := u.listed(); len(got) != 0 {
+		t.Fatalf("never written: %+v", got)
+	}
+	answered(t, u.pressUse("f1"), 200, "used")
+	id := u.changes()[0].ID
+	// An Undo that wrote the old words and could not store the answer.
+	heal := u.failStore("INSERT ON feedback")
+	answered(t, u.pressUndo(id), 500, "not_noted")
+	heal()
+	got := u.listed()
+	if len(got) != 1 || got[0].ID != id || !got[0].CanUndo || got[0].Why != "" || u.read() != useText {
+		t.Fatalf("stopped Undo: %+v", got)
+	}
+	answered(t, u.pressUndo(id), 200, "can")
+	if got := u.listed(); len(got) != 0 || u.read() != useText || u.answer("f1").Answer != "later" {
+		t.Fatalf("completed: %+v", got)
+	}
+}
+
+// The same old text in the person's own folder does not take the Undo of the project's skill away: it takes none.
+func TestSkillChangesSecondCopy(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	answered(t, u.pressUse("f1"), 200, "used")
+	u.put(u.homeFile(), useText)
+	got := u.listed()
+	if len(got) != 1 || !got[0].CanUndo {
+		t.Fatalf("%+v", got)
+	}
+	answered(t, u.pressUndo(got[0].ID), 200, "can")
+	if u.read() != useText {
+		t.Fatalf("file %q", u.read())
+	}
+}
+
+func TestSkillChangesNewestTwenty(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.projectFile(), wantShort)
+	for i := range 25 {
+		c := store.SkillChange{ID: fmt.Sprintf("%016d", i), InstanceID: u.in.ID, FindingID: fmt.Sprintf("f%d", i), Skill: useSkill,
+			Whose: "project", Place: "skills/release-notes", BeforeSHA: digestOf(useText), AfterSHA: digestOf(wantShort), Before: useText, At: u.now}
+		if err := u.st.AddSkillChange(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := u.listed()
+	if len(got) != 20 || got[0].FindingID != "f24" || got[19].FindingID != "f5" {
+		t.Fatalf("%d rows: %+v", len(got), got)
+	}
+}
+
+// hang makes the searches for a skill that hold reports as true wait, as a folder that stopped answering does, until the
+// test ends. calls counts every search.
+func (u *useRig) hang(hold func(call int) bool) (calls *atomic.Int32) {
+	calls = &atomic.Int32{}
+	release := make(chan struct{})
+	find := u.e.FindSkill
+	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+		if hold(int(calls.Add(1))) {
+			<-release
+			return nil, errors.New("input/output error")
+		}
+		return find(ctx, project, skill, whose, accept)
+	}
+	u.t.Cleanup(func() {
+		close(release)
+		u.looksEnded()
+	})
+	return calls
+}
+
+// looksEnded waits for the looks that were left to themselves: their turns are free.
+func (u *useRig) looksEnded() {
+	u.e.looks.Range(func(_, turn any) bool {
+		turn.(chan struct{}) <- struct{}{}
+		<-turn.(chan struct{})
+		return true
+	})
+}
+
+// within runs a GET that must be answered in time, whatever the folder does.
+func (u *useRig) within(limit time.Duration, path string) *httptest.ResponseRecorder {
+	u.t.Helper()
+	got := make(chan *httptest.ResponseRecorder, 1)
+	start := time.Now()
+	go func() { got <- u.call("GET", path, "") }()
+	select {
+	case w := <-got:
+		u.t.Logf("%s answered after %v", path, time.Since(start).Round(10*time.Millisecond))
+		return w
+	case <-time.After(limit):
+		u.t.Fatalf("%s was not answered within %v", path, limit)
+		return nil
+	}
+}
+
+func TestFindingsSayTheButtonOfAFolderThatDoesNotAnswer(t *testing.T) {
+	u := newUseRig(t)
+	bare := ReportFinding{ID: "f9", Group: "g", Title: "No edit", Options: []ReportOption{{ID: "later", Label: "Later"}}}
+	u.report(shorter(), bare, longer())
+	u.hang(func(int) bool { return true })
+	w := u.within(5*time.Second, useBase+"/runs/"+u.run.ID+"/findings")
+	var got struct {
+		Findings []struct {
+			ID  string     `json:"id"`
+			Use *useButton `json:"use"`
+		} `json:"findings"`
+	}
+	u.decode(w, &got)
+	want := useButton{State: "copy", Why: "CuliBox could not look at the skill just now."}
+	if len(got.Findings) != 3 || *got.Findings[0].Use != want || got.Findings[1].Use != nil || *got.Findings[2].Use != want {
+		t.Fatalf("%s", w.Body)
+	}
+}
+
+func TestSkillLooksDoNotPileUp(t *testing.T) {
+	wait := skillLookWait
+	skillLookWait = 300 * time.Millisecond
+	t.Cleanup(func() { skillLookWait = wait })
+	u := newUseRig(t)
+	u.report(shorter())
+	answered(t, u.pressUse("f1"), 200, "used")
+	id := u.changes()[0].ID
+	calls := u.hang(func(call int) bool { return call <= 2 })
+	findings := useBase + "/runs/" + u.run.ID + "/findings"
+	for range 3 {
+		u.within(3*time.Second, findings)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d searches while one hangs", n)
+	}
+	// The list has a turn of its own.
+	w := u.within(3*time.Second, useBase+"/skill-changes")
+	if !strings.Contains(w.Body.String(), `"can_undo":false,"why":"CuliBox could not look at the skill just now."`) || calls.Load() != 2 {
+		t.Fatalf("%d searches, %s", calls.Load(), w.Body)
+	}
+	// A look that hangs holds nothing that a press needs.
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- u.pressUndo(id) }()
+	select {
+	case w := <-done:
+		answered(t, w, 200, "can")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the press waited for the GET")
+	}
+}
+
+// The trials of the edits count into the wait too: what is not told by then is not looked at.
+func TestSkillLooksStopAtTheWait(t *testing.T) {
+	wait := skillLookWait
+	skillLookWait = 300 * time.Millisecond
+	t.Cleanup(func() { skillLookWait = wait })
+	u := newUseRig(t)
+	other := finding("f8", useText, "- Send it.", "- Send it now.")
+	other.Edit.Target, other.Edit.Apply.Skill = "other", "other"
+	u.put(filepath.Join(u.folder, ".claude", "skills", "other", "SKILL.md"), useText)
+	u.report(shorter(), other)
+	find, calls := u.e.FindSkill, atomic.Int32{}
+	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+		calls.Add(1)
+		f, err := find(context.WithoutCancel(ctx), project, skill, whose, accept)
+		time.Sleep(600 * time.Millisecond)
+		return f, err
+	}
+	got := u.buttons()
+	if got["f1"].State != "copy" || got["f8"].State != "copy" {
+		t.Fatalf("%+v %+v", got["f1"], got["f8"])
+	}
+	u.looksEnded()
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d searches after the answer went", n)
+	}
+}
+
+// Neither an answer's words nor a log line hold a path or a word of the skill, whatever failed below.
+func TestSkillRoutesNameNoPath(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	find := u.e.FindSkill
+	u.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+		return nil, &fs.PathError{Op: "open", Path: u.projectFile(), Err: syscall.EIO}
+	}
+	said := answered(t, u.pressUse("f1"), 500, "failed")
+	u.e.FindSkill = func(context.Context, string, string, string, []string) (SkillFile, error) {
+		return nil, errors.New("the config " + u.folder + `/agents.json: "` + u.home + `" cannot be read`)
+	}
+	said += answered(t, u.pressUse("f1"), 500, "failed")
+	said += u.call("GET", useBase+"/runs/"+u.run.ID+"/findings", "").Body.String()
+	u.e.FindSkill = find
+	heal := u.failStore("INSERT ON feedback")
+	said += answered(t, u.pressUse("f1"), 500, "not_noted")
+	heal()
+	u.readOnlyFolder()
+	said += answered(t, u.pressUndo(u.changes()[0].ID), 500, "failed")
+	if n := strings.Count(logged.String(), "\n"); n < 4 {
+		t.Fatalf("%d lines logged: %s", n, &logged)
+	}
+	for _, no := range []string{u.folder, u.home, u.data, "Send it", "Read the log"} {
+		if strings.Contains(logged.String(), no) || strings.Contains(said, no) {
+			t.Errorf("%q is named:\n%s\n%s", no, &logged, said)
+		}
+	}
+}
+
+// One search serves every finding of a skill, so a file can be found by another finding's digest. A finding that was
+// made from another file is "changed" all the same, as a press of it says.
+func TestFindingsOfAnotherBase(t *testing.T) {
+	u := newUseRig(t)
+	stale := finding("f2", useText+"- An older line.\n", "- Read the log.", "- Read the whole log.")
+	u.report(shorter(), stale)
+	got := u.buttons()
+	if got["f1"].State != "can" || got["f2"].State != "changed" {
+		t.Fatalf("f1 %+v, f2 %+v", got["f1"], got["f2"])
+	}
+	answered(t, u.pressUse("f2"), 409, "changed")
+}
+
+// An undone change is not listed, also when the same words were written again. A change is undone where it was made: the
+// same bytes at another place are not its file.
+func TestSkillChangesUndoneAndMoved(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.homeFile(), useText)
+	if err := os.Remove(u.projectFile()); err != nil {
+		t.Fatal(err)
+	}
+	f := shorter()
+	f.Edit.Apply.Whose = "person"
+	u.report(f)
+	answered(t, u.pressUse("f1"), 200, "used")
+	answered(t, u.pressUndo(u.changes()[0].ID), 200, "can")
+	answered(t, u.pressUse("f1"), 200, "used")
+	if got := u.listed(); len(got) != 1 || !got[0].CanUndo {
+		t.Fatalf("after use, undo, use: %+v", got)
+	}
+	u.put(u.homeFile(), useText+"- By hand.\n")
+	u.put(filepath.Join(u.data, "accounts", "work", "claude", "skills", useSkill, "SKILL.md"), wantShort)
+	got := u.listed()
+	if len(got) != 1 || got[0].CanUndo || got[0].Why != "The skill changed since." {
+		t.Fatalf("at another place: %+v", got)
+	}
+	answered(t, u.pressUndo(got[0].ID), 409, "changed")
+}
+
+// An answer with nothing to look for waits for no one, also while a look hangs.
+func TestSkillLooksWithNothingToLookFor(t *testing.T) {
+	wait := skillLookWait
+	skillLookWait = 2 * time.Second
+	t.Cleanup(func() { skillLookWait = wait })
+	u := newUseRig(t)
+	u.report(shorter())
+	u.hang(func(int) bool { return true })
+	findings := useBase + "/runs/" + u.run.ID + "/findings"
+	u.within(5*time.Second, findings) // and a look is left behind
+	noApply := shorter()
+	noApply.Edit.Apply = nil
+	u.report(noApply)
+	u.within(time.Second, findings)
 }

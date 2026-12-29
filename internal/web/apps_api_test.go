@@ -1376,3 +1376,21 @@ func TestAppsExportByAnAnchorClick(t *testing.T) {
 		t.Fatalf("a cross-site export was served: %d", w.Code)
 	}
 }
+
+func TestAppsRouteSkillUse(t *testing.T) {
+	const base, run = "/api/projects/p/apps/a/", "0123456789abcdef"
+	for path, want := range map[string]appsRoute{
+		base + "runs/" + run + "/use": {project: "p", app: "a", op: "runs", run: run, sub: "use"},
+		base + "undo":                 {project: "p", app: "a", op: "undo"},
+		base + "skill-changes":        {project: "p", app: "a", op: "skill-changes"},
+	} {
+		if got, ok := parseAppsRoute(path); !ok || got != want {
+			t.Errorf("%s: %+v %v", path, got, ok)
+		}
+	}
+	for _, path := range []string{base + "runs/nothex/use", base + "runs/" + run + "/use/x", base + "undo/" + run + "/use"} {
+		if got, ok := parseAppsRoute(path); ok {
+			t.Errorf("%s parsed: %+v", path, got)
+		}
+	}
+}
