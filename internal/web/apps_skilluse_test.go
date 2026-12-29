@@ -2348,6 +2348,15 @@ func TestSkillChangesStopped(t *testing.T) {
 	}
 }
 
+// An app that reads no past runs of skills has no list: 404, which the page takes for no list and no error.
+func TestSkillChangesOfAnAppWithoutSkillRuns(t *testing.T) {
+	g := newAppsRig(t)
+	g.enable("proj")
+	if w := g.call("GET", useBase+"/skill-changes", ""); w.Code != 404 {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+}
+
 // The same old text in the person's own folder does not take the Undo of the project's skill away: it takes none.
 func TestSkillChangesSecondCopy(t *testing.T) {
 	u := newUseRig(t)
@@ -2364,10 +2373,11 @@ func TestSkillChangesSecondCopy(t *testing.T) {
 	}
 }
 
-func TestSkillChangesNewestTwenty(t *testing.T) {
+// As many are listed as are kept: each has its Undo button.
+func TestSkillChangesListsAllThatAreKept(t *testing.T) {
 	u := newUseRig(t)
 	u.put(u.projectFile(), wantShort)
-	for i := range 25 {
+	for i := range store.MaxKeptChanges + 5 {
 		c := store.SkillChange{ID: fmt.Sprintf("%016d", i), InstanceID: u.in.ID, FindingID: fmt.Sprintf("f%d", i), Skill: useSkill,
 			Whose: "project", Place: "skills/release-notes", BeforeSHA: digestOf(useText), AfterSHA: digestOf(wantShort), Before: useText, At: u.now}
 		if err := u.st.AddSkillChange(c); err != nil {
@@ -2375,7 +2385,7 @@ func TestSkillChangesNewestTwenty(t *testing.T) {
 		}
 	}
 	got := u.listed()
-	if len(got) != 20 || got[0].FindingID != "f24" || got[19].FindingID != "f5" {
+	if len(got) != store.MaxKeptChanges || got[0].FindingID != "f54" || got[49].FindingID != "f5" {
 		t.Fatalf("%d rows: %+v", len(got), got)
 	}
 }

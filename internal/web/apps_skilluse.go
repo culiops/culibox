@@ -722,9 +722,6 @@ const (
 	useUsed    = "used"
 	useChanged = "changed"
 	useCopy    = "copy"
-
-	// maxListedChanges is how many changes "Changed by you" shows.
-	maxListedChanges = 20
 )
 
 // skillWhy is why a skill is only copied, or could not be looked at, in the words the page shows.
@@ -1168,9 +1165,13 @@ func listedOf(newer []store.SkillChange, c store.SkillChange, file SkillFile, er
 }
 
 // skillChangesGet serves GET …/skill-changes: the newest changes of the app that were not undone, each with whether an
-// Undo press would be taken.
+// Undo press would be taken. An app that reads no past runs of skills has no such list (404): the page then shows none,
+// also not the line that a read of it failed.
 func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter, rt appsRoute) {
 	in, err := e.instance(rt)
+	if err == nil && !readsSkillRuns(in) {
+		err = store.ErrNotFound
+	}
 	if err != nil {
 		writeAppsErr(w, err)
 		return
@@ -1238,7 +1239,8 @@ func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter,
 		default:
 			continue // the write never happened
 		}
-		if len(out) < maxListedChanges {
+		// As many as keep their old copy, and so can be undone.
+		if len(out) < store.MaxKeptChanges {
 			out = append(out, row)
 		}
 	}
