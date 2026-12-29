@@ -1115,6 +1115,40 @@ class SinceSeenTests(DaysCase):
             self.assertEqual(self.rows("select count(*) from line"), [(9,)])
             self.assert_since(c, "Changed 1 Sep. 11 runs read since. Not seen again.")
 
+    def test_a_run_that_goes_on_after_a_look_is_not_read_until_the_next_one(self):
+        c = self.used()
+        self.runs(c, 8)
+        c.day(8)
+        self.assert_since(c, "Changed 1 Sep. 5 runs read since. Not seen again.")
+        c.world.runs[-1]["messages"].append(message(chain.CORRECTION + " Again.", at=when(9, 1)))
+        c.day(9)
+        self.assert_since(c, "Changed 1 Sep. 4 runs read since. Not seen again.")
+        # With that run it takes 4 new ones, not 5, to be due again.
+        self.runs(c, 16, 4)
+        c.day(16)
+        self.assert_since(c, "Changed 1 Sep. 9 runs read since. Seen again on 10 Sep:",
+                          "- the agent had said: Done?\\\n  typed, 2026-09-10: never ask me")
+
+    def test_a_run_with_nothing_new_stays_read(self):
+        c = self.used()
+        self.runs(c, 8)
+        c.day(8)
+        c.day(9)
+        self.assertEqual(self.rows("select count(*) from run where covered = 0"), [(0,)])
+
+    def test_messages_dropped_after_a_look_open_no_run_again(self):
+        # The record still holds them, so every collect stores them and drops them again.
+        with mock.patch.object(sk_rules, "MAX_LINES", 8):
+            c = self.used()
+            self.runs(c, 8)
+            c.day(9)
+            self.runs(c, 16, 6)
+            c.day(17)
+            for day in (18, 24, 31):
+                c.day(day)
+                self.assertEqual(self.rows("select count(*) from run where covered = 0"), [(0,)])
+                self.assert_since(c, "Changed 1 Sep. 11 runs read since. Not seen again.")
+
     def test_messages_dropped_unread_say_nothing_was_not_seen(self):
         with mock.patch.object(sk_rules, "MAX_LINES", 8):
             c = self.used()

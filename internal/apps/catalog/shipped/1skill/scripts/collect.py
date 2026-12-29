@@ -388,6 +388,10 @@ def prune(conn, app_run, today_notes, cutoff):
             notes += not row["covered"]
     say_dropped(conn, app_run, lines, notes)
     drop_over_cap(conn, app_run)
+    # A run a look has read, and that went on since, is read again; until then it says nothing. Only now: what was
+    # dropped above comes back with every record, and is no new message.
+    conn.execute("update run set covered = 0 where covered = 1 and exists(select 1 from line l "
+                 "where l.tier = run.tier and l.run = run.id and l.covered = 0)")
     conn.execute(
         "delete from run where rowid in (select rowid from (select rowid, row_number() over "
         "(partition by skill, tier order by start desc, rowid desc) as n from run) where n > ?) "
