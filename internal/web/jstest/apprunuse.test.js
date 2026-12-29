@@ -594,6 +594,85 @@ test("changed on an Undo does not speak of a report", async () => {
   assert.strictEqual(w.changes()[0].textContent.split("The skill changed since").length - 1, 1);
 });
 
+// --- where a refusal stands -------------------------------------------------------------------------------------------------------------
+
+const kids = (node) => node.children.map((n) => [n.tag, n.textContent]);
+
+test("a refusal of Use this, Undo or Look again stands right under that button's lines, above the answers", async () => {
+  const no = () => { throw refused("running"); };
+  const said = ["p", "This run is still going."];
+  const where = ["p", "Writes to ~/work/.claude/skills/release-notes"];
+  const press = async (use, label, post) => {
+    const t = await page({ findings: [FINDING("a", use)], post: post || no });
+    btn(t.row(), label).click();
+    await tick();
+    assert.strictEqual(byCls(t.row(), "apprun-err").length, 1, label);
+    assert.strictEqual(byCls(t.edit(), "apprun-err").length, 1, label + ": with the button, not under the answers");
+    return { t, tail: fromWarn(t.edit()).slice(1) };
+  };
+  assert.deepStrictEqual((await press(CAN(), "Use this")).tail, [["button", "Use this"], where, said]);
+  assert.deepStrictEqual((await press(USED(), "Undo")).tail, [["button", "Undo"], said]);
+  // Look again is refused in the server's words: a run's code is not a file's.
+  assert.deepStrictEqual((await press({ state: "changed" }, "Look again")).tail,
+    [["button", "Look again"], ["p", "Starts one run."], ["p", "server words"]]);
+  // A row that turned to Copy says it under Copy and why.
+  const t = await page({ findings: [FINDING("a", CAN())] });
+  t.box.post = () => { t.box.findings = [FINDING("a", { state: "copy", why: "why not" })]; throw refused("copy_only", "x", 422); };
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(fromWarn(t.edit()).slice(1),
+    [["button", "Copy"], ["p", "why not"], ["p", "CuliBox does not write this file. Copy the words instead."]]);
+});
+
+test("the next press of the button takes its earlier refusal away", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => { throw refused("running"); } });
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.strictEqual(errs(t.row()).length, 1);
+  t.box.post = () => deferred().p;
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), []);
+});
+
+test("another run whose detail is still being read when the refusal comes says it once its rows are there", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+  btn(t.row(), "Look again").click();
+  await open(t, OTHER);
+  const slow = deferred();
+  let held = false;
+  t.box.get = (p) => {
+    if (p !== APP + "/runs/" + OTHER || held) return undefined;
+    held = true;
+    return slow.p;
+  };
+  btn(t.body, "Read again").click();
+  await tick();
+  d.no(refused("refused", "no runs left today"));
+  await tick();
+  const run = { id: OTHER, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" };
+  slow.ok({ run, steps: [], map: [], has_report: false });
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["no runs left today"]);
+});
+
+test("the refusal of an answer button stays under the answers, and pressing an answer takes the other refusal away", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => { throw refused("", "not saved", 409); } });
+  btn(t.row(), "Later").click();
+  await tick();
+  assert.deepStrictEqual(kids(t.row()).slice(-1), [["p", "not saved"]]);
+  assert.strictEqual(byCls(t.edit(), "apprun-err").length, 0);
+  t.box.post = () => { throw refused("running"); };
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["This run is still going."], "the answer's old line is gone at the next press");
+  t.box.post = () => ({ at: "2026-12-29T03:00:00Z" });
+  btn(t.row(), "Later").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), []);
+});
+
 // --- Look again -------------------------------------------------------------------------------------------------------------------------
 
 test("Look again starts exactly what Run now starts, once, and says that it did", async () => {
@@ -753,11 +832,18 @@ test("a started run without a warning leaves the warning another run's answer le
   const warning = "It runs, but that could not be recorded.";
   const held = [];
   const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => { const d = deferred(); held.push(d); return d.p; } });
-  // The first answers while the person is on another run, the second one, without a warning, after that.
+  // The first answers on a run whose report offers no Look again: only All runs can say its warning.
   btn(t.row(), "Look again").click();
+  t.box.findings = [FINDING("a", CAN())];
   await open(t, OTHER);
   held[0].ok({ app: {}, warning });
   await tick();
+  // A press there finds the file changed: the row offers Look again, and it is not taken as already started.
+  t.box.post = () => { t.box.findings = [FINDING("a", { state: "changed" })]; throw refused("changed"); };
+  btn(t.row(), "Use this").click();
+  await tick();
+  t.box.post = () => { const d = deferred(); held.push(d); return d.p; };
+  assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
   btn(t.row(), "Look again").click();
   btn(t.body, "All runs").click();
   await tick();
@@ -804,7 +890,50 @@ test("a run starts for the app: another run's page does not offer Look again whi
   assert.strictEqual(t.box.posts.length, 1);
   d.ok({ app: {} });
   await tick();
-  assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
+  assert.strictEqual(btn(t.row(), "Started").getAttribute("aria-disabled"), "true");
+});
+
+test("another run's page says how the run ended: Started with its warning, in the row of the pressed finding or the first that offers it", async () => {
+  const two = () => [FINDING("a", { state: "changed" }), FINDING("b", { state: "changed" })];
+  // [what the other run holds, which of its rows says the warning]
+  for (const [other, at] of [[two(), 1], [[FINDING("x", CAN()), FINDING("y", { state: "changed" })], 1]]) {
+    const d = deferred();
+    const t = await page({ findings: two(), post: () => d.p });
+    btn(t.row(1), "Look again").click();
+    t.box.findings = other;
+    await open(t, OTHER);
+    d.ok({ app: {}, warning: "not recorded" });
+    await tick();
+    assert.ok(btn(t.row(at), "Started"));
+    assert.deepStrictEqual([0, 1].map((i) => t.row(i).textContent.includes("not recorded")), [at === 0, at === 1]);
+    // Said in the row: not a second time on All runs.
+    btn(t.body, "All runs").click();
+    await tick();
+    assert.ok(!t.body.textContent.includes("not recorded"));
+  }
+});
+
+test("another run's page says the refusal in the row that showed Starting…, also when it is being read anew", async () => {
+  const two = () => [FINDING("a", { state: "changed" }), FINDING("b", { state: "changed" })];
+  for (const [other, at, anew] of [[two(), 1, false], [[FINDING("x", CAN()), FINDING("y", { state: "changed" })], 1, false], [two(), 1, true]]) {
+    const d = deferred();
+    const t = await page({ findings: two(), post: () => d.p });
+    btn(t.row(1), "Look again").click();
+    t.box.findings = other;
+    await open(t, OTHER);
+    assert.ok(btn(t.row(at), "Starting…"));
+    const held = anew ? heldFindings(t) : [];
+    if (anew) {
+      btn(t.body, "Read again").click();
+      await tick();
+    }
+    d.no(refused("refused", "no runs left today"));
+    await tick();
+    for (const h of held) h.answer();
+    await tick();
+    assert.deepStrictEqual([0, 1].map((i) => errs(t.row(i))), [0, 1].map((i) => (i === at ? ["no runs left today"] : [])), "anew " + anew);
+    assert.strictEqual(btn(t.row(at), "Look again").getAttribute("aria-disabled"), null);
+  }
 });
 
 // --- Changed by you -------------------------------------------------------------------------------------------------------------------------
@@ -817,6 +946,19 @@ test("Changed by you stands below the findings, a row for each change: the skill
   assert.deepStrictEqual([texts(one, "apprun-use-skill"), texts(one, "apprun-use-day"), labels(one)], [["release-notes"], ["29 Dec"], ["Undo"]]);
   assert.deepStrictEqual([texts(two, "apprun-use-skill"), texts(two, "apprun-use-day"), labels(two)], [["deploy-notes"], ["20 Dec"], []]);
   assert.deepStrictEqual(texts(two, "apprun-use-why"), ["Undo the newer change of this skill first."]);
+});
+
+test("a change is named by its suggestion's title when this run's findings have it, as text", async () => {
+  const title = "<img src=x onerror=1> Keep them short.";
+  const t = await page({ findings: [FINDING("a", USED(), { title })],
+    changes: [CHANGE(), CHANGE({ id: "c2", finding_id: "gone", can_undo: false, why: "Undo the newer change of this skill first." })] });
+  assert.deepStrictEqual(texts(t.changes()[0], "apprun-use-title"), [title]);
+  assert.deepStrictEqual(kids(t.changes()[0]),
+    [["span", "release-notes"], ["span", "29 Dec"], ["span", title], ["button", "Undo"]], "read before the button");
+  assert.strictEqual(byCls(t.changes()[1], "apprun-use-title").length, 0);
+  assert.deepStrictEqual(kids(t.changes()[1]).map((k) => k[1]), ["release-notes", "29 Dec", "Undo the newer change of this skill first."]);
+  const css = read("app.css");
+  assert.match(css, /#app-runs-page \.apprun-use-title \{[^}]*flex: 1 1 100%;[^}]*overflow-wrap: anywhere;/);
 });
 
 test("Changed by you is not there when there is none, nor on a server without the route; a failed read says so", async () => {

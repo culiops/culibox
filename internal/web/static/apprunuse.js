@@ -39,15 +39,13 @@ const apprunUseWriting = (finding) => apprunUseAsked(apprunSt.run, finding);
 const apprunUseUndoing = (changeId) => apprunUseAsked(null, changeId);
 
 // apprunUseNew: what one view of a run holds: the changes CuliBox made for this app that are not undone, the line when they could not be
-// read, the refusals in that list (change id -> line) and one that has no row to stand in (said), the findings written whose answer no
-// read has brought yet (acted), whether Look again started a run ("" | "started") with its warning ({finding, text}), and the latest read
-// asked for (an older one that answers later is dropped). looked: Look again answered while this view was still being read, {warn} of the
-// run it started or {refused: {finding, text}}, which apprunFindings puts in the row once it has the rows.
-function apprunUseNew(looked) {
-  const refused = (looked && looked.refused) || null;
+// read, the refusals in that list (change id -> line) and one that has no row to stand in (said), the refusals of a row's own button
+// (finding id -> line; an answer's are st.findings.errs), the findings written whose answer no read has brought yet (acted), whether Look
+// again started a run ("" | "started") with its warning ({finding, text}), and the latest read asked for (an older one that answers later
+// is dropped).
+function apprunUseNew() {
   return {
-    changes: [], readErr: "", errs: new Map(), said: "", acted: new Set(), look: looked && !refused ? "started" : "",
-    warn: (looked && looked.warn) || null, refused, seq: 0, reading: null,
+    changes: [], readErr: "", errs: new Map(), said: "", rowErrs: new Map(), acted: new Set(), look: "", warn: null, seq: 0, reading: null,
   };
 }
 
@@ -96,14 +94,17 @@ function apprunUseButton(label, writing, off, go, key) {
 function apprunUseParts(row) {
   const st = apprunSt;
   const v = apprunUseOf(row);
-  if (!v.state) return {};
+  // A refusal of this row's button stands under that button and its lines, not under the answers, where it would read as theirs.
+  const err = st.use.rowErrs.get(row.id);
+  const said = err ? [apprunAlert(err)] : [];
+  if (!v.state) return { after: said };
   const writing = apprunUseWriting(row.id);
   const busy = st.findings.busy.has(row.id);
   if (v.state === "can") {
     const place = appRunStr(v.place);
     return {
       button: apprunUseButton("Use this", writing, busy, () => apprunUseWrite(row.id), "use:" + row.id),
-      after: place ? [apprunUseNote("Writes to " + place, "muted")] : [],
+      after: [...(place ? [apprunUseNote("Writes to " + place, "muted")] : []), ...said],
     };
   }
   if (v.state === "used") {
@@ -112,11 +113,11 @@ function apprunUseParts(row) {
     // Not now (a newer change of the skill, say): the server's reason stands where the button would.
     if (v.can_undo === false) {
       const why = appRunStr(v.why);
-      return { before, button: null, after: why ? [apprunUseNote(why, "muted")] : [] };
+      return { before, button: null, after: [...(why ? [apprunUseNote(why, "muted")] : []), ...said] };
     }
     const undoing = writing || apprunUseUndoing(id);
     const undo = () => apprunUseUndo(id, row.id, false);
-    return { before, button: id ? apprunUseButton("Undo", undoing, busy, undo, "use-undo:" + row.id) : null };
+    return { before, button: id ? apprunUseButton("Undo", undoing, busy, undo, "use-undo:" + row.id) : null, after: said };
   }
   if (v.state === "changed") {
     const look = apprunUseAsked() ? "starting" : st.use.look;
@@ -130,10 +131,11 @@ function apprunUseParts(row) {
       warn.setAttribute("role", "alert");
       after.push(warn);
     }
+    after.push(...said);
     return { before: [apprunUseNote(apprunUseChanged)], button, after };
   }
   const why = appRunStr(v.why);
-  return { after: why ? [apprunUseNote(why, "muted")] : [] };
+  return { after: [...(why ? [apprunUseNote(why, "muted")] : []), ...said] };
 }
 
 // apprunUseReason: an element that says why a press was refused, so that the keyboard can stand on it where no button is left.
@@ -151,9 +153,13 @@ function apprunUseChanges(st) {
   const sec = apprunSection("apprun-use-changes", "Changed by you");
   if (u.readErr) sec.append(apprunAlert(u.readErr));
   if (u.said) sec.append(apprunUseReason(apprunAlert(u.said), "use-said"));
+  const f = st.findings && st.findings.state === "ok" ? [...st.findings.open, ...st.findings.setAside] : [];
   for (const c of u.changes) {
     const row = apprunMk("div", "apprun-use-change");
     row.append(apprunMk("span", "apprun-use-skill", c.skill), apprunMk("span", "apprun-use-day t-sm muted", apprunUseDay(c.at)));
+    // Two changes of a skill on one day look alike: the suggestion says which is which, while this report still has it.
+    const of = f.find((r) => r.id === c.finding);
+    if (of && of.title) row.append(apprunMk("span", "apprun-use-title t-sm", of.title));
     if (c.canUndo) {
       const writing = apprunUseUndoing(c.id) || apprunUseWriting(c.finding);
       const busy = !!(st.findings && st.findings.busy && st.findings.busy.has(c.finding));
@@ -293,6 +299,7 @@ async function apprunUseSend(o) {
   if (keys.some((k) => apprunUseUnder.has(k)) || (f && f.busy.has(o.finding))) return;
   for (const k of keys) apprunUseUnder.add(k);
   if (f) f.errs.delete(o.finding);
+  u.rowErrs.delete(o.finding);
   if (o.change) u.errs.delete(o.change);
   u.said = "";
   apprunPaint();
@@ -334,7 +341,7 @@ async function apprunUseSend(o) {
     else if (!row) now.use.said = said;
     // Not twice: a row that turned to "changed" says it itself.
     else if (!((said === apprunUseChanged || said === apprunUseChangedSince) && apprunUseOf(row).state === "changed")) {
-      now.findings.errs.set(o.finding, said);
+      now.use.rowErrs.set(o.finding, said);
     }
   }
   apprunPaint();
@@ -343,8 +350,24 @@ async function apprunUseSend(o) {
   else apprunUseKeyboard(...o.to, ...(o.listed ? now.use.changes.map((c) => "use-change:" + c.id) : []), "again");
 }
 
-// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run at a time for the app. A refusal stands in the
-// row that was pressed, in the server's words.
+// apprunUseEnd: how a Look again ended, {run (where it was pressed), finding, fail, warn}, said on view, a run whose rows are there. On the
+// run it was pressed on: in the pressed row. Another run of the app showed Starting… on every row that offers Look again: the pressed
+// finding's there, else the first. With none there is no row to say it in: All runs says a warning, and a refusal is dropped.
+function apprunUseEnd(view, end) {
+  let id = end.finding;
+  if (view.run !== end.run) {
+    const offers = [...view.findings.open, ...view.findings.setAside].filter((r) => apprunUseOf(r).state === "changed");
+    const row = offers.find((r) => r.id === id) || offers[0];
+    id = row ? row.id : "";
+  }
+  if (!id) {
+    if (end.warn) view.histWarn = end.warn;
+  } else if (end.fail) view.use.rowErrs.set(id, end.fail);
+  else Object.assign(view.use, { look: "started", warn: end.warn ? { finding: id, text: end.warn } : null });
+}
+
+// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run at a time for the app. Its end is said on the run
+// on screen then (apprunUseEnd), a refusal in the server's words.
 async function apprunUseLook(findingId) {
   const st = apprunSt;
   if (!st || !st.use || st.use.look) return;
@@ -353,31 +376,28 @@ async function apprunUseLook(findingId) {
   if (apprunUseUnder.has(key)) return;
   apprunUseUnder.add(key);
   st.findings.errs.delete(findingId);
+  st.use.rowErrs.delete(findingId);
   apprunPaint();
-  let reply = null;
-  let fail = "";
+  const end = { run, finding: findingId, fail: "", warn: "" };
   try {
-    reply = await apprunUsePost(appRunPath(st.project, st.app, "/run"), {});
+    // What the card says when its Run now started but something beside it did not work (pfv-apps.js pfappPost).
+    end.warn = appRunStr(appRunObj(await apprunUsePost(appRunPath(st.project, st.app, "/run"), {})).warning);
   } catch (e) {
-    fail = apprunErr(e, "The run could not be started");
+    end.fail = apprunErr(e, "The run could not be started");
   }
-  await apprunUseLanded(apprunUseView(st, run));
+  await apprunUseLanded(apprunUseView(st));
   apprunUseUnder.delete(key);
   const now = apprunUseView(st);
   if (!now) return;
-  if (fail) {
-    // With that run not on screen it may be dropped: the button is offered again there. One still being read takes it once it is there.
-    if (now.run === run && now.findings && now.findings.state === "ok") now.findings.errs.set(findingId, fail);
-    else if (now.run === run && !now.findings) now.looked = { run, refused: { finding: findingId, text: fail } };
-  } else {
-    // What the card says when its Run now started but something beside it did not work (pfv-apps.js pfappPost).
-    const text = appRunStr(appRunObj(reply).warning);
-    const warn = text ? { finding: findingId, text } : null;
-    // That run's view says Started; one still being read takes it when it is there (apprunFindings).
-    if (now.run === run && now.use) Object.assign(now.use, { look: "started", warn });
-    else if (now.run === run) now.looked = { run, warn };
-    // The row is not on screen: All runs says the warning. A run started without one leaves what another's answer put there.
-    if (text && (now.run !== run || now.view === "history")) now.histWarn = text;
+  const detail = now.view === "detail";
+  if (detail && now.findings && now.findings.state === "ok") apprunUseEnd(now, end);
+  else {
+    // A run still being read takes it once its rows are there (apprunFindings). A warning with no row on screen is said on All runs, and
+    // a run started without one leaves what another's answer put there.
+    if (detail && !now.findings) now.looked = { run: now.run, end };
+    if (end.warn && (!detail || now.run !== run)) now.histWarn = end.warn;
+  }
+  if (!end.fail) {
     // All runs and the card are read anew: the run just started is in them.
     now.hist = { rows: [], next: "", loaded: false, loading: false, err: "" };
     apprunCardRead(now);

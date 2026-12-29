@@ -40,8 +40,8 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   findings (null | {state: "none" | "loading" | "err" | "ok", msg, error, open, setAside, asideOpen, busy (finding ids being saved), errs (id -> refusal line)}:
 //   the findings of the run's report.json and the buttons that mark them),
 //   use (null | apprunuse.js apprunUseNew: what CuliBox wrote into skills for this app; the writes under way are apprunUseUnder's, outside
-//   the view), findingsAsk (the latest findings read asked for), looked (null | what Look again answered while this run was being read),
-//   histWarn (the warning of such a run, said on All runs).
+//   the view), findingsAsk (the latest findings read asked for), looked (null | {run, end}: how Look again ended while run was being read),
+//   histWarn (the warning of a run Look again started that no row on screen says, said on All runs).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -337,7 +337,8 @@ async function apprunReport(st, run) {
 async function apprunFindings(st, run) {
   if (!appRunWantsFindings(st.detail)) return;
   st.findings = { state: "loading" };
-  const use = apprunUseNew(st.looked && st.looked.run === run ? st.looked : null);
+  const looked = st.looked && st.looked.run === run ? st.looked.end : null;
+  const use = apprunUseNew();
   st.use = use;
   st.looked = null;
   apprunUseRead(st, run, false).then(() => apprunPaint()); // not one with the findings: neither waits for the other
@@ -355,7 +356,7 @@ async function apprunFindings(st, run) {
   if (st !== apprunSt || st.use !== use) return;
   const rows = appRunFindingsRows(r);
   st.findings = { state: "ok", error: rows.error, open: rows.open, setAside: rows.setAside, asideOpen: false, busy: new Set(), errs: new Map() };
-  if (use.refused) st.findings.errs.set(use.refused.finding, use.refused.text);
+  if (looked) apprunUseEnd(st, looked);
   apprunPaint();
 }
 
@@ -367,6 +368,7 @@ async function apprunMark(row, answer, key) {
   const run = st.run;
   f.busy.add(row.id);
   f.errs.delete(row.id);
+  st.use.rowErrs.delete(row.id);
   apprunPaint();
   let r = null;
   let fail = "";
