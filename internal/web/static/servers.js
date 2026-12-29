@@ -1,0 +1,167 @@
+"use strict";
+
+// The Servers block of the sidebar: this machine and the person's other CuliBox machines, one state per row. The page asks each
+// machine itself (GET /api/server-status there, with the key its link gave), and a click opens that CuliBox: a plain link in the same
+// tab, so Ctrl-click opens a new one and the unsaved-text question still comes first. The servers never talk to each other. What an
+// answer may say and what a row says are serversmodel.js's; this file asks and paints, every server string as text.
+//
+// One timer serves all of them, 10 s after the last round ended, and none runs while the page is hidden or nobody is left to ask. A
+// round is one request per server, and there is only ever one round: a slow answer delays the next one, it does not double it.
+
+const SRV_EVERY_MS = 10000;
+const SRV_TIMEOUT_MS = 5000;
+
+let srvList = []; // GET /api/servers: {id, url, key, name, color}
+let srvListRead = false;
+const srvStates = new Map(); // id -> srvStep's state, plus mixed
+const srvStopped = new Set(); // ids whose link was removed: not asked until the list is read again
+const srvRows = new Map(); // id ("" is this machine) -> {el, dot, name, state}
+let srvSelfCounts = null; // null until the first session list
+let srvTimer = null;
+let srvBusy = false; // a round is out
+let srvAgain = false; // something changed during that round: the next one follows at once
+
+// srvAsk: one question to one server. code is the HTTP status, or 0 when there was no answer or it was not a CuliBox's.
+async function srvAsk(url, key) {
+  try {
+    const r = await fetch(url + "/api/server-status", {
+      headers: { Authorization: "Bearer " + key }, credentials: "omit", cache: "no-store", redirect: "error",
+      referrerPolicy: "no-referrer", signal: deadlineSignal(SRV_TIMEOUT_MS),
+    });
+    if (!r.ok) return { ok: false, code: r.status };
+    const status = srvCleanStatus(await r.json());
+    return status ? { ok: true, status } : { ok: false, code: 0 };
+  } catch (_) {
+    return { ok: false, code: 0 };
+  }
+}
+
+// srvStateOf: what is known of one server, or null when it was not asked yet or is not in the list.
+function srvStateOf(id) {
+  return srvStates.get(id) || null;
+}
+
+function srvSet(el, k, v) {
+  if (el[k] !== v) el[k] = v;
+}
+
+function srvMakeRow(url) {
+  const el = document.createElement(url ? "a" : "div");
+  el.className = "srv-row";
+  if (url) {
+    el.href = url + "/";
+    el.rel = "noreferrer";
+  } else {
+    el.setAttribute("aria-current", "true");
+  }
+  const part = (cls) => {
+    const s = document.createElement("span");
+    s.className = cls;
+    el.appendChild(s);
+    return s;
+  };
+  const dot = part("srv-dot");
+  dot.setAttribute("aria-hidden", "true");
+  return { el, dot, name: part("srv-name"), state: part("srv-state") };
+}
+
+// srvPaintRow: the row's words into its own elements. The browser itself drops a colour it does not know.
+function srvPaintRow(id, name, color, state) {
+  const r = srvRows.get(id);
+  if (!r) return;
+  const t = srvRowText(state, Date.now());
+  srvSet(r.name, "textContent", name);
+  srvSet(r.el, "title", name);
+  srvSet(r.state, "textContent", t.text);
+  if (r.color !== color) r.dot.style.backgroundColor = r.color = color;
+  r.el.classList.toggle("is-waiting", t.amber);
+  r.el.classList.toggle("is-off", t.off);
+}
+
+function srvPaintServer(s) {
+  const state = srvStateOf(s.id), live = state && state.status;
+  srvPaintRow(s.id, (live && live.name) || srvCleanName(s.name) || new URL(s.url).host, live ? live.color : s.color || "", state);
+}
+
+// srvPaintSelf: this machine's own row, from the page's session list. Without a list (the label came first) only the name is painted.
+function srvPaintSelf(sessions) {
+  if (Array.isArray(sessions)) srvSelfCounts = srvCountAgents(sessions);
+  srvPaintRow("", window.__envLabel || "This machine", window.__envColor || "", srvSelfCounts && { status: srvSelfCounts, misses: 0, code: 200 });
+}
+
+// srvBuild: the rows for the list, once per change of it. A row that stays keeps its elements, and its place unless the order moved.
+function srvBuild() {
+  const nav = document.getElementById("servers");
+  if (!nav) return;
+  const ids = srvList.length ? ["", ...srvList.map((s) => s.id)] : [];
+  if (ids.join() !== [...srvRows.keys()].join()) {
+    const old = new Map(srvRows);
+    srvRows.clear();
+    for (const id of ids) srvRows.set(id, old.get(id) || srvMakeRow(id && srvList.find((s) => s.id === id).url));
+    const head = document.createElement("div");
+    head.className = "srv-h";
+    head.textContent = "Servers";
+    nav.replaceChildren(...(ids.length ? [head, ...[...srvRows.values()].map((r) => r.el)] : []));
+  }
+  nav.hidden = !ids.length;
+  srvPaintSelf();
+  srvList.forEach(srvPaintServer);
+}
+
+// srvReload: the list again, after Add and Remove in Settings and at load. It also asks a server again whose link was removed.
+async function srvReload() {
+  let r;
+  try { r = await api("/api/servers"); } catch (_) {
+    if (!srvListRead) srvLater(); // at load: without the list there is no block at all
+    return;
+  }
+  srvListRead = true;
+  srvList = (r && Array.isArray(r.servers) && r.servers) || [];
+  srvStopped.clear();
+  for (const id of [...srvStates.keys()]) if (!srvList.some((s) => s.id === id)) srvStates.delete(id);
+  for (const s of srvList) if (srvMixed(location.protocol, s.url)) srvStates.set(s.id, { ...srvStep(null, { ok: false }, 0), mixed: true });
+  srvBuild();
+  srvRound();
+}
+
+function srvLater() {
+  clearTimeout(srvTimer);
+  srvTimer = document.hidden ? null : setTimeout(srvTick, SRV_EVERY_MS);
+}
+
+function srvTick() {
+  clearTimeout(srvTimer);
+  srvTimer = null;
+  if (document.hidden) return; // coming back starts it again
+  if (srvListRead) srvRound(); else srvReload();
+}
+
+async function srvRound() {
+  if (srvBusy) { srvAgain = true; return; }
+  clearTimeout(srvTimer);
+  srvTimer = null;
+  const ask = document.hidden ? [] : srvList.filter((s) => !srvStopped.has(s.id) && !srvMixed(location.protocol, s.url));
+  if (!ask.length) return;
+  srvBusy = true;
+  srvAgain = false;
+  try { await Promise.all(ask.map(async (s) => {
+    const result = await srvAsk(s.url, s.key);
+    if (!srvList.some((x) => x.id === s.id)) return; // removed while it was asked
+    if (result.code === 401) srvStopped.add(s.id);
+    srvStates.set(s.id, srvStep(srvStateOf(s.id), result, Date.now()));
+    srvPaintServer(s);
+  })); } finally { srvBusy = false; }
+  if (srvAgain) srvRound(); else if (srvList.some((s) => !srvStopped.has(s.id))) srvLater();
+}
+
+// srvStart: once, from app start-up.
+function srvStart() {
+  // A server link opened as a page: its key goes from the address bar, and nothing else happens.
+  if (String(location.hash || "").startsWith("#server=")) history.replaceState(history.state, "", location.pathname + location.search);
+  document.addEventListener("visibilitychange", srvTick);
+  srvTick();
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { srvAsk, srvStateOf, srvPaintSelf, srvReload, srvStart };
+}

@@ -81,6 +81,8 @@
       <div id="image-banner-slot" hidden></div>
       <!-- Stopped-sessions banner (reboot session restore, stoppedbanner.js): empty and hidden until a restart left sessions stopped. Desktop and phone. -->
       <div id="stopped-banner-slot" hidden></div>
+      <!-- This machine and the person's other CuliBox machines (servers.js): empty and hidden while there is no other one. -->
+      <nav id="servers" aria-label="Servers" hidden></nav>
       <div id="sessions-pane">
         <div class="phd" id="sessions-phd">
           <button class="cv" id="sessions-cv" type="button" aria-expanded="true" aria-controls="sessions" title="Collapse sessions">&#9662;</button>
@@ -1306,6 +1308,7 @@
   <script src="/safetyhome.js"></script>
   <script src="/presence.js"></script>
   <script src="/serversmodel.js"></script>
+  <script src="/servers.js"></script>
   <script src="/sessionlink.js"></script>
   <script src="/app.js"></script>
 </body>

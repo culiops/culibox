@@ -78,6 +78,13 @@
      lives in the drawer once moved, and is still in the sidebar until the first
      use, so the rule is scoped to #sidebar and never hides it in #drawer). The
      ids out-rank app.css's .sessions-collapsed / .files-collapsed selectors. */
+  /* --- servers (servers.js) ------------------------------------------------ */
+  /* The person's CuliBox machines, above the list. The name gives way, the state never does. */
+  #sidebar > #servers { flex: none; padding: 5px 8px 8px; border-bottom: 1px solid var(--line); }
+  #sidebar > #servers .srv-h { padding: 0 8px; margin-bottom: 1px; font-size: var(--t-xs); line-height: var(--lh-xs); color: var(--muted); }
+  #sidebar > #servers .srv-row { min-height: 30px; font-size: var(--t-sm); }
+  #sidebar > #servers .srv-state { font-size: var(--t-xs); }
+
   #sidebar #sessions-pane { flex: 1 1 auto; min-height: 0; }
   /* The list is as tall as its rows, up to what is there; then it scrolls, with Past sessions still under it. */
   #sidebar #sessions-pane > #sessions { display: block; flex: 0 1 auto; }
