@@ -10,7 +10,7 @@
 //
 // Classic script: every top-level name starts with apprunUse. Read bare at call time: apprun.js (apprunSt, apprunMk, apprunBtn, apprunErr,
 // apprunAsk, apprunAlert, apprunSection, apprunPaint, apprunKeyed, apprunCardRead, apprunMore, APPRUN_FINDINGS_BAD, the view's
-// findingsAsk), apprunmodel.js (appRunStr, appRunObj, appRunPath,
+// findingsAsk, looked and histWarn), apprunmodel.js (appRunStr, appRunObj, appRunPath,
 // appRunFindingsPath, appRunFindingsRows), appsmodel.js (appsHostOffset, APPS_MONTHS) and app.js's api.
 
 const apprunUseChanged = "The skill changed since this report.";
@@ -23,20 +23,28 @@ const apprunUseWords = {
   newer_change: "Undo the newer change of this skill first.",
   running: "This run is still going.",
   failed: "The file could not be written. Nothing was changed.",
+  not_noted: "The skill was changed, but CuliBox could not note it. Press again.",
 };
 
-// apprunUseUnder: the findings being written or undone. It is not the view's: Read again, or the page opened again, must not offer one a
-// second time while it is under way.
+// apprunUseUnder: what was asked of the server and is not answered yet: a write on a finding of a run, an undo of a change (of the whole
+// app, as "Changed by you" is), and the run [Look again] asks for. It is not the view's: Read again, or the page opened again, must not
+// offer one a second time while it is under way. A write can wait long behind another one; the page sets no time limit on it.
 const apprunUseUnder = new Set();
-const apprunUseKey = (st, run, finding) => JSON.stringify([st.project, st.app, run, finding]);
-const apprunUseWriting = (finding) => apprunUseUnder.has(apprunUseKey(apprunSt, apprunSt.run, finding));
+// apprunUseKey: of a write (run, finding), of an undo (null, change id), of a Look again (run).
+const apprunUseKey = (st, ...what) => JSON.stringify([st.project, st.app, ...what]);
+const apprunUseAsked = (...what) => apprunUseUnder.has(apprunUseKey(apprunSt, ...what));
+const apprunUseWriting = (finding) => apprunUseAsked(apprunSt.run, finding);
+const apprunUseUndoing = (changeId) => apprunUseAsked(null, changeId);
 
 // apprunUseNew: what one view of a run holds: the changes CuliBox made for this app that are not undone, the line when they could not be
 // read, the refusals in that list (change id -> line) and one that has no row to stand in (said), the findings written whose answer no
-// read has brought yet (acted), Look again ("" | "starting" | "started") with its warning ({finding, text}), and the latest read asked
-// for (an older one that answers later is dropped).
-function apprunUseNew() {
-  return { changes: [], readErr: "", errs: new Map(), said: "", acted: new Set(), look: "", warn: null, seq: 0, reading: null };
+// read has brought yet (acted), whether Look again started a run ("" | "started") with its warning ({finding, text}), and the latest read
+// asked for (an older one that answers later is dropped). looked: a run started while this view was still being read.
+function apprunUseNew(looked) {
+  return {
+    changes: [], readErr: "", errs: new Map(), said: "", acted: new Set(), look: looked ? "started" : "", warn: looked ? looked.warn : null,
+    seq: 0, reading: null,
+  };
 }
 
 // apprunUseOf: the finding's use, {} when there is nothing this page knows how to draw.
@@ -96,13 +104,18 @@ function apprunUseParts(row) {
   }
   if (v.state === "used") {
     const id = appRunStr(v.change_id);
-    return {
-      before: [apprunUseNote(apprunUseSince(row, id))],
-      button: id ? apprunUseButton("Undo", writing, busy, () => apprunUseUndo(id, row.id, false), "use-undo:" + row.id) : null,
-    };
+    const before = [apprunUseNote(apprunUseSince(row, id))];
+    // Not now (a newer change of the skill, say): the server's reason stands where the button would.
+    if (v.can_undo === false) {
+      const why = appRunStr(v.why);
+      return { before, button: null, after: why ? [apprunUseNote(why, "muted")] : [] };
+    }
+    const undoing = writing || apprunUseUndoing(id);
+    const undo = () => apprunUseUndo(id, row.id, false);
+    return { before, button: id ? apprunUseButton("Undo", undoing, busy, undo, "use-undo:" + row.id) : null };
   }
   if (v.state === "changed") {
-    const look = st.use.look;
+    const look = apprunUseAsked(st.run) ? "starting" : st.use.look;
     // aria-disabled, not disabled: it keeps the keyboard while the run is asked for and after (apprunUseLook starts one only).
     const label = look === "starting" ? "Starting…" : look === "started" ? "Started" : "Look again";
     const button = apprunBtn(label, "btn btn-sm apprun-use-btn", () => apprunUseLook(row.id), "use-look:" + row.id);
@@ -130,7 +143,7 @@ function apprunUseChanges(st) {
     const row = apprunMk("div", "apprun-use-change");
     row.append(apprunMk("span", "apprun-use-skill", c.skill), apprunMk("span", "apprun-use-day t-sm muted", apprunUseDay(c.at)));
     if (c.canUndo) {
-      const writing = apprunUseWriting(c.finding);
+      const writing = apprunUseUndoing(c.id) || apprunUseWriting(c.finding);
       const busy = !!(st.findings && st.findings.busy && st.findings.busy.has(c.finding));
       row.append(apprunUseButton("Undo", writing, busy, () => apprunUseUndo(c.id, c.finding, true), "use-change:" + c.id));
     } else if (c.why) row.append(apprunMk("span", "apprun-use-why t-sm muted", c.why));
@@ -227,24 +240,38 @@ function apprunUseWrite(findingId) {
 function apprunUseUndo(changeId, findingId, listed) {
   apprunUseSend({
     finding: findingId, path: "/undo", body: { change_id: changeId }, what: "The change could not be undone",
-    change: listed ? changeId : "", from: listed ? "use-change:" + changeId : "use-undo:" + findingId, to: ["use:" + findingId],
+    change: changeId, listed, from: listed ? "use-change:" + changeId : "use-undo:" + findingId, to: ["use:" + findingId],
   });
 }
 
+// apprunUseView: the page as it is now, when it is still on this app (with run: still on this run), else null. Read again, or the page
+// opened again, may have made it anew since something was asked.
+function apprunUseView(st, run) {
+  const s = apprunSt;
+  return s && s.project === st.project && s.app === st.app && (run === undefined || s.run === run) ? s : null;
+}
+
+// apprunUseLanded: a view's first findings read may still be out, with what was there before: this waits until it is in (apprunFindings
+// waits on it first, so its rows are on the page by then).
+async function apprunUseLanded(view) {
+  if (view && view.findings && view.findings.state === "loading") await view.findingsAsk.catch(() => {});
+}
+
 // apprunUseSend: one write at a time on a finding. Its buttons stay off until the page was read again, so what is offered next is what the
-// file now holds. The end is drawn in the view open then, when it is still this run of this app. A refusal is said where the press was
-// (o.change: the list's row of that change), else in the finding's row, else under "Changed by you". One that comes when the person has
-// gone to All runs, or while the run is being read anew, may be dropped: the next read shows what the file holds. from and to are where
-// the keyboard goes: back to the pressed button after a refusal, on to the opposite button after a write.
+// file now holds. The end is drawn in the view open then: of a use when it is still this run, of an undo (o.change) on any run of the app.
+// A refusal is said where the press was (o.listed: the list's row of that change), else in the finding's row, else under "Changed by you".
+// One that comes when the person has gone to All runs, or while the run is being read anew, may be dropped: the next read shows what the
+// file holds. from and to are where the keyboard goes: back to the pressed button after a refusal, on to the opposite button after a write.
 async function apprunUseSend(o) {
   const st = apprunSt;
   if (!st || !st.use) return;
   const u = st.use;
   const run = st.run;
-  const key = apprunUseKey(st, run, o.finding);
+  const keys = [apprunUseKey(st, run, o.finding)];
+  if (o.change) keys.push(apprunUseKey(st, null, o.change));
   const f = st.findings && st.findings.state === "ok" ? st.findings : null;
-  if (apprunUseUnder.has(key) || (f && f.busy.has(o.finding))) return;
-  apprunUseUnder.add(key);
+  if (keys.some((k) => apprunUseUnder.has(k)) || (f && f.busy.has(o.finding))) return;
+  for (const k of keys) apprunUseUnder.add(k);
   if (f) f.errs.delete(o.finding);
   if (o.change) u.errs.delete(o.change);
   u.said = "";
@@ -257,48 +284,51 @@ async function apprunUseSend(o) {
     fail = e;
   }
   const view = () => {
-    const s = apprunSt;
-    return s && s.use && s.project === st.project && s.app === st.app && s.run === run ? s : null;
+    const s = apprunUseView(st, o.change ? undefined : run);
+    return s && s.use ? s : null;
   };
   let now = view();
   let unread = "";
-  // A view made meanwhile (now.use !== u) was read before the write ended: it is read again whatever the answer.
-  if (now && (!fail || fail.code === "changed" || now.use !== u)) {
-    // Its first findings read may still be out, with what was there before: it lands first (apprunFindings waits on it first).
-    if (now.findings.state === "loading") await now.findingsAsk.catch(() => {});
+  // After these refusals too the file is not what the page shows. A view made meanwhile (now.use !== u) was read before the end.
+  const moved = !!fail && (fail.code === "changed" || fail.code === "not_noted");
+  if (now && (!fail || moved || now.use !== u)) {
+    await apprunUseLanded(now);
     now = view();
-    if (now) unread = await apprunUseRead(now, run, true, o.finding);
+    if (now) unread = await apprunUseRead(now, now.run, true, o.finding);
   }
-  apprunUseUnder.delete(key);
+  for (const k of keys) apprunUseUnder.delete(k);
   now = view();
   if (!now) return;
   const rows = now.findings.state === "ok" ? [...now.findings.open, ...now.findings.setAside] : [];
   const row = rows.find((x) => x.id === o.finding);
   let said = unread;
   if (fail) said = apprunUseSaid(fail, o.what);
-  // Written, and no read brought the finding's new state: the pressed button must not be offered again.
-  else if (row && row.use && now.use.acted.has(o.finding)) row.use = Object.assign({}, row.use, { state: appRunStr(appRunObj(reply).state) });
+  else if (row && row.use && now.use.acted.has(o.finding)) {
+    // Written, and no read brought the finding's new state: the pressed button must not be offered again.
+    row.use = Object.assign({}, row.use, { state: appRunStr(appRunObj(reply).state) });
+  }
   if (said) {
-    if (o.change && now.use.changes.some((c) => c.id === o.change)) now.use.errs.set(o.change, said);
+    const inList = o.change && (o.listed || now.run !== run) && now.use.changes.some((c) => c.id === o.change);
+    if (inList) now.use.errs.set(o.change, said);
     else if (!row) now.use.said = said;
     else if (!(said === apprunUseChanged && apprunUseOf(row).state === "changed")) now.findings.errs.set(o.finding, said);
   }
   apprunPaint();
-  // After a "changed" the pressed button may be gone: [Look again] stands in its place.
-  if (fail) apprunUseKeyboard(o.from, "use-look:" + o.finding, "again");
-  else apprunUseKeyboard(...o.to, ...(o.change ? now.use.changes.map((c) => "use-change:" + c.id) : []), "again");
+  // After a refusal the pressed button may be gone: [Look again], or the opposite button, stands in its place.
+  if (fail) apprunUseKeyboard(o.from, "use-look:" + o.finding, ...o.to, "again");
+  else apprunUseKeyboard(...o.to, ...(o.listed ? now.use.changes.map((c) => "use-change:" + c.id) : []), "again");
 }
 
-// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run for the page. A refusal stands in the row that was
-// pressed, in the server's words.
+// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run at a time for a run's report. A refusal stands in
+// the row that was pressed, in the server's words.
 async function apprunUseLook(findingId) {
   const st = apprunSt;
   if (!st || !st.use || st.use.look) return;
-  const u = st.use;
-  const f = st.findings;
   const run = st.run;
-  u.look = "starting";
-  f.errs.delete(findingId);
+  const key = apprunUseKey(st, run);
+  if (apprunUseUnder.has(key)) return;
+  apprunUseUnder.add(key);
+  st.findings.errs.delete(findingId);
   apprunPaint();
   let reply = null;
   let fail = "";
@@ -307,18 +337,27 @@ async function apprunUseLook(findingId) {
   } catch (e) {
     fail = apprunErr(e, "The run could not be started");
   }
-  if (st !== apprunSt || st.run !== run || st.use !== u) return;
-  u.look = fail ? "" : "started";
-  if (fail) f.errs.set(findingId, fail);
-  else {
+  await apprunUseLanded(apprunUseView(st, run));
+  apprunUseUnder.delete(key);
+  const now = apprunUseView(st);
+  if (!now) return;
+  if (fail) {
+    // With that run not on screen it may be dropped: the button is offered again there.
+    if (now.run === run && now.findings && now.findings.state === "ok") now.findings.errs.set(findingId, fail);
+  } else {
     // What the card says when its Run now started but something beside it did not work (pfv-apps.js pfappPost).
-    const warning = appRunStr(appRunObj(reply).warning);
-    if (warning) u.warn = { finding: findingId, text: warning };
+    const text = appRunStr(appRunObj(reply).warning);
+    const warn = text ? { finding: findingId, text } : null;
+    // That run's view says Started; one still being read takes it when it is there (apprunFindings).
+    if (now.run === run && now.use) Object.assign(now.use, { look: "started", warn });
+    else if (now.run === run) now.looked = { run, warn };
+    // The row is not on screen: All runs says the warning.
+    if (now.run !== run || now.view === "history") now.histWarn = text;
     // All runs and the card are read anew: the run just started is in them.
-    st.hist = { rows: [], next: "", loaded: false, loading: false, err: "" };
-    apprunCardRead(st);
+    now.hist = { rows: [], next: "", loaded: false, loading: false, err: "" };
+    apprunCardRead(now);
     // Already on All runs: nothing else would read it, and the list would stay blank (apprunMore draws).
-    if (st.view === "history") {
+    if (now.view === "history") {
       apprunMore();
       return;
     }

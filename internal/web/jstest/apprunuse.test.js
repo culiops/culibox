@@ -76,7 +76,7 @@ async function page(o) {
   }
   Object.assign(doc, { createElement: (t) => new Node(t, doc), getElementById: (id) => els[id] || null, hidden: false, addEventListener() {} });
   const box = {
-    document: doc, console: { log() {}, warn() {}, error() {} }, copied: [], gets: [], posts: [],
+    document: doc, console: { log() {}, warn() {}, error() {} }, copied: [], gets: [], posts: [], sent: [],
     findings: (o && o.findings) || [], changes: (o && o.changes) || [], post: (o && o.post) || null, get: (o && o.get) || null,
     copyText: (text, done) => { box.copied.push(text); done(true); },
     setTimeout: () => 1, clearTimeout: () => {},
@@ -86,6 +86,7 @@ async function page(o) {
       if (opt && opt.method === "POST") {
         const body = JSON.parse(opt.body);
         box.posts.push([p, body]);
+        box.sent.push(opt);
         assert.strictEqual(opt.credentials, "same-origin");
         assert.strictEqual(opt.headers["Content-Type"], "application/json");
         return box.post ? box.post(p, body) : {};
@@ -487,6 +488,57 @@ test("written, but the findings come back with an error or without the row: not 
   }
 });
 
+test("not_noted: the skill was changed but not noted: said so and the page read again, never that nothing was changed", async () => {
+  const words = "The skill was changed, but CuliBox could not note it. Press again.";
+  const lost = () => { throw refused("not_noted", "The file could not be written. Nothing was changed.", 500); };
+  const t = await page({ findings: [FINDING("a", CAN())] });
+  t.box.post = () => { t.box.findings = [FINDING("a", USED())]; t.box.changes = [CHANGE()]; lost(); };
+  btn(t.row(), "Use this").focus();
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), [words]);
+  assert.strictEqual(t.reads(), 2);
+  assert.strictEqual(t.changes().length, 1);
+  assert.strictEqual(t.focused(), btn(t.row(), "Undo"), "the pressed button is gone");
+  assert.ok(!t.body.textContent.includes("Nothing was changed"));
+  // The read after it fails: still the same words, and the button to press again is there.
+  const u = await page({ findings: [FINDING("a", CAN())], post: lost });
+  u.box.get = (p) => { if (p.endsWith("/findings")) throw refused("", "down", 500); };
+  btn(u.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(errs(u.row()), [words]);
+  assert.strictEqual(btn(u.row(), "Use this").disabled, false);
+  // And an Undo from the list.
+  const v = await page({ findings: [], changes: [CHANGE()], post: lost });
+  btn(v.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(v.changes()[0]), [words]);
+  assert.strictEqual(v.reads(), 2);
+});
+
+test("used, and the server says it cannot be undone now: why stands where Undo would, under the warning", async () => {
+  const why = "<b>Undo the newer change of this skill first.</b>";
+  const used = (over) => Object.assign(USED(), over);
+  const t = await page({ findings: [FINDING("a", used({ can_undo: false, why })), FINDING("b", used({ can_undo: false })),
+    FINDING("c", used({ can_undo: true, why: "not shown" })), FINDING("d", used({ can_undo: "no" }))] });
+  assert.deepStrictEqual(fromWarn(t.edit(0)), [["p", "Removes a line."], ["p", why]]);
+  assert.deepStrictEqual(labels(t.row(0)), []);
+  assert.deepStrictEqual(fromWarn(t.edit(1)), [["p", "Removes a line."]]);
+  assert.deepStrictEqual(labels(t.row(1)), []);
+  for (const i of [2, 3]) assert.deepStrictEqual(fromWarn(t.edit(i)), [["p", "Removes a line."], ["button", "Undo"]], "row " + i);
+});
+
+test("a press that waits behind another stays Writing…: the page puts no time limit on a write", async () => {
+  const held = [];
+  const t = await page({ findings: [FINDING("a", CAN()), FINDING("b", USED())], post: () => { const d = deferred(); held.push(d); return d.p; } });
+  btn(t.row(0), "Use this").click();
+  btn(t.row(1), "Undo").click();
+  await tick(40);
+  assert.deepStrictEqual([0, 1].map((i) => buttons(t.row(i))[0].textContent), ["Writing…", "Writing…"]);
+  assert.strictEqual(t.box.sent.length, 2);
+  for (const opt of t.box.sent) assert.deepStrictEqual(Object.keys(opt).sort(), ["body", "credentials", "headers", "method"]);
+});
+
 // --- Look again -------------------------------------------------------------------------------------------------------------------------
 
 test("Look again starts exactly what Run now starts, once, and says that it did", async () => {
@@ -555,6 +607,91 @@ test("a warning with the started run is shown in the row that was pressed, as th
   const warned = (i) => byCls(t.row(i), "apprun-warn").filter((n) => n.textContent === warning);
   assert.deepStrictEqual([warned(0).length, warned(1).length], [0, 1]);
   assert.strictEqual(warned(1)[0].getAttribute("role"), "alert");
+});
+
+test("Read again, or the page opened again, while Look again is asked: still Starting…, one run, and the end is drawn there", async () => {
+  for (const again of [async (t) => { btn(t.body, "Read again").click(); await tick(); }, (t) => open(t, RUN)]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+    btn(t.row(), "Look again").click();
+    await again(t);
+    const starting = btn(t.row(), "Starting…");
+    assert.strictEqual(starting.getAttribute("aria-disabled"), "true");
+    starting.click();
+    await tick();
+    assert.strictEqual(t.box.posts.length, 1);
+    d.ok({ app: {}, warning: "not recorded" });
+    await tick();
+    assert.strictEqual(btn(t.row(), "Started").getAttribute("aria-disabled"), "true");
+    assert.ok(t.row().textContent.includes("not recorded"));
+  }
+});
+
+test("Look again answered while the new view is still being read: it says Started once the view is there", async () => {
+  for (const what of ["/runs/" + RUN, "/findings"]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+    btn(t.row(), "Look again").click();
+    const slow = deferred();
+    let had;
+    t.box.get = (p) => {
+      if (!p.endsWith(what) || had) return undefined;
+      had = what === "/findings" ? { findings: plain(t.box.findings) }
+        : { run: { id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }, steps: [], map: [], has_report: false };
+      return slow.p;
+    };
+    btn(t.body, "Read again").click();
+    await tick();
+    d.ok({ app: {}, warning: "not recorded" });
+    await tick();
+    slow.ok(had);
+    await tick();
+    assert.ok(btn(t.row(), "Started"), what);
+    assert.ok(t.row().textContent.includes("not recorded"), what);
+    assert.strictEqual(t.box.posts.length, 1);
+  }
+});
+
+test("Look again refused after Read again: the new view says so and offers it again", async () => {
+  for (const slowFindings of [false, true]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+    btn(t.row(), "Look again").click();
+    const held = slowFindings ? heldFindings(t) : [];
+    btn(t.body, "Read again").click();
+    await tick();
+    d.no(refused("refused", "no runs left today"));
+    await tick();
+    for (const h of held) h.answer();
+    await tick();
+    assert.deepStrictEqual(errs(t.row()), ["no runs left today"], "slow " + slowFindings);
+    assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
+  }
+});
+
+test("a warning that arrives while the person is on All runs is shown there, until a run is opened", async () => {
+  const warning = "It runs, but that could not be recorded.";
+  const list = { runs: [{ id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }] };
+  const shown = (t) => byCls(t.body, "apprun-warn").filter((n) => n.textContent === warning);
+  // From the run's page, and from the page closed and opened again on its history.
+  for (const leave of [async (t) => { btn(t.body, "All runs").click(); await tick(); }, (t) => open(t, "")]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+    t.box.get = (p) => (p.startsWith(APP + "/runs?") ? list : undefined);
+    btn(t.row(), "Look again").click();
+    await leave(t);
+    assert.strictEqual(shown(t).length, 0);
+    d.ok({ app: {}, warning });
+    await tick();
+    assert.strictEqual(shown(t).length, 1);
+    assert.strictEqual(shown(t)[0].getAttribute("role"), "alert");
+    assert.strictEqual(byCls(t.body, "apprun-run").length, 1);
+    byCls(t.body, "apprun-run")[0].click();
+    await tick();
+    btn(t.body, "All runs").click();
+    await tick();
+    assert.strictEqual(shown(t).length, 0);
+  }
 });
 
 // --- Changed by you -------------------------------------------------------------------------------------------------------------------------
@@ -655,6 +792,63 @@ test("a refusal whose change and finding are both gone is said under Changed by 
   btn(t.changes()[0], "Undo").click();
   await tick();
   assert.deepStrictEqual(errs(t.body), []);
+});
+
+test("an Undo under way is Writing… on every run of the app, and its end reads the run on screen again", async () => {
+  // From the list, or from the finding's row.
+  for (const press of [(t) => btn(t.changes()[0], "Undo").click(), (t) => btn(t.row(), "Undo").click()]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()], post: () => d.p });
+    press(t);
+    t.box.findings = [FINDING("z", USED())]; // another run's report, with a row of the same change
+    await open(t, OTHER);
+    const undo = [btn(t.changes()[0], "Writing…"), btn(t.row(), "Writing…")];
+    assert.deepStrictEqual(undo.map((b) => !!b && b.disabled), [true, true]);
+    for (const b of undo) b.onclick();
+    await tick();
+    assert.strictEqual(t.box.posts.length, 1);
+    t.box.findings = [FINDING("z", CAN())];
+    t.box.changes = [];
+    const reads = t.reads();
+    d.ok({ finding_id: "a", state: "can" });
+    await tick();
+    assert.strictEqual(t.changes().length, 0);
+    assert.strictEqual(t.reads(), reads + 1);
+    assert.ok(btn(t.row(), "Use this"));
+  }
+});
+
+test("an Undo refused while another run is on screen is said in the list's row", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()], post: () => d.p });
+  btn(t.row(), "Undo").click();
+  t.box.findings = [];
+  await open(t, OTHER);
+  d.no(refused("newer_change"));
+  await tick();
+  assert.deepStrictEqual(errs(t.changes()[0]), ["Undo the newer change of this skill first."]);
+  assert.strictEqual(btn(t.changes()[0], "Undo").disabled, false);
+});
+
+// --- a findings reply that is late -----------------------------------------------------------------------------------------------------------
+
+test("a findings reply older than the newest one asked for is dropped, an answer or a failure", async () => {
+  for (const late of [(h) => h.answer(), (h) => h.fail(refused("", "down", 500))]) {
+    const t = await page({ findings: [FINDING("a", CAN())] });
+    const held = heldFindings(t);
+    btn(t.body, "Read again").click();
+    await tick();
+    t.box.findings = [DONE("a")];
+    btn(t.body, "Read again").click();
+    await tick();
+    assert.strictEqual(held.length, 2);
+    held[1].answer();
+    await tick();
+    late(held[0]);
+    await tick();
+    assert.deepStrictEqual(marked(t, 0), IN_SKILL);
+    assert.deepStrictEqual(errs(t.body), []);
+  }
 });
 
 // --- the file -------------------------------------------------------------------------------------------------------------------------------

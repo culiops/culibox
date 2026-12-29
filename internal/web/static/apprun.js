@@ -39,7 +39,9 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   wantReport (Latest report: scroll to the report and focus it once it is drawn),
 //   findings (null | {state: "none" | "loading" | "err" | "ok", msg, error, open, setAside, asideOpen, busy (finding ids being saved), errs (id -> refusal line)}:
 //   the findings of the run's report.json and the buttons that mark them),
-//   use (null | apprunuse.js apprunUseNew: what CuliBox wrote into skills for this app, and the writes under way).
+//   use (null | apprunuse.js apprunUseNew: what CuliBox wrote into skills for this app; the writes under way are apprunUseUnder's, outside
+//   the view), findingsAsk (the latest findings read asked for), looked (null | a run Look again started while this run was being read),
+//   histWarn (the warning of such a run, said on All runs).
 let apprunSt = null;
 
 // A running run is read again this often while its page is on screen in a shown tab (the Apps card's pace, pfv-apps.js PFAPP_POLL_MS).
@@ -103,7 +105,7 @@ function apprunOpen(card, run, opts) {
     project: c.project, app: c.app, card: c, view: "history", hist: { rows: [], next: "", loaded: false, loading: false, err: "" },
     run: "", detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approving: false, approveErr: "", see: false,
     pollTimer: null, polling: false, opening: "", openingRun: "", openErr: null, wantReport: !!(opts && opts.focus === "report"),
-    findings: null, use: null,
+    findings: null, use: null, looked: null, histWarn: "",
   };
   if (typeof openDialog === "function") openDialog(APPRUN_ID);
   else if (!d.open && typeof d.showModal === "function") d.showModal();
@@ -191,7 +193,7 @@ async function apprunShowRun(run) {
   const st = apprunSt;
   if (!st) return;
   apprunStopPoll(st);
-  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", see: false, openErr: null, findings: null, use: null });
+  Object.assign(st, { view: "detail", run, detail: null, detailErr: "", node: "", outputs: new Map(), report: null, approveErr: "", see: false, openErr: null, findings: null, use: null, histWarn: "" });
   apprunPaint();
   let d;
   try {
@@ -335,19 +337,22 @@ async function apprunReport(st, run) {
 async function apprunFindings(st, run) {
   if (!appRunWantsFindings(st.detail)) return;
   st.findings = { state: "loading" };
-  st.use = apprunUseNew();
+  const use = apprunUseNew(st.looked && st.looked.run === run ? st.looked : null);
+  st.use = use;
+  st.looked = null;
   apprunUseRead(st, run, false).then(() => apprunPaint()); // not one with the findings: neither waits for the other
   let r;
   try {
     st.findingsAsk = apprunAsk(appRunFindingsPath(st.project, st.app, run)); // a write that ends meanwhile waits on it (apprunUseSend)
     r = await st.findingsAsk;
   } catch (e) {
-    if (st !== apprunSt || st.run !== run) return;
+    // st.use !== use: the run was read anew, or another one opened, since this read was asked: its answer is old.
+    if (st !== apprunSt || st.use !== use) return;
     st.findings = e && e.status === 404 ? { state: "none" } : { state: "err", msg: apprunErr(e, "The findings could not be read") };
     apprunPaint();
     return;
   }
-  if (st !== apprunSt || st.run !== run) return;
+  if (st !== apprunSt || st.use !== use) return;
   const rows = appRunFindingsRows(r);
   st.findings = { state: "ok", error: rows.error, open: rows.open, setAside: rows.setAside, asideOpen: false, busy: new Set(), errs: new Map() };
   apprunPaint();
@@ -636,6 +641,11 @@ function apprunAlert(text) {
 function apprunHistoryNodes(st) {
   const h = st.hist;
   const out = [apprunTools(apprunBtn("Read again", "btn btn-sm", () => apprunAgain(), "again"))];
+  if (st.histWarn) {
+    const warn = apprunMk("p", "apprun-warn t-sm", st.histWarn);
+    warn.setAttribute("role", "alert");
+    out.push(warn);
+  }
   if (h.err) out.push(apprunAlert(h.err));
   if (!h.loaded && h.loading) out.push(apprunMk("p", "apprun-wait t-sm muted", "Reading the runs…"));
   else if (h.loaded && !h.rows.length) out.push(apprunMk("p", "apprun-empty t-sm muted", "No runs yet"));
