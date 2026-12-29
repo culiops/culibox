@@ -1227,3 +1227,88 @@ func TestUndoEditCutOff(t *testing.T) {
 		done(t, u, id)
 	})
 }
+
+// inFile reports that every change's new words are in the skill.
+func (u *useRig) inFile(f ReportFinding) bool {
+	text := u.read()
+	return !slices.ContainsFunc(f.Edit.Changes, func(c findings.Change) bool { return !strings.Contains(text, c.New) })
+}
+
+// A press is answered done only when the words are in the file. A suggestion that a later one took back, with others
+// used on top since, is not: the file never is its old text again, and yet the digests lead down to its write.
+func TestUseEditAgainAfterItWasTakenBack(t *testing.T) {
+	// ship is a third suggestion, of a line that no other one touches.
+	ship := finding("f4", useText, "- Send it.", "- Send it on Friday.")
+	// shortLong undoes longer's words in words of its own report: made from the file that shorter and longer made.
+	noLonger := finding("f5", wantBoth, "- Read the whole log.", "- Read the log.")
+	for name, c := range map[string]struct {
+		before []ReportFinding
+		again  []ReportFinding
+	}{
+		"its reverse, then a third":  {[]ReportFinding{shorter(), back(), longer()}, []ReportFinding{shorter()}},
+		"twice reversed":             {[]ReportFinding{shorter(), back(), shorter(), back(), longer()}, []ReportFinding{shorter()}},
+		"two, each reversed":         {[]ReportFinding{shorter(), longer(), noLonger, back(), ship}, []ReportFinding{shorter(), longer()}},
+		"reversed on top of another": {[]ReportFinding{shorter(), longer(), back()}, []ReportFinding{shorter()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			for _, f := range c.before {
+				u.mustUse(f)
+			}
+			for _, f := range c.again {
+				if u.inFile(f) {
+					t.Fatalf("the words of %s are in the file before the press: %q", f.ID, u.read())
+				}
+				n := len(u.changes())
+				u.mustUse(f)
+				if !u.inFile(f) || len(u.changes()) != n+1 {
+					t.Fatalf("%s answered done: %d changes (%d before), file %q", f.ID, len(u.changes()), n, u.read())
+				}
+				// And the press that follows it is a second press.
+				u.mustUse(f)
+				if len(u.changes()) != n+1 {
+					t.Fatalf("a second press of %s wrote again", f.ID)
+				}
+			}
+		})
+	}
+}
+
+// Words that another change wrote over are not in the file either, though nothing took the file back.
+func TestUseEditWordsWrittenOver(t *testing.T) {
+	u := newUseRig(t)
+	u.mustUse(shorter())
+	u.mustUse(finding("f6", wantShort, "- Write five lines at most.", "- Write three lines."))
+	file := u.read()
+	if err := u.use(shorter()); !errors.Is(err, ErrSkillChanged) || u.read() != file || len(u.changes()) != 2 {
+		t.Fatalf("error %v, file %q", err, u.read())
+	}
+}
+
+// A suggestion that takes a line out has no new words to look for, so only the way of the digests says that it was
+// taken back before that line was written over.
+func TestUseEditRemovalTakenBack(t *testing.T) {
+	u := newUseRig(t)
+	gone := finding("f1", useText, "- Send it.\n", "")
+	removed := strings.Replace(useText, "- Send it.\n", "", 1)
+	u.mustUse(gone)
+	u.mustUse(finding("f7", removed, "- Write it short.\n", "- Write it short.\n- Send it.\n"))
+	u.mustUse(finding("f8", useText, "- Send it.", "- Send it on Friday."))
+	file := u.read()
+	if err := u.use(gone); !errors.Is(err, ErrSkillChanged) || u.read() != file || len(u.changes()) != 3 {
+		t.Fatalf("error %v, file %q", err, u.read())
+	}
+}
+
+// Two changes that swap words fit their own result again: a second press must still be a second press.
+func TestUseEditSwapPressedTwice(t *testing.T) {
+	u := newUseRig(t)
+	swap := finding("f1", useText, "Read the log", "Send it")
+	swap.Edit.Changes = append(swap.Edit.Changes, findings.Change{Old: "Send it", New: "Read the log"})
+	u.mustUse(swap)
+	file := u.read()
+	u.mustUse(swap)
+	if u.read() != file || len(u.changes()) != 1 {
+		t.Fatalf("a second press wrote: %q", u.read())
+	}
+}

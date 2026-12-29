@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -112,23 +113,14 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 	defer file.Close()
 	sha := file.SHA()
 	written := changesIn(rows, sha)
-
-	// A second press: these very words are in the file by an earlier one.
-	for _, r := range rows {
-		if r.FindingID != f.ID || !written[r.ID] || r.BeforeSHA == sha {
-			continue
-		}
-		if same, err := e.wroteWords(r, f.Edit.Changes); err != nil {
-			return err
-		} else if same {
-			e.dropRepeats(rows, written, r)
-			return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
-		}
-	}
-
-	text, err := findings.ApplyEdit(file.Text(), f.Edit.Changes)
+	by, text, err := e.tryEdit(rows, file, f)
 	if err != nil {
-		return e.wordsDoNotFit(rows, sha, to.Base, f.Edit.Changes)
+		return err
+	}
+	// A second press: these very words are in the file by an earlier one.
+	if by != nil {
+		e.dropRepeats(rows, written, *by)
+		return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
 	}
 	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
 		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
@@ -389,8 +381,54 @@ func acceptedSkill(rows []store.SkillChange, base string) []string {
 	return accept
 }
 
-// changesIn is the ids of the changes in rows (skillChanges) that led to a file with the digest sha. A change whose
-// BeforeSHA is sha is among them only when a later one took it back: its words are not in the file.
+// tryEdit is what a press of f comes to on file, a skill with the changes rows (skillChanges): by is the change by
+// which f's words are in the file already; else text is the file with them written in; else err says why they cannot be.
+func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportFinding) (by *store.SkillChange, text string, err error) {
+	sha := file.SHA()
+	text, unfit := findings.ApplyEdit(file.Text(), f.Edit.Changes)
+	// The file as a write of these words left it holds them, though changes that swap words would fit it again. Under
+	// later writes they are in it only when each new words are there and the edit does not fit.
+	held := unfit != nil && holdsNew(file.Text(), f.Edit.Changes)
+	in := wordsIn(rows, sha)
+	for i, r := range rows {
+		if r.FindingID != f.ID || !in[r.ID] || r.Place != file.Place() || r.AfterSHA != sha && !held {
+			continue
+		}
+		if same, err := e.wroteWords(r, f.Edit.Changes); err != nil {
+			return nil, "", err
+		} else if same {
+			return &rows[i], "", nil
+		}
+	}
+	if unfit != nil {
+		return nil, "", e.wordsDoNotFit(rows, sha, f.Edit.Apply.Base, f.Edit.Changes)
+	}
+	return nil, text, nil
+}
+
+// holdsNew reports that the new words of every change are in text: a later write can have written over them.
+func holdsNew(text string, changes []findings.Change) bool {
+	return !slices.ContainsFunc(changes, func(c findings.Change) bool { return !strings.Contains(text, c.New) })
+}
+
+// wordsIn is changesIn without the changes that were taken back since: on the way from the file down to such a change,
+// the file it was made from is passed again.
+func wordsIn(rows []store.SkillChange, sha string) map[string]bool {
+	in, passed := map[string]bool{}, map[string]bool{}
+	for _, r := range rows {
+		if r.AfterSHA == sha {
+			passed[sha] = true
+			if !passed[r.BeforeSHA] {
+				in[r.ID] = true
+			}
+			sha = r.BeforeSHA
+		}
+	}
+	return in
+}
+
+// changesIn is the ids of the changes in rows (skillChanges) that led to a file with the digest sha, those that were
+// taken back since among them (wordsIn leaves them out).
 func changesIn(rows []store.SkillChange, sha string) map[string]bool {
 	in := map[string]bool{}
 	for _, r := range rows {

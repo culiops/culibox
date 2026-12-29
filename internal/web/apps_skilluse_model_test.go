@@ -187,6 +187,9 @@ func TestSkillUseModel(t *testing.T) {
 				}
 				err, stopped := press(func() error { return u.use(f) })
 				m.outcome("use", err, stopped)
+				if !stopped && err == nil && !m.holds(f) {
+					fail("a use of %s answered done and its words are not in the file", f.ID)
+				}
 				switch {
 				case stopped, errors.Is(err, ErrSkillNotNoted):
 				case err != nil:
@@ -216,6 +219,15 @@ func TestSkillUseModel(t *testing.T) {
 				}
 				err, stopped := press(func() error { return u.undo(c.ID) })
 				m.outcome("undo", err, stopped)
+				// No Undo is done under a newer change: one that left the file as it was when the button was pressed. An Undo
+				// that was stopped after its write is the exception, as the old words are then its own.
+				if !stopped && err == nil && c.UndoneAt.IsZero() && !(c.Undoing && skillSHA(before) == c.BeforeSHA) {
+					for _, r := range all[:slices.IndexFunc(all, func(r store.SkillChange) bool { return r.ID == c.ID })] {
+						if r.UndoneAt.IsZero() && r.AfterSHA == skillSHA(before) {
+							fail("an Undo of %s was done under the newer change %s", m.name(c), m.name(r))
+						}
+					}
+				}
 				if (stopped || errors.Is(err, ErrSkillNotNoted)) && m.file != before && m.rnd.IntN(2) == 0 {
 					again = c.ID
 				}
@@ -261,7 +273,7 @@ func TestSkillUseModel(t *testing.T) {
 				}
 				m.counts["pressed again"]++
 			}
-			m.invariants(fail)
+			m.invariants(suggestions, fail)
 		}
 	}
 	t.Logf("%v", m.counts)
@@ -273,9 +285,26 @@ func TestSkillUseModel(t *testing.T) {
 	}
 }
 
+// holds reports that f's words are in the file: each suggestion here has words of its own, or those of the file it
+// started from.
+func (m *model) holds(f ReportFinding) bool {
+	return !slices.ContainsFunc(f.Edit.Changes, func(c findings.Change) bool { return !strings.Contains(m.file, c.New) })
+}
+
 // invariants hold after every step.
-func (m *model) invariants(fail func(string, ...any)) {
+func (m *model) invariants(suggestions []ReportFinding, fail func(string, ...any)) {
 	all := m.changes()
+	// What the page calls used is in the file. A press and the page ask the same (tryEdit).
+	for _, f := range suggestions {
+		rows, err := m.e.skillChanges(m.in.ID, useSkill, "project")
+		if err != nil {
+			fail("read: %v", err)
+		}
+		by, _, err := m.e.tryEdit(rows, modelFile{m, m.file}, f)
+		if by != nil && (err != nil || !m.holds(f)) {
+			fail("%s is called used and its words are not in the file (%v)", f.ID, err)
+		}
+	}
 	// No write loses its row: an old copy goes only with an Undo.
 	for w := range m.written {
 		if !slices.ContainsFunc(all, func(c store.SkillChange) bool { return c.BeforeSHA == w[0] && c.AfterSHA == w[1] }) {
