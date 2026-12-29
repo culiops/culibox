@@ -126,6 +126,12 @@ func hashToken(plain string) string {
 // Create mints a new token, persists its hash + metadata, and returns the
 // plaintext exactly once. 28 base62 chars ≈ 166 bits of entropy.
 func (s *TokenStore) Create(name string) (string, TokenInfo, error) {
+	return s.CreateBefore(name, nil)
+}
+
+// CreateBefore is Create that first calls before (when not nil) with the new
+// token's metadata, so a caller can record it: an error makes no token.
+func (s *TokenStore) CreateBefore(name string, before func(TokenInfo) error) (string, TokenInfo, error) {
 	body, err := randString(28)
 	if err != nil {
 		return "", TokenInfo{}, err
@@ -138,6 +144,11 @@ func (s *TokenStore) Create(name string) (string, TokenInfo, error) {
 	rec := &tokenRec{
 		TokenInfo: TokenInfo{ID: id, Name: name, CreatedAt: s.now().Unix()},
 		Hash:      hashToken(plain),
+	}
+	if before != nil {
+		if err := before(rec.TokenInfo); err != nil {
+			return "", TokenInfo{}, err
+		}
 	}
 	s.mu.Lock()
 	s.m[id] = rec

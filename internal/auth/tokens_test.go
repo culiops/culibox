@@ -258,3 +258,34 @@ func TestRevokeWritesAtOnce(t *testing.T) {
 		t.Fatal("a revoked key verifies after a restart")
 	}
 }
+
+// before runs with the id the key will have and before anything is saved; its
+// error makes no key.
+func TestCreateBefore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	s, err := OpenTokenStoreWith(path, TokenOptions{Prefix: "cbs_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("no audit")
+	if plain, _, err := s.CreateBefore("link", func(TokenInfo) error { return boom }); !errors.Is(err, boom) || plain != "" {
+		t.Fatalf("err = %v, and a key was returned: %v", err, plain != "")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(s.List()) != 0 {
+		t.Fatal("a refused key was saved")
+	}
+	var seen TokenInfo
+	plain, info, err := s.CreateBefore("link", func(i TokenInfo) error {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("the file was written before the check")
+		}
+		seen = i
+		return nil
+	})
+	if err != nil || seen != info || info.ID == "" {
+		t.Fatalf("err %v, seen %+v, info %+v", err, seen, info)
+	}
+	if _, ok := s.Verify(plain); !ok {
+		t.Fatal("the key does not verify")
+	}
+}

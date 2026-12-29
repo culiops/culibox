@@ -1,0 +1,114 @@
+package web
+
+import (
+	"log"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/culiops/culibox/internal/auth"
+	"github.com/culiops/culibox/internal/broker"
+)
+
+// The links that show this machine in the sidebar of another CuliBox. Each is
+// one status key (see StatusKeys); the page builds the link from the key and
+// this machine's address.
+
+const (
+	statusLinksPath       = "/api/status-links"
+	statusLinkKind        = "server_link"
+	statusLinkMax         = 20
+	statusLinkBrowserOnly = "links to this machine need this page's signed-in browser session"
+	statusLinkFailedMsg   = "Could not change the links. The full error is in the CuliBox log."
+)
+
+// statusLinkAddress is the address to put in a link when the page itself was
+// opened on loopback: the first allowed host another machine can open, https for
+// a name (a front door holds the certificate) and http for an IP. "" = none.
+func (s *Server) statusLinkAddress() string {
+	for _, h := range s.AllowedHosts {
+		name := h
+		if n, _, err := net.SplitHostPort(h); err == nil {
+			name = n
+		}
+		ip := net.ParseIP(strings.Trim(name, "[]"))
+		switch {
+		case name == "" || strings.EqualFold(name, "localhost"):
+		case ip == nil:
+			return "https://" + h
+		case !ip.IsLoopback() && !ip.IsUnspecified():
+			return "http://" + h
+		}
+	}
+	return ""
+}
+
+func (s *Server) recordStatusLink(action, id string) error {
+	return s.StatusAudit.RecordCred(broker.CredEvent{Action: action, Kind: statusLinkKind, Name: id, Actor: storeActor})
+}
+
+// handleStatusLinks lists the links (GET) or makes one (POST). The key is in the
+// reply of that one POST and nowhere else.
+func (s *Server) handleStatusLinks(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		// A same-origin GET carries no Origin, which browserOnly asks for.
+		if credKindOf(r) != credCookie {
+			writeErr(w, http.StatusForbidden, statusLinkBrowserOnly)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"links": s.StatusKeys.List(), "address": s.statusLinkAddress()})
+	case http.MethodPost:
+		if !browserOnly(w, r, statusLinkBrowserOnly) {
+			return
+		}
+		s.statusLinksMu.Lock()
+		defer s.statusLinksMu.Unlock()
+		if len(s.StatusKeys.List()) >= statusLinkMax {
+			writeErrCode(w, http.StatusConflict, "Too many links. Remove one first.", "cap")
+			return
+		}
+		key, info, err := s.StatusKeys.CreateBefore("link", func(i auth.TokenInfo) error {
+			return s.recordStatusLink("added", i.ID)
+		})
+		if err != nil {
+			log.Printf("server links: make: %v", err)
+			writeErrCode(w, http.StatusInternalServerError, statusLinkFailedMsg, "failed")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"key": key, "info": info})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+// handleStatusLink removes one link (DELETE /api/status-links/{id}). The other
+// machine is refused from its next request on.
+func (s *Server) handleStatusLink(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !browserOnly(w, r, statusLinkBrowserOnly) {
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, statusLinksPath+"/")
+	s.statusLinksMu.Lock()
+	defer s.statusLinksMu.Unlock()
+	if !slices.ContainsFunc(s.StatusKeys.List(), func(i auth.TokenInfo) bool { return i.ID == id }) {
+		writeErrCode(w, http.StatusNotFound, "That link is already gone.", "not_found")
+		return
+	}
+	err := s.recordStatusLink("removed", id)
+	if err == nil {
+		err = s.StatusKeys.Revoke(id)
+	}
+	if err != nil {
+		log.Printf("server links: remove: %v", err)
+		writeErrCode(w, http.StatusInternalServerError, statusLinkFailedMsg, "failed")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
