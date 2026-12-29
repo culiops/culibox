@@ -180,6 +180,8 @@ func TestStatusLinksAddress(t *testing.T) {
 		{"https://pc.example.com:9443", []string{"127.0.0.1:8899", "pc.example.com:9443"}},
 		{"http://100.64.0.7:9000", []string{"100.64.0.7:9000", "127.0.0.1:9000"}},
 		{"http://100.64.0.7", []string{"100.64.0.7"}},
+		{"", []string{"8.8.8.8:9000"}}, // http over the internet: the other machine refuses it
+		{"https://pc.example.com", []string{"8.8.8.8:9000", "pc.example.com"}},
 		{"http://[fd7a::1]:9000", []string{"[fd7a::1]:9000"}},
 	} {
 		// The rig's own host must stay allowed; ask the function itself.
@@ -189,7 +191,7 @@ func TestStatusLinksAddress(t *testing.T) {
 		}
 	}
 	g.s.AllowedHosts = []string{host, "pc.example.com"}
-	if got := g.links(t).Address; got != "http://"+host {
+	if got := g.links(t).Address; got != "https://pc.example.com" { // host is a public IP
 		t.Errorf("the reply has address %q", got)
 	}
 }

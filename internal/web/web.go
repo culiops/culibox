@@ -24,6 +24,7 @@ import (
 	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/servers"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/tokendetect"
 	"github.com/culiops/culibox/internal/wsroots"
@@ -66,6 +67,9 @@ type Server struct {
 	statusLinksMu sync.Mutex
 	// HostName is the machine's own name, sent to another CuliBox while EnvLabel is empty.
 	HostName string
+	// Servers is the list of the person's other CuliBox machines behind
+	// /api/servers. nil = no route.
+	Servers *servers.Service
 	// Password is the master password checked at /login (single operator; sourced
 	// from the env var named by config's password_env). Never logged.
 	Password string
@@ -671,6 +675,9 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.LinkTrust != nil {
 		protected.HandleFunc("/api/link-trust", s.handleLinkTrust)
+	}
+	if s.Servers != nil {
+		protected.HandleFunc(serversPath, s.handleServers)
 	}
 	if s.StatusKeys != nil {
 		protected.HandleFunc(statusLinksPath, s.handleStatusLinks)

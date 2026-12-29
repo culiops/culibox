@@ -51,6 +51,7 @@ import (
 	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/servers"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/storerefs"
@@ -1258,6 +1259,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StatusKeys:       statusKeys,
 		StatusAudit:      storeAudit,
 		HostName:         hostName,
+		Servers:          servers.NewService(dataDir, web.ServersAudit(storeAudit), time.Now),
 		Password:         login.Secret,
 		Profiles:         pm,
 		Home:             home,

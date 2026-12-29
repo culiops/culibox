@@ -9,6 +9,7 @@ import (
 
 	"github.com/culiops/culibox/internal/auth"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/servers"
 )
 
 // The links that show this machine in the sidebar of another CuliBox. Each is
@@ -24,21 +25,26 @@ const (
 )
 
 // statusLinkAddress is the address to put in a link when the page itself was
-// opened on loopback: the first allowed host another machine can open, https for
-// a name (a front door holds the certificate) and http for an IP. "" = none.
+// opened on loopback: the first allowed host another machine can open and would
+// take, https for a name (a front door holds the certificate) and http for an IP.
+// "" = none.
 func (s *Server) statusLinkAddress() string {
 	for _, h := range s.AllowedHosts {
 		name := h
 		if n, _, err := net.SplitHostPort(h); err == nil {
 			name = n
 		}
-		ip := net.ParseIP(strings.Trim(name, "[]"))
-		switch {
-		case name == "" || strings.EqualFold(name, "localhost"):
-		case ip == nil:
-			return "https://" + h
-		case !ip.IsLoopback() && !ip.IsUnspecified():
-			return "http://" + h
+		scheme := "https://"
+		if ip := net.ParseIP(strings.Trim(name, "[]")); ip != nil {
+			if ip.IsLoopback() {
+				continue
+			}
+			scheme = "http://"
+		} else if strings.EqualFold(name, "localhost") {
+			continue
+		}
+		if u, err := servers.CleanURL(scheme + h); err == nil {
+			return u
 		}
 	}
 	return ""
