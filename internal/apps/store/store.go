@@ -123,8 +123,9 @@ func Open(path string) (*Store, error) {
 	// Pragmas in the DSN so every pooled connection has them; _txlock=immediate
 	// makes a write transaction take the write lock at BEGIN, where busy_timeout
 	// applies, instead of failing at its first write with a stale snapshot.
+	// secure_delete: what is deleted, as the old text of a skill is after an Undo, is overwritten and not left in the file.
 	db, err := sql.Open("sqlite", "file:"+dsnPath(path)+
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_txlock=immediate")
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}

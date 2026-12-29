@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -243,5 +244,48 @@ func TestSkillChangeTableIsAddedToAnOldFile(t *testing.T) {
 	var v int
 	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 1 {
 		t.Fatalf("user_version %d, %v", v, err)
+	}
+}
+
+// A skill's old text that is let go is overwritten in the file, not left in pages that are only marked free.
+func TestSkillChangeTextLeavesTheFile(t *testing.T) {
+	const marker = "MARKER-of-a-skill-nobody-wants-kept"
+	long := strings.Repeat(marker+"\n", 3000) // over many pages
+	for name, lets := range map[string]func(s *Store) error{
+		"the app is deleted": func(s *Store) error { return s.DeleteInstance("i1", "") },
+		"an Undo":            func(s *Store) error { return s.MarkUndone("i1", "c1", time.Unix(200, 0)) },
+		"a trim": func(s *Store) error {
+			for i := range MaxKeptChanges {
+				if err := s.AddSkillChange(change(fmt.Sprintf("later%d", i), "i1", 100)); err != nil {
+					return err
+				}
+			}
+			return s.TrimSkillChanges("i1")
+		},
+		"a write that was not made": func(s *Store) error { return s.DropSkillChange("i1", "c1") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, path := withApps(t, "i1")
+			c := change("c1", "i1", 100)
+			c.Before = long
+			if err := s.AddSkillChange(c); err != nil {
+				t.Fatal(err)
+			}
+			if err := lets(s); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{path, path + "-wal"} {
+				b, err := os.ReadFile(p)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				if n := strings.Count(string(b), marker); n > 0 {
+					t.Errorf("%s still holds the text %d times", filepath.Base(p), n)
+				}
+			}
+		})
 	}
 }
