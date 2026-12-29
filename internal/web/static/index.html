@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="/phone.css">
   <link rel="stylesheet" href="/desktop.css">
   <link rel="stylesheet" href="/channels.css">
+  <link rel="stylesheet" href="/serverspage.css">
   <script>/* apply persisted sidebar state before first paint (no flash) */try{if(localStorage.getItem('sidebarHidden')==='1')document.documentElement.classList.add('sidebar-hidden');}catch(e){}</script>
   <script>/* apply persisted font sizes before first paint (no flash) */try{var _fp=JSON.parse(localStorage.getItem('agent-box:fontPrefs')||'{}');var _mob=window.innerWidth<=700;var _d=_mob?{code:['--fs-code',13],markdown:['--fs-md',15],filetree:['--fs-tree',14]}:{code:['--fs-code',12.5],markdown:['--fs-md',14],filetree:['--fs-tree',12]};for(var _k in _d){var _v=Number(_fp[_k]);if(!isFinite(_v))_v=_d[_k][1];_v=Math.min(32,Math.max(8,_v));document.documentElement.style.setProperty(_d[_k][0],_v+'px');}}catch(e){}</script>
   <script>/* apply persisted viewer wrap before first paint (no flash) — mirrors viewerPrefs.getWrap() in viewerprefs.js by hand, since this runs before that file loads; keep the two in step */try{var _vp=JSON.parse(localStorage.getItem('agent-box:viewerPrefs')||'{}');if(_vp&&_vp.wrap===true)document.documentElement.classList.add('viewer-wrap');}catch(e){}</script>
@@ -394,6 +395,7 @@
       <button type="button" class="t" data-tab="channels" role="tab" aria-selected="false" aria-controls="channels"><svg data-uicon="message-square-reply" width="15" height="15" aria-hidden="true"></svg>Telegram</button>
       <button type="button" class="t" data-tab="settings" role="tab" aria-selected="false" aria-controls="settings"><svg data-uicon="sliders-horizontal" width="15" height="15" aria-hidden="true"></svg>Appearance</button>
       <button type="button" class="t" data-tab="tokens" role="tab" aria-selected="false" aria-controls="tokens"><svg data-uicon="monitor-smartphone" width="15" height="15" aria-hidden="true"></svg>Device tokens</button>
+      <button type="button" class="t" data-tab="servers-page" role="tab" aria-selected="false" aria-controls="servers-page"><svg data-uicon="server" width="15" height="15" aria-hidden="true"></svg>Servers</button>
       <button type="button" class="t" data-tab="accounts" role="tab" aria-selected="false" aria-controls="accounts"><svg data-uicon="circle-user-round" width="15" height="15" aria-hidden="true"></svg>Agent accounts</button>
       <button type="button" class="t" data-tab="linktrust" role="tab" aria-selected="false" aria-controls="linktrust"><svg data-uicon="link" width="15" height="15" aria-hidden="true"></svg>Trusted hosts</button>
       <button type="button" class="t" data-tab="about" role="tab" aria-selected="false" aria-controls="about"><svg data-uicon="info" width="15" height="15" aria-hidden="true"></svg>About</button>
@@ -664,6 +666,11 @@
       <ul id="tok-list"></ul>
       <div class="dlg-err" id="tok-err"></div>
     </div>
+    <!-- The person's other CuliBox machines (serverspage.js); #servers is the sidebar's block. -->
+    <div class="dbd pad" id="servers-page" role="tabpanel" hidden>
+      <div class="set-head"></div>
+      <div id="srv-body"></div>
+    </div>
     <div class="dbd pad" id="accounts" role="tabpanel" hidden>
       <div class="set-head"></div>
       <p class="hint">Each agent account is a separate Claude login with its own history and quota.
@@ -739,6 +746,10 @@
       <button id="tok-logout" type="button" class="btn dgr">Sign out of this box…</button>
       <span class="grow"></span>
       <button id="tok-new" type="button" class="btn">+ new device token</button>
+      <button type="button" class="btn pri" data-close="settings-modal">Done</button>
+    </div>
+    <div class="dft" id="foot-servers-page" hidden>
+      <span class="grow"></span>
       <button type="button" class="btn pri" data-close="settings-modal">Done</button>
     </div>
     <div class="dft" id="foot-vmfolders" hidden>
@@ -1309,6 +1320,7 @@
   <script src="/presence.js"></script>
   <script src="/serversmodel.js"></script>
   <script src="/servers.js"></script>
+  <script src="/serverspage.js"></script>
   <script src="/sessionlink.js"></script>
   <script src="/app.js"></script>
 </body>

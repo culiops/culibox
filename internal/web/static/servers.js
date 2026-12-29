@@ -66,27 +66,32 @@ function srvMakeRow(url) {
 }
 
 // srvPaintRow: the row's words into its own elements. The browser itself drops a colour it does not know.
-function srvPaintRow(id, name, color, state) {
+function srvPaintRow(id, look) {
   const r = srvRows.get(id);
   if (!r) return;
-  const t = srvRowText(state, Date.now());
-  srvSet(r.name, "textContent", name);
-  srvSet(r.el, "title", name);
-  srvSet(r.state, "textContent", t.text);
-  if (r.color !== color) r.dot.style.backgroundColor = r.color = color;
-  r.el.classList.toggle("is-waiting", t.amber);
-  r.el.classList.toggle("is-off", t.off);
+  srvSet(r.name, "textContent", look.name);
+  srvSet(r.el, "title", look.name);
+  srvSet(r.state, "textContent", look.text);
+  if (r.color !== look.color) r.dot.style.backgroundColor = r.color = look.color;
+  r.el.classList.toggle("is-waiting", look.amber);
+  r.el.classList.toggle("is-off", look.off);
+}
+
+// srvLook: what a server's row shows, here and in Settings: its name and colour as it last said them, and the words of its state.
+function srvLook(s) {
+  const state = srvStateOf(s.id), live = state && state.status;
+  return { name: (live && live.name) || srvCleanName(s.name) || new URL(s.url).host, color: live ? live.color : s.color || "", ...srvRowText(state, Date.now()) };
 }
 
 function srvPaintServer(s) {
-  const state = srvStateOf(s.id), live = state && state.status;
-  srvPaintRow(s.id, (live && live.name) || srvCleanName(s.name) || new URL(s.url).host, live ? live.color : s.color || "", state);
+  srvPaintRow(s.id, srvLook(s));
 }
 
 // srvPaintSelf: this machine's own row, from the page's session list. Without a list (the label came first) only the name is painted.
 function srvPaintSelf(sessions) {
   if (Array.isArray(sessions)) srvSelfCounts = srvCountAgents(sessions);
-  srvPaintRow("", window.__envLabel || "This machine", window.__envColor || "", srvSelfCounts && { status: srvSelfCounts, misses: 0, code: 200 });
+  const state = srvSelfCounts && { status: srvSelfCounts, misses: 0, code: 200 };
+  srvPaintRow("", { name: window.__envLabel || "This machine", color: window.__envColor || "", ...srvRowText(state, 0) });
 }
 
 // srvBuild: the rows for the list, once per change of it. A row that stays keeps its elements, and its place unless the order moved.
@@ -150,6 +155,7 @@ async function srvRound() {
     if (result.code === 401) srvStopped.add(s.id);
     srvStates.set(s.id, srvStep(srvStateOf(s.id), result, Date.now()));
     srvPaintServer(s);
+    if (typeof serversPageTick === "function") serversPageTick(); // Settings > Servers shows the same words
   })); } finally { srvBusy = false; }
   if (srvAgain) srvRound(); else if (srvList.some((s) => !srvStopped.has(s.id))) srvLater();
 }
@@ -163,5 +169,5 @@ function srvStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvAsk, srvStateOf, srvPaintSelf, srvReload, srvStart };
+  module.exports = { srvAsk, srvStateOf, srvLook, srvPaintSelf, srvReload, srvStart };
 }

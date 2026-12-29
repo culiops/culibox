@@ -95,9 +95,9 @@ func TestServersAPI(t *testing.T) {
 		t.Errorf("PUT: %d", w.Code)
 	}
 	for i := range 9 {
-		decodeServers(t, g.call("POST", addBody("https://h"+string(rune('a'+i))+".example.com", key)))
+		decodeServers(t, g.call("POST", addBody("https://h"+string(rune('a'+i))+".example.com", statusKeyLike(string(rune('b'+i))))))
 	}
-	code("the 11th", g.call("POST", addBody("https://z.example.com", key)), 409, "cap")
+	code("the 11th", g.call("POST", addBody("https://z.example.com", statusKeyLike("z"))), 409, "cap")
 	if v = decodeServers(t, g.call("DELETE", `{"id":"`+id+`"}`)); len(v.Servers) != 9 {
 		t.Fatalf("after the removal: %d", len(v.Servers))
 	}
@@ -117,6 +117,18 @@ func TestServersAPI(t *testing.T) {
 		}
 		code("add to file "+body, g.call("POST", addBody("https://y.example.com", key)), 409, "list_corrupt")
 	}
+}
+
+// A link of this very machine, whatever address it carries, is not another server.
+func TestServersAPISelf(t *testing.T) {
+	g := newServersRig(t)
+	keys := newStatusRig(t)
+	g.s.StatusKeys = keys.s.StatusKeys
+	w := g.call("POST", addBody("https://pc.example.com", keys.key(t)))
+	if c, msg := errCode(t, w); w.Code != 409 || c != "self" || msg != "That is this machine." {
+		t.Fatalf("%d %q %q", w.Code, c, msg)
+	}
+	decodeServers(t, g.call("POST", addBody("https://prd.example.com", statusKeyLike("a"))))
 }
 
 func TestServersAPIBrowserOnly(t *testing.T) {

@@ -20,7 +20,7 @@ test("ICON_SETTINGS_TAB and ICON_AGENT_PROVIDER are G2 1-9 and 13", () => {
   assert.deepStrictEqual({ ...ICON_SETTINGS_TAB }, {
     manage: "id-card", accounts: "circle-user-round", creds: "key-round", vmfolders: "hard-drive", wsroots: "folders",
     tokens: "monitor-smartphone", settings: "sliders-horizontal", linktrust: "link", channels: "message-square-reply", about: "info", health: "activity",
-    library: "book-open",
+    library: "book-open", "servers-page": "server",
   });
   assert.deepStrictEqual({ ...ICON_AGENT_PROVIDER }, { claude: "si:claude" });
   for (const m of [ICON_SETTINGS_TAB, ICON_AGENT_PROVIDER]) {
@@ -52,7 +52,7 @@ test("settings nav glyphs by data-tab", () => {
 
 test("settings nav glyphs are keyed on data-tab, not on the words", () => {
   // The tab's text can be reworded without moving its glyph: no other attribute or word is read.
-  const tabs = [...HTML.matchAll(/<button[^>]*\bdata-tab="([a-z]+)"/g)].map((m) => m[1]);
+  const tabs = [...HTML.matchAll(/<button[^>]*\bdata-tab="([a-z-]+)"/g)].map((m) => m[1]);
   assert.deepEqual([...tabs].sort(), Object.keys(ICON_SETTINGS_TAB).sort(), "every nav tab has a glyph, and only they do");
 });
 

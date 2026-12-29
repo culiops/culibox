@@ -95,6 +95,13 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 		if !decodeVMBody(w, r, &req) {
 			return
 		}
+		// A key this machine made: the link is its own, under another address.
+		if s.StatusKeys != nil {
+			if _, own := s.StatusKeys.Verify(req.Key); own {
+				writeErrCode(w, http.StatusConflict, "That is this machine.", "self")
+				return
+			}
+		}
 		_, err = s.Servers.Add(req.URL, req.Key, req.Name, req.Color)
 	case http.MethodDelete:
 		var req struct {

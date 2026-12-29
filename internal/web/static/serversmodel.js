@@ -124,5 +124,5 @@ function srvRowText(state, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvCleanURL, srvParseLink, srvMakeLink, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
+  module.exports = { srvCleanURL, srvLoopback, srvParseLink, srvMakeLink, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
 }

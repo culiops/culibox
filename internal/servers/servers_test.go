@@ -90,8 +90,12 @@ func TestAddRemove(t *testing.T) {
 	if _, err := s.Add("http://example.com", testKey("a"), "", ""); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a refused address: %v", err)
 	}
+	// One key is one machine: the same key at another address is the same machine again.
+	if _, err := s.Add("https://other.example.com", testKey("a"), "", ""); !errors.Is(err, ErrDuplicate) {
+		t.Fatalf("the same key at another address: %v", err)
+	}
 	for i := range 8 {
-		if _, err := s.Add(fmt.Sprintf("https://h%d.example.com", i), testKey("d"), "", ""); err != nil {
+		if _, err := s.Add(fmt.Sprintf("https://h%d.example.com", i), testKey(fmt.Sprint(i)), "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -42,7 +42,7 @@ const (
 var (
 	// ErrRefused: the address or the key is not one of a CuliBox link.
 	ErrRefused = errors.New("not a server link")
-	// ErrDuplicate: a server with that address is in the list.
+	// ErrDuplicate: a server with that address or that key is in the list.
 	ErrDuplicate = errors.New("that server is already in the list")
 	// ErrCap: the list is full.
 	ErrCap = errors.New("too many servers")
@@ -200,7 +200,8 @@ func (s *Service) Add(rawURL, key, name, color string) (Server, error) {
 	if !keyRe.MatchString(key) {
 		return Server{}, fmt.Errorf("%w: the key has another shape", ErrRefused)
 	}
-	if slices.ContainsFunc(list, func(v Server) bool { return v.URL == addr }) {
+	// One key is one machine, whatever the address in front of it.
+	if slices.ContainsFunc(list, func(v Server) bool { return v.URL == addr || v.Key == key }) {
 		return Server{}, ErrDuplicate
 	}
 	if len(list) >= maxServers {

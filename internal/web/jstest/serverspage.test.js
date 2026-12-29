@@ -1,0 +1,374 @@
+"use strict";
+// Settings > Servers (serverspage.js) against the shared fake DOM, with the page's real serversmodel.js, linktrust.js (ltDate) and
+// dockcrumbs.js (relTime). api, srvAsk, srvReload, srvLook, copyText and location are the test's own.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node, Text } = require("./fakedom.js");
+const { settingsHeadSpec } = require("../static/settingshead.js");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+const KEY = "cbs_" + "aB3d".repeat(7), MADE = "cbs_" + "zY9x".repeat(7);
+const LINK = (host = "https://prd.example.com:9443") => host + "/#server=" + KEY;
+const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
+const NOW = Date.parse("2026-12-29T10:00:00Z");
+const status = (over) => ({ name: "prd-3", color: "#b45309", working: 0, waiting: 0, finished: 0, ...over });
+
+async function page({ origin = "https://home-pc.example.com", servers = [], links = [], address = "", corrupt = false, newer = false } = {}) {
+  const doc = { activeElement: null };
+  doc.createElement = (t) => { const n = new Node(t, doc); n.select = () => { n.selected = true; }; return n; };
+  doc.createTextNode = (t) => new Text(t);
+  const body = doc.createElement("div");
+  doc.getElementById = (id) => (id === "srv-body" ? body : id === "set-act-servers-page" ? p.headAdd : null);
+  const p = { doc, body, servers, links, address, calls: [], asked: [], reloads: 0, copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
+  class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } }
+  const refuse = (code, message, st = 409) => Object.assign(new Error(message), { code, status: st });
+  p.refuse = refuse;
+  const u = new URL(origin);
+  const box = {
+    document: doc, console, URL, Date: FakeDate, Math, JSON, Promise, Map, Set, Number, setTimeout, clearTimeout,
+    location: { origin, protocol: u.protocol, hostname: u.hostname, host: u.host },
+    docsUrl: (f, v) => "https://docs.example.com/" + v + "/" + f, docsVersion: "v9",
+    api: async (url, o) => {
+      const method = (o && o.method) || "GET", sent = o && o.body ? JSON.parse(o.body) : undefined;
+      p.calls.push([method, url, sent]);
+      if (p.fail[method + " " + url]) throw p.fail[method + " " + url];
+      if (url === "/api/servers") {
+        if (method === "POST") p.servers = [...p.servers, { id: "n" + p.servers.length, ...sent, added: "2026-12-29T09:00:00Z" }];
+        if (method === "DELETE") p.servers = p.servers.filter((s) => s.id !== sent.id);
+        return { servers: p.servers, corrupt, newer };
+      }
+      if (url === "/api/status-links" && method === "GET") return { links: p.links, address: p.address };
+      if (url === "/api/status-links") {
+        const info = { id: "L" + (p.links.length + 1), name: "link", created_at: NOW / 1000 };
+        p.links = [...p.links, info];
+        return { key: MADE, info };
+      }
+      if (method === "DELETE") { p.links = p.links.filter((l) => "/api/status-links/" + l.id !== url); return null; }
+      throw new Error("unexpected " + url);
+    },
+    srvAsk: async (url, key) => { p.asked.push([url, key]); return p.held ? new Promise((r) => { p.held.push(r); }) : p.answer; },
+    srvReload: async () => { p.reloads++; },
+    srvLook: (s) => p.look ? p.look(s) : ({ name: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
+    copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
+  };
+  box.window = box;
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["serversmodel.js", "linktrust.js", "dockcrumbs.js", "serverspage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  p.box = box;
+  p.$ = (sel) => body.querySelector(sel);
+  p.$$ = (sel) => body.querySelectorAll(sel);
+  p.btn = (text) => body.querySelectorAll("button").find((b) => b.textContent === text && !b.hidden);
+  p.press = async (text) => { const b = p.btn(text); assert.ok(b, "a button " + text); b.click(); await flush(); };
+  p.say = () => body.textContent;
+  p.posts = (url) => p.calls.filter((c) => c[0] === "POST" && c[1] === url);
+  p.add = async (text) => { if (!p.$(".sp-link")) { box.serversPageAdd(); await flush(); } p.$(".sp-link").value = text; await p.press("Add"); };
+  p.err = () => { const e = p.$(".sp-form .sp-err"); return e && !e.hidden ? e.textContent : ""; };
+  box.loadServersPage();
+  await flush();
+  return p;
+}
+const row = (id, over) => ({ id, url: `https://${id}.example.com`, key: KEY, name: id, color: "#b45309", added: "2026-12-29T00:00:00Z", ...over });
+
+test("no server and an address: how to add one, and this machine's own link", async () => {
+  const p = await page();
+  assert.match(p.say(), /No other server yet/);
+  assert.match(p.say(), /Open CuliBox on your other machine, go to Settings, Servers and press Copy link\. Then press Add server here and paste it\./);
+  assert.match(p.say(), /Show this machine on another CuliBox/);
+  assert.match(p.say(), /It cannot open a session, read one or type in one\./);
+  assert.strictEqual(p.$(".sp-addr").value, "https://home-pc.example.com");
+  assert.ok(p.btn("Copy link"));
+});
+
+test("the list: name, address and the sidebar's own words, painted in place", async () => {
+  const p = await page({ servers: [row("a"), row("b")] });
+  const rows = p.$$(".sp-srv");
+  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(rows[0].querySelector(".sp-name").textContent, "a");
+  assert.strictEqual(rows[0].querySelector(".sp-url").textContent, "https://a.example.com");
+  assert.strictEqual(rows[0].querySelector(".sp-state").textContent, "3 working");
+  p.look = () => ({ name: "<img src=x>", color: "", text: "1 waiting for you", amber: true, off: false });
+  p.box.serversPageTick();
+  assert.strictEqual(p.$$(".sp-srv")[0], rows[0]);
+  assert.strictEqual(rows[0].querySelector(".sp-name").textContent, "<img src=x>");
+  assert.strictEqual(rows[0].querySelector(".sp-state").textContent, "1 waiting for you");
+  assert.ok(rows[0].classList.contains("is-waiting"));
+  assert.strictEqual(p.$("img"), null);
+});
+
+test("every error under the field keeps what was typed and saves nothing", async () => {
+  const p = await page({ servers: [row("prd")] });
+  const check = async (text, says) => {
+    await p.add(text);
+    assert.strictEqual(p.err(), says);
+    assert.strictEqual(p.$(".sp-link").value, text);
+    assert.strictEqual(p.$(".sp-link").getAttribute("aria-invalid"), "true");
+    assert.strictEqual(p.doc.activeElement, p.$(".sp-link"));
+    assert.strictEqual(p.btn("Add").disabled, false);
+  };
+  await check("https://prd.example.com", "That is not a server link. Copy it on the other machine: Settings, Servers, Copy link.");
+  await check(LINK("https://home-pc.example.com"), "That is this machine.");
+  assert.strictEqual(p.asked.length, 0, "nobody is asked for those two");
+  p.answer = { ok: false, code: 401 };
+  await check(LINK(), "That link was removed on the other machine. Make a new one there.");
+  for (const code of [0, 404, 502]) {
+    p.answer = { ok: false, code };
+    await check(LINK(), "No answer from prd.example.com:9443. Check that CuliBox v0.86.0 or later runs there and that this device can reach it.");
+  }
+  assert.strictEqual(p.posts("/api/servers").length, 0);
+  p.answer = { ok: true, status: status() };
+  p.fail["POST /api/servers"] = p.refuse("duplicate", "That server is already in the list.");
+  await check(LINK(), "prd.example.com:9443 is already in the list.");
+  p.fail["POST /api/servers"] = p.refuse("self", "That is this machine.");
+  await check(LINK(), "That is this machine.");
+  p.fail["POST /api/servers"] = p.refuse("cap", "Too many servers. Remove one first.");
+  await check(LINK(), "Too many servers. Remove one first.");
+  assert.strictEqual(p.reloads, 0);
+  assert.strictEqual(p.$$(".sp-srv").length, 1);
+});
+
+test("the good path: asked once, saved with the name it gave, the sidebar reads the list once", async () => {
+  const p = await page();
+  p.answer = { ok: true, status: status({ name: "prd-3" }) };
+  await p.add("  " + LINK("https://PRD.example.com:9443") + "\n");
+  assert.deepStrictEqual(p.asked, [["https://prd.example.com:9443", KEY]]);
+  assert.deepStrictEqual(p.posts("/api/servers").map((c) => c[2]), [{ url: "https://prd.example.com:9443", key: KEY, name: "prd-3", color: "#b45309" }]);
+  assert.strictEqual(p.reloads, 1);
+  assert.strictEqual(p.$(".sp-form"), null, "the form closes");
+  assert.strictEqual(p.$$(".sp-srv").length, 1);
+  assert.strictEqual(p.say().includes(KEY), false);
+  assert.strictEqual(p.doc.activeElement, p.headAdd);
+  assert.strictEqual(p.$(".sp-note"), null);
+});
+
+test("while it asks, the button says so and a second press asks nothing", async () => {
+  const p = await page();
+  p.held = [];
+  await p.add(LINK());
+  assert.ok(p.btn("Adding…"));
+  assert.strictEqual(p.btn("Adding…").disabled, true);
+  p.$(".sp-form").onsubmit({ preventDefault() {} });
+  await flush();
+  assert.strictEqual(p.asked.length, 1);
+  p.held[0]({ ok: true, status: status() });
+  await flush();
+  assert.strictEqual(p.posts("/api/servers").length, 1);
+});
+
+test("Cancel, or leaving the page, while it asks: the late answer saves nothing", async () => {
+  for (const stop of [(p) => p.press("Cancel"), async (p) => p.box.serversPageLeave()]) {
+    const p = await page();
+    p.held = [];
+    await p.add(LINK());
+    await stop(p);
+    p.held[0]({ ok: true, status: status() });
+    await flush();
+    assert.strictEqual(p.posts("/api/servers").length, 0);
+    assert.strictEqual(p.reloads, 0);
+    assert.strictEqual(p.$(".sp-form"), null);
+  }
+});
+
+test("an http address on an https page is saved without asking, under its host", async () => {
+  const p = await page();
+  await p.add(LINK("http://100.64.0.7:9000"));
+  assert.strictEqual(p.asked.length, 0);
+  assert.deepStrictEqual(p.posts("/api/servers")[0][2], { url: "http://100.64.0.7:9000", key: KEY, name: "100.64.0.7:9000", color: "" });
+});
+
+test("one host name on two ports: the note about the shared sign-in", async () => {
+  const p = await page({ origin: "https://home-pc.example.com:9000" });
+  await p.add(LINK("https://home-pc.example.com:8899"));
+  assert.strictEqual(p.$(".sp-note").textContent, "home-pc.example.com and this page share one address name, so signing in there signs you out here.");
+});
+
+test("Copy link: two presses make one key, and the link carries the address in the field", async () => {
+  const p = await page();
+  await p.press("Copy link");
+  await p.press("Copy link");
+  assert.strictEqual(p.posts("/api/status-links").length, 1);
+  assert.deepStrictEqual(p.copied, Array(2).fill("https://home-pc.example.com/#server=" + MADE));
+  assert.strictEqual(p.$(".sp-hand"), null);
+  assert.match(p.$(".sp-said").textContent, /^Copied\./);
+  assert.strictEqual(p.$$(".sp-made").length, 1);
+  assert.match(p.$(".sp-made").textContent, /^Link made \S+ ?\S*Never used/);
+  p.$(".sp-addr").value = "https://pc.example.com:9443/";
+  await p.press("Copy link");
+  assert.strictEqual(p.copied[2], "https://pc.example.com:9443/#server=" + MADE);
+  assert.strictEqual(p.posts("/api/status-links").length, 1);
+});
+
+test("two quick presses, before the first answer, make one key too", async () => {
+  const p = await page();
+  const b = p.btn("Copy link");
+  b.click();
+  b.click();
+  await flush();
+  assert.strictEqual(p.posts("/api/status-links").length, 1);
+});
+
+test("an address that cannot go in a link makes no key", async () => {
+  const p = await page();
+  for (const bad of ["", "pc", "http://pc.example.com", "https://pc.example.com/x"]) {
+    p.$(".sp-addr").value = bad;
+    await p.press("Copy link");
+    assert.match(p.$(".sp-own .sp-err").textContent, /^Start the address with https:\/\//);
+    assert.strictEqual(p.$(".sp-addr").value, bad);
+  }
+  assert.strictEqual(p.posts("/api/status-links").length, 0);
+  assert.deepStrictEqual(p.copied, []);
+});
+
+test("a refused clipboard shows the link to copy by hand, selected; pressing again makes no second key", async () => {
+  const p = await page();
+  p.copyOK = false;
+  await p.press("Copy link");
+  const hand = p.$(".sp-hand");
+  assert.strictEqual(hand.value, "https://home-pc.example.com/#server=" + MADE);
+  assert.strictEqual(hand.readOnly, true);
+  assert.strictEqual(hand.selected, true);
+  assert.strictEqual(p.doc.activeElement, hand);
+  assert.match(p.say(), /Copy this link by hand\./);
+  await p.press("Copy link");
+  assert.strictEqual(p.posts("/api/status-links").length, 1);
+  assert.strictEqual(p.$$(".sp-hand").length, 1);
+});
+
+test("on loopback: the server's address, or none and the way to one", async () => {
+  const a = await page({ origin: "http://127.0.0.1:8899", address: "https://pc.example.com" });
+  assert.strictEqual(a.$(".sp-addr").value, "https://pc.example.com");
+  const p = await page({ origin: "http://127.0.0.1:8899" });
+  assert.strictEqual(p.$(".sp-addr"), null);
+  assert.strictEqual(p.btn("Copy link"), undefined);
+  assert.match(p.say(), /Other machines cannot reach this CuliBox yet: it answers only on this computer\. Give it an address on your private network first, then come back for the link\./);
+  const how = p.$$("a").find((x) => x.textContent === "How to do that");
+  assert.strictEqual(how.href, "https://docs.example.com/v9/docs/REMOTE-ACCESS.md#two-machines");
+  assert.strictEqual(how.rel, "noopener noreferrer");
+  assert.strictEqual(how.target, "_blank");
+});
+
+test("links made: when, last used, and Remove asks inside the row", async () => {
+  const p = await page({ links: [{ id: "L1", created_at: NOW / 1000 - 86400, last_used_at: NOW / 1000 - 5 }, { id: "L2", created_at: NOW / 1000 - 86400 }] });
+  const rows = () => p.$$(".sp-made");
+  assert.match(rows()[0].textContent, /Last used just now/);
+  assert.match(rows()[1].textContent, /Never used/);
+  rows()[0].querySelector("button").click();
+  await flush();
+  assert.match(rows()[0].textContent, /The other CuliBox will say "link removed"\./);
+  assert.strictEqual(p.calls.some((c) => c[0] === "DELETE"), false);
+  assert.strictEqual(p.doc.activeElement.textContent, "Cancel");
+  await p.press("Cancel");
+  assert.match(p.doc.activeElement.textContent, /^Remove/);
+  rows()[0].querySelector("button").click();
+  await flush();
+  rows()[0].querySelectorAll("button").find((b) => b.textContent === "Remove").click();
+  await flush();
+  assert.deepStrictEqual(p.calls.filter((c) => c[0] === "DELETE"), [["DELETE", "/api/status-links/L1", undefined]]);
+  assert.strictEqual(rows().length, 1);
+});
+
+test("removing the link just made forgets its key: the next press makes a new one", async () => {
+  const p = await page();
+  p.copyOK = false;
+  await p.press("Copy link");
+  p.$(".sp-made").querySelector("button").click();
+  await flush();
+  p.$(".sp-made").querySelectorAll("button").find((b) => b.textContent === "Remove").click();
+  await flush();
+  assert.strictEqual(p.$(".sp-hand"), null, "a dead link is not offered");
+  await p.press("Copy link");
+  assert.strictEqual(p.posts("/api/status-links").length, 2);
+});
+
+test("leaving the page takes the key and the typed link off it", async () => {
+  const p = await page();
+  p.copyOK = false;
+  await p.press("Copy link");
+  p.box.serversPageAdd();
+  p.$(".sp-link").value = LINK();
+  p.box.serversPageLeave();
+  assert.strictEqual(p.$$("input").some((i) => String(i.value).includes("cbs_")), false);
+  p.box.loadServersPage();
+  await flush();
+  await p.press("Copy link");
+  assert.strictEqual(p.posts("/api/status-links").length, 2);
+});
+
+test("removing a server asks in its row, tells the sidebar, and a failure keeps the row", async () => {
+  const p = await page({ servers: [row("a"), row("b")] });
+  const arm = async () => { p.$$(".sp-srv")[0].querySelector("button").click(); await flush(); };
+  await arm();
+  assert.match(p.$$(".sp-srv")[0].textContent, /Remove a from this list\?/);
+  p.fail["DELETE /api/servers"] = p.refuse("failed", "Could not change the list of servers. The full error is in the CuliBox log.", 500);
+  await p.press("Remove");
+  assert.match(p.say(), /Could not change the list of servers\./);
+  assert.strictEqual(p.$$(".sp-srv").length, 2);
+  p.fail = {};
+  await arm();
+  p.$$(".sp-srv")[0].querySelectorAll("button").find((b) => b.textContent === "Remove").click();
+  await flush();
+  assert.deepStrictEqual(p.calls.at(-1), ["DELETE", "/api/servers", { id: "a" }]);
+  assert.strictEqual(p.$$(".sp-srv").length, 1);
+  assert.strictEqual(p.reloads, 1);
+});
+
+test("a repaint of the rows keeps the half-typed link", async () => {
+  const p = await page({ servers: [row("a")], links: [{ id: "L1", created_at: NOW / 1000 }] });
+  p.box.serversPageAdd();
+  const input = p.$(".sp-link");
+  input.value = "https://half";
+  p.box.serversPageTick();
+  p.$(".sp-made").querySelector("button").click();
+  await flush();
+  assert.strictEqual(p.$(".sp-link"), input);
+  assert.strictEqual(input.value, "https://half");
+});
+
+test("a list that cannot be used, and one that cannot be loaded", async () => {
+  assert.match((await page({ corrupt: true })).say(), /servers\.json is damaged/);
+  const newer = (await page({ corrupt: true, newer: true })).say();
+  assert.match(newer, /servers\.json was written by a newer CuliBox/);
+  assert.doesNotMatch(newer, /delete|damaged/i);
+  const p = await page();
+  p.fail["GET /api/servers"] = new Error("down");
+  p.box.loadServersPage();
+  await flush();
+  assert.match(p.say(), /Could not load your servers\. Try again\./);
+  assert.doesNotMatch(p.say(), /No other server yet/);
+  p.fail = {};
+  await p.press("Retry");
+  assert.match(p.say(), /No other server yet/);
+});
+
+test("the page is wired: tab after Device tokens, its panel, a footer with only Done, the head, the hooks", () => {
+  const html = read("index.html"), shell = read("shell.js");
+  const tab = html.indexOf('data-tab="servers-page"');
+  assert.ok(tab > html.indexOf('data-tab="tokens"') && tab < html.indexOf('data-tab="accounts"'));
+  assert.match(html, /<div class="dbd pad" id="servers-page" role="tabpanel" hidden>\s*<div class="set-head"><\/div>\s*<div id="srv-body"><\/div>\s*<\/div>/);
+  const foot = /<div class="dft" id="foot-servers-page" hidden>([\s\S]*?)<\/div>/.exec(html)[1];
+  assert.deepStrictEqual([...foot.matchAll(/<button[^>]*>([^<]*)</g)].map((m) => m[1]), ["Done"]);
+  assert.deepStrictEqual(settingsHeadSpec("servers-page", {}), {
+    title: "Servers",
+    desc: "Other CuliBox machines you work on. They show in the sidebar with what needs you.",
+    action: { id: "set-act-servers-page", label: "Add server" },
+  });
+  assert.match(read("settingshead.js"), /"set-act-servers-page": \(\) => serversPageAdd\(\)/);
+  assert.match(shell, /name === "servers-page" && typeof loadServersPage === "function"\) loadServersPage\(\)/);
+  assert.match(shell, /name !== "servers-page" && typeof serversPageLeave === "function"\) serversPageLeave\(\)/);
+  assert.match(shell, /d\.id === "settings-modal" && typeof serversPageLeave === "function"\) serversPageLeave\(\)/);
+  assert.doesNotMatch(read("app.css"), /data-tab="servers-page"\] \{ display: none/, "the phone shows this tab");
+});
+
+test("the phone has its own Add server button, the desktop only the head's", async () => {
+  const p = await page();
+  const b = p.$(".sp-add");
+  assert.strictEqual(b.textContent, "Add server");
+  b.click();
+  await flush();
+  assert.ok(p.$(".sp-link"));
+  assert.match(read("desktop.css"), /#servers-page \.sp-add \{ display: none; \}/);
+});
