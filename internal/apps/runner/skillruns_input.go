@@ -123,7 +123,7 @@ func (e *CodeExecutor) skillRunsInput(ctx context.Context, cs CodeStep) (in fs.F
 	if need == nil {
 		return nil, false, nil
 	}
-	names, err := storedSkills(cs.Instance.Params, need.Param)
+	names, err := StoredSkills(cs.Instance.Params, need.Param)
 	if err != nil {
 		return nil, false, errStoredSkills
 	}
@@ -149,9 +149,9 @@ func (e *CodeExecutor) skillRunsInput(ctx context.Context, cs CodeStep) (in fs.F
 	return files, true, nil
 }
 
-// storedSkills is the list of the setting param in the stored settings; none
-// when it has no answer.
-func storedSkills(params, param string) ([]string, error) {
+// StoredSkills is the list of picked skills that the setting param holds in the
+// stored settings (store.Instance.Params); none when it has no answer.
+func StoredSkills(params, param string) ([]string, error) {
 	have := map[string]any{}
 	if strings.TrimSpace(params) != "" {
 		if err := json.Unmarshal([]byte(params), &have); err != nil {

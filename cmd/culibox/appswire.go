@@ -324,6 +324,52 @@ func appsSeenSkills(d appsDeps) func(context.Context, string) ([]web.AppSkill, [
 	}
 }
 
+// appsFindSkill is what writes a skill on the person's click (web.AppsEngine.FindSkill): the collector's finder, over
+// the project as the config has it now, with the errors the page words for itself. A skill of neither the project nor
+// the person (a Library's, a plugin's) is not one it finds.
+func appsFindSkill(d appsDeps) func(context.Context, string, string, string, []string) (web.SkillFile, error) {
+	project := appsSkillProject(d)
+	c := skillruns.Collector{Home: d.home, DataDir: d.dataDir}
+	return func(ctx context.Context, name, skill, whose string, accept []string) (web.SkillFile, error) {
+		p, err := project(name)
+		if err != nil {
+			return nil, err
+		}
+		f, err := c.FindSkill(ctx, p, skill, whose, accept)
+		if err != nil {
+			return nil, appsSkillErr(err)
+		}
+		return appsSkillFile{f}, nil
+	}
+}
+
+// appsSkillErr is an error of skillruns' finder as the web layer knows it. Any other says nothing of the skill and
+// stays as it is.
+func appsSkillErr(err error) error {
+	switch {
+	case errors.Is(err, skillruns.ErrSkillChanged):
+		return web.ErrSkillChanged
+	case errors.Is(err, skillruns.ErrSkillTwice):
+		return web.ErrSkillTwice
+	case errors.Is(err, skillruns.ErrSkillNotWritable):
+		return web.ErrSkillCopyOnly
+	}
+	return err
+}
+
+// appsSkillFile is a found skill's file as web.SkillFile.
+type appsSkillFile struct{ f *skillruns.SkillFile }
+
+func (s appsSkillFile) Text() string  { return s.f.Text }
+func (s appsSkillFile) SHA() string   { return s.f.SHA }
+func (s appsSkillFile) Place() string { return s.f.Place }
+func (s appsSkillFile) Close() error  { return s.f.Close() }
+
+func (s appsSkillFile) Replace(text string) (string, error) {
+	sha, err := s.f.Replace(text)
+	return sha, appsSkillErr(err)
+}
+
 // appsNeedsConn is one connection as needs sees it. AccountID is
 // runner.ConnAccount's, the derivation the step grant compares with (N1): any
 // other one would refuse every AWS step. "" when it cannot be read; for an
@@ -582,7 +628,7 @@ func appsSignInConns(project func(string) (needs.Project, error), conns func(str
 // appsWeb is the apps API's view of the engine (slice F1): its handles (nil
 // when the store could not be opened, and then every apps endpoint answers
 // "apps unavailable"), the one project adapter with the headless token read
-// (R13; the card's problems), the VM-off mark (F5), the credential rows of
+// (R13; the card's problems), the finder that a skill is written with, the VM-off mark (F5), the credential rows of
 // the step principals (mints, broker.Audit.StepRows), the names of the
 // connections that sign in through IAM Identity Center (founder F2 line), and the
 // projects themselves for the GitHub presses.
@@ -593,7 +639,7 @@ func appsWeb(e *appsEngine, mints func(actor string, sessions []string, limit in
 	d := e.deps
 	w := &web.AppsEngine{DataDir: d.dataDir, Audit: d.audit, Project: appsProject(d.projects, d.home, d.headless),
 		StepMints: mints, SSOConns: appsSSOConns(appsConns(d.projects), broker.SignInOfConn),
-		Projects: d.projects, ReposElsewhere: webReposElsewhere, Skills: appsSeenSkills(d)}
+		Projects: d.projects, ReposElsewhere: webReposElsewhere, Skills: appsSeenSkills(d), FindSkill: appsFindSkill(d)}
 	w.Svc, w.Sched, w.VMOffByHand = e.Svc, e.Sched, e.VMOffByHand
 	if e.Svc != nil {
 		w.Store = e.Store

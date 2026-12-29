@@ -150,6 +150,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apps schema (told findings): %w", err)
 	}
+	if _, err := db.Exec(schemaSkillChanges); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps schema (skill changes): %w", err)
+	}
 	if err := s.addColumns(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("apps schema (added columns): %w", err)
@@ -194,8 +198,8 @@ func (s *Store) addColumns() error {
 	})
 }
 
-// wantColumns is every column of schemaV1, schemaFeedback, schemaRequests and
-// schemaTold, by table, read once from an in-memory database made from them: the
+// wantColumns is every column of schemaV1, schemaFeedback, schemaRequests,
+// schemaTold and schemaSkillChanges, by table, read once from an in-memory database made from them: the
 // schema text is the one list.
 var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	db, err := sql.Open("sqlite", ":memory:")
@@ -204,7 +208,7 @@ var wantColumns = sync.OnceValues(func() (map[string][]string, error) {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1) // one in-memory database
-	if _, err := db.Exec(schemaV1 + schemaFeedback + schemaRequests + schemaTold); err != nil {
+	if _, err := db.Exec(schemaV1 + schemaFeedback + schemaRequests + schemaTold + schemaSkillChanges); err != nil {
 		return nil, err
 	}
 	return columnsOf(db)
@@ -595,7 +599,7 @@ func needOne(res sql.Result) error {
 	return nil
 }
 
-// DeleteInstance removes the instance with its runs, steps, feedback, told findings and permission records. Its ledger is the person's money limit, so it is not simply dropped:
+// DeleteInstance removes the instance with its runs, steps, feedback, told findings, skill changes and permission records. Its ledger is the person's money limit, so it is not simply dropped:
 // the rows of month ("2006-01", the month of the caller's clock, the one the ledger is written and read in) are kept under the app's own
 // key, goneKey(project, app), and MonthUSD adds them to the spending of the next instance of the same app in the same project, so
 // deleting an app and turning it on again does not reset the month's paid-API ceiling. Several deletes in a month add up in the same
@@ -635,6 +639,9 @@ func (s *Store) DeleteInstance(id, month string) error {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM told_findings WHERE instance_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM skill_changes WHERE instance_id = ?`, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`DELETE FROM permission_requests WHERE instance_id = ?`, id); err != nil {

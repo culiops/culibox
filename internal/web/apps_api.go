@@ -145,6 +145,10 @@ type AppsEngine struct {
 	// the fresh copy of a run's conversation the request carries. Nil: the
 	// button is not offered and the endpoint answers "not available".
 	OpenSession func(ctx context.Context, req AppOpenRequest) (any, error)
+	// FindSkill finds the file of a skill by the digests it may have, for the owner whose, to write it
+	// (apps_skilluse.go). Its errors are ErrSkillChanged, ErrSkillTwice, ErrSkillCopyOnly, else it could not be told.
+	// Nil: no skill is written.
+	FindSkill func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error)
 
 	vm       vmStateCache
 	refuseMu sync.Mutex
@@ -170,6 +174,10 @@ type AppsEngine struct {
 	// skillsOut is the reading of a project's skills that is out now, nil for none.
 	skillsMu  sync.Mutex
 	skillsOut *appsSkillsRead
+
+	// skillWrite holds one token while a skill is used or undone (lockSkillWrites).
+	skillWriteOnce sync.Once
+	skillWrite     chan struct{}
 }
 
 const (

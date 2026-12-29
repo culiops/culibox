@@ -1,0 +1,444 @@
+package web
+
+// The one write CuliBox makes to a skill: the words of a suggestion, on the
+// person's click, and their taking back. Agents on this machine obey that file,
+// so: no write without a click, none without an audit row before it, the old
+// file is stored before it is replaced, and nothing is called done that is not.
+//
+// A stop, a full disk or a failing store can come between any two of the steps.
+// So a stored change says only that a write was about to be made. Whether it is
+// in the skill is told from the digest of the file, never from the row.
+//
+// No word of a skill is in an error, a log line or an audit row.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/culiops/culibox/internal/apps"
+	"github.com/culiops/culibox/internal/apps/findings"
+	"github.com/culiops/culibox/internal/apps/runner"
+	"github.com/culiops/culibox/internal/apps/store"
+	"github.com/culiops/culibox/internal/broker"
+)
+
+// SkillFile is a skill's file as FindSkill found it, held open for one Replace.
+type SkillFile interface {
+	Text() string  // its bytes
+	SHA() string   // their SHA-256, in hex
+	Place() string // where it is, as a person is shown it
+	// Replace puts text in the file's place, whole or not at all, and returns its digest. Errors as FindSkill's.
+	Replace(text string) (sha string, err error)
+	Close() error
+}
+
+// What a press can be refused with. Every other error says nothing of the skill: it could not be told, or not be
+// written, and is neither a change of the file nor a success.
+var (
+	ErrSkillChanged     = errors.New("the skill changed since")
+	ErrSkillTwice       = errors.New("the skill is in two places with the same text")
+	ErrSkillCopyOnly    = errors.New("CuliBox does not write this skill")
+	ErrSkillNewerChange = errors.New("undo the newer change first")
+	// ErrSkillNotNoted: the file holds what the press asked for, and the store did not take the whole record of it.
+	// The same press again completes it.
+	ErrSkillNotNoted = errors.New("the skill is written, but CuliBox could not note it")
+)
+
+var (
+	errSkillRun   = errors.New("this run's findings cannot be used")
+	errSkillAudit = errors.New("the audit log could not be written, so the skill was left as it was")
+)
+
+const (
+	skillWriteAction  = "app_skill_write"
+	skillUndoAction   = "app_skill_undo"
+	skillFailedAction = "app_skill_failed"
+
+	// skillOfProject is findings.Apply.Whose of a skill in the project's folder.
+	skillOfProject = "project"
+
+	answerUsed  = "used"
+	answerLater = "later"
+
+	// maxSkillDetail is what an audit detail holds (broker.RecordCred).
+	maxSkillDetail = 200
+)
+
+// useEdit writes the finding's words into the skill it names. f is a finding of run's own report, read by CuliBox,
+// never one a browser sent. nil: the words are in the skill and the answer is stored, whether by this press or by an
+// earlier one.
+//
+// The order is the point: picked, found, the text made, the audit row, the change with the old copy, the write, the
+// answer.
+func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.Run, f ReportFinding) error {
+	if f.Edit == nil || f.Edit.Apply == nil {
+		return ErrSkillCopyOnly
+	}
+	to := *f.Edit.Apply
+	if run.InstanceID != in.ID || run.State == store.StateRunning {
+		return errSkillRun
+	}
+	unlock, err := e.lockSkillWrites(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// As stored now: the app can have been deleted, or other skills picked, while this press waited.
+	if in, err = e.Store.GetInstance(in.ID); err != nil {
+		return err
+	}
+	if picked, err := pickedSkill(in, to.Skill); err != nil {
+		return err
+	} else if !picked {
+		return ErrSkillCopyOnly
+	}
+	rows, err := e.skillChanges(in.ID, to.Skill, to.Whose)
+	if err != nil {
+		return err
+	}
+	file, err := e.findToWrite(ctx, in, to.Skill, to.Whose, acceptedSkill(rows, to.Base))
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	sha := file.SHA()
+	written := changesIn(rows, sha)
+
+	// A second press: these very words are in the file by an earlier one.
+	for _, r := range rows {
+		if r.FindingID != f.ID || !written[r.ID] || r.BeforeSHA == sha {
+			continue
+		}
+		if same, err := e.wroteWords(r, f.Edit.Changes); err != nil {
+			return err
+		} else if same {
+			return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
+		}
+	}
+
+	text, err := findings.ApplyEdit(file.Text(), f.Edit.Changes)
+	if err != nil {
+		if sha != to.Base {
+			return ErrSkillChanged // an earlier write took the old words away
+		}
+		return ErrSkillCopyOnly
+	}
+	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
+		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
+		Before: file.Text(), At: e.now()}
+	if err := e.skillRow(in, skillWriteAction, c, c.BeforeSHA, c.AfterSHA, ""); err != nil {
+		return err
+	}
+	if err := e.Store.AddSkillChange(c); err != nil {
+		e.skillWriteFailed(in, c, c.BeforeSHA, c.AfterSHA)
+		return err
+	}
+	// Rows of writes that are not in the file, whose old copy is the file as it is: the new row holds that copy.
+	for _, r := range rows {
+		if !written[r.ID] && r.BeforeSHA == sha {
+			e.dropSkillChange(in.ID, r.ID)
+		}
+	}
+	if _, err := file.Replace(text); err != nil {
+		e.dropSkillChange(in.ID, c.ID)
+		e.skillWriteFailed(in, c, c.BeforeSHA, c.AfterSHA)
+		return err
+	}
+	if err := e.Store.TrimSkillChanges(in.ID); err != nil {
+		log.Printf("apps: old changes of skills were not trimmed: %v", err)
+	}
+	return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, false))
+}
+
+// undoEdit puts back the file as it was before the change. It writes only the file that the change made, at its place;
+// when that holds the old words already, the change is marked undone with no write. A change that is undone already is
+// left as it is. store.ErrNotFound: the app has no such change.
+func (e *AppsEngine) undoEdit(ctx context.Context, in store.Instance, changeID string) error {
+	unlock, err := e.lockSkillWrites(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if in, err = e.Store.GetInstance(in.ID); err != nil {
+		return err
+	}
+	c, err := e.Store.SkillChange(in.ID, changeID)
+	if err != nil || !c.UndoneAt.IsZero() {
+		return err
+	}
+	rows, err := e.skillChanges(in.ID, c.Skill, c.Whose)
+	if err != nil {
+		return err
+	}
+	// The file the change made, or one a newer change made of it, which is told apart.
+	accept := []string{c.AfterSHA}
+	for _, r := range rows {
+		if r.ID == c.ID {
+			break
+		}
+		accept = append(accept, r.AfterSHA)
+	}
+	file, err := e.findToWrite(ctx, in, c.Skill, c.Whose, accept)
+	switch {
+	case err == nil:
+		defer file.Close()
+		if file.Place() != c.Place {
+			break
+		}
+		if file.SHA() == c.AfterSHA {
+			return e.restoreSkill(in, c, file)
+		}
+		if file.SHA() != c.BeforeSHA && changesIn(rows, file.SHA())[c.ID] {
+			return ErrSkillNewerChange
+		}
+	case !errors.Is(err, ErrSkillChanged):
+		return err
+	}
+	// The old words may be there already: an undo that was stopped after its write, or the person's own hand.
+	old, err := e.findToWrite(ctx, in, c.Skill, c.Whose, []string{c.BeforeSHA})
+	if err != nil {
+		return err // ErrSkillChanged when the file is neither
+	}
+	defer old.Close()
+	if old.Place() != c.Place {
+		return ErrSkillChanged
+	}
+	return e.noteUndone(in, c)
+}
+
+// restoreSkill writes c's old copy over file, which is as the change made it.
+func (e *AppsEngine) restoreSkill(in store.Instance, c store.SkillChange, file SkillFile) error {
+	if err := e.skillRow(in, skillUndoAction, c, c.AfterSHA, c.BeforeSHA, ""); err != nil {
+		return err
+	}
+	if _, err := file.Replace(c.Before); err != nil {
+		e.skillWriteFailed(in, c, c.AfterSHA, c.BeforeSHA)
+		return err
+	}
+	return e.noteUndone(in, c)
+}
+
+// noteUndone records that c's words are out of the skill. The answer first: a change that is marked undone is not
+// looked at again, and would keep its old copy no longer.
+func (e *AppsEngine) noteUndone(in store.Instance, c store.SkillChange) error {
+	if err := e.answerSkill(in.ID, c.RunID, c.FindingID, c.Group, answerLater, false); err != nil {
+		return noted(err)
+	}
+	return noted(e.Store.MarkUndone(in.ID, c.ID, e.now()))
+}
+
+// noted is err of the store after the file is as the press asked: it must not read as "nothing was changed".
+func noted(err error) error {
+	if err == nil {
+		return nil
+	}
+	log.Printf("apps: a change of a skill could not be noted: %v", err)
+	return ErrSkillNotNoted
+}
+
+// answerSkill stores the person's answer about a finding as the feedback route does, and keeps its run. unlessSame:
+// an answer that is the same already stands, with its time.
+func (e *AppsEngine) answerSkill(instanceID, runID, findingID, group, answer string, unlessSame bool) error {
+	same := false
+	if unlessSame {
+		list, err := e.Store.FeedbackFor(instanceID, feedbackLimit)
+		if err != nil {
+			return err
+		}
+		same = slices.ContainsFunc(list, func(f store.Feedback) bool { return f.FindingID == findingID && f.Answer == answer })
+	}
+	if !same {
+		err := e.Store.SetFeedback(store.Feedback{InstanceID: instanceID, RunID: runID, FindingID: findingID, Group: group,
+			Answer: answer, Actor: appsActor, At: e.now().UTC().Truncate(time.Second)})
+		if err != nil {
+			return err
+		}
+	}
+	// A run that is gone by now has no report to keep.
+	if err := e.Store.KeepRun(instanceID, runID, store.MaxKeptRuns); !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+// lockSkillWrites lets one press at a time through, from its first look at the file to its stored answer: each write
+// makes new digests that the next press accepts, so a lock around the write alone would not do. The wait ends with
+// ctx.
+func (e *AppsEngine) lockSkillWrites(ctx context.Context) (unlock func(), err error) {
+	e.skillWriteOnce.Do(func() { e.skillWrite = make(chan struct{}, 1) })
+	select {
+	case e.skillWrite <- struct{}{}:
+		return func() { <-e.skillWrite }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// pickedSkill reports whether the person picked skill for in's app to watch: in a setting that a source the person
+// turned on reads past runs by, as the confirmed manifest has it.
+func pickedSkill(in store.Instance, skill string) (bool, error) {
+	m, err := apps.ConfirmedManifest(in)
+	if err != nil {
+		return false, err
+	}
+	var on []string
+	if err := json.Unmarshal([]byte(in.SourcesOn), &on); err != nil {
+		return false, err
+	}
+	for _, source := range on {
+		need := m.Sources[source].SkillRuns
+		if need == nil {
+			continue
+		}
+		names, err := runner.StoredSkills(in.Params, need.Param)
+		if err != nil {
+			return false, err
+		}
+		if slices.Contains(names, skill) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// findToWrite is FindSkill for a file that is to be written. A project's skill is written only while the project is as
+// the person confirmed it, its folder with it: asked before and after the search, as the config can change between.
+func (e *AppsEngine) findToWrite(ctx context.Context, in store.Instance, skill, whose string, accept []string) (SkillFile, error) {
+	held := func() error {
+		if whose != skillOfProject {
+			return nil
+		}
+		m, err := apps.ConfirmedManifest(in)
+		if err != nil {
+			return err
+		}
+		p, err := e.project(in.Project)
+		if err != nil {
+			return err
+		}
+		// The folder is stored in the needs hash alone, so "the same needs" is what can be asked.
+		if _, same, err := apps.LiveNeeds(m, p, in); err != nil {
+			return err
+		} else if !same {
+			return ErrSkillCopyOnly
+		}
+		return nil
+	}
+	if e.FindSkill == nil {
+		return nil, ErrSkillCopyOnly
+	}
+	if err := held(); err != nil {
+		return nil, err
+	}
+	file, err := e.FindSkill(ctx, in.Project, skill, whose, accept)
+	if err != nil {
+		return nil, err
+	}
+	if err := held(); err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+// skillChanges are the changes of one skill of one owner that were not undone, newest first.
+func (e *AppsEngine) skillChanges(instanceID, skill, whose string) ([]store.SkillChange, error) {
+	all, err := e.Store.SkillChanges(instanceID)
+	return slices.DeleteFunc(all, func(c store.SkillChange) bool {
+		return c.Skill != skill || c.Whose != whose || !c.UndoneAt.IsZero()
+	}), err
+}
+
+// acceptedSkill is the digests that a skill's file may have for words made from base: base, and what the changes in
+// rows (skillChanges) made of it.
+func acceptedSkill(rows []store.SkillChange, base string) []string {
+	accept := []string{base}
+	for _, r := range slices.Backward(rows) {
+		if slices.Contains(accept, r.BeforeSHA) {
+			accept = append(accept, r.AfterSHA)
+		}
+	}
+	return accept
+}
+
+// changesIn is the ids of the changes in rows (skillChanges) that led to a file with the digest sha. A change whose
+// BeforeSHA is sha is among them only when a later one took it back: its words are not in the file.
+func changesIn(rows []store.SkillChange, sha string) map[string]bool {
+	in := map[string]bool{}
+	for _, r := range rows {
+		if r.AfterSHA == sha {
+			in[r.ID], sha = true, r.BeforeSHA
+		}
+	}
+	return in
+}
+
+// wroteWords reports that change r wrote exactly changes: an app may use a finding's id again with other words.
+func (e *AppsEngine) wroteWords(r store.SkillChange, changes []findings.Change) (bool, error) {
+	full, err := e.Store.SkillChange(r.InstanceID, r.ID)
+	if err != nil {
+		return false, err
+	}
+	text, err := findings.ApplyEdit(full.Before, changes)
+	return err == nil && skillSHA(text) == r.AfterSHA, nil
+}
+
+// skillRow writes the audit row of a change of a skill: who, which suggestion and both digests.
+func (e *AppsEngine) skillRow(in store.Instance, action string, c store.SkillChange, from, to, tail string) error {
+	if e.Audit == nil {
+		return errSkillAudit
+	}
+	err := e.Audit.RecordCred(broker.CredEvent{Action: action, Kind: appsRefusedKind, Name: in.Project + "/" + in.App,
+		Actor: appsActor, Detail: skillDetail(c.FindingID, c.Skill, from, to, tail)})
+	if err != nil {
+		log.Printf("apps: the row of a change of a skill could not be written: %v", err)
+		return errSkillAudit
+	}
+	return nil
+}
+
+// skillWriteFailed says in a second row that the write of the first was not made. Nothing is left to refuse if it
+// cannot be written.
+func (e *AppsEngine) skillWriteFailed(in store.Instance, c store.SkillChange, from, to string) {
+	_ = e.skillRow(in, skillFailedAction, c, from, to, ": not written")
+}
+
+func (e *AppsEngine) dropSkillChange(instanceID, id string) {
+	if err := e.Store.DropSkillChange(instanceID, id); err != nil {
+		log.Printf("apps: the row of a write that was not made could not be removed: %v", err)
+	}
+}
+
+// skillDetail fits an audit detail: a long name is cut, the digests never.
+func skillDetail(findingID, skill, from, to, tail string) string {
+	head := "finding " + findingID + ": skill "
+	end := ", " + from[:7] + " to " + to[:7] + tail
+	if room := maxSkillDetail - len(head) - len(end); len(skill) > room {
+		room -= len("…")
+		for room > 0 && !utf8.RuneStart(skill[room]) {
+			room--
+		}
+		skill = skill[:room] + "…"
+	}
+	return head + skill + end
+}
+
+// skillSHA is the digest of a skill's file, as FindSkill's.
+func skillSHA(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func newSkillChangeID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
+	return hex.EncodeToString(b[:])
+}
