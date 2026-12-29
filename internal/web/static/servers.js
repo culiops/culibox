@@ -10,6 +10,7 @@
 
 const SRV_EVERY_MS = 10000;
 const SRV_TIMEOUT_MS = 5000;
+const SRV_MAX_BYTES = 4096; // an answer has six short fields
 
 let srvList = []; // GET /api/servers: {id, url, key, name, color}
 let srvListRead = false;
@@ -21,6 +22,22 @@ let srvTimer = null;
 let srvBusy = false; // a round is out
 let srvAgain = false; // something changed during that round: the next one follows at once
 
+// srvReadJSON: the body as JSON. It reads no further than an answer can be long: a machine that is not what it was could send without end.
+async function srvReadJSON(r) {
+  const reader = r.body.getReader(), utf8 = new TextDecoder();
+  let text = "", size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return JSON.parse(text + utf8.decode());
+    size += value.length;
+    if (size > SRV_MAX_BYTES) {
+      reader.cancel().catch(() => {});
+      throw new Error("not an answer");
+    }
+    text += utf8.decode(value, { stream: true });
+  }
+}
+
 // srvAsk: one question to one server. code is the HTTP status, or 0 when there was no answer or it was not a CuliBox's.
 async function srvAsk(url, key) {
   try {
@@ -29,7 +46,7 @@ async function srvAsk(url, key) {
       referrerPolicy: "no-referrer", signal: deadlineSignal(SRV_TIMEOUT_MS),
     });
     if (!r.ok) return { ok: false, code: r.status };
-    const status = srvCleanStatus(await r.json());
+    const status = srvCleanStatus(await srvReadJSON(r));
     return status ? { ok: true, status } : { ok: false, code: 0 };
   } catch (_) {
     return { ok: false, code: 0 };
@@ -160,10 +177,15 @@ async function srvRound() {
   if (srvAgain) srvRound(); else if (srvList.some((s) => !srvStopped.has(s.id))) srvLater();
 }
 
+// srvDropLink: a server link opened as a page: its key goes from the address bar, and nothing else happens. login.html does the same.
+function srvDropLink() {
+  if (String(location.hash || "").startsWith("#server=")) history.replaceState(history.state, "", location.pathname + location.search);
+}
+
 // srvStart: once, from app start-up.
 function srvStart() {
-  // A server link opened as a page: its key goes from the address bar, and nothing else happens.
-  if (String(location.hash || "").startsWith("#server=")) history.replaceState(history.state, "", location.pathname + location.search);
+  srvDropLink();
+  window.addEventListener("hashchange", srvDropLink); // the link pasted into this open page
   document.addEventListener("visibilitychange", srvTick);
   srvTick();
 }

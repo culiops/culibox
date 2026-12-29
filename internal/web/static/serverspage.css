@@ -6,7 +6,7 @@
 #srv-body .sp-head { margin: 0 0 2px; font-size: var(--t-md); line-height: var(--lh-md); font-weight: 600; color: var(--fg); }
 #srv-body .sp-help { max-width: 620px; font-size: var(--t-sm); line-height: 1.6; color: var(--muted); }
 #srv-body .sp-own { margin-top: 32px; }
-#srv-body :is(.sp-own-box, .sp-links-box) { margin-top: 10px; }
+#srv-body :is(.sp-help + .sp-own-box, .sp-links-box:not(:empty)) { margin-top: 10px; }
 
 /* A row: words, state, Remove. A name or an address of any length keeps the button in reach. */
 #srv-body .sp-list { margin: 0; padding: 0; list-style: none; }
@@ -30,6 +30,7 @@
 #srv-body .sp-own-box .sp-err { margin-top: 6px; }
 #srv-body .sp-said-box:not(:empty) { margin-top: 6px; }
 #srv-body .sp-said { display: block; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+#srv-body .sp-how { margin-top: 10px; text-decoration: none; }
 #srv-body .sp-hand { width: 100%; margin-top: 6px; }
 #srv-body .sp-note { margin-top: 12px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--warn-fg); overflow-wrap: anywhere; }
 #srv-body .sp-trouble { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: var(--r-card); background: var(--panel); box-shadow: inset 2px 0 0 var(--amber); }

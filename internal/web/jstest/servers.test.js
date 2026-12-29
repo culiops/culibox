@@ -31,10 +31,11 @@ function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
     held: null, // an array: requests wait here until the test settles them
     replaced: [],
   };
-  const respond = (r) => ({ status: r.status, ok: r.status >= 200 && r.status < 300, json: async () => { if (r.json === undefined) throw new SyntaxError("not JSON"); return r.json; } });
+  const respond = (r) => new Response(r.json === undefined ? r.body || "not JSON" : JSON.stringify(r.json), { status: r.status });
   class FakeDate extends Date { static now() { return p.now; } }
   const box = {
-    document: doc, console, Date: FakeDate, URL, Math, JSON, Promise, Map, Set,
+    document: doc, console, Date: FakeDate, URL, Math, JSON, Promise, Map, Set, TextDecoder,
+    addEventListener: (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); },
     location: { hash, pathname: "/", search: "", protocol, origin: protocol + "//pc.example.com" },
     history: { state: { x: 1 }, replaceState: (...a) => p.replaced.push(a) },
     api: async (u) => { assert.strictEqual(u, "/api/servers"); p.lists++; if (p.listFails) throw new Error("down"); return { servers: p.list, corrupt: false, newer: false }; },
@@ -167,8 +168,25 @@ test("a slow answer never leads to two requests at once", async () => {
   assert.strictEqual(p.asked.length, 2);
   out[1].reject(new Error("aborted"));
   await flush();
-  assert.ok(p.asked.length === 2 || p.asked.length === 4);
-  assert.ok(p.timers.size <= 1);
+  assert.strictEqual(p.asked.length, 4, "the page came back during the round, so the next one follows at once");
+  assert.strictEqual(p.timers.size, 0, "and it is out: no timer beside it");
+});
+
+test("an answer that does not end is cut off after a few KB, and is a miss", async () => {
+  const p = page();
+  let sent = 0, cancelled = false;
+  const body = new ReadableStream({ pull(c) { if (++sent > 64) c.close(); else c.enqueue(new Uint8Array(1024).fill(32)); }, cancel() { cancelled = true; } });
+  p.reply = () => ({ status: 200, body });
+  assert.strictEqual(JSON.stringify(await p.box.srvAsk("https://a.example.com", KEY)), '{"ok":false,"code":0}');
+  assert.ok(sent < 20, sent + " KB were read");
+  assert.strictEqual(cancelled, true);
+});
+
+test("a server link pasted into an open page loses its key too", async () => {
+  const p = await page().start();
+  p.box.location.hash = "#server=" + KEY;
+  for (const fn of p.doc.ev.hashchange) fn({});
+  assert.deepStrictEqual(p.replaced.map((a) => a[2]), ["/"]);
 });
 
 test("100 rounds with no answer leave one timer and one request a round", async () => {

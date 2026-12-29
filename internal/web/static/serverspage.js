@@ -189,6 +189,7 @@ function spAddButton(page) {
 function serversPageAdd() {
   const page = spPage;
   if (!page) return;
+  if (!page.parts.form) { page.wantForm = true; return; } // still loading: the form opens once the page is there
   if (!page.form) {
     page.parts.note.replaceChildren();
     spOpenForm(page);
@@ -253,7 +254,9 @@ async function spTryAdd(page, text, gone) {
   try {
     spTake(page, await spSend("/api/servers", "POST", { url: link.url, key: link.key, name: status.name, color: status.color }));
   } catch (e) {
-    return e.code === "duplicate" ? at.host + " is already in the list." : e.message;
+    if (e.code !== "duplicate") return e.message;
+    const old = page.servers.find((s) => s.url === link.url), state = old && srvStateOf(old.id);
+    return at.host + " is already in the list." + (state && state.code === 401 ? " Remove its row first, then add it with the new link." : "");
   }
   srvReload();
   // The sign-in cookie belongs to a host name, whatever the port.
@@ -276,14 +279,13 @@ function spOwn(page) {
     line.append(input, spBtn("Copy link", "sp-copy", () => spCopy(page)));
     kids.push(line, err, page.parts.said);
   } else {
-    const how = spEl("a", "link", "How to do that");
+    const how = spEl("a", "btn sp-how", "How to do that");
     how.setAttribute("data-docs-path", SP_DOCS); // docsPaint follows the version once it is known
     how.href = docsUrl(SP_DOCS, docsVersion);
     how.target = "_blank";
     how.rel = "noopener noreferrer";
-    const p = spEl("p", "sp-help", "Other machines cannot reach this CuliBox yet: it answers only on this computer. Give it an address on your private network first, then come back for the link. ");
-    p.appendChild(how);
-    kids.push(p);
+    const p = spEl("p", "sp-help", "Other machines cannot reach this CuliBox yet: it answers only on this computer. Give it an address on your private network first, then come back for the link.");
+    kids.push(p, how);
   }
   box.replaceChildren(...kids);
 }
@@ -341,7 +343,7 @@ function spLinkRow(page, l) {
 
 function spPaintLinks(page) {
   const kids = page.linkErr ? [spAlert(page.linkErr)] : [];
-  if (page.linksFailed) kids.push(spBtn("Retry", "btn-sm", loadServersPage));
+  if (page.linksFailed && !page.linksOff) kids.push(spBtn("Retry", "btn-sm", loadServersPage));
   if (page.links.length) {
     const ul = spEl("ul", "sp-list");
     ul.append(...page.links.map((l) => spLinkRow(page, l)));
@@ -387,7 +389,8 @@ async function loadServersPage() {
   if (spPage !== page) return;
   if (list.status === "fulfilled") spTake(page, list.value); else page.unusable = "Could not load your servers. Try again.";
   page.linksFailed = links.status !== "fulfilled";
-  if (page.linksFailed) page.linkErr = "Could not load the links to this machine. Try again.";
+  page.linksOff = page.linksFailed && links.reason.code === "links_unreadable"; // Retry cannot help: the file must be mended
+  if (page.linksFailed) page.linkErr = page.linksOff ? links.reason.message : "Could not load the links to this machine. Try again.";
   else page.links = links.value.links || [];
   // The address this page was opened at is one that works, unless it is this computer's own.
   if (!page.linksFailed) page.address = srvLoopback(location.hostname) ? links.value.address || "" : location.origin;
@@ -398,13 +401,14 @@ async function loadServersPage() {
   parts.said.setAttribute("role", "status");
   parts.add = spBtn("Add server", "sp-add", serversPageAdd);
   const own = spEl("section", "sp-own");
-  own.append(spEl("h2", "sp-head", "Show this machine on another CuliBox"),
-    spEl("p", "sp-help", "Paste this link there, under Add server. That machine then sees this one's name and how many agents are working, waiting or finished. It cannot open a session, read one or type in one."));
+  own.append(spEl("h2", "sp-head", "Show this machine on another CuliBox"));
+  if (page.address) own.append(spEl("p", "sp-help", "Paste this link there, under Add server. That machine then sees this one's name and how many agents are working, waiting or finished. It cannot open a session, read one or type in one."));
   if (!page.linksFailed) spOwn(page);
   own.append(parts.own, parts.links);
   spPaintList(page);
   spPaintLinks(page);
   body.replaceChildren(parts.list, parts.form, parts.note, parts.add, own);
+  if (page.wantForm) serversPageAdd();
 }
 
 // serversPageLeave: another tab, or Settings closed. No typed link and no key stays on the page.

@@ -32,7 +32,7 @@ function srvLoopback(host) {
 
 // This device or a private network. host is URL.hostname, so an IP is already in its normal form.
 function srvNearby(host) {
-  if (srvLoopback(host) || /^\[f([cd]..|e[89ab].):/.test(host)) return true;
+  if (srvLoopback(host) || /^\[f([cd][0-9a-f]|e[89ab])[0-9a-f]:/.test(host)) return true;
   const ip = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
   if (!ip) return false;
   const a = Number(ip[1]), b = Number(ip[2]);

@@ -1257,6 +1257,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Session:          sess,
 		Tokens:           tokens,
 		StatusKeys:       statusKeys,
+		StatusLinksOff:   statusKeys == nil,
 		StatusAudit:      storeAudit,
 		HostName:         hostName,
 		Servers:          servers.NewService(dataDir, web.ServersAudit(storeAudit), time.Now),

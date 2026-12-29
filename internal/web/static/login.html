@@ -194,6 +194,8 @@
       // text, a log, or a second request. A second token while a submit is in flight
       // is dropped (and stripped from the address bar), never put in the field.
       function tokenFromHash() {
+        // A link for Settings › Servers of another CuliBox, opened here: its key leaves the address bar.
+        if (location.hash.startsWith("#server=")) history.replaceState(null, "", location.pathname + location.search);
         const m = /(?:^|&)token=([A-Za-z0-9_-]+)/.exec(location.hash.slice(1));
         if (!m) return;
         history.replaceState(null, "", location.pathname + location.search);

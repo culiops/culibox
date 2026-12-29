@@ -195,3 +195,20 @@ func TestStatusLinksAddress(t *testing.T) {
 		t.Errorf("the reply has address %q", got)
 	}
 }
+
+// The keys file could not be read at start: the page is told which file and what
+// to do, and the machine answers no other CuliBox.
+func TestStatusLinksOff(t *testing.T) {
+	g := newStatusRig(t)
+	g.s.StatusKeys = nil
+	g.s.StatusLinksOff = true
+	for _, m := range []string{"GET", "POST"} {
+		w := g.browser(t, m, linksPath)
+		if c, msg := errCode(t, w); w.Code != 409 || c != "links_unreadable" || !strings.Contains(msg, "status-tokens.json") {
+			t.Errorf("%s: %d %q %q", m, w.Code, c, msg)
+		}
+	}
+	if w := g.browser(t, "DELETE", linksPath+"/abc"); w.Code != 409 {
+		t.Errorf("DELETE: %d", w.Code)
+	}
+}

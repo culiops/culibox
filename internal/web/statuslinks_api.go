@@ -21,6 +21,7 @@ const (
 	statusLinkKind        = "server_link"
 	statusLinkMax         = 20
 	statusLinkBrowserOnly = "links to this machine need this page's signed-in browser session"
+	statusLinksOffMsg     = "status-tokens.json cannot be read, so links to this machine are off. Fix or delete it in CuliBox's data folder, then restart CuliBox."
 	statusLinkFailedMsg   = "Could not change the links. The full error is in the CuliBox log."
 )
 
@@ -52,6 +53,10 @@ func (s *Server) statusLinkAddress() string {
 
 func (s *Server) recordStatusLink(action, id string) error {
 	return s.StatusAudit.RecordCred(broker.CredEvent{Action: action, Kind: statusLinkKind, Name: id, Actor: storeActor})
+}
+
+func handleStatusLinksOff(w http.ResponseWriter, _ *http.Request) {
+	writeErrCode(w, http.StatusConflict, statusLinksOffMsg, "links_unreadable")
 }
 
 // handleStatusLinks lists the links (GET) or makes one (POST). The key is in the

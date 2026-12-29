@@ -61,6 +61,9 @@ type Server struct {
 	// counts at /api/server-status, in a file of their own. authGuard never sees
 	// this store, so such a key opens nothing else. nil = no routes.
 	StatusKeys *auth.TokenStore
+	// StatusLinksOff: StatusKeys is nil because its file could not be read. The
+	// Servers page then says so.
+	StatusLinksOff bool
 	// StatusAudit records each status key made or removed; an error means no change.
 	StatusAudit CredRecorder
 	// statusLinksMu makes "check, audit, save" of one status key atomic.
@@ -682,6 +685,9 @@ func (s *Server) Handler() http.Handler {
 	if s.StatusKeys != nil {
 		protected.HandleFunc(statusLinksPath, s.handleStatusLinks)
 		protected.HandleFunc(statusLinksPath+"/", s.handleStatusLink)
+	} else if s.StatusLinksOff {
+		protected.HandleFunc(statusLinksPath, handleStatusLinksOff)
+		protected.HandleFunc(statusLinksPath+"/", handleStatusLinksOff)
 	}
 	if s.Saved != nil {
 		protected.HandleFunc("/api/saved", s.handleSaved)

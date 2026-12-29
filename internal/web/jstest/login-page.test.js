@@ -373,6 +373,16 @@ test("#token= pasted into an open /login tab (hashchange): token mode, fragment 
   assert.strictEqual(p.form.valueAtSubmit, "abc_-9");
 });
 
+test("#server=: a server link opened signed out loses its key, and nothing is submitted", () => {
+  const link = "#server=cbs_" + "aB3d".repeat(7);
+  const p = load({ hash: link });
+  assert.deepStrictEqual(p.replaced, ["/login"]);
+  assert.strictEqual(p.form.submitted, 0);
+  const q = load();
+  q.hashchange(link);
+  assert.deepStrictEqual(q.replaced, ["/login"]);
+});
+
 test("hashchange to anything that is not a token does nothing; a second token while submitting is ignored", () => {
   const p = load({ hash: "" });
   for (const h of ["#", "#token=", "#x=1", "#token"]) p.hashchange(h);

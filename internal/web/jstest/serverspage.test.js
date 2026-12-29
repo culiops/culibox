@@ -17,7 +17,7 @@ const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) =>
 const NOW = Date.parse("2026-12-29T10:00:00Z");
 const status = (over) => ({ name: "prd-3", color: "#b45309", working: 0, waiting: 0, finished: 0, ...over });
 
-async function page({ origin = "https://home-pc.example.com", servers = [], links = [], address = "", corrupt = false, newer = false } = {}) {
+async function page({ early, linksOff = false, origin = "https://home-pc.example.com", servers = [], links = [], address = "", corrupt = false, newer = false } = {}) {
   const doc = { activeElement: null };
   doc.createElement = (t) => { const n = new Node(t, doc); n.select = () => { n.selected = true; }; return n; };
   doc.createTextNode = (t) => new Text(t);
@@ -41,6 +41,7 @@ async function page({ origin = "https://home-pc.example.com", servers = [], link
         if (method === "DELETE") p.servers = p.servers.filter((s) => s.id !== sent.id);
         return { servers: p.servers, corrupt, newer };
       }
+      if (url === "/api/status-links" && linksOff) throw refuse("links_unreadable", "status-tokens.json cannot be read.");
       if (url === "/api/status-links" && method === "GET") return { links: p.links, address: p.address };
       if (url === "/api/status-links") {
         const info = { id: "L" + (p.links.length + 1), name: "link", created_at: NOW / 1000 };
@@ -51,6 +52,7 @@ async function page({ origin = "https://home-pc.example.com", servers = [], link
       throw new Error("unexpected " + url);
     },
     srvAsk: async (url, key) => { p.asked.push([url, key]); return p.held ? new Promise((r) => { p.held.push(r); }) : p.answer; },
+    srvStateOf: (id) => (p.stateOf ? p.stateOf(id) : null),
     srvReload: async () => { p.reloads++; },
     srvLook: (s) => p.look ? p.look(s) : ({ name: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
     copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
@@ -69,6 +71,7 @@ async function page({ origin = "https://home-pc.example.com", servers = [], link
   p.add = async (text) => { if (!p.$(".sp-link")) { box.serversPageAdd(); await flush(); } p.$(".sp-link").value = text; await p.press("Add"); };
   p.err = () => { const e = p.$(".sp-form .sp-err"); return e && !e.hidden ? e.textContent : ""; };
   box.loadServersPage();
+  if (early) early(p);
   await flush();
   return p;
 }
@@ -143,6 +146,28 @@ test("the good path: asked once, saved with the name it gave, the sidebar reads 
   assert.strictEqual(p.say().includes(KEY), false);
   assert.strictEqual(p.doc.activeElement, p.headAdd);
   assert.strictEqual(p.$(".sp-note"), null);
+});
+
+test("Add server pressed while the page still loads opens the form once it has", async () => {
+  const p = await page({ early: (q) => q.box.serversPageAdd() });
+  assert.ok(p.$(".sp-link"));
+  assert.strictEqual(p.doc.activeElement, p.$(".sp-link"));
+});
+
+test("a new link for a row whose link was removed says what to do with that row", async () => {
+  const p = await page({ servers: [row("prd", { url: "https://prd.example.com:9443" })] });
+  p.stateOf = () => ({ code: 401 });
+  p.fail["POST /api/servers"] = p.refuse("duplicate", "That server is already in the list.");
+  await p.add(LINK());
+  assert.strictEqual(p.err(), "prd.example.com:9443 is already in the list. Remove its row first, then add it with the new link.");
+});
+
+test("links that are off say why, with no Retry that cannot work; the list still works", async () => {
+  const p = await page({ servers: [row("a")], linksOff: true });
+  assert.match(p.say(), /status-tokens\.json cannot be read\./);
+  assert.strictEqual(p.btn("Retry"), undefined);
+  assert.strictEqual(p.btn("Copy link"), undefined);
+  assert.strictEqual(p.$$(".sp-srv").length, 1);
 });
 
 test("while it asks, the button says so and a second press asks nothing", async () => {
@@ -245,8 +270,10 @@ test("on loopback: the server's address, or none and the way to one", async () =
   assert.strictEqual(p.$(".sp-addr"), null);
   assert.strictEqual(p.btn("Copy link"), undefined);
   assert.match(p.say(), /Other machines cannot reach this CuliBox yet: it answers only on this computer\. Give it an address on your private network first, then come back for the link\./);
+  assert.doesNotMatch(p.say(), /Paste this link there/, "there is no link yet");
   const how = p.$$("a").find((x) => x.textContent === "How to do that");
   assert.strictEqual(how.href, "https://docs.example.com/v9/docs/REMOTE-ACCESS.md#two-machines");
+  assert.ok(how.classList.contains("btn"), "a button, as in the mockup");
   assert.strictEqual(how.rel, "noopener noreferrer");
   assert.strictEqual(how.target, "_blank");
 });

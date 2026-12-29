@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText } = require("../static/serversmodel.js");
+const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText } = require("../static/serversmodel.js");
 
 // Made here, so that no literal looks like a key.
 const KEY = "cbs_" + "aB3d".repeat(7);
@@ -118,4 +118,9 @@ test("one miss keeps the row; a good answer brings it back", () => {
   assert.strictEqual(srvRowText(srvStep(s, miss, T0 + 9 * HOUR), T0 + 9 * HOUR).text, "1 working"); // the misses count from zero again
   // An answer that is not one of a CuliBox is a miss.
   assert.strictEqual(srvStep(s, { ok: true, status: null }, T0).misses, 1);
+});
+
+test("only the assigned private IPv6 ranges are near: fc00::/7 and fe80::/10, as in Go", () => {
+  for (const ok of ["fc00::1", "fd7a::1", "fe80::1", "febf::1"]) assert.ok(srvCleanURL("http://[" + ok + "]:9000"), ok);
+  for (const bad of ["fd:a::1", "fe8::1", "fec0::1", "fc::1"]) assert.strictEqual(srvCleanURL("http://[" + bad + "]:9000"), null, bad);
 });
