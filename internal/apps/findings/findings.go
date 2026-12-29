@@ -262,7 +262,7 @@ func validEdit(e *Edit) bool {
 			return false
 		}
 	}
-	return e.Apply == nil || validApply(e.Apply, e.Changes)
+	return e.Apply == nil || validApply(e)
 }
 
 // blank: nothing but white space.

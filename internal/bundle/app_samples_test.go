@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 )
@@ -83,9 +84,36 @@ func TestLoadCommand(t *testing.T) {
 		"Read\x00 it.\n":                    HostActsPlaceholder,
 		"Read\ufffe it.\n":                  HostActsPlaceholder,
 		"Read\uffff it.\n":                  HostActsPlaceholder,
+		// Names between the characters of a tilde fence: values of nothing close it up.
+		"~$1~~$0\nls\n~~~\n":  HostActsPlaceholder,
+		"~~$x~$0\nls\n~~~\n":  HostActsPlaceholder,
+		"~~$1~ $0\n":          HostActsPlaceholder,
+		"~$a_b~~$ARGUMENTS\n": HostActsPlaceholder,
+		"~~${a_x}~${b_y}\n":   HostActsPlaceholder,
+		"~~$1 $0\n":           "",                  // two tildes are no fence
+		"~$a~~":               HostActsPlaceholder, // the names inside a run stay where backquotes pair
+		// user_config's values go with each prefix's.
+		"``${a_x}${user_config.b}``. $n\n": HostActsPlaceholder,
+		// Only with one prefix's values gone and the other's left.
+		"``${a_x}``. ${b_y}x\n": HostActsPlaceholder,
 	} {
 		if got := LoadCommand([]byte(text)); got != want {
 			t.Errorf("%q: %q, want %q", text, got, want)
 		}
+	}
+}
+
+// Each prefix of the session values is a reading of its own; a text with more of them than are followed is refused.
+func TestLoadCommandPrefixes(t *testing.T) {
+	text := "${user_config.a} ${CLAUDE_SKILL_DIR}/x"
+	for i := range loadPrefixesMax - 2 {
+		text += fmt.Sprintf(" ${p%d_x}", i)
+	}
+	text += " ${p0_y}\n" // a prefix again is no new one
+	if got := LoadCommand([]byte(text)); got != "" {
+		t.Errorf("%d prefixes: %q", loadPrefixesMax, got)
+	}
+	if got := LoadCommand([]byte(text + "${q_x}\n")); got != HostActsPlaceholder {
+		t.Errorf("%d prefixes: %q", loadPrefixesMax+1, got)
 	}
 }

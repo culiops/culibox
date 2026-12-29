@@ -11,8 +11,6 @@ import (
 	"github.com/culiops/culibox/internal/bundle"
 )
 
-const maxApplySkill = 80 // runes
-
 var applyBaseRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Apply names the file an edit's words are for, so that CuliBox can write them into it on the person's click. It names no
@@ -37,11 +35,12 @@ func (a *streamApply) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// validApply: words that are written are written over old words, so every change has some.
-func validApply(a *Apply, changes []Change) bool {
-	return !blank(a.Skill) && allSeen(a.Skill, maxApplySkill, "") && (a.Whose == "project" || a.Whose == "person") &&
-		applyBaseRe.MatchString(a.Base) &&
-		!slices.ContainsFunc(changes, func(c Change) bool { return blank(c.Old) })
+// validApply: the skill that is written is the target the page names (so it keeps the target's rule), and words that are
+// written are written over old words, so every change has some.
+func validApply(e *Edit) bool {
+	a := e.Apply
+	return a.Skill == e.Target && (a.Whose == "project" || a.Whose == "person") && applyBaseRe.MatchString(a.Base) &&
+		!slices.ContainsFunc(e.Changes, func(c Change) bool { return blank(c.Old) })
 }
 
 // ErrDoesNotFit is words that cannot be put into the text they are for.

@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 )
 
@@ -28,11 +30,15 @@ var claudeInline = []*regexp.Regexp{
 // one of these, however it is nested and whatever names a header declares. The app's sk_text reads a text the same way.
 var filledWide = regexp.MustCompile(`\$[\p{L}\p{N}_$\[\]{}.\-]+`)
 
-// sessionWide is a ${PREFIX_name}, which some agent may fill in without an argument.
-var sessionWide = regexp.MustCompile(`\$\{(?:user_config|[A-Za-z0-9]+_)[A-Za-z0-9_.\-]*\}`)
+// sessionWide is a ${PREFIX_name}, which some agent may fill in without an argument; its group is the prefix.
+var sessionWide = regexp.MustCompile(`\$\{(user_config|[A-Za-z0-9]+_)[A-Za-z0-9_.\-]*\}`)
 
-// tildeFence is a run of "~" that opens or closes a fence.
-var tildeFence = regexp.MustCompile(`~{3,}`)
+// tildeFence is a run of "~" that opens or closes a fence, in a widened text: a name between two of them may be filled
+// in with nothing.
+var tildeFence = regexp.MustCompile(`~(?:\$0)*~(?:\$0)*~(?:(?:\$0)*~)*`)
+
+// loadPrefixesMax is the most prefixes of session values that are each read without, as sk_text has it.
+const loadPrefixesMax = 8
 
 // filledNested: a name with more "$" than this is not followed.
 const filledNested = 3
@@ -40,7 +46,7 @@ const filledNested = 3
 // LoadCommand is what in text, a SKILL.md, an agent could run while it loads the skill (HostActs…), "" for nothing. It is
 // wider than a Host session's look at a Library skill, for a text that CuliBox is about to write: the Inline rule of each
 // agent's HostRefusals reads it as written, then with every $name a placeholder and "~~~" a fence as "```" is, and both
-// again with the session values gone, which can join what stands around them.
+// again for each prefix of session values the text holds, with those values gone, which can join what stands around them.
 func LoadCommand(text []byte) string {
 	// What an agent marks its work with and takes out at the end: no header or body should hold one.
 	if bytes.ContainsAny(text, "\x00\ufffe\uffff") {
@@ -51,21 +57,45 @@ func LoadCommand(text []byte) string {
 			return HostActsPlaceholder
 		}
 	}
+	var prefixes []string
+	for _, m := range sessionWide.FindAllSubmatch(text, -1) {
+		if p := string(m[1]); !slices.Contains(prefixes, p) {
+			if len(prefixes) == loadPrefixesMax {
+				return HostActsPlaceholder
+			}
+			prefixes = append(prefixes, p)
+		}
+	}
 	readings := [][]byte{text}
-	for _, t := range [][]byte{text, sessionWide.ReplaceAllLiteral(text, nil)} {
+	widen := func(t []byte) {
 		wide := filledWide.ReplaceAllLiteral(t, []byte("$0"))
 		// A fence of "~" is read as one of backquotes, which changes how the backquotes pair: both ways.
-		fenced := tildeFence.ReplaceAllFunc(wide, func(run []byte) []byte { return bytes.Repeat([]byte("`"), len(run)) })
+		fenced := tildeFence.ReplaceAllFunc(wide, func(run []byte) []byte { return bytes.ReplaceAll(run, []byte("~"), []byte("`")) })
 		readings = append(readings, wide, fenced)
+	}
+	widen(text)
+	// An agent fills in its own prefix only, and user_config beside it.
+	for _, p := range prefixes {
+		widen(sessionWide.ReplaceAllFunc(text, func(v []byte) []byte {
+			if bytes.HasPrefix(v, []byte("${"+p)) || bytes.HasPrefix(v, []byte("${user_config")) {
+				return nil
+			}
+			return v
+		}))
 	}
 	// Most texts read the same several ways over.
 	readings = slices.CompactFunc(readings, bytes.Equal)
 	for _, l := range layouts {
 		if r := l.LibraryHostRefuses; r != nil && r.Inline != nil {
-			for _, t := range readings {
-				if why := r.Inline(t, nil); why != "" {
-					return why
-				}
+			// A large text with many prefixes is many readings: they are read at the same time, and the first in order answers.
+			why := make([]string, len(readings))
+			var wg sync.WaitGroup
+			for i, t := range readings {
+				wg.Go(func() { why[i] = r.Inline(t, nil) })
+			}
+			wg.Wait()
+			if first := cmp.Or(why...); first != "" {
+				return first
 			}
 		}
 	}

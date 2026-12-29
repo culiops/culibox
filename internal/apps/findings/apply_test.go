@@ -13,7 +13,7 @@ import (
 func applying(mut func(edit, apply map[string]any)) string {
 	return anEdit(func(m map[string]any) {
 		a := map[string]any{"skill": "release-notes", "whose": "project", "base": strings.Repeat("a", 64)}
-		m["apply"] = a
+		m["target"], m["apply"] = "release-notes", a
 		if mut != nil {
 			mut(m, a)
 		}
@@ -39,14 +39,19 @@ func TestApplyIsValidated(t *testing.T) {
 	}
 
 	set := func(k string, v any) func(_, _ map[string]any) { return func(_, a map[string]any) { a[k] = v } }
+	// The page names the target, and CuliBox writes apply's skill: one name for both.
+	name := func(v string) func(_, _ map[string]any) {
+		return func(m, a map[string]any) { m["target"], a["skill"] = v, v }
+	}
+	target := func(v string) func(_, _ map[string]any) { return func(m, _ map[string]any) { m["target"] = v } }
 	drop := func(k string) func(_, _ map[string]any) { return func(_, a map[string]any) { delete(a, k) } }
 	with := func(changes ...any) func(_, _ map[string]any) {
 		return func(m, _ map[string]any) { m["changes"] = changes }
 	}
 	change := func(old, new string) map[string]any { return map[string]any{"old": old, "new": new} }
 	for name, edit := range map[string]string{
-		"skill of 1":  applying(set("skill", "é")),
-		"skill of 80": applying(set("skill", strings.Repeat("é", 80))),
+		"skill of 1":  applying(name("é")),
+		"skill of 80": applying(name(strings.Repeat("é", 80))),
 		"all digits":  applying(set("base", strings.Repeat("0123456789abcdef", 4))),
 		"two changes": applying(with(change("a", "b"), change("c", ""))),
 		"a person's":  applying(set("whose", "person")),
@@ -64,13 +69,16 @@ func TestApplyIsValidated(t *testing.T) {
 		"a bool":              whole(false),
 		"empty object":        whole(map[string]any{}),
 		"no skill":            applying(drop("skill")),
-		"empty skill":         applying(set("skill", "")),
-		"blank skill":         applying(set("skill", " \u00a0")),
-		"skill of 81":         applying(set("skill", strings.Repeat("é", 81))),
-		"skill with a break":  applying(set("skill", "a\nb")),
-		"skill with a tab":    applying(set("skill", "a\tb")),
-		"hidden in the skill": applying(set("skill", "a\u200bb")),
+		"empty skill":         applying(name("")),
+		"blank skill":         applying(name(" \u00a0")),
+		"skill of 81":         applying(name(strings.Repeat("é", 81))),
+		"skill with a break":  applying(name("a\nb")),
+		"skill with a tab":    applying(name("a\tb")),
+		"hidden in the skill": applying(name("a\u200bb")),
 		"skill not a string":  applying(set("skill", 1)),
+		"another target":      applying(target("review-notes")),
+		"target in capitals":  applying(target("Release-notes")),
+		"target with a space": applying(target("release-notes ")),
 		"no whose":            applying(drop("whose")),
 		"empty whose":         applying(set("whose", "")),
 		"whose null":          applying(set("whose", nil)),
