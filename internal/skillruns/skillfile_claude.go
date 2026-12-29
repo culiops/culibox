@@ -161,11 +161,15 @@ func (r *reading) claudeRefused(path, real string, away bool) (turned bool, why 
 }
 
 // place is how a folder of a skill is told: from the home with ~/, else, and
-// when that is too long, its last two names. Never a path of CuliBox's data or
-// of the machine; "" for one that cannot be shown. A linked skill outside the
-// home is told by its own folder's name alone: one above may be a user's name.
+// when that is too long, from the folder that holds the skills folder
+// (heldBy). Never a path of CuliBox's data or of the machine; "" for one that
+// cannot be shown. A linked skill outside the home is told by its own folder's
+// name alone: one above may be a user's name.
 func (r *reading) place(dir string, linked bool) string {
 	out := filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir)
+	if !linked && samePath(filepath.Base(filepath.Dir(dir)), "skills") {
+		out = r.heldBy(dir)
+	}
 	switch {
 	case samePath(dir, r.home):
 		return "~"
@@ -180,6 +184,21 @@ func (r *reading) place(dir string, linked bool) string {
 		return ""
 	}
 	return out
+}
+
+// heldBy names a skill's folder from the one that holds its skills folder, which
+// tells two projects or two accounts apart: …/<project>/.claude/skills/<name>,
+// or …/<account>/skills/<name>, an account's skills folder being in its "claude".
+func (r *reading) heldBy(dir string) string {
+	skills := filepath.Dir(dir)
+	holder, kept := filepath.Dir(skills), filepath.Base(skills)+"/"+filepath.Base(dir)
+	switch dot := filepath.Base(holder); {
+	case samePath(dot, ".claude") || samePath(dot, ".agents"):
+		holder, kept = filepath.Dir(holder), dot+"/"+kept
+	case under(holder, filepath.Join(r.data, "accounts")):
+		holder = filepath.Dir(holder)
+	}
+	return "…/" + filepath.Base(holder) + "/" + kept
 }
 
 // claudeText reads today's SKILL.md; sum is the digest of the bytes read. A text

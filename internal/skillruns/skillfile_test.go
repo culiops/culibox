@@ -81,7 +81,7 @@ func TestSkillOfAnAccount(t *testing.T) {
 	dir := filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship")
 	w.write(filepath.Join(dir, "SKILL.md"), skillFile("ship", "Of an account."))
 	s := skillNamed(t, w.collect(w.project(), "ship"), "ship")
-	if s.Whose != "person" || s.Place != "skills/ship" || s.Text == "" {
+	if s.Whose != "person" || s.Place != "…/work/skills/ship" || s.Text == "" {
 		t.Errorf("%+v", s)
 	}
 }

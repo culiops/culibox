@@ -120,7 +120,7 @@ func TestFindSkill(t *testing.T) {
 	}{
 		{name: "project skill", place: mine, lay: func(w *world, _ *Project, project, _ string) { w.write(project, body) }},
 		{name: "person skill", whose: WhosePerson, place: own, lay: func(w *world, _ *Project, _, person string) { w.write(person, body) }},
-		{name: "account skill", whose: WhosePerson, place: "skills/ship", lay: func(w *world, _ *Project, _, _ string) {
+		{name: "account skill", whose: WhosePerson, place: "…/work/skills/ship", lay: func(w *world, _ *Project, _, _ string) {
 			w.write(filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship", "SKILL.md"), body)
 		}},
 		{name: "no project folder", whose: WhosePerson, place: own, lay: func(w *world, p *Project, _, person string) {
@@ -337,6 +337,39 @@ func TestFindSkill(t *testing.T) {
 				t.Errorf("the error says too much: %v", err)
 			}
 		})
+	}
+}
+
+// Two skills of one name are told apart, to a person by the folder that holds the skills folder, and to CuliBox by a
+// digest of the file's path. The picker says the same words as the button, and neither names a whole path.
+func TestFindSkillTellsTwoApart(t *testing.T) {
+	w := newWorld(t)
+	p := w.project()
+	p.Folder = filepath.Join(w.root, "far", "shop")
+	lay := map[string]struct{ whose, dir, place string }{
+		"of the project": {WhoseProject, filepath.Join(p.Folder, ".claude", "skills", "ship"), "…/shop/.claude/skills/ship"},
+		"of one account": {WhosePerson, filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship"), "…/work/skills/ship"},
+		"of another":     {WhosePerson, filepath.Join(w.data, "accounts", "own", "claude", "skills", "ship"), "…/own/skills/ship"},
+	}
+	for words, c := range lay {
+		w.write(filepath.Join(c.dir, "SKILL.md"), skillFile("ship", words))
+	}
+	paths := map[string]bool{}
+	for words, c := range lay {
+		f, err := w.find(p, "ship", c.whose, sha(skillFile("ship", words)))
+		if err != nil {
+			t.Fatalf("%s: %v", words, err)
+		}
+		if want := sha(filepath.Join(c.dir, "SKILL.md")); f.Place != c.place || f.PathSHA != want {
+			t.Errorf("%s: place %q, path digest %q; want %q, %q", words, f.Place, f.PathSHA, c.place, want)
+		}
+		paths[f.PathSHA] = true
+	}
+	if len(paths) != len(lay) {
+		t.Errorf("%d digests of %d files", len(paths), len(lay))
+	}
+	if s := skillNamed(t, w.collect(p, "ship"), "ship"); s.Place != lay["of the project"].place {
+		t.Errorf("the picker: %q", s.Place)
 	}
 }
 

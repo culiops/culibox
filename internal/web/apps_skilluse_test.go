@@ -120,10 +120,11 @@ type useFile struct {
 	u *useRig
 }
 
-func (f useFile) Text() string  { return f.f.Text }
-func (f useFile) SHA() string   { return f.f.SHA }
-func (f useFile) Place() string { return f.f.Place }
-func (f useFile) Close() error  { return f.f.Close() }
+func (f useFile) Text() string    { return f.f.Text }
+func (f useFile) SHA() string     { return f.f.SHA }
+func (f useFile) Place() string   { return f.f.Place }
+func (f useFile) PathSHA() string { return f.f.PathSHA }
+func (f useFile) Close() error    { return f.f.Close() }
 func (f useFile) Writes(text string) error {
 	if err := f.f.Writes(text); err != nil {
 		return useErr(err)
@@ -565,10 +566,20 @@ func TestUseEditFailedWrite(t *testing.T) {
 }
 
 // cutOff stores the row of a write of shorter that was never made, as a stop between the two leaves it.
+// pathSHA is what a row keeps of the project's skill file.
+func (u *useRig) pathSHA() string {
+	u.t.Helper()
+	real, err := filepath.EvalSymlinks(u.projectFile())
+	if err != nil {
+		u.t.Fatal(err)
+	}
+	return digestOf(real)
+}
+
 func (u *useRig) cutOff(id string) {
 	u.t.Helper()
 	err := u.st.AddSkillChange(store.SkillChange{ID: id, InstanceID: u.in.ID, RunID: u.run.ID, FindingID: "f1", Group: "skill",
-		Skill: useSkill, Whose: "project", Place: "x", BeforeSHA: digestOf(useText), AfterSHA: digestOf(wantShort),
+		Skill: useSkill, Whose: "project", Place: "x", PathSHA: u.pathSHA(), BeforeSHA: digestOf(useText), AfterSHA: digestOf(wantShort),
 		Actor: "web", Before: useText, At: u.now})
 	if err != nil {
 		u.t.Fatal(err)
@@ -1096,6 +1107,7 @@ func TestUndoEditUnderANewerChange(t *testing.T) {
 		c := u.changes()[0]
 		other := c
 		other.ID, other.Place, other.BeforeSHA = "bbbbbbbbbbbbbbbb", "~/code/other/.claude/skills/release-notes", skillSHA("elsewhere")
+		other.PathSHA = skillSHA("another file")
 		if err := u.st.AddSkillChange(other); err != nil {
 			t.Fatal(err)
 		}
@@ -1651,6 +1663,78 @@ func TestPressOfAFolderThatDoesNotAnswer(t *testing.T) {
 		}
 		release()
 		gone(t, late)
+	})
+}
+
+// shownAlike is a found file that is shown by the same words as every other one.
+type shownAlike struct{ SkillFile }
+
+func (shownAlike) Place() string { return "skills/release-notes" }
+
+// Two accounts keep a skill of one name. Which file CuliBox wrote is told by its path, never by the words it is shown by.
+func TestSkillChangeOfAnotherAccount(t *testing.T) {
+	// rig has used shorter() on account a's skill; b has none.
+	rig := func(t *testing.T) (u *useRig, a, b string) {
+		u = newUseRig(t)
+		find := u.e.FindSkill
+		u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
+			file, err := find(ctx, project, skill, whose, accept)
+			if err != nil {
+				return nil, err
+			}
+			return shownAlike{file}, nil
+		}
+		if err := os.Remove(u.projectFile()); err != nil {
+			t.Fatal(err)
+		}
+		of := func(account string) string {
+			return filepath.Join(u.data, "accounts", account, "claude", "skills", useSkill, "SKILL.md")
+		}
+		a, b = of("a"), of("b")
+		u.put(a, useText)
+		first, second := shorter(), longer()
+		first.Edit.Apply.Whose, second.Edit.Apply.Whose = "person", "person"
+		u.report(first, second)
+		u.mustUse(first)
+		return u, a, b
+	}
+	holds := func(t *testing.T, path, want string) {
+		t.Helper()
+		if b, err := os.ReadFile(path); err != nil || string(b) != want {
+			t.Errorf("%s holds %q, %v", path, b, err)
+		}
+	}
+	t.Run("Undo, and the list", func(t *testing.T) {
+		u, a, b := rig(t)
+		byHand := wantShort + "- By hand.\n"
+		u.put(a, byHand)
+		u.put(b, wantShort)
+		if got := u.listed(); len(got) != 1 || got[0].CanUndo || got[0].Why != skillSinceWhy {
+			t.Errorf("listed %+v", got)
+		}
+		if got := u.button("f1"); got.State != "used" || got.CanUndo == nil || *got.CanUndo {
+			t.Errorf("button %+v", got)
+		}
+		answered(t, u.pressUndo(u.changes()[0].ID), 409, "changed")
+		holds(t, a, byHand)
+		holds(t, b, wantShort)
+		if rows := u.changes(); len(rows) != 1 || !rows[0].UndoneAt.IsZero() {
+			t.Errorf("changes %+v", rows)
+		}
+	})
+	t.Run("the narrowed search", func(t *testing.T) {
+		u, a, b := rig(t)
+		u.put(a, useText) // put back by hand
+		u.put(b, wantShort)
+		if got := u.button("f2"); got.State != "copy" || got.Why != skillTwiceWhy {
+			t.Errorf("button %+v", got)
+		}
+		if got := u.listed(); len(got) != 1 || got[0].CanUndo || got[0].Why != skillTwiceWhy {
+			t.Errorf("listed %+v", got)
+		}
+		answered(t, u.pressUse("f2"), 409, "twice")
+		holds(t, a, useText)
+		holds(t, b, wantShort)
 	})
 }
 

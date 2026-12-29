@@ -367,6 +367,7 @@ type appsSkillFile struct{ f *skillruns.SkillFile }
 func (s appsSkillFile) Text() string             { return s.f.Text }
 func (s appsSkillFile) SHA() string              { return s.f.SHA }
 func (s appsSkillFile) Place() string            { return s.f.Place }
+func (s appsSkillFile) PathSHA() string          { return s.f.PathSHA }
 func (s appsSkillFile) Close() error             { return s.f.Close() }
 func (s appsSkillFile) Writes(text string) error { return appsSkillErr(s.f.Writes(text)) }
 

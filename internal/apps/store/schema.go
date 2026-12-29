@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS skill_changes (
   skill TEXT NOT NULL,
   whose TEXT NOT NULL,                        -- project | person
   place TEXT NOT NULL,
+  path_sha TEXT NOT NULL,                     -- SHA-256 of the written file's path, never the path
   before_sha TEXT NOT NULL,
   after_sha TEXT NOT NULL,
   actor TEXT NOT NULL,

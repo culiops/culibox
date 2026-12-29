@@ -82,6 +82,9 @@ type SkillFile struct {
 	Text  string // its bytes
 	SHA   string // their SHA-256, in hex: Skill.FileSHA
 	Place string // as Skill.Place
+	// PathSHA is the SHA-256, in hex, of the path of the file, the links to the base resolved: two files can have the
+	// same Place.
+	PathSHA string
 
 	base   string      // the folder it was reached from, its links resolved
 	parts  []string    // from base to the skill's folder
@@ -316,8 +319,9 @@ func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 		dir.Close()
 		return nil, err
 	}
-	return &SkillFile{Text: string(b), SHA: fileSHA(b), Place: r.place(filepath.Join(base, filepath.Join(at.parts...)), false),
-		base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm(), readOnly: !writable}, nil
+	folderPath := filepath.Join(base, filepath.Join(at.parts...))
+	return &SkillFile{Text: string(b), SHA: fileSHA(b), Place: r.place(folderPath, false),
+		PathSHA: fileSHA([]byte(filepath.Join(folderPath, claudeSkillFile))), base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm(), readOnly: !writable}, nil
 }
 
 // mayWrite asks the system whether we may write in dir, as a Replace must: the mode says nothing of a mount that is

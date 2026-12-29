@@ -43,6 +43,8 @@ type SkillFile interface {
 	Text() string  // its bytes
 	SHA() string   // their SHA-256, in hex
 	Place() string // where it is, as a person is shown it
+	// PathSHA is the digest of its path, links resolved, which tells it from another file shown by the same words.
+	PathSHA() string
 	// Replace puts text in the file's place, whole or not at all, and returns its digest. Errors as FindSkill's.
 	Replace(text string) (sha string, err error)
 	// Writes reports whether Replace would take text: nil, ErrSkillTooLong or ErrSkillCopyOnly. It writes nothing.
@@ -156,7 +158,7 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
 	}
 	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
-		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
+		Skill: to.Skill, Whose: to.Whose, Place: file.Place(), PathSHA: file.PathSHA(), BeforeSHA: sha, AfterSHA: skillSHA(text), Actor: appsActor,
 		Before: file.Text(), At: e.now()}
 	if err := e.skillRow(in, skillWriteAction, c, c.BeforeSHA, c.AfterSHA, ""); err != nil {
 		return err
@@ -272,10 +274,10 @@ func offPress(ctx context.Context, search func() (SkillFile, error)) (SkillFile,
 	}
 }
 
-// findChanged is findToWrite for the file that c was made to: one at another place is ErrSkillChanged.
+// findChanged is findToWrite for the file that c was made to: another one is ErrSkillChanged.
 func (e *AppsEngine) findChanged(ctx context.Context, in store.Instance, c store.SkillChange, accept []string) (SkillFile, error) {
 	file, err := e.findToWrite(ctx, in, c.Skill, c.Whose, accept)
-	if err == nil && file.Place() != c.Place {
+	if err == nil && file.PathSHA() != c.PathSHA {
 		file.Close()
 		return nil, ErrSkillChanged
 	}
@@ -289,7 +291,7 @@ func underNewer(newer []store.SkillChange, c store.SkillChange, sha string) bool
 	if c.Undoing && sha == c.BeforeSHA {
 		return false
 	}
-	return slices.ContainsFunc(newer, func(r store.SkillChange) bool { return r.AfterSHA == sha && r.Place == c.Place })
+	return slices.ContainsFunc(newer, func(r store.SkillChange) bool { return r.AfterSHA == sha && r.PathSHA == c.PathSHA })
 }
 
 // restoreSkill writes c's old copy over file, which is as the change made it.
@@ -439,7 +441,7 @@ func (e *AppsEngine) findToWrite(ctx context.Context, in store.Instance, skill, 
 }
 
 // findNarrowed is findToWrite with accept. When two files have one of those, what a change of rows left tells CuliBox's
-// own from a copy of the old text: that one is taken, where it lies at a place that a change was made at.
+// own from a copy of the old text: that one is taken, when it is a file that a change was made to.
 func (e *AppsEngine) findNarrowed(ctx context.Context, in store.Instance, skill, whose string, accept []string,
 	rows []store.SkillChange) (SkillFile, error) {
 	file, err := e.findToWrite(ctx, in, skill, whose, accept)
@@ -459,7 +461,7 @@ func (e *AppsEngine) findNarrowed(ctx context.Context, in store.Instance, skill,
 	if oneErr != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(rows, func(r store.SkillChange) bool { return r.Place == one.Place() }) {
+	if !slices.ContainsFunc(rows, func(r store.SkillChange) bool { return r.PathSHA == one.PathSHA() }) {
 		one.Close()
 		return nil, err
 	}
@@ -1120,7 +1122,7 @@ func (e *AppsEngine) useOf(rows []store.SkillChange, file SkillFile, err error, 
 	}
 	at := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.ID == by.ID })
 	// An Undo writes the file it wrote and no other with the same text.
-	here := by.Place == file.Place()
+	here := by.PathSHA == file.PathSHA()
 	can := here && by.AfterSHA == file.SHA() && !underNewer(rows[:at], *by, file.SHA())
 	use := findingUse{State: useUsed, Place: file.Place(), ChangeID: by.ID, CanUndo: &can}
 	switch {
@@ -1158,7 +1160,7 @@ func listedOf(newer []store.SkillChange, c store.SkillChange, file SkillFile, er
 		return listedSays{why: skillSinceWhy}
 	case err != nil:
 		return listedSays{why: skillWhy(err)}
-	case file.Place() != c.Place:
+	case file.PathSHA() != c.PathSHA:
 		return listedSays{why: skillSinceWhy}
 	case underNewer(newer, c, file.SHA()):
 		return listedSays{why: skillNewerWhy}

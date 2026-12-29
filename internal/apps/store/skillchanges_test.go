@@ -12,8 +12,9 @@ import (
 
 func change(id, instance string, at int64) SkillChange {
 	return SkillChange{ID: id, InstanceID: instance, RunID: "r1", FindingID: "f-" + id, Group: "skill", Skill: "release-notes",
-		Whose: "project", Place: "~/code/shop/.claude/skills/release-notes", BeforeSHA: strings.Repeat("a", 64),
-		AfterSHA: strings.Repeat("b", 64), Actor: "web", Before: "old " + id + "\n", At: time.Unix(at, 0)}
+		Whose: "project", Place: "~/code/shop/.claude/skills/release-notes", PathSHA: strings.Repeat("c", 64),
+		BeforeSHA: strings.Repeat("a", 64),
+		AfterSHA:  strings.Repeat("b", 64), Actor: "web", Before: "old " + id + "\n", At: time.Unix(at, 0)}
 }
 
 func withApps(t *testing.T, ids ...string) (*Store, string) {

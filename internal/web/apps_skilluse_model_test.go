@@ -92,6 +92,7 @@ func (f modelFile) SHA() string         { return skillSHA(f.text) }
 func (f modelFile) Place() string       { return "~/code/shop/.claude/skills/release-notes" }
 func (f modelFile) Close() error        { return nil }
 func (f modelFile) Writes(string) error { return nil }
+func (f modelFile) PathSHA() string     { return skillSHA(f.Place()) }
 func (f modelFile) Replace(text string) (string, error) {
 	m := f.m
 	switch m.fault {

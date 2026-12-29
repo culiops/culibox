@@ -19,6 +19,9 @@ type SkillChange struct {
 	Group string
 	// Skill is its name, and Whose "project" or "person"; Place is where the file was, as a person is shown it.
 	Skill, Whose, Place string
+	// PathSHA is the SHA-256 of the written file's path, links resolved: what tells it from another file, as two folders
+	// can be shown by the same words. It goes to no page, app, log or audit row.
+	PathSHA             string
 	BeforeSHA, AfterSHA string
 	Actor               string
 	Before              string // the old file, whole
@@ -27,14 +30,14 @@ type SkillChange struct {
 	Undoing bool
 }
 
-const skillChangeCols = `id, instance_id, run_id, finding_id, grp, skill, whose, place, before_sha, after_sha,
+const skillChangeCols = `id, instance_id, run_id, finding_id, grp, skill, whose, place, path_sha, before_sha, after_sha,
   actor, at, undone_at, undoing`
 
 func scanSkillChange(r scanner, more ...any) (SkillChange, error) {
 	var c SkillChange
 	var at, undone int64
 	dest := append([]any{&c.ID, &c.InstanceID, &c.RunID, &c.FindingID, &c.Group, &c.Skill, &c.Whose, &c.Place,
-		&c.BeforeSHA, &c.AfterSHA, &c.Actor, &at, &undone, &c.Undoing}, more...)
+		&c.PathSHA, &c.BeforeSHA, &c.AfterSHA, &c.Actor, &at, &undone, &c.Undoing}, more...)
 	if err := r.Scan(dest...); err != nil {
 		return SkillChange{}, err
 	}
@@ -50,8 +53,8 @@ func scanSkillChange(r scanner, more ...any) (SkillChange, error) {
 func (s *Store) AddSkillChange(c SkillChange) error {
 	return s.tx(func(tx *sql.Tx) error {
 		res, err := tx.Exec(`INSERT INTO skill_changes (`+skillChangeCols+`, before_text)
-  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ? WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?)`,
-			c.ID, c.InstanceID, c.RunID, c.FindingID, c.Group, c.Skill, c.Whose, c.Place, c.BeforeSHA, c.AfterSHA, c.Actor,
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ? WHERE EXISTS (SELECT 1 FROM instances WHERE id = ?)`,
+			c.ID, c.InstanceID, c.RunID, c.FindingID, c.Group, c.Skill, c.Whose, c.Place, c.PathSHA, c.BeforeSHA, c.AfterSHA, c.Actor,
 			c.At.Unix(), []byte(c.Before), c.InstanceID)
 		if err != nil {
 			return mapWrite(err)
