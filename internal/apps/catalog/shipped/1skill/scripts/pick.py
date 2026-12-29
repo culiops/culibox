@@ -100,6 +100,14 @@ def rows_given(look):
     return lines, notes
 
 
+def missed(look, entry, now):
+    """Not all that an entry of the answer said was kept: mark the lesson it is about, by the id it names and by its
+    words."""
+    words = sk_text.one_line(string(entry, "lesson"), 300)
+    for ident in (string(entry, "known"), sk_db.new_id("l", look.tier, look.skill, words)):
+        sk_db.mark_missed(look.conn, look.tier, ident, now)
+
+
 def take_lessons(look, lessons, now):
     """Store the lessons of the answer with what they rest on; returns their ids, each once."""
     lines, notes = rows_given(look)
@@ -109,8 +117,10 @@ def take_lessons(look, lessons, now):
         text = sk_text.one_line(string(entry, "lesson"), 300)
         expected = sk_text.one_line(string(entry, "expected"), 400)
         if not text or not expected:
+            missed(look, entry, now)
             continue
         proof = []  # (line, note, quote, how, session)
+        lost = dropped + strangers
         for e in items(field(entry, "evidence"))[:sk_rules.MAX_EVIDENCE]:
             line = lines.get(string(e, "id"))
             if line is None:
@@ -128,6 +138,9 @@ def take_lessons(look, lessons, now):
                 strangers += 1
                 continue
             proof.append((None, n, "", "note", notes[n]["session"]))
+        if dropped + strangers > lost or any(len(items(field(entry, k))) > sk_rules.MAX_EVIDENCE
+                                             for k in ("evidence", "notes")):
+            missed(look, entry, now)
         if not proof:
             continue
         known = string(entry, "known")
@@ -142,6 +155,8 @@ def take_lessons(look, lessons, now):
                               "values (?, ?, ?, ?, ?, ?, ?)", [(look.tier, lesson_id) + p for p in proof])
         heard[lesson_id] = True
     if len(lessons) > sk_rules.MAX_LESSONS:
+        for entry in lessons[sk_rules.MAX_LESSONS:]:
+            missed(look, entry, now)
         look.say("%s of the answer were over the limit and were left out."
                  % counted(len(lessons) - sk_rules.MAX_LESSONS, "lesson", "lessons"))
     if dropped:

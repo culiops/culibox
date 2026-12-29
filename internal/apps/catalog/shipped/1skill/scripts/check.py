@@ -347,7 +347,10 @@ def fold_too_long(look):
     today = sk_db.today_text(look.conn, look.skill)
     long = [e for e in sk_db.untested(look.conn, look.skill, look.tier) if today and too_long(e, today)]
     for e in long:
-        sk_db.fold_too_long(look.conn, look.tier, e["id"])
+        if e["tries_json"]:  # offered and sent back: its first test still stands, as when it runs out of tries
+            sk_db.offer_again(look.conn, look.tier, e["id"], sk_rules.MAX_TRIES)
+        else:
+            sk_db.fold_too_long(look.conn, look.tier, e["id"])
 
 
 def tries_file(look):

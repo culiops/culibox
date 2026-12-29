@@ -7,7 +7,8 @@ meta: the schema version, and for each skill and side the time of the newest lin
   whether a changed text sent a suggestion back and its look was not chosen since; for each edit that was offered,
   whose the skill was and the sha of the text, as it was last offered. For "What happened since" and what goes with
   it: for a suggestion whose words were not in the skill, when that was last read; for one the person took back,
-  when; and for each skill and side the time of the newest message dropped over the cap before any look read it.
+  when; for each skill and side the time of the newest message dropped over the cap before any look read it; for a
+  lesson, when a look last may have missed something said of it; and since when that is kept.
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
   a box can write its file, or has. A skill no longer picked stays, with picked 0.
 skill_file: CuliBox's digest of the bytes of each skill's file of today, as it came.
@@ -294,6 +295,19 @@ def set_pending(conn, tier, lesson_id, pending):
 
 def lesson_edits(conn, tier, lesson_id):
     return conn.execute("select * from edit where tier = ? and lesson = ? order by rowid", (tier, lesson_id)).fetchall()
+
+
+def mark_missed(conn, tier, lesson_id, now):
+    """Keep that a look may have missed something said of a lesson: `read` was not given it, or not all `read` said of
+    it was kept. "What happened since" then cannot say that it was not seen. No such lesson, nothing kept."""
+    conn.execute("insert or replace into meta(key, value) select 'missed ' || tier || ' ' || id, ? from lesson "
+                 "where tier = ? and id = ?", (now, tier, lesson_id))
+
+
+def missed_at(conn, tier, lesson_id):
+    """When a look last may have missed something said of the lesson; "" for never."""
+    row = conn.execute("select value from meta where key = ?", ("missed %s %s" % (tier, lesson_id),)).fetchone()
+    return row[0] if row else ""
 
 
 def rules_target(conn):

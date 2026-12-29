@@ -543,21 +543,39 @@ def did_not_fit(then, *counts):
     return "%s did not fit%s." % (" and ".join(plural(n, word) for n, word in counts), then)
 
 
-def known_lessons(conn, app_run, skill, tier):
-    """The newest lessons of the look, as many as one file holds."""
-    lessons, known, size = sk_db.lessons(conn, skill, tier), [], len('{"lessons":[]}')
+def in_order(conn, skill, tier):
+    """The lessons of a look as `read` is to be given them: first those of a suggestion whose words are in the skill,
+    for "What happened since" asks whether they were said again, then the newest."""
+    changed = {r[0] for r in conn.execute("select e.lesson from change c join edit e on e.tier = c.tier and "
+                                          "e.id = c.edit where c.tier = ?", (tier,))}
+    return sorted(sk_db.lessons(conn, skill, tier), key=lambda r: r["id"] not in changed)
+
+
+def fitting(lessons):
+    """The entries of known.json for the lessons, from the first, as many as one file holds."""
+    known, size = [], len('{"lessons":[]}')
     for row in lessons:
         entry = {"id": row["id"], "lesson": row["lesson"], "expected": row["expected"]}
         size += len(sk_io.to_json(entry).encode("utf-8")) + 1
         if size > sk_rules.WORDS_FILE_BYTES:
-            sk_db.say(conn, app_run, "%s (%s): %s" % (
-                skill, sk_db.SIDES[tier], did_not_fit(" and were left out", (len(lessons) - len(known), "older lesson"))))
             break
         known.append(entry)
     return known
 
 
-def write_words(conn, app_run, look):
+def known_lessons(conn, app_run, skill, tier, now):
+    """fitting() of the lessons of the look; those left out are said, and marked as missed."""
+    lessons = in_order(conn, skill, tier)
+    known = fitting(lessons)
+    if len(known) < len(lessons):
+        sk_db.say(conn, app_run, "%s (%s): %s" % (
+            skill, sk_db.SIDES[tier], did_not_fit(" and were left out", (len(lessons) - len(known), "older lesson"))))
+        for row in lessons[len(known):]:
+            sk_db.mark_missed(conn, tier, row["id"], now)
+    return known
+
+
+def write_words(conn, app_run, look, now):
     """Write the words files and known.json of the chosen look (empty ones when none is), and keep the ids of the
     messages and notes given; returns how many they are."""
     skill, tier = look["skill"], look["tier"]  # both "" when nothing is due: nothing matches them
@@ -574,7 +592,7 @@ def write_words(conn, app_run, look):
             sk_db.say(conn, app_run, "%s (%s): %s" % (skill, sk_db.SIDES[tier], over))
     for n, body in enumerate(files, 1):
         sk_io.write_file("words-%d.txt" % n, body)
-    sk_io.write_file("known.json", sk_io.to_json({"lessons": known_lessons(conn, app_run, skill, tier)}))
+    sk_io.write_file("known.json", sk_io.to_json({"lessons": known_lessons(conn, app_run, skill, tier, now)}))
     sk_db.set_value(conn, app_run, "given", {
         "lines": [i for kind, i, _ in items[:shown] if kind == "message"],
         "notes": [i for kind, i, _ in items[:shown] if kind == "note"]})
@@ -588,6 +606,7 @@ def main(clock=time.time):
     conn = sk_db.connect(os.path.join("state", "state.db"))
     try:
         sk_db.migrate(conn)  # CuliBox migrates for a new version of the app only
+        conn.execute("insert or ignore into meta(key, value) values ('left out since', ?)", (now,))
         picked = {sk_io.text(s["name"]) for s in index["skills"]}
         before = dict(conn.execute("select name, sha from skill").fetchall())
         store_skills(conn, index, now)
@@ -607,7 +626,7 @@ def main(clock=time.time):
             look = choose(conn, app_run, now)
             sk_db.set_value(conn, app_run, "look", look)
         say_left_out(conn, app_run, look["skill"], look["tier"])
-        fresh = write_words(conn, app_run, look)
+        fresh = write_words(conn, app_run, look, now)
         key = (look["skill"], look["tier"])
         sk_io.write_output(dict(look, fresh=fresh, rework=len(sk_db.rework(conn, *key)),
                                 untested=len(sk_db.untested(conn, *key))))

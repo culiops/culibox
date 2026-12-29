@@ -168,6 +168,9 @@ def lines_of(conn, edit, changes):
             else "%d normal cases, none went from yes to no" % normal))
     else:
         out.append("Tested in words only.")
+    today = conn.execute("select sha from skill where name = ?", (edit["skill"],)).fetchone()
+    if today and today["sha"] and today["sha"] != edit["base_sha"]:  # offered still, and not tried on this text
+        out.append("The skill has changed since this was tested.")
     careful = careful_line(conn, edit, test)
     if careful:
         out.append(careful)
@@ -411,9 +414,12 @@ def holds_words(conn, skill, changes, old, sha):
 
 def seen_since(conn, edit, at, holds):
     """What was said of the lesson since the words came: (whether anything may have been, the newest quote of a read
-    message of a run with the words, the newest saved note of a session with them as (day, text)). Only what is known
-    to be from before the change, or from a run since with the old text, is left out of the first."""
-    seen, quote, note = False, None, None
+    message of a run with the words, the newest saved note of a session with them as (day, text), and the same two
+    for what was said before the change was noted, by a run that had the words already). Left out of the first is what
+    is from a run since with the old text, and what was said before unless a run or session that is known to have had
+    the words says it, begun after the suggestion was offered."""
+    seen, offered = False, edit["offered_at"]
+    quote = note = early_quote = early_note = None
     rows = conn.execute(
         "select v.line, v.quote, v.how, v.session, l.before, l.at, l.covered, r.start, r.text_sha, n.text as note_text, "
         "n.first_seen from evidence v left join line l on l.tier = v.tier and l.id = v.line "
@@ -422,24 +428,50 @@ def seen_since(conn, edit, at, holds):
         (edit["tier"], edit["lesson"])).fetchall()
     for v in rows:
         if v["line"]:
-            if v["at"] <= at and v["start"] <= at:
+            held, early = holds(v["text_sha"]), v["start"] <= at
+            had = bool(held) and v["start"] > offered
+            if v["at"] <= at and early and not had:
                 continue
-            held = holds(v["text_sha"])
             seen = seen or held is not False
-            if held and v["covered"] and v["at"] > at and v["start"] > at and quote is None:
-                quote = v
-        elif v["first_seen"] > at:
+            if not held or not v["covered"]:
+                continue
+            if early and had:
+                early_quote = early_quote or v
+            elif not early and v["at"] > at:
+                quote = quote or v
+        else:
             # A box's note can be of a session that ran on the Host.
             runs = [] if v["session"] in collect.NO_SESSION else conn.execute(
                 "select start, text_sha from run where skill = ? and session = ? and (tier = ? or ? = 'box')",
                 (edit["skill"], v["session"], edit["tier"], edit["tier"])).fetchall()
             held = [holds(r["text_sha"]) for r in runs]
+            later = v["first_seen"] > at
+            had = [r["start"] for r, h in zip(runs, held)  # a session the note can be of: begun before it was seen
+                   if h and offered < r["start"] <= v["first_seen"]]
+            if not later and not had:
+                continue
             # A session that began before the change may have gone on after it.
             since = bool(runs) and all(r["start"] > at for r in runs)
-            seen = seen or not (since and all(x is False for x in held))
-            if since and all(held) and note is None:
-                note = (day_of(min(r["start"] for r in runs)), v["note_text"])
-    return seen, quote, note
+            seen = seen or bool(had) or not (since and all(x is False for x in held))
+            if later and since and all(held):
+                note = note or (day_of(min(r["start"] for r in runs)), v["note_text"])
+            elif had and min(had) <= at:
+                early_note = early_note or (day_of(min(had)), v["note_text"])
+    return seen, quote, note, early_quote, early_note
+
+
+def note_of(head, note):
+    """A saved note as "What happened since" shows it: its line, which head begins, and the note."""
+    text = sk_text.cut(note[1], HEARD_NOTE_CHARS)
+    return ["%s%s:" % (head % note[0], "" if text == note[1] else " (its beginning)"), fenced(text)]
+
+
+def may_have_left_out(conn, skill, tier, at):
+    """For a change older than the record of lessons left out: whether a look may have left one out unrecorded, which
+    it could only when they do not all fit."""
+    row = conn.execute("select value from meta where key = 'left out since'").fetchone()
+    lessons = collect.in_order(conn, skill, tier)
+    return bool(row) and at < row[0] and len(collect.fitting(lessons)) < len(lessons)
 
 
 def since_block(conn, row):
@@ -470,7 +502,8 @@ def since_block(conn, row):
     # What CuliBox left out of a run, or could not read in it, may have been said of the lesson.
     missed = any(r["missed"] and holds(r["text_sha"]) for r in mine)
     other = sum(holds(r["text_sha"]) is True for r in runs if r["tier"] != tier)
-    seen, quote, note = seen_since(conn, edit, at, holds)
+    seen, quote, note, early_quote, early_note = seen_since(conn, edit, at, holds)
+    unasked = sk_db.missed_at(conn, tier, edit["lesson"]) > at or may_have_left_out(conn, skill, tier, at)
     line = "Changed %s." % day_of(at)
     if read:
         line += " %s read since." % counted(read, "run", "runs")
@@ -480,11 +513,16 @@ def since_block(conn, row):
     if quote:
         out += ["%s Seen again on %s:" % (line, day_of(quote["at"])), quote_line(quote)]
     else:
-        out.append(line + (" Not seen again." if read and not seen and not missed and dropped <= at else ""))
+        whole = not (seen or missed or unasked) and dropped <= at
+        out.append(line + (" Not seen again." if read and whole else ""))
+    if early_quote and not quote:
+        out += ["Seen again on %s, in a run with the new text that began before this change was noted:"
+                % day_of(early_quote["at"]), quote_line(early_quote)]
     if note:
-        text = sk_text.cut(note[1], HEARD_NOTE_CHARS)
-        out += ["A note was saved about it again in a session of %s%s:"
-                % (note[0], "" if text == note[1] else " (its beginning)"), fenced(text)]
+        out += note_of("A note was saved about it again in a session of %s", note)
+    elif early_note:
+        out += note_of("A note was saved about it again in a session of %s that had the new text, before this change "
+                       "was noted", early_note)
     if stale:
         out.append("%s still used the old text." % counted(stale, "more run", "more runs"))
     if unknown:
@@ -492,6 +530,10 @@ def since_block(conn, row):
     if other:
         where = ("run in boxes", "runs in boxes") if tier == sk_db.HOST else ("run on the Host", "runs on the Host")
         out.append("%s used the new text. What was said there is not compared." % counted(other, *where))
+    if missed:
+        out.append("Some of what was said since then was left out or could not be read.")
+    if unasked and read:
+        out.append("A look since then may have missed this lesson.")
     if dropped > at:
         out.append("Some messages since then are no longer kept.")
     return "\n\n".join(out)
