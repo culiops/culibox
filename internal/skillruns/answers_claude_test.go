@@ -55,6 +55,9 @@ func TestAnAnswerThatIsNoOptionIsTyped(t *testing.T) {
 		"own words, then an option":     {many, "never the slow ones, Docs", nil, []said{{HowPicked, "Docs"}, {HowTyped, "never the slow ones"}}},
 		"an option with a space behind": {question("Which?", true, "Unit tests ", "Docs "), "Unit tests , Docs ", nil, []said{{HowPicked, "Unit tests , Docs"}}},
 		"such options and own words":    {question("Which?", true, "Unit tests ", "Docs "), "Unit tests , mine, Docs ", nil, []said{{HowPicked, "Unit tests, Docs"}, {HowTyped, "mine"}}},
+		"other white space around them": {question("Which?", true, "Lint\t", "  CI", "Docs         "), "Lint\t,   CI, Docs         ", nil, []said{{HowPicked, "Lint\t,   CI, Docs"}}},
+		"the same with own words":       {question("Which?", true, "Lint\t", "  CI"), "Lint\t, mine,   CI", nil, []said{{HowPicked, "Lint, CI"}, {HowTyped, "mine"}}},
+		"an option and an empty other":  {many, "Docs, __other__", nil, []said{{HowPicked, "Docs"}}},
 		"own words between options":     {many, "Lint, not the slow ones, Docs", nil, []said{{HowPicked, "Lint, Docs"}, {HowTyped, "not the slow ones"}}},
 		"no options":                    {question("Which?", false), "own words", nil, []said{{HowPicked, "own words"}}},
 		"another question's options":    {question("What else?", false, "a", "b"), "own words", nil, []said{{HowPicked, "own words"}}},
@@ -121,6 +124,7 @@ func TestAnswersOfABoxTakeNoTime(t *testing.T) {
 	offer := claudeOffer{multi: true}
 	for i := range maxOptions {
 		offer.labels = append(offer.labels, strings.TrimSuffix(strings.Repeat("a, ", i*10+1), ", "))
+		offer.reach += len(offer.labels[i]) + 2
 	}
 	d := claudeDialog{offers: map[string]claudeOffer{"Q": offer}}
 	answer := strings.Repeat("a, ", maxMessageBytes/3-1) + "b"

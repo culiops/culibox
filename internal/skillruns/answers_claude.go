@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // What an answer of a question dialog is: the agent's words that the person
@@ -19,7 +20,8 @@ const (
 
 // claudeOffer is the options of a question.
 type claudeOffer struct {
-	labels []string // none when they could not all be read
+	labels []string // without the white space around them; none when they could not all be read
+	reach  int      // how long an answer of all of them once is, at most
 	multi  bool     // several can be chosen
 }
 
@@ -74,7 +76,8 @@ func claudeOffers(raw json.RawMessage) map[string]claudeOffer {
 			err := json.Unmarshal(o, &option)
 			label := strings.TrimSpace(option.Label)
 			offer.labels = append(offer.labels, label)
-			return err == nil && label != "" && len(label) <= maxOptionBytes
+			offer.reach += len(option.Label) + len(", ")
+			return err == nil && label != "" && len(option.Label) <= maxOptionBytes
 		}) || len(offer.labels) == n
 		unread[q.Question] = unread[q.Question] || bad
 		if unread[q.Question] {
@@ -173,12 +176,12 @@ func (d claudeDialog) split(question, answer string) (picked, typed string) {
 		return "", answer
 	}
 	// Options and the person's own words, in one answer.
-	picked, typed = strings.TrimRight(answer[:from], ", "), answer[from:]
+	picked, typed = strings.TrimRight(answer[:from], ", \t\r\n"), answer[from:]
 	var last []string
 	for range offer.labels {
 		for _, label := range offer.labels {
-			rest, ok := strings.CutSuffix(typed, label)
-			if rest = strings.TrimRight(rest, " "); ok && strings.HasSuffix(rest, ",") {
+			rest, ok := strings.CutSuffix(strings.TrimSpace(typed), label)
+			if rest = strings.TrimSpace(rest); ok && strings.HasSuffix(rest, ",") {
 				typed, last = strings.TrimSuffix(rest, ","), append([]string{label}, last...)
 				break
 			}
@@ -187,7 +190,10 @@ func (d claudeDialog) split(question, answer string) (picked, typed string) {
 	if picked != "" {
 		last = append([]string{picked}, last...)
 	}
-	return strings.Join(last, ", "), strings.TrimSpace(typed)
+	if typed = strings.TrimSpace(typed); claudeNoAnswer(typed) {
+		typed = ""
+	}
+	return strings.Join(last, ", "), typed
 }
 
 // chosen is how far answer is options alone, one after another with a comma
@@ -195,10 +201,6 @@ func (d claudeDialog) split(question, answer string) (picked, typed string) {
 // or begin like another, so every way to lay them out is tried, as far as all of
 // them once could reach.
 func (o claudeOffer) chosen(answer string) int {
-	reach := 0
-	for _, label := range o.labels {
-		reach += len(label) + 2
-	}
 	far, seen := 0, map[int]bool{0: true}
 	for todo := []int{0}; len(todo) > 0; {
 		at := todo[len(todo)-1]
@@ -211,12 +213,12 @@ func (o claudeOffer) chosen(answer string) int {
 			if rest == "" {
 				return len(answer)
 			}
-			// A label can end in a space, which was cut off it.
-			if rest, ok = strings.CutPrefix(strings.TrimLeft(rest, " "), ","); !ok {
+			// The white space around a label was cut off it, and is in the answer.
+			if rest, ok = strings.CutPrefix(strings.TrimLeftFunc(rest, unicode.IsSpace), ","); !ok {
 				continue
 			}
-			next := len(answer) - len(strings.TrimPrefix(rest, " "))
-			if next <= reach && !seen[next] {
+			next := len(answer) - len(strings.TrimLeftFunc(rest, unicode.IsSpace))
+			if next <= o.reach && !seen[next] {
 				seen[next], far, todo = true, max(far, next), append(todo, next)
 			}
 		}

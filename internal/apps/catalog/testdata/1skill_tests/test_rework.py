@@ -255,6 +255,11 @@ class ClosedTests(Case):
         for i in range(5):
             world.run(day=31, messages=[message("No, never do alpha, I said (%d)" % i, at=when(31, i))])
         self.assertIn("suggest", c.day(31).ran())
+        # And its count is from the start: closed once more, it waits for words again.
+        world.skill(SKILL, text(91, 90))
+        self.work.collect(world, 32)
+        waits = self.work.db().execute("select pending from lesson where lesson = 'Lesson alpha.'").fetchone()[0]
+        self.assertEqual(waits, 1)
 
     def test_the_line_does_not_promise_what_will_not_come(self):
         c = self.closed()
