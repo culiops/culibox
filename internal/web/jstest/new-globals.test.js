@@ -14,6 +14,9 @@ const STATIC = path.join(__dirname, "..", "static");
 
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
+  // servers.js paints the rows with these, serverspage.js adds a server and makes a link with them.
+  "serversmodel.js": { srvParseLink: "function", srvMakeLink: "function", srvCleanName: "function", srvCleanStatus: "function", srvCountAgents: "function",
+    srvMixed: "function", srvStep: "function", srvRowText: "function" },
   // pageview.js draws what pageClean hands back; pagepick.js names a file as pageName does.
   "pageclean.js": { pageClean: "function", pageName: "function", pageLeftOutLine: "function", PAGE_FRAME_SANDBOX: "string" },
   // editormd.js and viewer-tab.js make an AgentPage; app.js calls pageBarRender bare; pagebar.js and linkgate.js call reviewbar.js's paste.
