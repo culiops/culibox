@@ -1972,8 +1972,8 @@ func TestUseRouteFailures(t *testing.T) {
 			}
 			said := map[string]string{
 				"not noted": "The skill was changed, but CuliBox could not note it.",
-				"no right":  "Nothing was changed: the system does not let CuliBox use the skill's file or its folder.",
-				"disk full": "Nothing was changed: the disk is full.", "disk locked": "Nothing was changed: the disk is read-only.",
+				"no right":  "the system does not let CuliBox use the skill's file or its folder, so nothing was changed",
+				"disk full": "the disk is full, so nothing was changed", "disk locked": "the disk is read-only, so nothing was changed",
 			}
 			if want := said[name]; want != "" && words != want {
 				t.Errorf("the words: %q", words)

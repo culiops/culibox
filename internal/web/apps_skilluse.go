@@ -833,11 +833,11 @@ func writeSkillErr(w http.ResponseWriter, err error, undo bool) {
 		// Said of what the system tells alone, and true of a read as of a write.
 		switch {
 		case errors.Is(err, fs.ErrPermission):
-			words = "Nothing was changed: the system does not let CuliBox use the skill's file or its folder."
+			words = "the system does not let CuliBox use the skill's file or its folder, so nothing was changed"
 		case errors.Is(err, syscall.ENOSPC):
-			words = "Nothing was changed: the disk is full."
+			words = "the disk is full, so nothing was changed"
 		case errors.Is(err, syscall.EROFS):
-			words = "Nothing was changed: the disk is read-only."
+			words = "the disk is read-only, so nothing was changed"
 		}
 	}
 	writeErrCode(w, status, words, code)

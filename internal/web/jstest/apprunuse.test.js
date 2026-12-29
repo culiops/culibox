@@ -438,9 +438,9 @@ test("refused after Read again: the new view says so and offers the button again
   btn(t.row(), "Use this").click();
   btn(t.body, "Read again").click();
   await tick();
-  d.no(refused("failed", "Nothing was changed: the disk is full.", 500));
+  d.no(refused("failed", "the disk is full, so nothing was changed", 500));
   await tick();
-  assert.deepStrictEqual(errs(t.row()), ["The words could not be used: Nothing was changed: the disk is full."]);
+  assert.deepStrictEqual(errs(t.row()), ["The words could not be used: the disk is full, so nothing was changed"]);
   assert.strictEqual(btn(t.row(), "Use this").disabled, false);
 });
 
