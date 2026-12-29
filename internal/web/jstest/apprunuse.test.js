@@ -50,6 +50,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 
 const APP = "/api/projects/infra-prod/apps/skill-review";
 const RUN = "fedcba9876543210";
+const OTHER = "0123456789abcdef";
 const OPTIONS = [{ id: "used", label: "Used it" }, { id: "no", label: "Not useful" }, { id: "later", label: "Later" }];
 const EDIT = () => ({ target: "release-notes", changes: [{ old: "Otherwise wait.", new: "Fix it on the spot." }], lines: ["Seen in: 2 runs"], warn: "Removes a line." });
 const FINDING = (id, use, over) => Object.assign({ id, group: "release-notes", title: "title " + id, options: OPTIONS, answer: null, needs_you: true, edit: EDIT() },
@@ -58,6 +59,9 @@ const CAN = () => ({ state: "can", place: "~/work/.claude/skills/release-notes" 
 const USED = () => ({ state: "used", place: "~/work/.claude/skills/release-notes", change_id: "c1" });
 const CHANGE = (over) => Object.assign({ id: "c1", finding_id: "a", skill: "release-notes", place: "~/work/.claude/skills/release-notes",
   at: "2026-12-29T09:00:00+07:00", can_undo: true, why: "" }, over);
+// DONE: the finding as the server has it once its words are in the skill.
+const DONE = (id, change) => FINDING(id, Object.assign(USED(), change ? { change_id: change } : {}),
+  { answer: { answer: "used", at: "2026-12-29T02:00:00Z" }, needs_you: false });
 const refused = (code, message, status) => Object.assign(new Error(message || "server words"), { status: status || 409, code });
 
 // page: the run page open on an ended run. o.findings and o.changes are what the server holds (a test changes box.findings and box.changes,
@@ -90,8 +94,9 @@ async function page(o) {
       if (box.get) { const v = box.get(p); if (v !== undefined) return v; }
       if (p === APP) return { app: { app: "skill-review", project: "infra-prod", state: "approved", problems: [] } };
       if (p === APP + "/skill-changes") return plain({ changes: box.changes });
-      if (p === APP + "/runs/" + RUN + "/findings") return plain({ findings: box.findings });
-      if (p === APP + "/runs/" + RUN) return { run: { id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }, steps: [], map: [], has_report: false };
+      const run = [RUN, OTHER].find((id) => p === APP + "/runs/" + id || p === APP + "/runs/" + id + "/findings");
+      if (run && p.endsWith("/findings")) return plain({ findings: box.findings });
+      if (run) return { run: { id: run, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }, steps: [], map: [], has_report: false };
       if (p.startsWith(APP + "/runs?")) return { runs: [] };
       throw new Error("unexpected GET " + p);
     },
@@ -328,41 +333,158 @@ test("written, but the page cannot be read again: the row says where it stands a
   assert.strictEqual(t.changes().length, 1, "Undo is still found below");
 });
 
-test("two presses on two rows: an older read that comes back last does not put the old button back", async () => {
-  const t = await page({ findings: [FINDING("a", CAN()), FINDING("b", CAN())], post: (p, body) => ({ finding_id: body.finding_id, state: "used" }) });
+// heldFindings: from here on each findings read waits, holding what the server had when it was asked.
+function heldFindings(t) {
   const held = [];
   t.box.get = (p) => {
     if (!p.endsWith("/findings")) return undefined;
     const d = deferred();
-    held.push([d, plain({ findings: t.box.findings })]);
+    const had = plain({ findings: t.box.findings });
+    held.push({ answer: () => d.ok(had), fail: d.no });
     return d.p;
   };
-  t.box.findings = [FINDING("a", USED()), FINDING("b", CAN())];
+  return held;
+}
+const marked = (t, i) => [texts(t.row(i), "apprun-finding-mark"), byCls(t.row(i), "chip-needs").length, labels(t.row(i))];
+const IN_SKILL = [["Marked: Used it"], 0, ["Undo"]];
+
+test("two presses on two rows: an older read that comes back last changes nothing, and both rows end with their mark", async () => {
+  const t = await page({ findings: [FINDING("a", CAN()), FINDING("b", CAN())], post: (p, body) => ({ finding_id: body.finding_id, state: "used" }) });
+  const held = heldFindings(t);
+  t.box.findings = [DONE("a"), FINDING("b", CAN())];
   btn(t.row(0), "Use this").click();
   await tick();
-  t.box.findings = [FINDING("a", USED()), FINDING("b", Object.assign(USED(), { change_id: "c2" }))];
+  t.box.findings = [DONE("a"), DONE("b", "c2")];
   btn(t.row(1), "Use this").click();
   await tick();
   assert.strictEqual(held.length, 2);
-  held[1][0].ok(held[1][1]);
+  held[1].answer();
   await tick();
-  held[0][0].ok(held[0][1]);
+  held[0].answer();
   await tick();
-  assert.deepStrictEqual(labels(t.row(0)), ["Undo"]);
-  assert.deepStrictEqual(labels(t.row(1)), ["Undo"]);
+  assert.deepStrictEqual(marked(t, 0), IN_SKILL);
+  assert.deepStrictEqual(marked(t, 1), IN_SKILL);
 });
 
-test("another view while it writes: nothing of the answer is drawn into it", async () => {
+test("an answer marked after a read failed is not put back by a read asked before it", async () => {
+  const t = await page({ findings: [FINDING("a", USED()), FINDING("b", CAN())], changes: [CHANGE()] });
+  t.box.post = (p, body) => (p.endsWith("/undo") ? { finding_id: "a", state: "can" } : { finding_id: body.finding_id, answer: body.answer });
+  t.box.get = (p) => { if (p.endsWith("/findings")) throw refused("", "down", 500); };
+  btn(t.row(0), "Undo").click();
+  await tick();
+  const held = heldFindings(t);
+  t.box.findings = [FINDING("a", CAN(), { answer: { answer: "later", at: "2026-12-29T03:00:00Z" } }), DONE("b")];
+  btn(t.row(1), "Use this").click();
+  await tick();
+  btn(t.row(0), "Not useful").click();
+  await tick();
+  held[0].answer();
+  await tick();
+  assert.deepStrictEqual(texts(t.row(0), "apprun-finding-mark"), ["Marked: Not useful"]);
+});
+
+// --- a write under way and the view it ends in ---------------------------------------------------------------------------------------------
+
+const open = async (t, run) => { t.run("apprunOpen({ project: 'infra-prod', app: 'skill-review' }, '" + run + "')"); await tick(); };
+const writingRow = (t) => buttons(t.row()).map((n) => [n.textContent, n.disabled]);
+const WRITING = [["Writing…", true], ["Not useful", true], ["Later", true]];
+
+test("Read again, or the page opened again, while it writes: still Writing…, one POST, and the end is drawn in that view", async () => {
+  for (const again of [async (t) => { btn(t.body, "Read again").click(); await tick(); }, (t) => open(t, RUN)]) {
+    const d = deferred();
+    const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+    btn(t.row(), "Use this").click();
+    await again(t);
+    assert.deepStrictEqual(writingRow(t), WRITING);
+    btn(t.row(), "Writing…").onclick(); // even a press that got through asks nothing
+    await tick();
+    assert.strictEqual(t.box.posts.length, 1);
+    t.box.findings = [DONE("a")];
+    t.box.changes = [CHANGE()];
+    d.ok({ finding_id: "a", state: "used" });
+    await tick();
+    assert.deepStrictEqual(marked(t, 0), IN_SKILL);
+    assert.strictEqual(t.changes().length, 1);
+  }
+});
+
+test("the write ends before the new view's findings are back: the old button they bring is not left", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").click();
+  const held = heldFindings(t);
+  btn(t.body, "Read again").click();
+  await tick();
+  t.box.findings = [DONE("a")];
+  t.box.changes = [CHANGE()];
+  d.ok({ finding_id: "a", state: "used" });
+  await tick();
+  // Whatever is out is answered the newest first, so the read asked before the write comes back after any asked beside it.
+  for (let i = held.length - 1; i >= 0; i = held.findLastIndex((h) => !h.done)) {
+    held[i].done = true;
+    held[i].answer();
+    await tick();
+  }
+  assert.strictEqual(held.length, 2, "read once more");
+  assert.deepStrictEqual(marked(t, 0), IN_SKILL);
+});
+
+test("refused after Read again: the new view says so and offers the button again", async () => {
   const d = deferred();
   const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
   btn(t.row(), "Use this").click();
   btn(t.body, "Read again").click();
   await tick();
-  const reads = t.reads();
+  d.no(refused("failed", "x", 500));
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["The file could not be written. Nothing was changed."]);
+  assert.strictEqual(btn(t.row(), "Use this").disabled, false);
+});
+
+test("the answer to a write is lost after Read again: the new view is read again and shows what the file holds", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").click();
+  btn(t.body, "Read again").click();
+  await tick();
+  t.box.findings = [DONE("a")]; // the write landed
+  d.no(new TypeError("Failed to fetch"));
+  await tick();
+  assert.deepStrictEqual(marked(t, 0), IN_SKILL);
+  assert.deepStrictEqual(errs(t.row()), ["The words could not be used: Failed to fetch"]);
+});
+
+test("another run while it writes: its finding of the same id is not writing, and the end asks for nothing", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").click();
+  await open(t, OTHER);
+  assert.deepStrictEqual(labels(t.row()), ["Use this", "Not useful", "Later"]);
+  assert.strictEqual(btn(t.row(), "Use this").disabled, false);
+  const asked = t.box.gets.length;
   d.ok({ finding_id: "a", state: "used" });
   await tick();
-  assert.strictEqual(t.reads(), reads, "the old view's write asks for nothing in the new one");
-  assert.deepStrictEqual(labels(t.row()), ["Use this", "Not useful", "Later"]);
+  assert.strictEqual(t.box.gets.length, asked);
+  // Back on the run of the write, which is over: nothing is left "Writing…".
+  await open(t, RUN);
+  assert.ok(btn(t.row(), "Use this"));
+});
+
+test("written, but the findings come back with an error or without the row: not offered again, as the POST answered", async () => {
+  const replies = [
+    [{ findings: [], error: "the report could not be read" }, ["The findings in this report could not be read."]],
+    [{ findings: [] }, []],
+  ];
+  for (const [reply, said] of replies) {
+    const t = await page({ findings: [FINDING("a", CAN())], post: () => ({ finding_id: "a", state: "used" }) });
+    t.box.get = (p) => (p.endsWith("/findings") ? reply : undefined);
+    t.box.changes = [CHANGE()];
+    btn(t.row(), "Use this").click();
+    await tick();
+    assert.ok(!btn(t.row(), "Use this") && !btn(t.row(), "Writing…"), JSON.stringify(reply));
+    assert.ok(t.row().textContent.includes("In the skill."));
+    assert.deepStrictEqual(errs(t.row()), said);
+  }
 });
 
 // --- Look again -------------------------------------------------------------------------------------------------------------------------
@@ -408,6 +530,31 @@ test("Look again refused: the server's words in the row, and it can be pressed a
   await tick();
   assert.deepStrictEqual(errs(t.row()), ["The run could not be started: the log has the reason"]);
   assert.strictEqual(t.box.posts.length, 2);
+});
+
+test("All runs before Look again is answered: the history is read with the new run, not left blank", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+  let list = [{ id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }];
+  t.box.get = (p) => (p.startsWith(APP + "/runs?") ? { runs: list } : undefined);
+  btn(t.row(), "Look again").click();
+  btn(t.body, "All runs").click();
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 1);
+  list = [Object.assign({}, list[0], { id: OTHER, state: "running", class: "" })].concat(list);
+  d.ok({ app: {} });
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-run").length, 2);
+});
+
+test("a warning with the started run is shown in the row that was pressed, as the card shows it", async () => {
+  const warning = "It runs, but that could not be recorded.";
+  const t = await page({ findings: [FINDING("a", { state: "changed" }), FINDING("b", { state: "changed" })], post: () => ({ app: {}, warning }) });
+  btn(t.row(1), "Look again").click();
+  await tick();
+  const warned = (i) => byCls(t.row(i), "apprun-warn").filter((n) => n.textContent === warning);
+  assert.deepStrictEqual([warned(0).length, warned(1).length], [0, 1]);
+  assert.strictEqual(warned(1)[0].getAttribute("role"), "alert");
 });
 
 // --- Changed by you -------------------------------------------------------------------------------------------------------------------------
@@ -477,6 +624,37 @@ test("a refused Undo in the list is said in its row; after changed the list is r
   assert.strictEqual(t.reads(), 2);
   assert.deepStrictEqual(errs(t.changes()[0]), [], "the row's why already says it");
   assert.strictEqual(t.changes()[0].textContent.split("The skill changed since this report.").length - 1, 1);
+});
+
+test("Undo in the list, then the findings cannot be read: the line is shown where it is seen, though the change is gone", async () => {
+  const gone = async (findings) => {
+    const t = await page({ findings, changes: [CHANGE()] });
+    t.box.post = () => { t.box.changes = []; return { finding_id: "a", state: "can" }; };
+    t.box.get = (p) => { if (p.endsWith("/findings")) throw refused("", "down", 500); };
+    btn(t.changes()[0], "Undo").click();
+    await tick();
+    assert.strictEqual(t.changes().length, 0);
+    assert.deepStrictEqual(errs(t.body), ["The findings could not be read: down"]);
+    return t;
+  };
+  // The finding is on the page: its row.
+  const here = await gone([FINDING("a", USED())]);
+  assert.deepStrictEqual(errs(here.row()), ["The findings could not be read: down"]);
+  // It is not: under "Changed by you", which stands for the line alone.
+  const away = await gone([]);
+  assert.deepStrictEqual(errs(byCls(away.body, "apprun-use-changes")[0]), ["The findings could not be read: down"]);
+});
+
+test("a refusal whose change and finding are both gone is said under Changed by you, until the next press", async () => {
+  const t = await page({ findings: [], changes: [CHANGE(), CHANGE({ id: "c2", finding_id: "z" })] });
+  t.box.post = () => { t.box.changes = [CHANGE({ id: "c2", finding_id: "z" })]; throw refused("changed"); };
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(byCls(t.body, "apprun-use-changes")[0]), ["The skill changed since this report."]);
+  t.box.post = () => ({ finding_id: "z", state: "can" });
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.body), []);
 });
 
 // --- the file -------------------------------------------------------------------------------------------------------------------------------

@@ -339,7 +339,8 @@ async function apprunFindings(st, run) {
   apprunUseRead(st, run, false).then(() => apprunPaint()); // not one with the findings: neither waits for the other
   let r;
   try {
-    r = await apprunAsk(appRunFindingsPath(st.project, st.app, run));
+    st.findingsAsk = apprunAsk(appRunFindingsPath(st.project, st.app, run)); // a write that ends meanwhile waits on it (apprunUseSend)
+    r = await st.findingsAsk;
   } catch (e) {
     if (st !== apprunSt || st.run !== run) return;
     st.findings = e && e.status === 404 ? { state: "none" } : { state: "err", msg: apprunErr(e, "The findings could not be read") };
@@ -377,6 +378,7 @@ async function apprunMark(row, answer, key) {
   else {
     const opt = row.options.find((x) => x.id === answer);
     row.answer = { id: answer, label: opt ? opt.label : answer, at: appRunStr(appRunObj(r).at) };
+    st.use.acted.delete(row.id); // this answer is newer than any a read after a write could still owe the row
   }
   apprunPaint();
   const again = apprunKeyed.get(key);
@@ -906,7 +908,7 @@ function apprunFindingRow(f, row) {
   // Before the answers: the person judges the words, then answers.
   if (row.edit) box.append(apprunEditBlock(row.edit, "edit:" + row.id, apprunUseParts(row)));
   const btns = apprunMk("div", "apprun-finding-btns");
-  const busy = f.busy.has(row.id);
+  const busy = f.busy.has(row.id) || apprunUseWriting(row.id);
   for (const o of apprunUseOptions(row)) {
     const key = "finding:" + row.id + ":" + o.id;
     const on = !!(row.answer && row.answer.id === o.id); // the current answer: pressed (an accent ring, app.css), apart from focus
