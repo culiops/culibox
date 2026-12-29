@@ -167,6 +167,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apps store (turned off apps): %w", err)
 	}
+	if err := s.dropOrphanedSkillChanges(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apps store (changes of deleted apps): %w", err)
+	}
 	tighten(path)
 	return s, nil
 }

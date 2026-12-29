@@ -90,6 +90,14 @@ func (s *Store) TrimSkillChanges(instanceID string) error {
 	})
 }
 
+// dropOrphanedSkillChanges removes the changes of apps that are gone: an older CuliBox deletes an app and leaves them.
+func (s *Store) dropOrphanedSkillChanges() error {
+	return s.tx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`DELETE FROM skill_changes WHERE instance_id NOT IN (SELECT id FROM instances)`)
+		return err
+	})
+}
+
 // SkillChanges returns the changes of an instance, newest first, without Before.
 func (s *Store) SkillChanges(instanceID string) ([]SkillChange, error) {
 	rows, err := s.db.Query(`SELECT `+skillChangeCols+` FROM skill_changes WHERE instance_id = ? ORDER BY rowid DESC`, instanceID)

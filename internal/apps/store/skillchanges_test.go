@@ -289,3 +289,27 @@ func TestSkillChangeTextLeavesTheFile(t *testing.T) {
 		})
 	}
 }
+
+// An older CuliBox deletes an app and leaves its changes, which it does not know of: they go when the store is opened.
+func TestSkillChangesOfAGoneAppAreDropped(t *testing.T) {
+	s, path := withApps(t, "i1", "i2")
+	for _, c := range []SkillChange{change("c1", "i1", 100), change("c2", "i2", 100)} {
+		if err := s.AddSkillChange(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM instances WHERE id = 'i1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if gone, kept := changeIDs(t, s, "i1"), changeIDs(t, s, "i2"); len(gone) != 0 || len(kept) != 1 {
+		t.Errorf("of the gone app %v, of the other %v", gone, kept)
+	}
+}
