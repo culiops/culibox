@@ -664,14 +664,12 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 	case asked:
 		// The answers are beside the result, not in it, and the record holds
 		// one such: with a second result they could be either's.
-		var res struct {
-			Answers json.RawMessage `json:"answers"`
-		}
-		if !alone || json.Unmarshal(l.ToolUseResult, &res) != nil {
+		dialog, ok := readClaudeDialog(l.ToolUseResult)
+		if !alone || !ok {
 			c.unread()
 			return
 		}
-		pairs, whole := claudeAnswers(res.Answers)
+		pairs, whole := claudeAnswers(dialog.answers)
 		if !whole {
 			c.unread()
 		}
@@ -684,7 +682,17 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 			if !out {
 				question, out = cleanTail(p[0], maxBeforeRunes)
 			}
-			c.add(Message{At: at, How: HowPicked, Before: question, Text: p[1], UUID: l.UUID}, out)
+			// Whatever is too long is left out whole, so it is not looked into.
+			picked, typed := p[1], ""
+			if len(p[1]) <= maxMessageBytes {
+				picked, typed = dialog.split(p[0], p[1])
+			}
+			if picked != "" || typed == "" {
+				c.add(Message{At: at, How: HowPicked, Before: question, Text: picked, UUID: l.UUID}, out)
+			}
+			if typed != "" {
+				c.add(Message{At: at, How: HowTyped, Before: question, Text: typed, UUID: l.UUID}, out)
+			}
 		}
 	}
 }

@@ -23,7 +23,7 @@ const (
 
 // How a message was sent.
 const (
-	HowTyped    = "typed"
+	HowTyped    = "typed"    // also in a question dialog, in place of an option
 	HowQueued   = "queued"   // sent while the agent was at work
 	HowAccepted = "accepted" // a suggestion of the agent's, taken as it was
 	HowPicked   = "picked"   // an answer chosen in a question dialog
@@ -92,8 +92,8 @@ const (
 type Message struct {
 	At  time.Time `json:"at"`
 	How string    `json:"how"` // typed|queued|accepted|picked|unknown
-	// Before is the end of what the agent said before it; for a picked answer,
-	// the question. These are the agent's words, never the person's.
+	// Before is the end of what the agent said before it; for an answer of a
+	// question dialog, the question. These are the agent's words, never the person's.
 	Before string `json:"before"`
 	// Text is what the person said; for a picked answer, the choice.
 	Text string `json:"text"`
