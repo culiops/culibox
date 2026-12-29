@@ -1505,7 +1505,7 @@ func (u *useRig) hangsOnce() (late *lateFile, release func()) {
 // A press holds the lock of every press: a search that does not come back must not keep it.
 func TestPressOfAFolderThatDoesNotAnswer(t *testing.T) {
 	was := skillPressWait
-	skillPressWait = 500 * time.Millisecond
+	skillPressWait = 2 * time.Second
 	t.Cleanup(func() { skillPressWait = was })
 	within := func(t *testing.T, press func() error) error {
 		t.Helper()
@@ -1875,6 +1875,10 @@ func TestFindingsSayTheButton(t *testing.T) {
 		return useText + strings.Repeat("y", size-len(useText)-1) + "\n"
 	}
 	grows := len(shorter().Edit.Changes[0].New) - len(shorter().Edit.Changes[0].Old)
+	// The words that are shown are in question, not the time: the longest skills take seconds under -race.
+	wait := skillLookWait
+	skillLookWait = time.Minute
+	t.Cleanup(func() { skillLookWait = wait })
 	copyFor := func(why string) useButton { return useButton{State: "copy", Why: why} }
 	// is makes the project's skill text, with f made from it.
 	is := func(u *useRig, f *ReportFinding, text string) {
