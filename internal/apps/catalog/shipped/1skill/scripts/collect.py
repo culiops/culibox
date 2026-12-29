@@ -158,12 +158,11 @@ def change_state(old, new, body, base):
     """One replacement against today's text. base is the text the suggestion was made from, None when not kept.
 
     "done": it is in the text, as it was put or, for words added around the old ones, with its added parts apart from
-    them (sk_text.stands_beside) and not there when it was made. "lost": the old words are gone, and whether the person
+    them and there more often than when it was made (sk_text.taken_beside). "lost": the old words are gone, and whether the person
     took it cannot be told (a removal, or no base to say that the new words came since). "there": the new words are in
     the text and nothing is gone, with no base to say that they came since. "gone": the old words are gone and the new
     ones did not come. "twice": the old words are there more than once. "open": still to do, the old words there once."""
-    if base is not None and sk_text.stands_beside(old, new, body_of(body)) \
-            and not sk_text.stands_beside(old, new, body_of(base)):
+    if base is not None and sk_text.taken_beside(old, new, body_of(body), body_of(base)):
         return "done"
     if new:
         # New words that were there before, away from the old ones, say nothing.
@@ -222,12 +221,17 @@ def close_changed(conn):
 
 # What became of the words.
 
-def words_in(changes, body, base):
+def words_in(changes, body, base, made_from=None):
     """Whether every change is made in body. base is the text the words were made from, None when not kept, and "" to
     ask only whether they are there (sk_text.stands): the person said they took them, or it was seen before. A removal
-    leaves no words, so that its old ones are gone counts with "" alone."""
+    leaves no words, so that its old ones are gone counts with "" alone.
+
+    made_from goes with "": that same text, None when not kept. Words that stood in it already count only where they
+    stand more often now. A text a suggestion was given anew after a hand edit may hold some of them: then one more
+    of each is asked for, and until it comes nothing is said to have been put in."""
     if base == "":
-        return bool(changes) and all(sk_text.stands(c["old"], c["new"], body_of(body)) for c in changes)
+        before = body_of(made_from or "")
+        return bool(changes) and all(sk_text.stands(c["old"], c["new"], body_of(body), before) for c in changes)
     states = [change_state(c["old"], c["new"], body, base) for c in changes]
     return bool(states) and all(state == "done" for state in states)
 
@@ -240,24 +244,24 @@ def note_changes(conn, before, now):
         for e in sk_db.shown_once(conn, name):
             key, used = (e["tier"], e["id"]), e["answer"] == sk_db.USED
             noted = conn.execute("select 1 from change where tier = ? and edit = ?", key).fetchone()
-            base = "" if noted or used else sk_db.kept_text(conn, name, e["base_sha"])
+            made = sk_db.kept_text(conn, name, e["base_sha"])
             changes, without = sk_db.changes(e), "without %s %s" % key
-            if not words_in(changes, today, base):
+            if not words_in(changes, today, "" if noted or used else made, made):
                 conn.execute("delete from change where tier = ? and edit = ?", key)
                 conn.execute("insert or replace into meta(key, value) values (?, ?)", (without, now))
             elif not noted:
                 old = next((x for x in (before.get(name), e["base_sha"])
-                            if x and x != row["sha"] and lacks(conn, name, x, changes)), "")
+                            if x and x != row["sha"] and lacks(conn, name, x, changes, made)), "")
                 # An answer says when only if the words were not read missing after it.
                 missing = conn.execute("select value from meta where key = ?", (without,)).fetchone()
                 at = e["answered_at"] if used and e["answered_at"] > (missing[0] if missing else "") else now
                 conn.execute("insert into change(tier, edit, at, old_sha) values (?, ?, ?, ?)", key + (at, old))
 
 
-def lacks(conn, skill, sha, changes):
+def lacks(conn, skill, sha, changes, made_from):
     """Whether the version of that sha is kept and does not hold the words."""
     body = sk_db.kept_text(conn, skill, sha)
-    return body is not None and not words_in(changes, body, "")
+    return body is not None and not words_in(changes, body, "", made_from)
 
 
 def body_of(text):

@@ -403,12 +403,13 @@ def day_of(value):
     return "%d %s" % (day.day, MONTHS[day.month - 1])
 
 
-def holds_words(conn, skill, changes, old, sha):
-    """Whether the text of that sha has the words: True or False, None when that is not known. old is the sha of a
-    text that lacked them when the change was noted; changes is None for an edit whose words cannot be read."""
+def holds_words(conn, skill, changes, made_from, old, sha):
+    """Whether the text of that sha has the words: True or False, None when that is not known. made_from is the text
+    they were made from, None when not kept; old is the sha of a text that lacked them when the change was noted;
+    changes is None for an edit whose words cannot be read."""
     body = sk_db.kept_text(conn, skill, sha)
     if body is not None and changes is not None:
-        return collect.words_in(changes, body, "")
+        return collect.words_in(changes, body, "", made_from)
     return False if old and sha == old else None
 
 
@@ -484,7 +485,7 @@ def since_block(conn, row):
     or a note may say otherwise, or may be missing."""
     edit = sk_db.edit_row(conn, row["tier"], row["edit"])
     skill, tier, at = edit["skill"], row["tier"], row["at"]
-    known = {}
+    known, made = {}, sk_db.kept_text(conn, skill, edit["base_sha"])
     try:
         changes = sk_db.changes(edit)
     except ValueError:
@@ -492,7 +493,7 @@ def since_block(conn, row):
 
     def holds(sha):
         if sha not in known:
-            known[sha] = holds_words(conn, skill, changes, row["old_sha"], sha)
+            known[sha] = holds_words(conn, skill, changes, made, row["old_sha"], sha)
         return known[sha]
 
     stamp = conn.execute("select value from meta where key = ?", ("unread_cap %s %s" % (tier, skill),)).fetchone()

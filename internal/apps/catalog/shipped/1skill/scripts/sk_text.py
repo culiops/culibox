@@ -220,9 +220,11 @@ def made(changes, text):
 
 # Whether words stand in a text.
 #
-# The same rule as CuliBox's wordsPut and shownIn (internal/web/apps_skilluse.go), tested against one table of cases,
+# The same rule as CuliBox's findings.WordsStand (internal/apps/findings/apply.go), tested against one table of cases,
 # internal/apps/findings/testdata/words_in.json: keep the two alike. Words can be parted from those they were put
 # beside, by a second change after the same old words, so the whole new words are not all that can show them.
+# Words can also have stood in the skill before: given the text they were made from (before), they count only where
+# they stand more often than they did there.
 
 def only_takes_out(old, new):
     """Whether new is old with words cut out of it and none put in."""
@@ -233,25 +235,49 @@ def only_takes_out(old, new):
     return new in old or head + tail == len(new)
 
 
-def stands_beside(old, new, body):
-    """For words put around the old ones: whether each added part stands in body. A part counts when a line break parts
-    it from the old words, or when it has 3 words or more: a shorter one stands in any text, so it shows nothing."""
+def put_beside(old, new):
+    """For words put around the old ones: each added part as (its words, whether it was put ahead of the old ones,
+    whether a line break parts it from them). [] when new does not hold old, or when a part shows nothing: it has no
+    line of its own and fewer than 3 words, which stand in any text."""
     at = 0 if new.startswith(old) else len(new) - len(old) if new.endswith(old) else new.find(old)
     if not old or at < 0:
-        return False
+        return []
     before, after = new[:at], new[at + len(old):]
-    added = [(part.strip(), lines) for part, lines in ((before, before.endswith("\n") or old.startswith("\n")),
-                                                       (after, after.startswith("\n") or old.endswith("\n")))
+    added = [(part.strip(), ahead, lines) for part, ahead, lines in
+             ((before, True, before.endswith("\n") or old.startswith("\n")),
+              (after, False, after.startswith("\n") or old.endswith("\n")))
              if part.strip()]
-    return bool(added) and all((lines or len(part.split()) >= 3) and part in body for part, lines in added)
+    return added if all(lines or len(part.split()) >= 3 for part, _, lines in added) else []
 
 
-def stands(old, new, body):
+def stands_beside(old, new, body, before=""):
+    """Whether each part put around the old words stands in body."""
+    added = put_beside(old, new)
+    return bool(added) and all(body.count(part) > before.count(part) for part, _, _ in added)
+
+
+def stands(old, new, body, before=""):
     """Whether what one replacement put in stands in body; for one that only takes words out, whether the old ones are
     gone. False also when it cannot be told."""
     if only_takes_out(old, new):
         return old not in body
-    return new in body or stands_beside(old, new, body)
+    return body.count(new) > before.count(new) or stands_beside(old, new, body, before)
+
+
+def taken_beside(old, new, body, before):
+    """stands_beside asked strictly, as what closes an open suggestion: whole lines are compared with whole lines, and
+    a sentence counts only in a line that holds the old words too. When in doubt it stays open: a suggestion that is
+    open a day too long costs nothing."""
+    def held(text, part, ahead, lines):
+        have = text.split("\n")
+        if lines:
+            wanted, have = [x.strip() for x in part.split("\n")], [x.strip() for x in have]
+            return sum(have[i:i + len(wanted)] == wanted for i in range(len(have)))
+        near = old.split("\n")[0 if ahead else -1]  # the line of the old words that the sentence was put in
+        return sum(line.count(part) for line in have if near in line)
+
+    added = put_beside(old, new)
+    return bool(added) and all(held(body, *x) > held(before, *x) for x in added)
 
 
 # Sentences.

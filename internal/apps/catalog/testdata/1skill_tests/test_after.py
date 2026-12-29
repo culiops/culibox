@@ -1328,7 +1328,7 @@ CASES = os.path.join(helpers.HERE, "..", "..", "..", "findings", "testdata", "wo
 
 class WordsInTests(unittest.TestCase):
     def test_the_shared_cases(self):
-        """The same table as Go's test of wordsPut and shownIn reads."""
+        """The same table as Go's test of WordsStand reads (internal/apps/findings/apply.go)."""
         with open(CASES, encoding="utf-8") as f:
             cases = json.load(f)
         self.assertGreaterEqual(len(cases), 14)
@@ -1410,6 +1410,134 @@ class SharedAnchorTests(DaysCase):
         self.work.collect(self.world, 1)
         self.assertEqual(self.rows("select why from edit where id = ? and state <> 'withdrawn'", edit), [("",)])
         self.assertEqual(self.rows("select edit from change"), [])
+
+
+class StoodAlreadyTests(Case):
+    """Words that stood elsewhere in the skill before a suggestion was made do not show that it was put in."""
+    SAID = TEXT + "\n## Before a release\n\nRun the tests.\n"
+    KINDS = {"a line": (ASK, ASK + "\nRun the tests."), "a sentence of 3 words": (ASK, ASK + " Run the tests."),
+             "a replacement": (ASK, "Run the tests.")}
+
+    def offered(self, change, text=None):
+        self.world.skill(SKILL, text or self.SAID)
+        self.work.collect(self.world, 0)
+        return self.work.suggestion(changes=(change,))
+
+    def day(self, day, text=None, answers=()):
+        """`collect` with the skill as `text`; returns the edits of `change`."""
+        if text is not None:
+            self.world.skill(SKILL, text)
+        self.work.collect(self.world, day, answers=answers)
+        return [edit for edit, in self.rows("select edit from change")]
+
+    def since(self, day):
+        self.work.step(report, {}, day=day)
+        return since_part(self.work.read("report.md"))
+
+    def test_used_and_never_pasted(self):
+        for name, change in self.KINDS.items():
+            with self.subTest(name):
+                self.setUp()
+                edit = self.offered(change)
+                self.assertEqual(self.day(1, answers=[(edit, "used", when(0, 30))]), [])
+                self.assertEqual(self.since(1), "")
+
+    def test_used_then_undone(self):
+        for name, change in self.KINDS.items():
+            with self.subTest(name):
+                self.setUp()
+                edit = self.offered(change)
+                self.assertEqual(self.day(1, self.SAID.replace(*change), [(edit, "used", when(0, 30))]), [edit])
+                self.assertEqual(self.day(2, self.SAID, [(edit, "later", when(1, 30))]), [])
+                self.assertEqual(self.since(2), "")
+
+    def test_runs_on_the_old_text_after_the_change(self):
+        for name, change in self.KINDS.items():
+            with self.subTest(name):
+                self.setUp()
+                edit = self.offered(change)
+                self.day(1, self.SAID.replace(*change), [(edit, "used", when(0, 30))])
+                for i in range(2):
+                    self.world.run(day=2, messages=[message("go on %d" % i, at=when(2, i + 1))],
+                                   text_sha=helpers.sha(self.SAID))
+                self.day(2)
+                self.sql("update run set covered = 1")  # as a look leaves a run it has read
+                self.assertEqual(self.since(2), "\n\n".join((
+                    "- release-notes (Host): Ask less.", "Changed 1 Sep. No run read since.",
+                    "2 more runs still used the old text.")))
+
+    def test_a_text_given_anew_that_holds_the_words(self):
+        change = self.KINDS["a sentence of 3 words"]
+        edit = self.offered(change, TEXT)
+        self.day(1, self.SAID)  # written by hand under another heading: open, and sent back to be tried on this text
+        self.assertEqual(self.rows("select state, base_sha from edit"), [("new", helpers.sha(self.SAID))])
+        self.sql("update edit set state = 'offered'")
+        self.assertEqual(self.day(2, answers=[(edit, "used", when(1, 30))]), [])
+        self.assertEqual(self.day(3, self.SAID.replace(*change)), [edit])
+
+    def test_the_text_before_is_one_that_lacked_the_words(self):
+        change = self.KINDS["a line"]
+        self.world.skill(SKILL, self.SAID)
+        self.work.collect(self.world, 0)
+        self.work.suggestion(changes=(change,), tries=2)  # not sent back: its base stays the text of day 0
+        more = self.SAID + "More.\n"
+        self.day(1, more)
+        self.day(2, more.replace(*change))
+        self.assertEqual(self.rows("select old_sha from change"), [(helpers.sha(more),)])
+
+    def test_the_old_text_no_longer_kept(self):
+        edit = self.offered(self.KINDS["a line"])
+        self.sql("update edit set base_sha = 'gone'")
+        self.assertEqual(self.day(1, answers=[(edit, "used", when(0, 30))]), [edit])  # it stands: all that can be said
+
+
+class ClosingTests(Case):
+    """What closes an open suggestion as taken, when its words are added beside the old ones. When in doubt it stays."""
+
+    def closed(self, change, text):
+        """Offer `change` on TEXT, write `text` by hand, and give why the suggestion closed ("" when it is open)."""
+        self.setUp()
+        self.work.collect(self.world, 0)
+        edit = self.work.suggestion(changes=(change,))
+        self.world.skill(SKILL, text)
+        self.work.collect(self.world, 1)
+        (state, why), = self.rows("select state, why from edit where id = ?", edit)
+        noted = self.rows("select edit from change")
+        self.assertEqual((state == "withdrawn", bool(noted)), (bool(why), bool(why)))
+        return why
+
+    def test_words_inside_another_line(self):
+        cases = {
+            "a line that is part of one": ("\nSkip merge commits", "Do not Skip merge commits here.\n"),
+            "a line that ends one": ("\nRun the tests.", "Only on Fridays: Run the tests.\n"),
+            "two lines that are parted": ("\nRun the tests.\nSay so.", "Run the tests.\nThen wait.\nSay so.\n"),
+            "a sentence away from the old words": (" Run the tests.", "Run the tests.\n"),
+        }
+        for name, (added, written) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.closed((ASK, ASK + added), TEXT + written), "")
+
+    def test_whole_lines(self):
+        cases = {
+            "apart from the old words, set in": ("\nRun the tests.", "  Run the tests.  \n"),
+            "two of them, together": ("\nRun the tests.\nSay so.", "Run the tests.\n  Say so.\n"),
+        }
+        for name, (added, written) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.closed((ASK, ASK + added), TEXT + written), sk_db.IN_SKILL)
+
+    def test_a_sentence_in_the_line_of_the_old_words(self):
+        two = "Read the changes.\nWrite one line for each."
+        between = " Skip merge commits now. "
+        cases = {
+            "after": ((ASK, ASK + " Run the tests."), ASK + between + "Run the tests."),
+            "before": ((ASK, "Run the tests. " + ASK), "Run the tests." + between + ASK),
+            "after two lines of old words": ((two, two + " Keep it short."), two + between + "Keep it short."),
+            "before two lines of old words": ((two, "Keep it short. " + two), "Keep it short." + between + two),
+        }
+        for name, (change, written) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.closed(change, TEXT.replace(change[0], written)), sk_db.IN_SKILL)
 
 
 class SinceSidesTests(DaysCase):
