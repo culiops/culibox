@@ -2172,6 +2172,22 @@ func TestSkillChangesNewestTwenty(t *testing.T) {
 	}
 }
 
+// Two copies of the old text again, after a change: neither has what CuliBox made of it, so they stay two files.
+func TestUseWithTwoFilesOfTheOldTextAgain(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	u.mustUse(shorter())
+	u.put(u.projectFile(), useText)
+	u.put(u.homeFile(), useText)
+	answered(t, u.pressUse("f1"), 409, "twice")
+	if got := u.listed(); len(got) != 1 || got[0].CanUndo || got[0].Why != skillTwiceWhy {
+		t.Fatalf("%+v", got)
+	}
+	if u.read() != useText || len(u.changes()) != 1 {
+		t.Fatalf("file %q", u.read())
+	}
+}
+
 // pressedInside runs press once, inside the next search for a skill: before its file is read, or right after.
 func (u *useRig) pressedInside(after bool, press func() error) {
 	find := u.e.FindSkill
