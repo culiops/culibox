@@ -690,6 +690,7 @@ def main(clock=time.time):
         done = (uncast or []) + (done or []) + [dict(x, what=sk_db.FOLDED, why=LONG) for x in long]
         read = end_of_look(conn, app_run, look, now)
         sk_db.stop_unused(conn, now)
+        sk_db.mark_shown(conn)  # before any row of an edit is read to be shown
 
         offered, unshown = [], 0
         for edit in sk_db.shown_edits(conn):

@@ -235,9 +235,18 @@ def rules(conn):
 
 def box_may_write(conn, skill):
     """Whether today's text of the skill, or ANY rules file, is one a box can write or has written. A suggestion
-    made then carries the line about it: edit.box_text, which the database sets."""
+    made then carries the line about it: edit.box_text, which the database sets, and mark_shown for one shown then."""
     return bool(conn.execute("select exists(select 1 from rule where box_may_write = 1) or "
                              "exists(select 1 from skill where name = ? and box_may_write = 1)", (skill,)).fetchone()[0])
+
+
+def mark_shown(conn):
+    """Before a report shows an edit: every edit of a picked skill that a box_may_write today has the line about it
+    from now on, however clean the text it was made from."""
+    for row in conn.execute("select name from skill where picked = 1").fetchall():
+        if box_may_write(conn, row["name"]):
+            conn.execute("update edit set box_text = 1 where exists(select 1 from lesson l where l.tier = edit.tier "
+                         "and l.id = edit.lesson and l.skill = ?)", (row["name"],))
 
 
 # One side of one skill. A box's records are never in an answer for "host", nor the other way round.

@@ -168,6 +168,80 @@ class ApplyTests(Case):
         self.assertEqual(c.findings()[0]["edit"]["apply"], self.button(header))
 
 
+class BoxLineTests(Case):
+    """The line about a box stands beside a suggestion when a box may write its skill or a rules file on the day it is
+    shown, whatever it was on the day the suggestion was made."""
+
+    def shown(self, c, day):
+        """(the finding's warn, "" for none; whether it has the button) after the run of that day."""
+        c.day(day)
+        (found,) = c.findings()
+        warn = found["edit"].get("warn", "")
+        self.assertEqual(sk_text.BOX_TEXT in c.md(), bool(warn))
+        return warn, "apply" in found["edit"]
+
+    def test_the_same_text(self):
+        c = self.chain().day(0)
+        c.world.skill(SKILL, TEXT, box_may_write=True)
+        self.assertEqual(self.shown(c, 1), (sk_text.BOX_TEXT, True))
+
+    def test_another_header_and_the_same_body(self):
+        c = self.chain().day(0)
+        c.world.skill(SKILL, TEXT.replace("Writes the notes", "Writes all notes"), box_may_write=True)
+        self.assertEqual(self.shown(c, 1), (sk_text.BOX_TEXT, True))
+
+    def test_another_body_with_the_tries_used_up(self):
+        c = self.chain().day(0)
+        self.sql("update edit set tries = 2")
+        c.world.skill(SKILL, CHANGED, box_may_write=True)
+        self.assertEqual(self.shown(c, 1), (sk_text.BOX_TEXT, True))
+        self.assertEqual(c.ran(), [])
+
+    def test_a_rules_file_a_box_may_write_that_came_since(self):
+        c = self.chain().day(0)
+        c.world.rule("ONE.md", "# Rules\n", box_may_write=True)
+        self.assertEqual(self.shown(c, 1), (sk_text.BOX_TEXT, True))
+
+    def test_nothing_changed(self):
+        c = self.chain().day(0)
+        self.assertEqual(self.shown(c, 1), ("", True))
+
+    def test_the_line_stays_when_the_box_may_write_no_more(self):
+        c = self.chain().day(0)
+        c.world.skill(SKILL, TEXT, box_may_write=True)
+        c.day(1)
+        c.world.skill(SKILL, TEXT)
+        self.assertEqual(self.shown(c, 2), (sk_text.BOX_TEXT, True))
+
+    def test_a_skill_that_is_not_picked_shows_nothing_and_is_not_marked(self):
+        self.work.collect(self.world, 0)
+        edit = self.work.suggestion()
+        del self.world.skills[SKILL]
+        self.world.rule("ONE.md", "# Rules\n", box_may_write=True)
+        self.work.collect(self.world, 1)
+        self.work.step(report, {}, day=1)
+        self.assertEqual(self.rows("select box_text from edit where id = ?", edit), [(0,)])
+
+    def test_the_rows_of_what_is_not_offered(self):
+        for state in ("new", "worse", "no_effect"):
+            with self.subTest(state):
+                self.setUp()
+                self.work.collect(self.world, 0)
+                self.work.suggestion(state=state)
+                self.world.skill(SKILL, TEXT, box_may_write=True)
+                self.work.collect(self.world, 1)
+                self.work.step(report, {}, day=1)
+                (row,) = [x for x in self.work.read("report.md").splitlines() if x.startswith("- release-notes (Host): ")]
+                self.assertIn(sk_text.BOX_TEXT, row)
+
+    def test_the_rows_of_what_happened_since(self):
+        c = self.chain().day(0)
+        edit = c.edit()["id"]
+        c.world.skill(SKILL, USED_TEXT, box_may_write=True)
+        c.day(1, answers=[(edit, "used", when(0, 30))])
+        self.assertIn("- release-notes (Host): Publish without asking. %s\n\nChanged" % sk_text.BOX_TEXT, c.md())
+
+
 class WhoseTests(Case):
     """A digest alone could lead from the project's skill to the person's of the same name."""
 
