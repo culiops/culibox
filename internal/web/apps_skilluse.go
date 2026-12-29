@@ -26,7 +26,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -566,30 +565,7 @@ func shownIn(own, now string, changes []findings.Change) bool {
 	if _, err := findings.Splice(own, changes); err == nil {
 		return false
 	}
-	return !slices.ContainsFunc(changes, func(c findings.Change) bool {
-		words := wordsPut(c)
-		return words == "" || strings.Count(now, words) < strings.Count(own, words)
-	})
-}
-
-// wordsPut is what to look for of c: the lines it puts in beside its old words, which a later write can part from them,
-// else its new words whole, as a few letters stand in any text. "" when c only takes out, which no search shows.
-func wordsPut(c findings.Change) string {
-	head := 0
-	for head < min(len(c.Old), len(c.New)) && c.Old[head] == c.New[head] {
-		head++
-	}
-	tail := 0
-	for tail < min(len(c.Old), len(c.New))-head && c.Old[len(c.Old)-1-tail] == c.New[len(c.New)-1-tail] {
-		tail++
-	}
-	switch added := c.New[head : len(c.New)-tail]; {
-	case added == "":
-		return ""
-	case head+tail == len(c.Old) && strings.Contains(added, "\n"):
-		return added
-	}
-	return c.New
+	return !slices.ContainsFunc(changes, func(c findings.Change) bool { return !findings.WordsStandSince(c, own, now) })
 }
 
 // wordsIn is the changes in rows (skillChanges) whose words are on the way to a file with the digest sha and were not

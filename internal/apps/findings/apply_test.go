@@ -286,3 +286,46 @@ func plainBuild(text, header string, changes []Change) (string, bool) {
 	}
 	return after, true
 }
+
+type wordsCase struct {
+	Name string `json:"name"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
+	Body string `json:"body"`
+	In   bool   `json:"in"`
+}
+
+// The same list as the app's tests of words_in read: CuliBox and the app say the same of every case.
+func TestWordsStand(t *testing.T) {
+	raw, err := os.ReadFile("testdata/words_in.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []wordsCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) < 26 {
+		t.Fatalf("%d cases", len(cases))
+	}
+	for _, c := range cases {
+		change := Change{Old: c.Old, New: c.New}
+		if got := WordsStand(change, c.Body); got != c.In {
+			t.Errorf("%s: %v, want %v", c.Name, got, c.In)
+		}
+		// In a whole file the header is not looked at.
+		header := "---\nname: x\ndescription: " + strings.ReplaceAll(c.New, "\n", " ") + "\n---\n"
+		if got := WordsStand(change, header+c.Body); got != c.In {
+			t.Errorf("%s, under a header: %v, want %v", c.Name, got, c.In)
+		}
+	}
+}
+
+// Words that stood twice after the write and stand once now: the one that is left may be the other.
+func TestWordsStandSince(t *testing.T) {
+	c := Change{Old: "- Write it short.", New: "- Send it."}
+	const own, now = "- Send it.\n- Read.\n- Send it.\n", "- Send it.\n- Read.\n- Check it.\n"
+	if !WordsStand(c, now) || WordsStandSince(c, own, now) || !WordsStandSince(c, own, own) {
+		t.Fatalf("%v %v %v", WordsStand(c, now), WordsStandSince(c, own, now), WordsStandSince(c, own, own))
+	}
+}

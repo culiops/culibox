@@ -1360,6 +1360,11 @@ func TestUseNeverWritesTheSameWordsAgain(t *testing.T) {
 		// A few letters stand in any file, so the new words are looked for whole.
 		"letters put into a word that a later write takes": {one("short", "shorter"), two("Write it shorter.", "Say it, short or not."),
 			"changed"},
+		"sentences added after a shared anchor": {one(read, read+" Name the version."), two(read, read+" Skip merge commits."),
+			"used"},
+		// Two words stand in any file.
+		"a sentence of two words after a shared anchor": {one(read, read+" Name it."), two(read, read+" Skip merge commits."),
+			"changed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			u := newUseRig(t)
@@ -1368,6 +1373,29 @@ func TestUseNeverWritesTheSameWordsAgain(t *testing.T) {
 			u.mustUse(c.later)
 			u.notWrittenAgain(c.state)
 		})
+	}
+}
+
+// A removal puts no words in: it is in while its old words are not.
+func TestUseRemovalUnderANewerChange(t *testing.T) {
+	u := newUseRig(t)
+	removal := finding("f1", useText, "- Send it.\n", "")
+	later := finding("f2", useText, "- Write it short.", "- Write five lines at most.")
+	u.report(removal, later)
+	u.mustUse(removal)
+	u.mustUse(later)
+	b := u.button("f1")
+	if b.State != "used" || b.CanUndo == nil || *b.CanUndo || b.Why != skillNewerWhy {
+		t.Fatalf("%+v", b)
+	}
+	file := u.read()
+	answered(t, u.pressUse("f1"), 200, "used")
+	if u.read() != file || len(u.changes()) != 2 {
+		t.Fatalf("a press wrote: %q", u.read())
+	}
+	answered(t, u.pressUndo(u.changes()[0].ID), 200, "can")
+	if b := u.button("f1"); b.State != "used" || b.CanUndo == nil || !*b.CanUndo || b.Why != "" {
+		t.Fatalf("after the newer one was taken back: %+v", b)
 	}
 }
 

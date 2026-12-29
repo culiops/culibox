@@ -20,5 +20,9 @@
 {"name": "old words that end their line", "old": "Read the log.\n", "new": "Read the log.\nBe brief.\n", "body": "Read the log.\nAsk first.\nBe brief.\n", "in": true},
 {"name": "old words that begin their line", "old": "\nRead the log.", "new": "Be brief.\nRead the log.", "body": "Be brief.\nAsk first.\nRead the log.\n", "in": true},
 {"name": "only a line break added", "old": "Read the log.", "new": "Read the log.\n", "body": "Read the log. Then stop.\n", "in": false},
-{"name": "new words that hold the old ones twice and end with them", "old": "Read it.", "new": "Say so: Read it. Then stop and Read it.", "body": "Say so: Read it. Then stop and think. Read it.\n", "in": true}
+{"name": "new words that hold the old ones twice and end with them", "old": "Read it.", "new": "Say so: Read it. Then stop and Read it.", "body": "Say so: Read it. Then stop and think. Read it.\n", "in": true},
+{"name": "a sentence added before the anchor", "old": "Read the log.", "new": "Name the version. Read the log.", "body": "Name the version. Skip merge commits. Read the log.\n", "in": true},
+{"name": "a line above and a line below, the one below gone", "old": "Read the log.", "new": "Fetch the tags.\nRead the log.\nName the version.", "body": "Fetch the tags.\nAsk first.\nRead the log.\nSkip merge commits.\n", "in": false},
+{"name": "a replacement that stands only in part", "old": "Ask before you publish.", "new": "Publish at once and say so.", "body": "Read the log.\nPublish at once.\n", "in": false},
+{"name": "letters added to a word that was written over since", "old": "short", "new": "shorter", "body": "Say it, short or not, and never longer.\n", "in": false}
 ]

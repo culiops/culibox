@@ -113,6 +113,75 @@ func Writable(text string) bool {
 	return !strings.HasPrefix(text, "\ufeff") && !strings.Contains(text, "\r") && bundle.LoadCommand([]byte(text)) == ""
 }
 
+// minAddedWords is how many words put inside a line are looked for by themselves: fewer stand in any text.
+const minAddedWords = 3
+
+// WordsStand reports that what c put in stands in text, a later text of the same SKILL.md: its body is searched. false
+// also where that cannot be told. The same rule as stands in the app's scripts/sk_text.py; testdata/words_in.json holds
+// the cases both are held to.
+//
+//   - c puts no words in, only takes some out: its old words are not there. Asked first, as what is left of them stands
+//     in them before anything was done.
+//   - its new words are there whole.
+//   - its new words hold the old ones: what was put beside them is there, each side by itself, when it is whole lines or at
+//     least minAddedWords words.
+func WordsStand(c Change, text string) bool { return WordsStandSince(c, "", text) }
+
+// WordsStandSince is WordsStand for a caller that has own, the text as the write of c left it: words that stood there
+// more than once must stand as often, as one of them cannot stand for another that was written over.
+func WordsStandSince(c Change, own, text string) bool {
+	body := text[max(bodyStart(text), 0):]
+	if onlyTakesOut(c) {
+		return !strings.Contains(body, c.Old)
+	}
+	before := own[max(bodyStart(own), 0):]
+	stands := func(words string) bool { return strings.Count(body, words) >= max(1, strings.Count(before, words)) }
+	if stands(c.New) {
+		return true
+	}
+	// Where the old words are among the new ones: at the start, else at the end, else at the first place.
+	at := strings.Index(c.New, c.Old)
+	switch {
+	case at < 0 || c.Old == "":
+		return false
+	case at > 0 && strings.HasSuffix(c.New, c.Old):
+		at = len(c.New) - len(c.Old)
+	}
+	found := false
+	for _, side := range [][2]int{{0, at}, {at + len(c.Old), len(c.New)}} {
+		from, to := side[0], side[1]
+		added := strip(c.New[from:to])
+		if added == "" {
+			continue // nothing, or the end of a line
+		}
+		// Whole lines: a line break parts them from the old words, on whichever side of it they are.
+		lines := from > 0 && (c.New[from-1] == '\n' || c.New[from] == '\n') ||
+			to < len(c.New) && (c.New[to-1] == '\n' || c.New[to] == '\n')
+		if !lines && len(strings.FieldsFunc(added, space)) < minAddedWords || !stands(added) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// onlyTakesOut reports that the new words of c are a part of its old words, none at all with it, or its old words with
+// one stretch left out.
+func onlyTakesOut(c Change) bool {
+	if len(c.New) >= len(c.Old) {
+		return false
+	}
+	head := 0
+	for head < min(len(c.Old), len(c.New)) && c.Old[head] == c.New[head] {
+		head++
+	}
+	tail := 0
+	for tail < min(len(c.Old), len(c.New))-head && c.Old[len(c.Old)-1-tail] == c.New[len(c.New)-1-tail] {
+		tail++
+	}
+	return strings.Contains(c.Old, c.New) || head+tail == len(c.New)
+}
+
 // bodyStart is where the body of a SKILL.md begins, as the app's body_start reads it: 0 with no header, -1 for a header that
 // never closes. A line of exactly --- closes it; one with spaces around counts only when there is no such line.
 func bodyStart(text string) int {
@@ -133,7 +202,8 @@ func bodyStart(text string) int {
 	return loose
 }
 
-// strip is strings.TrimSpace with the four separators U+001C to U+001F, which Python takes for white space too.
-func strip(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f })
-}
+// space is unicode.IsSpace with the four separators U+001C to U+001F, which Python takes for white space too.
+func space(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
+
+// strip is strings.TrimSpace by space.
+func strip(s string) string { return strings.TrimFunc(s, space) }
