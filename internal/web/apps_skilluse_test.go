@@ -2717,3 +2717,24 @@ func TestSkillLooksWithNothingToLookFor(t *testing.T) {
 	u.report(noApply)
 	u.within(time.Second, findings)
 }
+
+// An error of the system names its paths in fields of its own: a log line takes the operation and what went wrong, as a
+// pattern cannot tell where a path with a space ends.
+func TestNoPathsOfSystemErrors(t *testing.T) {
+	const from, to = "/home/u/My Work/one two/SKILL.md", "/home/u/My Work/three four"
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a path":      {&fs.PathError{Op: "openat", Path: from, Err: syscall.EIO}, "openat: input/output error"},
+		"two paths":   {&os.LinkError{Op: "renameat", Old: from, New: to, Err: syscall.ENOSPC}, "renameat: no space left on device"},
+		"a call":      {os.NewSyscallError("fstatfs", syscall.EACCES), "fstatfs: permission denied"},
+		"wrapped":     {fmt.Errorf("read %s: %w", from, &fs.PathError{Op: "open", Path: from, Err: syscall.EIO}), "open: input/output error"},
+		"one in one":  {&fs.PathError{Op: "read", Path: from, Err: &fs.PathError{Op: "open", Path: to, Err: syscall.EIO}}, "read: open: input/output error"},
+		"other words": {errors.New(`the config "/etc/culibox/a.json" cannot be read`), `the config "<path>" cannot be read`},
+	} {
+		if got := noPaths(c.err); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}

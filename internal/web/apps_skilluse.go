@@ -23,6 +23,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -870,8 +871,25 @@ func writeSkillErr(w http.ResponseWriter, err error, undo bool) {
 
 var pathInLogRe = regexp.MustCompile(`(^|[\s"'(=])/[^\s"':)]+`)
 
-// noPaths is err for a log line, without the paths it may name: it can come from the config's reader or the disk's.
-func noPaths(err error) string { return pathInLogRe.ReplaceAllString(err.Error(), "${1}<path>") }
+// noPaths is err for a log line, without the paths it may name: it can come from the config's reader or the disk's. An
+// error of the system has its paths apart, so only what was done and what went wrong are taken of it, whatever is
+// wrapped around it: a path with a space has no end that a pattern could find.
+func noPaths(err error) string {
+	var (
+		path *fs.PathError
+		link *os.LinkError
+		call *os.SyscallError
+	)
+	switch {
+	case errors.As(err, &path):
+		return path.Op + ": " + noPaths(path.Err)
+	case errors.As(err, &link):
+		return link.Op + ": " + noPaths(link.Err)
+	case errors.As(err, &call):
+		return call.Syscall + ": " + noPaths(call.Err)
+	}
+	return pathInLogRe.ReplaceAllString(err.Error(), "${1}<path>")
+}
 
 // --- what the page shows: no lock is taken and nothing is written -------------------------------------------------------
 
