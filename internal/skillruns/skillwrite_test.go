@@ -40,7 +40,7 @@ func found(t *testing.T) (w *world, path, old string, f *SkillFile) {
 	w = newWorld(t)
 	old = skillFile("ship", "Ship it.")
 	path = w.write(shipAt(w.proj), old)
-	f, err := w.find(w.project(), "ship", sha(old))
+	f, err := w.find(w.project(), "ship", WhoseProject, sha(old))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestReplaceSkill(t *testing.T) {
 			if err := os.Chmod(path, mode); err != nil {
 				t.Fatal(err)
 			}
-			f, err := w.find(w.project(), "ship", sha(old))
+			f, err := w.find(w.project(), "ship", WhoseProject, sha(old))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +105,7 @@ func TestReplaceSkill(t *testing.T) {
 				t.Errorf("the file found changed: %q", f.Text)
 			}
 			// And the new one is found by its digest, to be taken back.
-			again, err := w.find(w.project(), "ship", sum)
+			again, err := w.find(w.project(), "ship", WhoseProject, sum)
 			if err != nil || again.Text != newText {
 				t.Fatalf("found again: %v", err)
 			}
@@ -202,6 +202,62 @@ func TestReplaceSkill(t *testing.T) {
 			wantBytes(t, filepath.Join(aside, "SKILL.md"), old)
 			if put != "nothing" {
 				wantBytes(t, path, old)
+			}
+		})
+	}
+
+	t.Run("protected in between", func(t *testing.T) {
+		w, path, old, f := found(t)
+		if err := os.Chmod(path, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		wantNotWritten(t, w, f, newText, ErrSkillChanged, filepath.Dir(path))
+		wantBytes(t, path, old)
+	})
+
+	// Not read is not changed.
+	for _, errno := range []unix.Errno{unix.EIO, unix.EMFILE} {
+		t.Run("not read again: "+errno.Error(), func(t *testing.T) {
+			w, path, old, f := found(t)
+			failOpen(errno)(t, w, nil)
+			wantNotWritten(t, w, f, newText, errno, filepath.Dir(path))
+			wantBytes(t, path, old)
+			if _, err := f.Replace(newText); errors.Is(err, ErrSkillChanged) {
+				t.Errorf("said to be changed: %v", err)
+			}
+		})
+	}
+
+	// Whatever may write the folder can put another file, or a link, under the
+	// new file's name before it is renamed.
+	for _, put := range []string{"another file", "a link"} {
+		t.Run(put+" in the new file's place", func(t *testing.T) {
+			w, path, old, f := found(t)
+			dir := filepath.Dir(path)
+			theirs := w.write(filepath.Join(w.home, "theirs.md"), "not the shown words\n")
+			was, swapped := openSkillFile, false
+			t.Cleanup(func() { openSkillFile = was })
+			openSkillFile = func(root *os.Root, name string, flag int, mode fs.FileMode) (*os.File, error) {
+				tmp, err := filepath.Glob(filepath.Join(dir, ".SKILL.md.culibox-*"))
+				if err != nil || len(tmp) != 1 {
+					t.Errorf("new files %q, %v", tmp, err)
+				} else if swapped = true; put == "a link" {
+					err = errors.Join(os.Remove(tmp[0]), os.Symlink(theirs, tmp[0]))
+				} else {
+					err = errors.Join(os.Remove(tmp[0]), os.WriteFile(tmp[0], []byte("not the shown words\n"), 0o644))
+				}
+				if err != nil {
+					t.Error(err)
+				}
+				return was(root, name, flag, mode)
+			}
+			wantNotWritten(t, w, f, newText, nil, dir)
+			if !swapped {
+				t.Error("nothing was swapped")
+			}
+			wantBytes(t, path, old)
+			if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+				t.Errorf("the skill: %v, %v", fi.Mode(), err)
 			}
 		})
 	}

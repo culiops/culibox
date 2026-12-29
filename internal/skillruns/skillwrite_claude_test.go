@@ -1,11 +1,15 @@
 package skillruns
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -16,7 +20,7 @@ import (
 func shipAt(base string) string { return filepath.Join(base, ".claude", "skills", "ship", "SKILL.md") }
 
 // find is FindSkill, within a time no pipe would give.
-func (w *world) find(p Project, name string, accept ...string) (*SkillFile, error) {
+func (w *world) find(p Project, name, whose string, accept ...string) (*SkillFile, error) {
 	w.t.Helper()
 	type found struct {
 		f   *SkillFile
@@ -24,7 +28,7 @@ func (w *world) find(p Project, name string, accept ...string) (*SkillFile, erro
 	}
 	done := make(chan found, 1)
 	go func() {
-		f, err := w.c.FindSkill(context.Background(), p, name, accept)
+		f, err := w.c.FindSkill(context.Background(), p, name, whose, accept)
 		done <- found{f, err}
 	}()
 	select {
@@ -39,6 +43,41 @@ func (w *world) find(p Project, name string, accept ...string) (*SkillFile, erro
 	}
 }
 
+// inHome is a project whose folder is the home, with content as its skill.
+func inHome(content string) func(w *world, p *Project, project, person string) {
+	return func(w *world, p *Project, _, person string) {
+		p.Folder = w.home
+		w.write(person, content)
+	}
+}
+
+// homeLinked is a project that keeps the home's skills, which are a link to it.
+func homeLinked(content string) func(w *world, p *Project, project, person string) {
+	return func(w *world, _ *Project, project, person string) {
+		w.write(project, content)
+		w.link(filepath.Dir(filepath.Dir(project)), filepath.Dir(filepath.Dir(person)))
+	}
+}
+
+// accountLinked is homeLinked for an account's skills.
+func accountLinked(content string) func(w *world, p *Project, project, person string) {
+	return func(w *world, _ *Project, project, _ string) {
+		w.write(project, content)
+		w.link(filepath.Dir(filepath.Dir(project)), filepath.Join(w.data, "accounts", "work", "claude", "skills"))
+	}
+}
+
+// linkedProject is a project's skill that is a link, with content there and in
+// the home.
+func linkedProject(content string) func(w *world, p *Project, project, person string) {
+	return func(w *world, _ *Project, project, person string) {
+		away := filepath.Join(w.home, "kit", "ship")
+		w.write(filepath.Join(away, "SKILL.md"), content)
+		w.link(away, filepath.Dir(project))
+		w.write(person, content)
+	}
+}
+
 func TestFindSkill(t *testing.T) {
 	body := skillFile("ship", "Ship it.")
 	other := skillFile("ship", "Ship it later.")
@@ -49,15 +88,16 @@ func TestFindSkill(t *testing.T) {
 		// lay makes the files; project and person are where the two SKILL.md go.
 		lay   func(w *world, p *Project, project, person string)
 		text  string // the accepted text, body when ""
+		whose string // whose the finding says the skill is; the project's when ""
 		want  error
 		place string
 	}{
 		{name: "project skill", place: mine, lay: func(w *world, _ *Project, project, _ string) { w.write(project, body) }},
-		{name: "person skill", place: own, lay: func(w *world, _ *Project, _, person string) { w.write(person, body) }},
-		{name: "account skill", place: "skills/ship", lay: func(w *world, _ *Project, _, _ string) {
+		{name: "person skill", whose: WhosePerson, place: own, lay: func(w *world, _ *Project, _, person string) { w.write(person, body) }},
+		{name: "account skill", whose: WhosePerson, place: "skills/ship", lay: func(w *world, _ *Project, _, _ string) {
 			w.write(filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship", "SKILL.md"), body)
 		}},
-		{name: "no project folder", place: own, lay: func(w *world, p *Project, _, person string) {
+		{name: "no project folder", whose: WhosePerson, place: own, lay: func(w *world, p *Project, _, person string) {
 			p.Folder = ""
 			w.write(person, body)
 		}},
@@ -70,41 +110,93 @@ func TestFindSkill(t *testing.T) {
 			w.write(project, body)
 			w.write(person, body)
 		}},
-		{name: "the same bytes in the home and an account", want: ErrSkillTwice, lay: func(w *world, _ *Project, _, person string) {
+		{name: "the same bytes in the home and an account", whose: WhosePerson, want: ErrSkillTwice, lay: func(w *world,
+			_ *Project, _, person string) {
 			w.write(person, body)
 			w.write(filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship", "SKILL.md"), body)
 		}},
-		{name: "one folder by two names", place: own, lay: func(w *world, p *Project, _, person string) {
-			p.Folder = w.home
-			w.write(person, body)
-		}},
-		{name: "other bytes in the project, ours in the home", place: own, lay: func(w *world, _ *Project, project, person string) {
+		{name: "the same bytes in two places, asked as the person's", whose: WhosePerson, want: ErrSkillTwice,
+			lay: func(w *world, _ *Project, project, person string) {
+				w.write(project, body)
+				w.write(person, body)
+			}},
+		// The home's skills are the person's, loaded by every project: never given as
+		// one project's.
+		{name: "the home as the project, asked as the project's", want: ErrSkillNotWritable, lay: inHome(body)},
+		{name: "the home as the project, asked as the person's", whose: WhosePerson, place: own, lay: inHome(body)},
+		{name: "the home as the project, edited, asked as the project's", want: ErrSkillNotWritable, lay: inHome(other)},
+		{name: "the home as the project, edited, asked as the person's", whose: WhosePerson, want: ErrSkillChanged, lay: inHome(other)},
+		{name: "the home links to the project's, asked as the project's", want: ErrSkillNotWritable, lay: homeLinked(body)},
+		{name: "the home links to the project's, asked as the person's", whose: WhosePerson, want: ErrSkillNotWritable, lay: homeLinked(body)},
+		{name: "an account links to the project's, asked as the project's", want: ErrSkillNotWritable, lay: accountLinked(body)},
+		{name: "an account links to the project's, asked as the person's", whose: WhosePerson, want: ErrSkillNotWritable,
+			lay: accountLinked(body)},
+		{name: "other bytes in the project, ours in the home, the person's", whose: WhosePerson, place: own, lay: func(w *world,
+			_ *Project, project, person string) {
 			w.write(project, other)
 			w.write(person, body)
 		}},
-		{name: "a refused one in the project, ours in the home", place: own, lay: func(w *world, _ *Project, project, person string) {
-			away := filepath.Join(w.home, "kit", "ship")
-			w.write(filepath.Join(away, "SKILL.md"), body)
-			w.link(away, filepath.Dir(project))
+		{name: "other bytes in the project, ours in the home, the project's", want: ErrSkillChanged, lay: func(w *world,
+			_ *Project, project, person string) {
+			w.write(project, other)
 			w.write(person, body)
+		}},
+		{name: "a linked project skill, ours in the home, the project's", want: ErrSkillNotWritable, lay: linkedProject(body)},
+		{name: "a linked project skill, ours in the home, the person's", whose: WhosePerson, place: own, lay: linkedProject(body)},
+		{name: "a hard linked project skill, ours in the home, the project's", want: ErrSkillNotWritable, lay: func(w *world,
+			_ *Project, project, person string) {
+			w.write(project, body)
+			if err := os.Link(project, filepath.Join(w.home, "second.md")); err != nil {
+				w.t.Fatal(err)
+			}
+			w.write(person, body)
+		}},
+		// The other owner's refused file says nothing of whose.
+		{name: "edited in the project, refused in the home, the project's", want: ErrSkillChanged, lay: func(w *world, _ *Project,
+			project, person string) {
+			w.write(project, other)
+			w.write(person, "\ufeff"+body)
+		}},
+		{name: "edited in the home, linked in the project, the person's", whose: WhosePerson, want: ErrSkillChanged, lay: func(w *world,
+			_ *Project, project, person string) {
+			w.link(filepath.Join(w.home, "kit", "ship"), filepath.Dir(project))
+			w.write(filepath.Join(w.home, "kit", "ship", "SKILL.md"), body)
+			w.write(person, other)
 		}},
 		{name: "a refused one in the home, ours in the project", place: mine, lay: func(w *world, _ *Project, project, person string) {
 			w.write(project, body)
 			w.write(person, "\ufeff"+body)
 		}},
+		{name: "a refused one in the home, asked as the person's", whose: WhosePerson, want: ErrSkillNotWritable, lay: func(w *world,
+			_ *Project, project, person string) {
+			w.write(project, body)
+			w.write(person, "\ufeff"+body)
+		}},
 		// An account that takes over the home's skills has a link to them.
-		{name: "an account linked to the home", place: own, lay: func(w *world, _ *Project, _, person string) {
+		{name: "an account linked to the home", whose: WhosePerson, place: own, lay: func(w *world, _ *Project, _, person string) {
 			w.write(person, body)
 			w.link(filepath.Join(w.home, ".claude", "skills"), filepath.Join(w.data, "accounts", "work", "claude", "skills"))
 		}},
-		{name: "an account linked to the home, edited there", want: ErrSkillChanged, lay: func(w *world, _ *Project, _, person string) {
+		{name: "an account linked to the home, edited there", whose: WhosePerson, want: ErrSkillChanged, lay: func(w *world,
+			_ *Project, _, person string) {
 			w.write(person, other)
 			w.link(filepath.Join(w.home, ".claude", "skills"), filepath.Join(w.data, "accounts", "work", "claude", "skills"))
 		}},
-		{name: "an account linked elsewhere", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, _, person string) {
+		{name: "an account linked elsewhere", whose: WhosePerson, want: ErrSkillNotWritable, lay: func(w *world, _ *Project, _, person string) {
 			w.write(person, other)
 			w.write(filepath.Join(w.home, "kit", "ship", "SKILL.md"), body)
 			w.link(filepath.Join(w.home, "kit"), filepath.Join(w.data, "accounts", "work", "claude", "skills"))
+		}},
+		// Only an account's link is passed over, not the person's own nor a project's.
+		{name: "the home links to an account's, edited there", whose: WhosePerson, want: ErrSkillNotWritable, lay: func(w *world,
+			_ *Project, _, person string) {
+			skills := filepath.Join(w.data, "accounts", "work", "claude", "skills")
+			w.write(filepath.Join(skills, "ship", "SKILL.md"), other)
+			w.link(skills, filepath.Dir(filepath.Dir(person)))
+		}},
+		{name: "a project skill linked to the home's", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, person string) {
+			w.write(person, body)
+			w.link(filepath.Dir(person), filepath.Dir(project))
 		}},
 		// The links that stay inside the project's folder: os.Root would follow them.
 		{name: "the skill's folder is a link", want: ErrSkillNotWritable, lay: func(w *world, p *Project, project, _ string) {
@@ -149,6 +241,12 @@ func TestFindSkill(t *testing.T) {
 				w.t.Fatal(err)
 			}
 		}},
+		{name: "protected by its mode", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) {
+			w.write(project, body)
+			if err := os.Chmod(project, 0o444); err != nil {
+				w.t.Fatal(err)
+			}
+		}},
 		{name: "a folder named SKILL.md", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) { w.mkdir(project) }},
 		{name: "a BOM", text: "\ufeff" + body, want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) {
 			w.write(project, "\ufeff"+body)
@@ -164,10 +262,6 @@ func TestFindSkill(t *testing.T) {
 		{name: "the project's folder is in a box's copy", want: ErrSkillNotWritable, lay: func(w *world, p *Project, project, _ string) {
 			w.write(project, body)
 			w.write(filepath.Join(w.data, "clone-dirs"), p.Folder+"\n")
-		}},
-		{name: "what a box can write is not known", want: ErrSkillNotWritable, lay: func(w *world, _ *Project, project, _ string) {
-			w.write(project, body)
-			w.mkdir(filepath.Join(w.data, "clone-dirs"))
 		}},
 		{name: "the person's own link to the project", place: mine, lay: func(w *world, p *Project, project, _ string) {
 			w.write(project, body)
@@ -191,7 +285,7 @@ func TestFindSkill(t *testing.T) {
 			if text == "" {
 				text = body
 			}
-			f, err := w.find(p, "ship", sha("not this"), sha(text))
+			f, err := w.find(p, "ship", cmp.Or(c.whose, WhoseProject), sha("not this"), sha(text))
 			if !errors.Is(err, c.want) || (err == nil) != (f != nil) {
 				t.Fatalf("got %v (file %v), want %v", err, f != nil, c.want)
 			}
@@ -214,9 +308,125 @@ func TestFindSkillNames(t *testing.T) {
 	w.write(filepath.Join(w.proj, ".claude", "skills", ".hidden", "SKILL.md"), body)
 	w.write(filepath.Join(w.proj, ".claude", "skills", "SKILL.md"), body)
 	for _, name := range []string{"a:b", "../x", "", ".", "..", ".hidden", "ship/", "x/../ship"} {
-		if f, err := w.find(w.project(), name, sha(body)); !errors.Is(err, ErrSkillNotWritable) || f != nil {
+		if f, err := w.find(w.project(), name, WhoseProject, sha(body)); !errors.Is(err, ErrSkillNotWritable) || f != nil {
 			t.Errorf("%q: %v", name, err)
 		}
+	}
+}
+
+// The skill is the project's or the person's: no other one is written.
+func TestFindSkillWhose(t *testing.T) {
+	w := newWorld(t)
+	body := skillFile("ship", "Ship it.")
+	w.write(shipAt(w.proj), body)
+	for _, whose := range []string{"", WhoseLinked, WhoseLibrary, WhosePlugin, WhoseMissing, "Project"} {
+		if f, err := w.find(w.project(), "ship", whose, sha(body)); !errors.Is(err, ErrSkillNotWritable) || f != nil {
+			t.Errorf("%q: %v", whose, err)
+		}
+	}
+}
+
+// What could not be read says nothing of the skill: an error that is none of the
+// three, and holds no path.
+func TestFindSkillNotRead(t *testing.T) {
+	body := skillFile("ship", "Ship it.")
+	for _, c := range []struct {
+		name string
+		lay  func(t *testing.T, w *world, p *Project)
+		is   error // nil: any that is none of the three
+	}{
+		{"the time ran out", func(_ *testing.T, w *world, _ *Project) { w.clock(1, time.Hour) }, errLate},
+		{"the time ran out at a link to the project", func(_ *testing.T, w *world, p *Project) {
+			p.Folder = filepath.Join(w.home, "short")
+			w.link(w.proj, p.Folder)
+			w.clock(2, time.Hour)
+		}, errLate},
+		{"no file left to open", failOpen(syscall.EMFILE), syscall.EMFILE},
+		{"a failing disk", failOpen(syscall.EIO), syscall.EIO},
+		{"the list of box folders cannot be read", func(_ *testing.T, w *world, _ *Project) {
+			w.mkdir(filepath.Join(w.data, "clone-dirs"))
+		}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.write(shipAt(w.proj), body)
+			p := w.project()
+			c.lay(t, w, &p)
+			f, err := w.find(p, "ship", WhoseProject, sha(body))
+			if f != nil || err == nil || c.is != nil && !errors.Is(err, c.is) || noneOfThree(err) != true {
+				t.Fatalf("got %v (file %v)", err, f != nil)
+			}
+			if strings.Contains(err.Error(), w.root) {
+				t.Errorf("the error holds a path: %v", err)
+			}
+		})
+	}
+
+	// A file that may not be opened is the file's own state.
+	t.Run("not allowed", func(t *testing.T) {
+		w := newWorld(t)
+		w.write(shipAt(w.proj), body)
+		p := w.project()
+		failOpen(syscall.EACCES)(t, w, &p)
+		if _, err := w.find(p, "ship", WhoseProject, sha(body)); !errors.Is(err, ErrSkillNotWritable) {
+			t.Errorf("%v", err)
+		}
+	})
+}
+
+func noneOfThree(err error) bool {
+	return !errors.Is(err, ErrSkillChanged) && !errors.Is(err, ErrSkillTwice) && !errors.Is(err, ErrSkillNotWritable)
+}
+
+// failOpen makes every open of a skill's file fail with errno, until the test ends.
+func failOpen(errno syscall.Errno) func(t *testing.T, w *world, p *Project) {
+	return func(t *testing.T, w *world, _ *Project) {
+		was := openSkillFile
+		t.Cleanup(func() { openSkillFile = was })
+		openSkillFile = func(*os.Root, string, int, fs.FileMode) (*os.File, error) {
+			return nil, &fs.PathError{Op: "openat", Path: filepath.Join(w.root, "SKILL.md"), Err: errno}
+		}
+	}
+}
+
+// A box in the folder above the project's can put a link where the project is,
+// after it was judged and before it is opened, and take it away again.
+func TestFindSkillBaseSwapped(t *testing.T) {
+	for _, back := range []bool{true, false} {
+		t.Run(fmt.Sprintf("put back %v", back), func(t *testing.T) {
+			w := newWorld(t)
+			body := skillFile("ship", "Ship it.")
+			mono, away := filepath.Join(w.home, "mono"), filepath.Join(w.home, "elsewhere")
+			svc := filepath.Join(mono, "svc")
+			w.boxedIn(mono)
+			w.write(shipAt(svc), body)
+			w.write(shipAt(away), body)
+			p := w.project()
+			p.Folder = svc
+			was, swaps := openBase, 0
+			t.Cleanup(func() { openBase = was })
+			openBase = func(name string) (*os.Root, error) {
+				if swaps > 0 || !strings.HasPrefix(name, svc+"/") {
+					return was(name)
+				}
+				swaps++
+				if err := os.Rename(svc, svc+".kept"); err != nil {
+					t.Error(err)
+				}
+				w.link(away, svc)
+				dir, err := was(name)
+				if back {
+					if err := errors.Join(os.Remove(svc), os.Rename(svc+".kept", svc)); err != nil {
+						t.Error(err)
+					}
+				}
+				return dir, err
+			}
+			f, err := w.find(p, "ship", WhoseProject, sha(body))
+			if swaps != 1 || !errors.Is(err, ErrSkillNotWritable) || f != nil {
+				t.Fatalf("got %v (file %v), %d swaps", err, f != nil, swaps)
+			}
+		})
 	}
 }
 
@@ -226,7 +436,7 @@ func TestFindSkillAcceptsNothingUnasked(t *testing.T) {
 	w.write(shipAt(w.proj), skillFile("ship", "Ship it."))
 	w.write(shipAt(w.home), "")
 	for _, accept := range [][]string{nil, {}, {""}} {
-		if f, err := w.find(w.project(), "ship", accept...); !errors.Is(err, ErrSkillChanged) || f != nil {
+		if f, err := w.find(w.project(), "ship", WhoseProject, accept...); !errors.Is(err, ErrSkillChanged) || f != nil {
 			t.Errorf("%q: %v", accept, err)
 		}
 	}
@@ -238,7 +448,7 @@ func TestFindSkillStopped(t *testing.T) {
 	w.write(shipAt(w.proj), body)
 	ctx, stop := context.WithCancel(context.Background())
 	stop()
-	if f, err := w.c.FindSkill(ctx, w.project(), "ship", []string{sha(body)}); !errors.Is(err, context.Canceled) || f != nil {
+	if f, err := w.c.FindSkill(ctx, w.project(), "ship", WhoseProject, []string{sha(body)}); !errors.Is(err, context.Canceled) || f != nil {
 		t.Errorf("%v", err)
 	}
 }
@@ -249,7 +459,7 @@ func TestFindSkillSpelledOtherwise(t *testing.T) {
 	w := newWorld(t)
 	body := skillFile("ship", "Ship it.")
 	w.write(filepath.Join(w.proj, ".claude", "skills", "ship", "Skill.md"), body)
-	f, err := w.find(w.project(), "ship", sha(body))
+	f, err := w.find(w.project(), "ship", WhoseProject, sha(body))
 	if _, folds := os.Stat(shipAt(w.proj)); folds == nil {
 		if err != nil || f.Text != body {
 			t.Errorf("on a disk that folds case: %v", err)
