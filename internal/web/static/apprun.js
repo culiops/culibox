@@ -40,7 +40,7 @@ const APPRUN_CURSOR_GONE = "Older runs were removed; Read again";
 //   findings (null | {state: "none" | "loading" | "err" | "ok", msg, error, open, setAside, asideOpen, busy (finding ids being saved), errs (id -> refusal line)}:
 //   the findings of the run's report.json and the buttons that mark them),
 //   use (null | apprunuse.js apprunUseNew: what CuliBox wrote into skills for this app; the writes under way are apprunUseUnder's, outside
-//   the view), findingsAsk (the latest findings read asked for), looked (null | a run Look again started while this run was being read),
+//   the view), findingsAsk (the latest findings read asked for), looked (null | what Look again answered while this run was being read),
 //   histWarn (the warning of such a run, said on All runs).
 let apprunSt = null;
 
@@ -355,6 +355,7 @@ async function apprunFindings(st, run) {
   if (st !== apprunSt || st.use !== use) return;
   const rows = appRunFindingsRows(r);
   st.findings = { state: "ok", error: rows.error, open: rows.open, setAside: rows.setAside, asideOpen: false, busy: new Set(), errs: new Map() };
+  if (use.refused) st.findings.errs.set(use.refused.finding, use.refused.text);
   apprunPaint();
 }
 

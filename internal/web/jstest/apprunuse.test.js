@@ -292,7 +292,8 @@ test("a refusal is said in the row, in the words for its code, and the button is
     btn(t.row(), "Use this").click();
     await tick();
     assert.deepStrictEqual(errs(t.row()), [said], code);
-    assert.strictEqual(t.reads(), code === "changed" ? 2 : 1, code + ": only a changed skill has the list read again");
+    const again = code === "changed" || code === "copy_only";
+    assert.strictEqual(t.reads(), again ? 2 : 1, code + ": only a changed skill, or one that is not written, has the list read again");
     assert.strictEqual(t.focused(), btn(t.row(), "Use this"), code);
     assert.strictEqual(btn(t.row(), "Use this").disabled, false, code);
   }
@@ -489,7 +490,7 @@ test("written, but the findings come back with an error or without the row: not 
 });
 
 test("not_noted: the skill was changed but not noted: said so and the page read again, never that nothing was changed", async () => {
-  const words = "The skill was changed, but CuliBox could not note it. Press again.";
+  const words = "The skill was changed, but CuliBox could not note it.";
   const lost = () => { throw refused("not_noted", "The file could not be written. Nothing was changed.", 500); };
   const t = await page({ findings: [FINDING("a", CAN())] });
   t.box.post = () => { t.box.findings = [FINDING("a", USED())]; t.box.changes = [CHANGE()]; lost(); };
@@ -537,6 +538,60 @@ test("a press that waits behind another stays Writing…: the page puts no time 
   assert.deepStrictEqual([0, 1].map((i) => buttons(t.row(i))[0].textContent), ["Writing…", "Writing…"]);
   assert.strictEqual(t.box.sent.length, 2);
   for (const opt of t.box.sent) assert.deepStrictEqual(Object.keys(opt).sort(), ["body", "credentials", "headers", "method"]);
+});
+
+test("copy_only on Use this: the row turns to Copy by itself, with the keyboard on it", async () => {
+  const why = "CuliBox does not write a skill that runs a command while it loads.";
+  const t = await page({ findings: [FINDING("a", CAN())] });
+  t.box.post = () => { t.box.findings = [FINDING("a", { state: "copy", why })]; throw refused("copy_only", why, 422); };
+  btn(t.row(), "Use this").focus();
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.strictEqual(t.reads(), 2);
+  assert.deepStrictEqual(labels(t.edit()), ["Copy"]);
+  assert.deepStrictEqual(errs(t.row()), ["CuliBox does not write this file. Copy the words instead."]);
+  assert.strictEqual(t.focused(), btn(t.row(), "Copy"));
+});
+
+test("copy_only on an Undo is said in the server's words, from the row and from the list: there is nothing to copy", async () => {
+  const words = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand.";
+  const post = () => { throw refused("copy_only", words, 422); };
+  const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()], post });
+  btn(t.row(), "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), [words]);
+  const u = await page({ findings: [], changes: [CHANGE()], post });
+  btn(u.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(u.changes()[0]), [words]);
+});
+
+test("changed on an Undo does not speak of a report", async () => {
+  const post = () => { throw refused("changed", "The skill changed since, so the change was not undone."); };
+  const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()], post });
+  btn(t.row(), "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["The skill changed since."]);
+  const u = await page({ findings: [], changes: [CHANGE()], post });
+  btn(u.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(u.changes()[0]), ["The skill changed since."]);
+  // A row that turns to Look again says it already, and the list's row whose why says it does not say it twice.
+  const v = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()] });
+  v.box.post = () => {
+    v.box.findings = [FINDING("a", { state: "changed" })];
+    v.box.changes = [CHANGE({ can_undo: false, why: "The skill changed since." })];
+    post();
+  };
+  btn(v.row(), "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(v.row()), []);
+  assert.strictEqual(v.row().textContent.split("The skill changed since").length - 1, 1);
+  const w = await page({ findings: [], changes: [CHANGE()] });
+  w.box.post = () => { w.box.changes = [CHANGE({ can_undo: false, why: "The skill changed since." })]; post(); };
+  btn(w.changes()[0], "Undo").click();
+  await tick();
+  assert.strictEqual(w.changes()[0].textContent.split("The skill changed since").length - 1, 1);
 });
 
 // --- Look again -------------------------------------------------------------------------------------------------------------------------
@@ -694,6 +749,64 @@ test("a warning that arrives while the person is on All runs is shown there, unt
   }
 });
 
+test("a started run without a warning leaves the warning another run's answer left on All runs", async () => {
+  const warning = "It runs, but that could not be recorded.";
+  const held = [];
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => { const d = deferred(); held.push(d); return d.p; } });
+  // The first answers while the person is on another run, the second one, without a warning, after that.
+  btn(t.row(), "Look again").click();
+  await open(t, OTHER);
+  held[0].ok({ app: {}, warning });
+  await tick();
+  btn(t.row(), "Look again").click();
+  btn(t.body, "All runs").click();
+  await tick();
+  held[1].ok({ app: {} });
+  await tick();
+  assert.strictEqual(byCls(t.body, "apprun-warn").filter((n) => n.textContent === warning).length, 1);
+});
+
+test("Look again refused while the same run's detail is still being read: the row says so once it is there", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+  btn(t.row(), "Look again").click();
+  const slow = deferred();
+  let held = false;
+  t.box.get = (p) => {
+    if (p !== APP + "/runs/" + RUN || held) return undefined;
+    held = true;
+    return slow.p;
+  };
+  btn(t.body, "Read again").click();
+  await tick();
+  d.no(refused("refused", "no runs left today"));
+  await tick();
+  const run = { id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" };
+  slow.ok({ run, steps: [], map: [], has_report: false });
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["no runs left today"]);
+  assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
+  // Said once: the next read does not bring it back.
+  btn(t.body, "Read again").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), []);
+});
+
+test("a run starts for the app: another run's page does not offer Look again while one is starting", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => d.p });
+  btn(t.row(), "Look again").click();
+  await open(t, OTHER);
+  const starting = btn(t.row(), "Starting…");
+  assert.ok(starting, labels(t.row()).join());
+  starting.click();
+  await tick();
+  assert.strictEqual(t.box.posts.length, 1);
+  d.ok({ app: {} });
+  await tick();
+  assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
+});
+
 // --- Changed by you -------------------------------------------------------------------------------------------------------------------------
 
 test("Changed by you stands below the findings, a row for each change: the skill, the day, Undo or why not", async () => {
@@ -755,12 +868,31 @@ test("a refused Undo in the list is said in its row; after changed the list is r
   assert.deepStrictEqual(errs(t.changes()[0]), ["Undo the newer change of this skill first."]);
   assert.strictEqual(t.reads(), 1);
   assert.strictEqual(t.focused(), btn(t.changes()[0], "Undo"));
-  t.box.post = () => { t.box.changes = [CHANGE({ can_undo: false, why: "The skill changed since this report." })]; throw refused("changed"); };
+  t.box.post = () => { t.box.changes = [CHANGE({ can_undo: false, why: "The skill changed since." })]; throw refused("changed"); };
   btn(t.changes()[0], "Undo").click();
   await tick();
   assert.strictEqual(t.reads(), 2);
   assert.deepStrictEqual(errs(t.changes()[0]), [], "the row's why already says it");
-  assert.strictEqual(t.changes()[0].textContent.split("The skill changed since this report.").length - 1, 1);
+  assert.strictEqual(t.changes()[0].textContent.split("The skill changed since").length - 1, 1);
+});
+
+test("a refused Undo in the list keeps the keyboard at the list, where the reason is: not on a button far up the page", async () => {
+  // The change stays listed without a button, and its finding turns to Look again: focusing that would scroll the reason away.
+  for (const why of ["The skill changed since.", "Another reason."]) {
+    const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()] });
+    t.box.post = () => {
+      t.box.findings = [FINDING("a", { state: "changed" })];
+      t.box.changes = [CHANGE({ can_undo: false, why })];
+      throw refused("changed");
+    };
+    btn(t.changes()[0], "Undo").focus();
+    btn(t.changes()[0], "Undo").click();
+    await tick();
+    assert.ok(btn(t.row(), "Look again"));
+    assert.ok(t.changes()[0].contains(t.focused()), why + ": " + t.focused().textContent);
+    assert.strictEqual(t.focused().textContent, "The skill changed since.", why);
+    assert.strictEqual(t.focused().getAttribute("tabindex"), "-1");
+  }
 });
 
 test("Undo in the list, then the findings cannot be read: the line is shown where it is seen, though the change is gone", async () => {
@@ -785,9 +917,11 @@ test("Undo in the list, then the findings cannot be read: the line is shown wher
 test("a refusal whose change and finding are both gone is said under Changed by you, until the next press", async () => {
   const t = await page({ findings: [], changes: [CHANGE(), CHANGE({ id: "c2", finding_id: "z" })] });
   t.box.post = () => { t.box.changes = [CHANGE({ id: "c2", finding_id: "z" })]; throw refused("changed"); };
+  btn(t.changes()[0], "Undo").focus();
   btn(t.changes()[0], "Undo").click();
   await tick();
-  assert.deepStrictEqual(errs(byCls(t.body, "apprun-use-changes")[0]), ["The skill changed since this report."]);
+  assert.deepStrictEqual(errs(byCls(t.body, "apprun-use-changes")[0]), ["The skill changed since."]);
+  assert.strictEqual(t.focused().textContent, "The skill changed since.", "the keyboard stands on the line, at the list");
   t.box.post = () => ({ finding_id: "z", state: "can" });
   btn(t.changes()[0], "Undo").click();
   await tick();

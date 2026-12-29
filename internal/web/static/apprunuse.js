@@ -14,6 +14,8 @@
 // appRunFindingsPath, appRunFindingsRows), appsmodel.js (appsHostOffset, APPS_MONTHS) and app.js's api.
 
 const apprunUseChanged = "The skill changed since this report.";
+// An Undo is not about a report: the change may be of last week's.
+const apprunUseChangedSince = "The skill changed since.";
 
 // The words for the codes a use or an undo is refused with. Any other refusal is said in the server's own words (apprunUseSaid).
 const apprunUseWords = {
@@ -23,14 +25,14 @@ const apprunUseWords = {
   newer_change: "Undo the newer change of this skill first.",
   running: "This run is still going.",
   failed: "The file could not be written. Nothing was changed.",
-  not_noted: "The skill was changed, but CuliBox could not note it. Press again.",
+  not_noted: "The skill was changed, but CuliBox could not note it.",
 };
 
 // apprunUseUnder: what was asked of the server and is not answered yet: a write on a finding of a run, an undo of a change (of the whole
 // app, as "Changed by you" is), and the run [Look again] asks for. It is not the view's: Read again, or the page opened again, must not
 // offer one a second time while it is under way. A write can wait long behind another one; the page sets no time limit on it.
 const apprunUseUnder = new Set();
-// apprunUseKey: of a write (run, finding), of an undo (null, change id), of a Look again (run).
+// apprunUseKey: of a write (run, finding), of an undo (null, change id), of a Look again (nothing more: it starts a run of the app).
 const apprunUseKey = (st, ...what) => JSON.stringify([st.project, st.app, ...what]);
 const apprunUseAsked = (...what) => apprunUseUnder.has(apprunUseKey(apprunSt, ...what));
 const apprunUseWriting = (finding) => apprunUseAsked(apprunSt.run, finding);
@@ -39,11 +41,13 @@ const apprunUseUndoing = (changeId) => apprunUseAsked(null, changeId);
 // apprunUseNew: what one view of a run holds: the changes CuliBox made for this app that are not undone, the line when they could not be
 // read, the refusals in that list (change id -> line) and one that has no row to stand in (said), the findings written whose answer no
 // read has brought yet (acted), whether Look again started a run ("" | "started") with its warning ({finding, text}), and the latest read
-// asked for (an older one that answers later is dropped). looked: a run started while this view was still being read.
+// asked for (an older one that answers later is dropped). looked: Look again answered while this view was still being read, {warn} of the
+// run it started or {refused: {finding, text}}, which apprunFindings puts in the row once it has the rows.
 function apprunUseNew(looked) {
+  const refused = (looked && looked.refused) || null;
   return {
-    changes: [], readErr: "", errs: new Map(), said: "", acted: new Set(), look: looked ? "started" : "", warn: looked ? looked.warn : null,
-    seq: 0, reading: null,
+    changes: [], readErr: "", errs: new Map(), said: "", acted: new Set(), look: looked && !refused ? "started" : "",
+    warn: (looked && looked.warn) || null, refused, seq: 0, reading: null,
   };
 }
 
@@ -115,7 +119,7 @@ function apprunUseParts(row) {
     return { before, button: id ? apprunUseButton("Undo", undoing, busy, undo, "use-undo:" + row.id) : null };
   }
   if (v.state === "changed") {
-    const look = apprunUseAsked(st.run) ? "starting" : st.use.look;
+    const look = apprunUseAsked() ? "starting" : st.use.look;
     // aria-disabled, not disabled: it keeps the keyboard while the run is asked for and after (apprunUseLook starts one only).
     const label = look === "starting" ? "Starting…" : look === "started" ? "Started" : "Look again";
     const button = apprunBtn(label, "btn btn-sm apprun-use-btn", () => apprunUseLook(row.id), "use-look:" + row.id);
@@ -132,13 +136,21 @@ function apprunUseParts(row) {
   return { after: why ? [apprunUseNote(why, "muted")] : [] };
 }
 
+// apprunUseReason: an element that says why a press was refused, so that the keyboard can stand on it where no button is left.
+function apprunUseReason(el, key) {
+  el.setAttribute("tabindex", "-1");
+  el.dataset.apprunKey = key;
+  apprunKeyed.set(key, el);
+  return el;
+}
+
 // apprunUseChanges: "Changed by you" below the findings, nothing when there is none (or a line when they could not be read).
 function apprunUseChanges(st) {
   const u = st.use;
   if (!u || (u.changes.length === 0 && !u.readErr && !u.said)) return [];
   const sec = apprunSection("apprun-use-changes", "Changed by you");
   if (u.readErr) sec.append(apprunAlert(u.readErr));
-  if (u.said) sec.append(apprunAlert(u.said));
+  if (u.said) sec.append(apprunUseReason(apprunAlert(u.said), "use-said"));
   for (const c of u.changes) {
     const row = apprunMk("div", "apprun-use-change");
     row.append(apprunMk("span", "apprun-use-skill", c.skill), apprunMk("span", "apprun-use-day t-sm muted", apprunUseDay(c.at)));
@@ -146,10 +158,14 @@ function apprunUseChanges(st) {
       const writing = apprunUseUndoing(c.id) || apprunUseWriting(c.finding);
       const busy = !!(st.findings && st.findings.busy && st.findings.busy.has(c.finding));
       row.append(apprunUseButton("Undo", writing, busy, () => apprunUseUndo(c.id, c.finding, true), "use-change:" + c.id));
-    } else if (c.why) row.append(apprunMk("span", "apprun-use-why t-sm muted", c.why));
+    }
+    const why = !c.canUndo && c.why ? apprunMk("span", "apprun-use-why t-sm muted", c.why) : null;
+    if (why) row.append(why);
     const err = u.errs.get(c.id);
     // Not twice: a list read after a refusal may give the same sentence as the row's why.
-    if (err && err !== c.why) row.append(apprunAlert(err));
+    const alone = err && !(why && err === c.why) ? apprunAlert(err) : null;
+    if (alone) row.append(alone);
+    if (err) apprunUseReason(alone || why, "use-said:" + c.id);
     sec.append(row);
   }
   return [sec];
@@ -216,9 +232,12 @@ const apprunUsePost = (path, body) => api(path, {
   method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
 
-// apprunUseSaid: a use or an undo refused, in the words for its code.
-function apprunUseSaid(e, what) {
+// apprunUseSaid: a use or an undo refused, in the words for its code. An Undo has its own for two: there is no report to speak of, and
+// nothing to copy where the server says what can be done by hand.
+function apprunUseSaid(e, what, undo) {
   const code = e && e.code;
+  if (undo && code === "changed") return apprunUseChangedSince;
+  if (undo && code === "copy_only") return apprunErr(e, what);
   return Object.prototype.hasOwnProperty.call(apprunUseWords, code) ? apprunUseWords[code] : apprunErr(e, what);
 }
 
@@ -262,6 +281,7 @@ async function apprunUseLanded(view) {
 // A refusal is said where the press was (o.listed: the list's row of that change), else in the finding's row, else under "Changed by you".
 // One that comes when the person has gone to All runs, or while the run is being read anew, may be dropped: the next read shows what the
 // file holds. from and to are where the keyboard goes: back to the pressed button after a refusal, on to the opposite button after a write.
+// A refusal said in the list keeps it there: a button further up would scroll the reason out of view.
 async function apprunUseSend(o) {
   const st = apprunSt;
   if (!st || !st.use) return;
@@ -289,8 +309,9 @@ async function apprunUseSend(o) {
   };
   let now = view();
   let unread = "";
-  // After these refusals too the file is not what the page shows. A view made meanwhile (now.use !== u) was read before the end.
-  const moved = !!fail && (fail.code === "changed" || fail.code === "not_noted");
+  // After these refusals too the file, or the button it has, is not what the page shows. A view made meanwhile (now.use !== u) was read
+  // before the end.
+  const moved = !!fail && (fail.code === "changed" || fail.code === "not_noted" || (fail.code === "copy_only" && !o.change));
   if (now && (!fail || moved || now.use !== u)) {
     await apprunUseLanded(now);
     now = view();
@@ -302,7 +323,7 @@ async function apprunUseSend(o) {
   const rows = now.findings.state === "ok" ? [...now.findings.open, ...now.findings.setAside] : [];
   const row = rows.find((x) => x.id === o.finding);
   let said = unread;
-  if (fail) said = apprunUseSaid(fail, o.what);
+  if (fail) said = apprunUseSaid(fail, o.what, !!o.change);
   else if (row && row.use && now.use.acted.has(o.finding)) {
     // Written, and no read brought the finding's new state: the pressed button must not be offered again.
     row.use = Object.assign({}, row.use, { state: appRunStr(appRunObj(reply).state) });
@@ -311,21 +332,24 @@ async function apprunUseSend(o) {
     const inList = o.change && (o.listed || now.run !== run) && now.use.changes.some((c) => c.id === o.change);
     if (inList) now.use.errs.set(o.change, said);
     else if (!row) now.use.said = said;
-    else if (!(said === apprunUseChanged && apprunUseOf(row).state === "changed")) now.findings.errs.set(o.finding, said);
+    // Not twice: a row that turned to "changed" says it itself.
+    else if (!((said === apprunUseChanged || said === apprunUseChangedSince) && apprunUseOf(row).state === "changed")) {
+      now.findings.errs.set(o.finding, said);
+    }
   }
   apprunPaint();
   // After a refusal the pressed button may be gone: [Look again], or the opposite button, stands in its place.
-  if (fail) apprunUseKeyboard(o.from, "use-look:" + o.finding, ...o.to, "again");
+  if (fail) apprunUseKeyboard(o.from, "use-said:" + o.change, "use-said", "use-look:" + o.finding, ...o.to, "edit:" + o.finding, "again");
   else apprunUseKeyboard(...o.to, ...(o.listed ? now.use.changes.map((c) => "use-change:" + c.id) : []), "again");
 }
 
-// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run at a time for a run's report. A refusal stands in
-// the row that was pressed, in the server's words.
+// apprunUseLook: [Look again] asks for exactly what the card's Run now asks for, one run at a time for the app. A refusal stands in the
+// row that was pressed, in the server's words.
 async function apprunUseLook(findingId) {
   const st = apprunSt;
   if (!st || !st.use || st.use.look) return;
   const run = st.run;
-  const key = apprunUseKey(st, run);
+  const key = apprunUseKey(st);
   if (apprunUseUnder.has(key)) return;
   apprunUseUnder.add(key);
   st.findings.errs.delete(findingId);
@@ -342,8 +366,9 @@ async function apprunUseLook(findingId) {
   const now = apprunUseView(st);
   if (!now) return;
   if (fail) {
-    // With that run not on screen it may be dropped: the button is offered again there.
+    // With that run not on screen it may be dropped: the button is offered again there. One still being read takes it once it is there.
     if (now.run === run && now.findings && now.findings.state === "ok") now.findings.errs.set(findingId, fail);
+    else if (now.run === run && !now.findings) now.looked = { run, refused: { finding: findingId, text: fail } };
   } else {
     // What the card says when its Run now started but something beside it did not work (pfv-apps.js pfappPost).
     const text = appRunStr(appRunObj(reply).warning);
@@ -351,8 +376,8 @@ async function apprunUseLook(findingId) {
     // That run's view says Started; one still being read takes it when it is there (apprunFindings).
     if (now.run === run && now.use) Object.assign(now.use, { look: "started", warn });
     else if (now.run === run) now.looked = { run, warn };
-    // The row is not on screen: All runs says the warning.
-    if (now.run !== run || now.view === "history") now.histWarn = text;
+    // The row is not on screen: All runs says the warning. A run started without one leaves what another's answer put there.
+    if (text && (now.run !== run || now.view === "history")) now.histWarn = text;
     // All runs and the card are read anew: the run just started is in them.
     now.hist = { rows: [], next: "", loaded: false, loading: false, err: "" };
     apprunCardRead(now);
