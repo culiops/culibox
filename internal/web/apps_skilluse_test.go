@@ -632,7 +632,7 @@ func TestUseEditCutOff(t *testing.T) {
 			t.Fatalf("changes %+v", rows)
 		}
 	})
-	// The row of the stopped press could not be removed after the write: the next press does it.
+	// The row of the stopped press could not be removed after the write: it stays, and a second press writes nothing.
 	t.Run("two rows of one write", func(t *testing.T) {
 		u := newUseRig(t)
 		u.cutOff("aaaaaaaaaaaaaaaa")
@@ -643,7 +643,7 @@ func TestUseEditCutOff(t *testing.T) {
 		}
 		heal()
 		u.mustUse(shorter())
-		if rows := u.changes(); len(rows) != 1 || rows[0].ID == "aaaaaaaaaaaaaaaa" || len(u.skillRows()) != 1 {
+		if rows := u.changes(); u.read() != wantShort || len(rows) != 2 || len(u.skillRows()) != 1 {
 			t.Fatalf("changes %+v, audit %v", rows, u.skillActions())
 		}
 	})
@@ -1267,11 +1267,13 @@ func TestUseEditAgainAfterItWasTakenBack(t *testing.T) {
 		before []ReportFinding
 		again  []ReportFinding
 	}{
-		"its reverse, then a third":  {[]ReportFinding{shorter(), back(), longer()}, []ReportFinding{shorter()}},
-		"twice reversed":             {[]ReportFinding{shorter(), back(), shorter(), back(), longer()}, []ReportFinding{shorter()}},
-		"two, each reversed":         {[]ReportFinding{shorter(), longer(), noLonger, back(), ship}, []ReportFinding{shorter(), longer()}},
-		"reversed on top of another": {[]ReportFinding{shorter(), longer(), back()}, []ReportFinding{shorter()}},
+		"its reverse, then a third": {[]ReportFinding{shorter(), back(), longer()}, []ReportFinding{shorter()}},
+		"twice reversed":            {[]ReportFinding{shorter(), back(), shorter(), back(), longer()}, []ReportFinding{shorter()}},
+		"two, each reversed":        {[]ReportFinding{shorter(), longer(), noLonger, back(), ship}, []ReportFinding{shorter(), longer()}},
 	} {
+		// Ruled: a case that stood here (two used, then the reverse of the first) offered the first again. Its file was never
+		// the old text again, so it now reads "changed" (TestUseReversedOnTopOfAnother): a button too few costs one look, a
+		// second write damages the skill.
 		t.Run(name, func(t *testing.T) {
 			u := newUseRig(t)
 			for _, f := range c.before {
@@ -1293,6 +1295,98 @@ func TestUseEditAgainAfterItWasTakenBack(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The reverse of a change, made on top of another, is not the old file: the first is not offered again, and its words are
+// gone.
+func TestUseReversedOnTopOfAnother(t *testing.T) {
+	u := newUseRig(t)
+	u.report(shorter())
+	for _, f := range []ReportFinding{shorter(), longer(), back()} {
+		u.mustUse(f)
+	}
+	u.notWrittenAgain("changed")
+}
+
+// notWrittenAgain checks that f1 reads as state and that a press of it writes nothing.
+func (u *useRig) notWrittenAgain(state string) {
+	u.t.Helper()
+	file, rows := u.read(), len(u.changes())
+	if b := u.button("f1"); b.State != state {
+		u.t.Fatalf("button %+v, want %s", b, state)
+	}
+	if state == useUsed {
+		answered(u.t, u.pressUse("f1"), 200, useUsed)
+	} else {
+		answered(u.t, u.pressUse("f1"), 409, "changed")
+	}
+	if u.read() != file || len(u.changes()) != rows {
+		u.t.Fatalf("a press wrote: %q", u.read())
+	}
+}
+
+// What CuliBox wrote on the file's way is never written again, also where a later write leaves the old words for it to fit:
+// used where the added words can be shown, else changed.
+func TestUseNeverWritesTheSameWordsAgain(t *testing.T) {
+	one := func(old, words string) ReportFinding { return finding("f1", useText, old, words) }
+	two := func(old, words string) ReportFinding { return finding("f2", useText, old, words) }
+	const read, short = "- Read the log.", "- Write it short."
+	for name, c := range map[string]struct {
+		first, later ReportFinding
+		state        string
+	}{
+		// The usual way of an addition: the anchor, and the new line below it.
+		"lines added below a shared anchor": {one(read, read+"\n- Name the version."), two(read, read+"\n- Skip merge commits."),
+			"used"},
+		"lines added above a shared anchor": {one(read, "- Name the version.\n"+read), two(read, "- Skip merge commits.\n"+read),
+			"used"},
+		"a later write brings the old words back": {one("short", "in five lines"), two(read, "- Read the short log."), "used"},
+		"a removal, then the line back with another": {one("- Send it.\n", ""), two(short+"\n", short+"\n- Send it.\n- Tag it.\n"),
+			"changed"},
+		"words cut, then back": {one("it short", "short"), two(read, "- Read it short."), "changed"},
+		// A few letters stand in any file, so the new words are looked for whole.
+		"letters put into a word that a later write takes": {one("short", "shorter"), two("Write it shorter.", "Say it, short or not."),
+			"changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.report(c.first)
+			u.mustUse(c.first)
+			u.mustUse(c.later)
+			u.notWrittenAgain(c.state)
+		})
+	}
+}
+
+// The words are known by the way of the file's texts, not by where the file is: the same text in another folder of the
+// person's holds them.
+func TestUseNeverWritesAgainInAnotherPlace(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.homeFile(), twoLines)
+	if err := os.Remove(u.projectFile()); err != nil {
+		t.Fatal(err)
+	}
+	f := swapped()
+	f.Edit.Apply.Whose = "person"
+	u.report(f)
+	u.mustUse(f)
+	after, err := os.ReadFile(u.homeFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := filepath.Join(u.data, "accounts", "work", "claude", "skills", useSkill, "SKILL.md")
+	u.put(account, string(after))
+	if err := os.Remove(u.homeFile()); err != nil {
+		t.Fatal(err)
+	}
+	b := u.button("f1")
+	if b.State != "used" || b.CanUndo == nil || *b.CanUndo || b.Why != skillSinceWhy {
+		t.Fatalf("%+v", b)
+	}
+	answered(t, u.pressUse("f1"), 200, "used")
+	if now, err := os.ReadFile(account); err != nil || string(now) != string(after) || len(u.changes()) != 1 {
+		t.Fatalf("a press wrote: %q, %v", now, err)
 	}
 }
 
@@ -1395,8 +1489,8 @@ func TestUseSwapReachedAnotherWay(t *testing.T) {
 	}
 }
 
-// New words that stand in the file twice: the other one does not stand for a line that was written over, also when a
-// later write makes their number what it was.
+// New words that stand in the file twice: the other one does not stand for a line that was written over. When a later
+// write makes their number what it was, the words are in the file, and read so.
 func TestUseNewWordsThatStandTwice(t *testing.T) {
 	u := newUseRig(t)
 	first := finding("f1", useText, "- Write it short.", "- Send it.")
@@ -1413,17 +1507,10 @@ func TestUseNewWordsThatStandTwice(t *testing.T) {
 		t.Fatalf("under a write of another line: %+v", b)
 	}
 	u.mustUndo(u.idOf("f4"), afterFirst)
-	for i, later := range []ReportFinding{over, again} {
-		u.mustUse(later)
-		file := u.read()
-		if b := u.button("f1"); b.State != "changed" {
-			t.Fatalf("after write %d: %+v of %q", i, b, file)
-		}
-		answered(t, u.pressUse("f1"), 409, "changed")
-		if u.read() != file {
-			t.Fatalf("a refused press wrote: %q", u.read())
-		}
-	}
+	u.mustUse(over)
+	u.notWrittenAgain("changed")
+	u.mustUse(again)
+	u.notWrittenAgain("used")
 }
 
 // A page's read looks at a skill's text once for all its suggestions; its trials still say what ApplyEdit, which a
@@ -1962,7 +2049,8 @@ func TestFindingsSayTheButton(t *testing.T) {
 	}
 	// The words were written by a press, and now the file cannot be told: "Used it" beside a plain copy would have the
 	// person paste them a second time.
-	const wrote = "CuliBox wrote these words before, and cannot tell now whether they are still there. Look before you paste."
+	const wrote = "CuliBox may have written these words before, and cannot tell now whether they are still there. " +
+		"Look before you paste them."
 	unpick := func(u *useRig) {
 		u.in.Params = `{}`
 		must(u, u.st.UpdateInstance(u.in))
@@ -2196,27 +2284,61 @@ func TestUseWithTwoFilesOfTheOldTextAgain(t *testing.T) {
 	}
 }
 
-// pressedInside runs press once, inside the next search for a skill: before its file is read, or right after.
-func (u *useRig) pressedInside(after bool, press func() error) {
+// pressedInside runs one of presses inside each of the next searches for a skill, in their order: before its file is
+// read, or right after. A press's own search is none of these.
+func (u *useRig) pressedInside(after bool, presses ...func() error) {
 	find := u.e.FindSkill
-	var done atomic.Bool
-	run := func() {
+	var (
+		pressing atomic.Bool
+		next     atomic.Int32
+	)
+	run := func(press func() error) {
+		pressing.Store(true)
+		defer pressing.Store(false)
 		if err := press(); err != nil {
 			u.t.Errorf("the press inside the search: %v", err)
 		}
 	}
 	u.e.FindSkill = func(ctx context.Context, project, skill, whose string, accept []string) (SkillFile, error) {
-		if done.Swap(true) {
-			return find(ctx, project, skill, whose, accept)
+		var press func() error
+		if !pressing.Load() {
+			if i := int(next.Add(1)) - 1; i < len(presses) {
+				press = presses[i]
+			}
 		}
-		if !after {
-			run()
+		if press != nil && !after {
+			run(press)
 		}
 		file, err := find(ctx, project, skill, whose, accept)
-		if after {
-			run()
+		if press != nil && after {
+			run(press)
 		}
 		return file, err
+	}
+}
+
+// Each press inside a look makes it look again.
+func TestSkillLooksWithTwoPressesInBetween(t *testing.T) {
+	ship := finding("f4", useText, "- Send it.", "- Send it on Friday.")
+	for name, after := range map[string]bool{"before the file is read": false, "after the file is read": true} {
+		t.Run("findings, "+name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.report(shorter(), longer())
+			u.pressedInside(after, func() error { return u.use(shorter()) }, func() error { return u.use(longer()) })
+			got := u.buttons()
+			if got["f1"].State != "used" || got["f2"].State != "used" {
+				t.Fatalf("f1 %+v, f2 %+v", got["f1"], got["f2"])
+			}
+		})
+		t.Run("skill-changes, "+name, func(t *testing.T) {
+			u := newUseRig(t)
+			u.mustUse(shorter())
+			u.pressedInside(after, func() error { return u.use(longer()) }, func() error { return u.use(ship) })
+			got := u.listed()
+			if len(got) != 3 || got[0].FindingID != "f4" || !got[0].CanUndo || got[1].Why != skillNewerWhy || got[2].Why != skillNewerWhy {
+				t.Fatalf("%+v", got)
+			}
+		})
 	}
 }
 
@@ -2261,6 +2383,29 @@ func TestUseWithACopyOfTheOldText(t *testing.T) {
 	}
 	if b, err := os.ReadFile(u.homeFile()); err != nil || string(b) != useText {
 		t.Fatalf("the copy: %q, %v", b, err)
+	}
+}
+
+// A copy of the changed text where CuliBox changed nothing does not decide which of two files is meant.
+func TestUseWithACopyOfTheChangedText(t *testing.T) {
+	u := newUseRig(t)
+	u.put(u.homeFile(), useText)
+	if err := os.Remove(u.projectFile()); err != nil {
+		t.Fatal(err)
+	}
+	first, second := shorter(), longer()
+	first.Edit.Apply.Whose, second.Edit.Apply.Whose = "person", "person"
+	u.report(first, second)
+	u.mustUse(first)
+	u.put(u.homeFile(), useText) // put back by hand
+	account := filepath.Join(u.data, "accounts", "work", "claude", "skills", useSkill, "SKILL.md")
+	u.put(account, wantShort)
+	if b := u.button("f2"); b.State != "copy" || b.Why != skillTwiceWhy {
+		t.Fatalf("%+v", b)
+	}
+	answered(t, u.pressUse("f2"), 409, "twice")
+	if now, err := os.ReadFile(account); err != nil || string(now) != wantShort || len(u.changes()) != 1 {
+		t.Fatalf("a press wrote: %q, %v", now, err)
 	}
 }
 

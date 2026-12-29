@@ -554,7 +554,7 @@ test("copy_only on Use this: the row turns to Copy by itself, with the keyboard 
 });
 
 test("copy_only on an Undo is said in the server's words, from the row and from the list: there is nothing to copy", async () => {
-  const words = "CuliBox cannot write this skill now, so the change was not undone. The old text can be put back by hand.";
+  const words = "CuliBox cannot write this skill now, so the change was not undone.";
   const post = () => { throw refused("copy_only", words, 422); };
   const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()], post });
   btn(t.row(), "Undo").click();

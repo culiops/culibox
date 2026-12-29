@@ -140,21 +140,19 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 	searching, done := context.WithTimeout(ctx, skillPressWait)
 	defer done()
 	file, err := offPress(searching, func() (SkillFile, error) {
-		return e.findNarrowed(searching, in, to.Skill, to.Whose, accept, accept[1:])
+		return e.findNarrowed(searching, in, to.Skill, to.Whose, accept, rows)
 	})
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 	sha := file.SHA()
-	written := changesIn(rows, sha)
 	by, text, err := e.tryEdit(rows, file, f, nil)
 	if err != nil {
 		return err
 	}
 	// A second press: these very words are in the file by an earlier one.
 	if by != nil {
-		e.dropRepeats(rows, written, *by)
 		return noted(e.answerSkill(in.ID, run.ID, f.ID, f.Group, answerUsed, true))
 	}
 	c := store.SkillChange{ID: newSkillChangeID(), InstanceID: in.ID, RunID: run.ID, FindingID: f.ID, Group: f.Group,
@@ -172,7 +170,7 @@ func (e *AppsEngine) useEdit(ctx context.Context, in store.Instance, run store.R
 		e.skillWriteFailed(in, c, c.BeforeSHA, c.AfterSHA)
 		return err
 	}
-	e.dropRepeats(rows, written, c)
+	e.dropRepeats(rows, changesIn(rows, sha), c)
 	if err := e.Store.TrimSkillChanges(in.ID); err != nil {
 		log.Printf("apps: old changes of skills were not trimmed: %v", err)
 	}
@@ -440,17 +438,32 @@ func (e *AppsEngine) findToWrite(ctx context.Context, in store.Instance, skill, 
 	return file, nil
 }
 
-// findNarrowed is findToWrite with accept. When two files have one of those, the one that has one of narrow is taken,
-// when narrow finds one: what CuliBox made of a file tells it from a copy of the old text.
-func (e *AppsEngine) findNarrowed(ctx context.Context, in store.Instance, skill, whose string, accept,
-	narrow []string) (SkillFile, error) {
+// findNarrowed is findToWrite with accept. When two files have one of those, what a change of rows left tells CuliBox's
+// own from a copy of the old text: that one is taken, where it lies at a place that a change was made at.
+func (e *AppsEngine) findNarrowed(ctx context.Context, in store.Instance, skill, whose string, accept []string,
+	rows []store.SkillChange) (SkillFile, error) {
 	file, err := e.findToWrite(ctx, in, skill, whose, accept)
-	if errors.Is(err, ErrSkillTwice) && len(narrow) > 0 {
-		if one, oneErr := e.findToWrite(ctx, in, skill, whose, narrow); oneErr == nil {
-			return one, nil
+	if !errors.Is(err, ErrSkillTwice) {
+		return file, err
+	}
+	var left []string
+	for _, r := range rows {
+		if slices.Contains(accept, r.AfterSHA) {
+			left = append(left, r.AfterSHA)
 		}
 	}
-	return file, err
+	if len(left) == 0 {
+		return nil, err
+	}
+	one, oneErr := e.findToWrite(ctx, in, skill, whose, left)
+	if oneErr != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(rows, func(r store.SkillChange) bool { return r.Place == one.Place() }) {
+		one.Close()
+		return nil, err
+	}
+	return one, nil
 }
 
 // skillChanges are the changes of one skill of one owner that were not undone, newest first.
@@ -505,13 +518,11 @@ func (l skillLooks) apply(text string, changes []findings.Change) (string, error
 func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportFinding,
 	looks skillLooks) (by *store.SkillChange, text string, err error) {
 	sha := file.SHA()
-	text, unfit := looks.apply(file.Text(), f.Edit.Changes)
-	in, way := wordsIn(rows, sha), passedBy(rows, sha)
-	// swapped: these words are under later writes, and would fit their own result again.
-	swapped := false
+	in := wordsIn(rows, sha)
+	// What CuliBox put on the file's way and was not taken back is never written again, wherever the old words stand now.
+	written := false
 	for i, r := range rows {
-		// A file that was as their write left it held these words, whichever way it got there.
-		if r.FindingID != f.ID || r.Place != file.Place() || !in[r.ID] && !slices.Contains(way, r.AfterSHA) {
+		if r.FindingID != f.ID || !in[r.ID] {
 			continue
 		}
 		own, same, err := e.wroteWords(r, f.Edit.Changes)
@@ -520,27 +531,15 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 			return nil, "", err
 		case !same:
 			continue
-		case r.AfterSHA == sha:
-			return &rows[i], "", nil // also when the changes swap words and would fit again
-		}
-		// Under later writes. Words that fit their own result again cannot be told apart from words that were taken out:
-		// they are not called used, and never written again.
-		if _, err := findings.Splice(own, f.Edit.Changes); err == nil {
-			swapped = true
-			continue
-		}
-		if unfit == nil {
-			continue
-		}
-		if stands, err := e.stillStand(rows[:i], in, file.Text(), own, f.Edit.Changes); err != nil {
-			return nil, "", err
-		} else if stands {
+		case r.AfterSHA == sha || shownIn(own, file.Text(), f.Edit.Changes):
 			return &rows[i], "", nil
 		}
+		written = true
 	}
-	if swapped {
+	if written {
 		return nil, "", ErrSkillChanged
 	}
+	text, unfit := looks.apply(file.Text(), f.Edit.Changes)
 	if unfit != nil {
 		// The finder gives no file with a BOM or a CR, so what cannot be written here runs a command.
 		if !looks.writable(file.Text()) {
@@ -557,69 +556,60 @@ func (e *AppsEngine) tryEdit(rows []store.SkillChange, file SkillFile, f ReportF
 	return nil, text, nil
 }
 
-// stillStand reports that the new words of every change stand in now as often as in own, what their write left, and did
-// after every write since (newer, those of them in): a later write can have written over them, and the same words can
-// stand elsewhere, or come back there.
-func (e *AppsEngine) stillStand(newer []store.SkillChange, in map[string]bool, now, own string, changes []findings.Change) (bool, error) {
-	texts := []string{now}
-	for _, r := range newer {
-		if !in[r.ID] {
-			continue
-		}
-		full, err := e.Store.SkillChange(r.InstanceID, r.ID)
-		if err != nil {
-			return false, err
-		}
-		texts = append(texts, full.Before)
+// shownIn reports that the words of changes, whose write left own, can be shown to stand in now, a later text.
+func shownIn(own, now string, changes []findings.Change) bool {
+	// Words that fit their own result again, as two that swap do, stand there whether or not they were swapped back.
+	if _, err := findings.Splice(own, changes); err == nil {
+		return false
 	}
-	for _, c := range changes {
-		if c.New == "" {
-			continue // words that were only taken out: the way of the digests alone says
-		}
-		n := strings.Count(own, c.New)
-		if slices.ContainsFunc(texts, func(text string) bool { return strings.Count(text, c.New) < n }) {
-			return false, nil
-		}
-	}
-	return true, nil
+	return !slices.ContainsFunc(changes, func(c findings.Change) bool {
+		words := wordsPut(c)
+		return words == "" || strings.Count(now, words) < strings.Count(own, words)
+	})
 }
 
-// wordsIn is changesIn without the changes that were taken back since: on the way from the file down to such a change,
-// the file it was made from is passed again.
+// wordsPut is what to look for of c: the lines it puts in beside its old words, which a later write can part from them,
+// else its new words whole, as a few letters stand in any text. "" when c only takes out, which no search shows.
+func wordsPut(c findings.Change) string {
+	head := 0
+	for head < min(len(c.Old), len(c.New)) && c.Old[head] == c.New[head] {
+		head++
+	}
+	tail := 0
+	for tail < min(len(c.Old), len(c.New))-head && c.Old[len(c.Old)-1-tail] == c.New[len(c.New)-1-tail] {
+		tail++
+	}
+	switch added := c.New[head : len(c.New)-tail]; {
+	case added == "":
+		return ""
+	case head+tail == len(c.Old) && strings.Contains(added, "\n"):
+		return added
+	}
+	return c.New
+}
+
+// wordsIn is the changes in rows (skillChanges) whose words are on the way to a file with the digest sha and were not
+// taken back: the way went through what the change left, and no later text of it, the file among them, is byte for byte
+// the one the change was made from.
 func wordsIn(rows []store.SkillChange, sha string) map[string]bool {
-	in, passed := map[string]bool{}, map[string]bool{}
+	way := []string{sha} // the file's texts, the newest first
 	for _, r := range rows {
-		if r.AfterSHA == sha {
-			passed[sha] = true
-			if !passed[r.BeforeSHA] {
-				in[r.ID] = true
-			}
-			sha = r.BeforeSHA
+		if r.AfterSHA == way[len(way)-1] {
+			way = append(way, r.BeforeSHA)
+		}
+	}
+	in := map[string]bool{}
+	for _, r := range rows {
+		left, from := slices.Index(way, r.AfterSHA), slices.Index(way, r.BeforeSHA)
+		if left >= 0 && (from < 0 || from > left) {
+			in[r.ID] = true
 		}
 	}
 	return in
 }
 
-// passedBy is the digests that the file went through on its way to sha, sha with them: what was taken back on the way
-// is left out.
-func passedBy(rows []store.SkillChange, sha string) []string {
-	way := []string{sha}
-	for _, r := range rows {
-		if r.AfterSHA != sha {
-			continue
-		}
-		sha = r.BeforeSHA
-		if at := slices.Index(way, sha); at >= 0 {
-			way = way[:at+1]
-		} else {
-			way = append(way, sha)
-		}
-	}
-	return way
-}
-
 // changesIn is the ids of the changes in rows (skillChanges) that led to a file with the digest sha, those that were
-// taken back since among them (wordsIn leaves them out).
+// taken back since among them.
 func changesIn(rows []store.SkillChange, sha string) map[string]bool {
 	in := map[string]bool{}
 	for _, r := range rows {
@@ -654,7 +644,7 @@ func (e *AppsEngine) wordsDoNotFit(rows []store.SkillChange, sha, base string, c
 // a change that is not in the file now may still be written.
 func (e *AppsEngine) dropRepeats(rows []store.SkillChange, written map[string]bool, c store.SkillChange) {
 	for _, r := range rows {
-		if r.ID != c.ID && !written[r.ID] && r.BeforeSHA == c.BeforeSHA && r.AfterSHA == c.AfterSHA {
+		if !written[r.ID] && r.BeforeSHA == c.BeforeSHA && r.AfterSHA == c.AfterSHA {
 			e.dropSkillChange(c.InstanceID, r.ID)
 		}
 	}
@@ -745,7 +735,8 @@ const (
 	skillNewerWhy   = "Undo the newer change of this skill first."
 	skillSinceWhy   = "The skill changed since."
 	skillUnknownWhy = "CuliBox could not look at the skill just now."
-	skillWroteWhy   = "CuliBox wrote these words before, and cannot tell now whether they are still there. Look before you paste."
+	skillWroteWhy   = "CuliBox may have written these words before, and cannot tell now whether they are still there. " +
+		"Look before you paste them."
 
 	useCan     = "can"
 	useUsed    = "used"
@@ -896,9 +887,8 @@ type findingUse struct {
 // skillAsk is one thing to be told of a skill's file.
 type skillAsk struct {
 	skill, whose string
-	// digests are those the file may have for this ask, given the skill's changes (skillChanges); narrow are those a
-	// press would take when two files have one of accept.
-	digests func(rows []store.SkillChange) (accept, narrow []string)
+	// digests are those the file may have for this ask, given the skill's changes (skillChanges).
+	digests func(rows []store.SkillChange) []string
 }
 
 // skillLookWait is how long one answer looks at skills, its trials of the edits with it: a folder can stop answering,
@@ -928,35 +918,32 @@ func lookAtSkills[T any](ctx context.Context, e *AppsEngine, in store.Instance, 
 	ctx, cancel := context.WithTimeout(ctx, skillLookWait)
 	defer cancel()
 	find := func(k key, rows []store.SkillChange) (SkillFile, error) {
-		var accept, narrow []string
+		var accept []string
 		for _, a := range asks {
 			if (key{a.skill, a.whose}) == k {
-				more, less := a.digests(rows)
-				accept, narrow = append(accept, more...), append(narrow, less...)
+				accept = append(accept, a.digests(rows)...)
 			}
 		}
-		return e.findNarrowed(ctx, in, k.skill, k.whose, accept, narrow)
+		return e.findNarrowed(ctx, in, k.skill, k.whose, accept, rows)
 	}
-	// look reads the changes and the file together. The changes are read here, with the turn taken, and once more after
-	// the file: a press can have come between, and its write must not be told as someone else's.
-	look := func(k key) (f found) {
-		if f.rows, f.err = e.skillChanges(in.ID, k.skill, k.whose); f.err != nil {
-			return f
+	// look reads the changes and the file together. The changes are read here, with the turn taken, and again after the
+	// file, until they stand still: a press can come between, and its write must not be told as someone else's.
+	look := func(k key) found {
+		rows, err := e.skillChanges(in.ID, k.skill, k.whose)
+		for err == nil {
+			f := found{rows: rows}
+			f.file, f.err = find(k, rows)
+			if rows, err = e.skillChanges(in.ID, k.skill, k.whose); err == nil && slices.Equal(rows, f.rows) {
+				return f
+			}
+			if f.file != nil {
+				f.file.Close()
+			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
 		}
-		f.file, f.err = find(k, f.rows)
-		now, err := e.skillChanges(in.ID, k.skill, k.whose)
-		if err == nil && slices.Equal(f.rows, now) {
-			return f
-		}
-		if f.file != nil {
-			f.file.Close()
-		}
-		if err != nil {
-			return found{err: err}
-		}
-		f.rows = now
-		f.file, f.err = find(k, now)
-		return f
+		return found{err: err}
 	}
 	v, _ := e.looks.LoadOrStore(in.ID+"/"+kind, make(chan struct{}, 1))
 	turn := v.(chan struct{})
@@ -1072,9 +1059,8 @@ func (e *AppsEngine) findingUses(ctx context.Context, in store.Instance, list []
 			log.Printf("apps: %s/%s: the button of a finding could not be told: %s", in.Project, in.App, noPaths(err))
 			continue
 		}
-		asks = append(asks, skillAsk{skill: to.Skill, whose: to.Whose, digests: func(rows []store.SkillChange) ([]string, []string) {
-			accept := acceptedSkill(rows, to.Base)
-			return accept, accept[1:]
+		asks = append(asks, skillAsk{skill: to.Skill, whose: to.Whose, digests: func(rows []store.SkillChange) []string {
+			return acceptedSkill(rows, to.Base)
 		}})
 		of = append(of, f)
 	}
@@ -1133,9 +1119,14 @@ func (e *AppsEngine) useOf(rows []store.SkillChange, file SkillFile, err error, 
 		return findingUse{State: useCan, Place: file.Place()}
 	}
 	at := slices.IndexFunc(rows, func(r store.SkillChange) bool { return r.ID == by.ID })
-	can := by.AfterSHA == file.SHA() && !underNewer(rows[:at], *by, file.SHA())
+	// An Undo writes the file it wrote and no other with the same text.
+	here := by.Place == file.Place()
+	can := here && by.AfterSHA == file.SHA() && !underNewer(rows[:at], *by, file.SHA())
 	use := findingUse{State: useUsed, Place: file.Place(), ChangeID: by.ID, CanUndo: &can}
-	if !can {
+	switch {
+	case !here:
+		use.Why = skillSinceWhy
+	case !can:
 		use.Why = skillNewerWhy
 	}
 	return use
@@ -1201,11 +1192,11 @@ func (e *AppsEngine) skillChangesGet(ctx context.Context, w http.ResponseWriter,
 		if slices.ContainsFunc(asks, func(a skillAsk) bool { return a.skill == c.Skill && a.whose == c.Whose }) {
 			continue
 		}
-		asks = append(asks, skillAsk{skill: c.Skill, whose: c.Whose, digests: func(rows []store.SkillChange) (accept, narrow []string) {
+		asks = append(asks, skillAsk{skill: c.Skill, whose: c.Whose, digests: func(rows []store.SkillChange) (accept []string) {
 			for _, r := range rows {
-				accept, narrow = append(accept, r.AfterSHA, r.BeforeSHA), append(narrow, r.AfterSHA)
+				accept = append(accept, r.AfterSHA, r.BeforeSHA)
 			}
-			return accept, narrow
+			return accept
 		}})
 	}
 	told := lookAtSkills(ctx, e, in, "changes", asks, func(_ int, rows []store.SkillChange, file SkillFile,

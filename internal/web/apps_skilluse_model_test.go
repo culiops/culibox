@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,7 @@ import (
 	"github.com/culiops/culibox/internal/broker"
 )
 
-// The model: random presses, stops, failures and changes of the file by others, over six suggestions of one skill
+// The model: random presses, stops, failures and changes of the file by others, over the suggestions of one skill
 // (modelSuggestions), on the real store and a fake file. After every step it checks
 // what must hold whatever came before. A fixed seed, so a failure repeats.
 const (
@@ -26,32 +27,36 @@ const (
 
 var errProbe = errors.New("probe: the write was reached")
 
-// Every suggestion puts whole lines where whole lines stand, and what others add by hand goes to the end: each line
-// keeps its number, so the model can say whether words are in without searching for them.
 const modelText = twoLines
 
-// modelSuggestions are f1 to f6 as made from modelText: two lines, the first one's words taken out again, two lines
-// swapped, words that then stand twice, and two lines of which the second is written over.
+// modelSuggestions are made from modelText: f1 rewrites a line and f3 takes its words out again; f2 rewrites another and
+// brings f1's old word back; f4 swaps two lines; f5 makes words that then stand twice; f6 writes over one of them; a1
+// and a2 share an anchor and add below it; in changes a word inside a line; del takes a line out, and back brings it.
 func modelSuggestions() []ReportFinding {
-	list := []ReportFinding{shorter(), longer(), back(), swapped(),
-		finding("f5", modelText, "- Write it short.", "- Send it."),
-		finding("f6", modelText, "- Read the log.\n- Send it.", "- Read the log.\n- Check it.")}
-	list[3].ID = "f4"
+	one := func(id, old, words string) ReportFinding { return finding(id, modelText, old, words) }
+	const read, short = "- Read the log.", "- Write it short."
+	list := []ReportFinding{shorter(), one("f2", read, "- Read the short log."), back(), swapped(),
+		one("f5", short, "- Send it."), one("f6", read+"\n- Send it.", read+"\n- Check it."),
+		one("a1", read, read+"\n- Name the version."), one("a2", read, read+"\n- Skip merge commits."),
+		one("in", "short", "in five lines"), one("del", "- Ship it.\n", ""),
+		one("back", "- Tag it.\n", "- Tag it.\n- Ship it.\n")}
 	list[2].ID = "f3"
+	list[3].ID = "f4"
 	for _, f := range list {
 		f.Edit.Apply.Base = digestOf(modelText)
 	}
 	return list
 }
 
-// modelLines are, by suggestion, the lines that hold its words once they are in (0 is the first line of the file).
-var modelLines = map[string]map[int]string{
-	"f1": {6: "- Write five lines at most."},
-	"f2": {5: "- Read the whole log."},
-	"f3": {6: "- Write it short."},
-	"f4": {8: "- Ship it.", 9: "- Tag it."},
-	"f5": {6: "- Send it."},
-	"f6": {5: "- Read the log.", 6: "- Check it."},
+// modelAdded are, by suggestion, the words it puts in and how often they then stand: the model's own truth of what a
+// suggestion called used must show.
+var modelAdded = map[string]struct {
+	words string
+	times int
+}{
+	"f1": {"- Write five lines at most.", 1}, "f2": {"- Read the short log.", 1}, "f3": {"- Write it short.", 1},
+	"f4": {"- Ship it.", 1}, "f5": {"- Send it.", 2}, "f6": {"- Check it.", 1}, "a1": {"- Name the version.", 1},
+	"a2": {"- Skip merge commits.", 1}, "in": {"in five lines", 1}, "back": {"- Ship it.", 1},
 }
 
 // model is the fake file, the faults that are armed and what was written.
@@ -64,8 +69,13 @@ type model struct {
 	seen  []string
 	// fault is what the next Replace does: "fail", "stop before", "stop after", "probe" or "".
 	fault string
+	// pressed is the suggestion of the use under way, "" for an Undo.
+	pressed string
 	// check is asked of every text that is about to be written.
 	check func(old, text string)
+	// has are, by a text's digest, the suggestions that presses put on the way to it. The first way to a text stays: a
+	// text that comes back is what it was, and one that no press made (by hand) has none.
+	has map[string]map[string]bool
 	// written are the writes of uses, as [before, after] digests: each has a row.
 	written map[[2]string]bool
 	log     []string
@@ -96,6 +106,11 @@ func (f modelFile) Replace(text string) (string, error) {
 		return "", ErrSkillChanged
 	}
 	m.check(f.text, text)
+	if m.pressed != "" && m.has[skillSHA(text)] == nil {
+		on := map[string]bool{m.pressed: true}
+		maps.Copy(on, m.has[skillSHA(f.text)])
+		m.has[skillSHA(text)] = on
+	}
 	m.set(text)
 	m.counts["writes"]++
 	if m.fault == "stop after" {
@@ -106,6 +121,9 @@ func (f modelFile) Replace(text string) (string, error) {
 
 func (m *model) set(text string) {
 	m.file = text
+	if m.has[skillSHA(text)] == nil {
+		m.has[skillSHA(text)] = map[string]bool{}
+	}
 	if _, ok := m.texts[skillSHA(text)]; !ok {
 		m.texts[skillSHA(text)] = text
 		m.seen = append(m.seen, text)
@@ -168,6 +186,7 @@ func TestSkillUseModel(t *testing.T) {
 		exec(`DELETE FROM skill_changes`)
 		exec(`DELETE FROM feedback`)
 		m.texts, m.seen, m.written, m.log = map[string]string{}, nil, map[[2]string]bool{}, nil
+		m.has = map[string]map[string]bool{}
 		m.set(modelText)
 		suggestions := modelSuggestions()
 		for step := range modelSteps {
@@ -189,6 +208,7 @@ func TestSkillUseModel(t *testing.T) {
 					exec(`CREATE TRIGGER model BEFORE ` + trigger + ` BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`)
 				}
 			}
+			m.pressed = ""
 			before, rows := m.file, m.rows()
 			// again is a change whose Undo wrote and was not noted, to be pressed once more.
 			again := ""
@@ -207,13 +227,18 @@ func TestSkillUseModel(t *testing.T) {
 				f := suggestions[i]
 				fault()
 				say("use " + f.ID)
+				m.pressed = f.ID
 				m.check = func(old, text string) {
+					if m.has[skillSHA(old)][f.ID] {
+						fail("a use of %s writes its words a second time", f.ID)
+					}
 					if want, err := findings.ApplyEdit(old, f.Edit.Changes); err != nil || text != want {
 						fail("a use wrote another text than the clicked words make")
 					}
 					m.written[[2]string{skillSHA(old), skillSHA(text)}] = true
 				}
 				err, stopped := press(func() error { return u.use(f) })
+				m.pressed = ""
 				m.outcome("use", err, stopped)
 				if !stopped && err == nil && !m.holds(f) {
 					fail("a use of %s answered done and its words are not in the file", f.ID)
@@ -317,22 +342,25 @@ func TestSkillUseModel(t *testing.T) {
 	}
 }
 
-// holds reports that f's words are in the file, by the lines they belong on.
+// holds reports that f's words are in the file. A removal has none: its line is gone. A swap's lines are there either
+// way, so their order says.
 func (m *model) holds(f ReportFinding) bool {
-	lines := strings.Split(m.file, "\n")
-	for at, want := range modelLines[f.ID] {
-		if at >= len(lines) || lines[at] != want {
-			return false
-		}
+	switch f.ID {
+	case "del":
+		return !strings.Contains(m.file, "- Ship it.")
+	case "f4":
+		ship, tag := strings.Index(m.file, "- Ship it."), strings.Index(m.file, "- Tag it.")
+		return ship >= 0 && ship < tag
 	}
-	return true
+	want := modelAdded[f.ID]
+	return strings.Count(m.file, want.words) >= want.times
 }
 
 // invariants hold after every step.
 func (m *model) invariants(suggestions []ReportFinding, fail func(string, ...any)) {
 	all := m.changes()
-	// What the page calls used is in the file, and what it offers to write is not. A press and the page ask the same
-	// (tryEdit), of a file that is accepted for them.
+	// What the page calls used is in the file, and it offers to write nothing that a press put on the way to the file. A
+	// press and the page ask the same (tryEdit), of a file that is accepted for them.
 	for _, f := range suggestions {
 		rows, err := m.e.skillChanges(m.in.ID, useSkill, "project")
 		if err != nil {
@@ -347,8 +375,8 @@ func (m *model) invariants(suggestions []ReportFinding, fail func(string, ...any
 		}
 		if by == nil && err == nil {
 			m.counts["can"]++
-			if m.holds(f) {
-				fail("%s is offered and its words are in the file already", f.ID)
+			if m.has[skillSHA(m.file)][f.ID] {
+				fail("%s is offered and it is in the file's way already", f.ID)
 			}
 		}
 	}
