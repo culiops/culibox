@@ -36,23 +36,46 @@ type TokenInfo struct {
 type tokenRec struct {
 	TokenInfo
 	Hash string `json:"hash"` // sha256 hex of the plaintext
+
+	// saved is the LastUsedAt the file holds. Not in the file: its decoder
+	// refuses a field it does not know, so a new one would stop an older build.
+	saved int64
+}
+
+// TokenOptions sets what one store does differently from the access tokens.
+type TokenOptions struct {
+	Prefix    string        // what a key starts with; "" = "abx_"
+	SaveEvery time.Duration // how old the saved last use may get; 0 = one second
 }
 
 // TokenStore is a JSON-file-backed set of access tokens, safe for concurrent use.
 type TokenStore struct {
 	path string
+	opts TokenOptions
 	mu   sync.Mutex
 	m    map[string]*tokenRec // keyed by id
 	now  func() time.Time
 }
 
-// OpenTokenStore loads the store from path (a missing file is an empty store).
+// OpenTokenStore opens the store of access tokens: OpenTokenStoreWith and the
+// default options.
+func OpenTokenStore(path string) (*TokenStore, error) {
+	return OpenTokenStoreWith(path, TokenOptions{})
+}
+
+// OpenTokenStoreWith loads the store from path (a missing file is an empty store).
 // The file is decoded strictly: a field this build does not know could be a
 // future scope or expiry, and ignoring it would widen that token to full
 // access, so any parse failure is reported as a file a newer CuliBox may have
 // written (tokens.json has no version field to tell the cases apart).
-func OpenTokenStore(path string) (*TokenStore, error) {
-	s := &TokenStore{path: path, m: map[string]*tokenRec{}, now: time.Now}
+func OpenTokenStoreWith(path string, o TokenOptions) (*TokenStore, error) {
+	if o.Prefix == "" {
+		o.Prefix = "abx_"
+	}
+	if o.SaveEvery <= 0 {
+		o.SaveEvery = time.Second
+	}
+	s := &TokenStore{path: path, opts: o, m: map[string]*tokenRec{}, now: time.Now}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -76,6 +99,7 @@ func OpenTokenStore(path string) (*TokenStore, error) {
 		if r == nil {
 			return nil, datacompat.Newer(path, "it does not parse as this build's token list: a record is null")
 		}
+		r.saved = r.LastUsedAt
 		s.m[r.ID] = r
 	}
 	return s, nil
@@ -110,7 +134,7 @@ func (s *TokenStore) Create(name string) (string, TokenInfo, error) {
 	if err != nil {
 		return "", TokenInfo{}, err
 	}
-	plain := "abx_" + body
+	plain := s.opts.Prefix + body
 	rec := &tokenRec{
 		TokenInfo: TokenInfo{ID: id, Name: name, CreatedAt: s.now().Unix()},
 		Hash:      hashToken(plain),
@@ -157,20 +181,25 @@ func (s *TokenStore) Revoke(id string) error {
 }
 
 // Verify hashes the presented token and returns its info if live. It bumps
-// LastUsedAt best-effort (a persist failure does not fail the auth check).
+// LastUsedAt best-effort (a persist failure does not fail the auth check). The
+// file may be up to SaveEvery behind; List is always exact.
 func (s *TokenStore) Verify(presented string) (TokenInfo, bool) {
 	want := hashToken(presented)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range s.m {
 		if subtle.ConstantTimeCompare([]byte(r.Hash), []byte(want)) == 1 {
-			// Bump LastUsedAt at most once per second. Bearer tokens are the
-			// high-frequency path and flushLocked rewrites+fsyncs the whole file
-			// under the lock, so persisting on every request would be a
-			// throughput footgun for exactly the clients bearer tokens serve.
+			// Persist at most once per SaveEvery, never more than once per
+			// second. Bearer tokens are the high-frequency path and flushLocked
+			// rewrites+fsyncs the whole file under the lock, so persisting on
+			// every request would be a throughput footgun for exactly the
+			// clients bearer tokens serve.
 			if now := s.now().Unix(); r.LastUsedAt != now {
 				r.LastUsedAt = now
-				_ = s.flushLocked() // best-effort
+				// A clock set back must not hold the save until it catches up.
+				if age := now - r.saved; age < 0 || age >= int64(s.opts.SaveEvery/time.Second) {
+					_ = s.flushLocked() // best-effort
+				}
 			}
 			return r.TokenInfo, true
 		}
@@ -209,6 +238,9 @@ func (s *TokenStore) flushLocked() error {
 	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		return err
+	}
+	for _, r := range list {
+		r.saved = r.LastUsedAt
 	}
 	if d, err := os.Open(filepath.Dir(s.path)); err == nil {
 		_ = d.Sync()
