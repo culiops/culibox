@@ -256,6 +256,7 @@ class FindingTests(Case):
             "options": [{"id": "used", "label": "Used it"}, {"id": "no", "label": "Not useful"},
                         {"id": "later", "label": "Later"}],
             "edit": {"target": "release-notes", "changes": [{"old": chain.ASK[0], "new": chain.ASK[1]}],
+                     "apply": {"skill": "release-notes", "whose": "project", "base": helpers.file_sha(chain.TEXT)},
                      "lines": ["Seen on the Host, said once.",
                                "Tested in words only: better in 5 of 5; 2 normal cases, none went from yes to no.",
                                "Careful: changes or removes words.",
@@ -646,7 +647,7 @@ def outside_fences(md):
     return out
 
 
-HEADINGS = re.compile(r"# Skill review|## (Suggestions|Not tested yet|Tried and not offered|Heard once, not enough|"
+HEADINGS = re.compile(r"# Skill review|## (Suggestions|What happened since|Not tested yet|Tried and not offered|Heard once, not enough|"
                       r"Stopped|Notes on this run)|### \d+\. .*")
 
 
@@ -699,6 +700,7 @@ class SafeTests(Case):
         md = self.work.read("report.md")
         self.check_md(md)
         self.assertIn("16 suggestions could not be shown", md)
+        self.assertIn("Changed z \\<b\\> \\[x", md)  # a time that is none is shown as words
         self.assertEqual(sorted(f["edit"]["target"] for f in edits),
                          sorted([SKILL, "RULES.md", "# [x](y) <b>", "\u00dcn\u00efcode skill \U0001f600"]))
 

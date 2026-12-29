@@ -128,6 +128,7 @@ def hostile_state(conn):
             state="offered", offered_at=when(0), target=target, conflict=HOSTILE,
             marks_json=("not json", "5", '["removes", 7, "conflict"]')[n % 3],
             tries_json=("not json", "[]", '{"better": "x", "loosens": "yes", "reason": 5}')[n % 3])
+        put(conn, "change", tier=tier, edit="e%016x" % n, at=("z <b> [x](y)", when(0))[n % 3 == 0], old_sha="s")
     for i, skill in enumerate((helpers.SKILL, "x" * 90, "a\u202eb")):
         put(conn, "look", skill=skill, tier="host", stopped=when(i), last_look=when(i))
 

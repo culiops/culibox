@@ -74,16 +74,17 @@ def read_record_text(kind, n):
 
 
 def read_feedback():
-    """{finding id: (the person's latest answer, when)}; {} when CuliBox gave no answers."""
+    """{finding id: (the person's latest answer, when)}; {} when CuliBox gave no answers. The latest by time, and of
+    two of the same second the first in CuliBox's list, which is newest first."""
     try:
         data = _load(os.path.join("in", "_feedback", "feedback.json"))
     except FileNotFoundError:
         return {}
     answers = {}
-    for a in data.get("answers") or []:  # newest first
-        finding, answer = text(a.get("finding_id")), text(a.get("answer"))
-        if finding and answer:
-            answers.setdefault(finding, (answer, stamp(a.get("at"))))
+    for a in data.get("answers") or []:
+        finding, answer, at = text(a.get("finding_id")), text(a.get("answer")), stamp(a.get("at"))
+        if finding and answer and (finding not in answers or at > answers[finding][1]):
+            answers[finding] = (answer, at)
     return answers
 
 

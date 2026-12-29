@@ -48,6 +48,11 @@ def sha(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def file_sha(text):
+    """Stands for CuliBox's digest of the bytes of a skill's file. Not `sha`, so that a test sees which one was used."""
+    return sha("bytes:" + text)
+
+
 UNSET = object()  # no "box_may_write" in the index, as for what no box can write
 
 
@@ -64,12 +69,14 @@ class World:
         for name in skills or (SKILL,):
             self.skill(name)
 
-    def skill(self, name, text=SKILL_TEXT, whose="project", read=True, box_may_write=UNSET):
+    def skill(self, name, text=SKILL_TEXT, whose="project", read=True, box_may_write=UNSET, digest=UNSET):
         """A picked skill as it is today; read=False or whose="missing": its file was not read. box_may_write is the
-        mark of a file a box can write, or has written."""
+        mark of a file a box can write, or has written. digest is its "file_sha", None for no such key."""
         read = read and whose != "missing"
+        if digest is UNSET:
+            digest = file_sha(text) if read else ""
         self.skills[name] = {"text": text if read else "", "sha": sha(text) if read else "", "whose": whose,
-                             "box_may_write": box_may_write}
+                             "box_may_write": box_may_write, "file_sha": digest}
 
     def run(self, skill=SKILL, tier="host", day=0, texts=("Make it shorter.",), messages=None, session=None,
             run_id=None, text_sha=None):
@@ -100,7 +107,10 @@ class World:
             return entry if value is UNSET else dict(entry, box_may_write=value)
 
         for n, (name, s) in enumerate(self.skills.items(), 1):
-            skills.append(marked({"n": n, "name": name, "sha": s["sha"], "whose": s["whose"]}, s["box_may_write"]))
+            row = {"n": n, "name": name, "sha": s["sha"], "whose": s["whose"]}
+            if s["file_sha"] is not None:
+                row["file_sha"] = s["file_sha"]
+            skills.append(marked(row, s["box_may_write"]))
             if s["sha"]:
                 files["skills/%d.md" % n] = s["text"]
         for n, (_, text, _) in enumerate(self.rules, 1):
@@ -237,7 +247,7 @@ class Work:
         conn.execute("insert or ignore into look(skill, tier) values (?, ?)", (skill, tier))  # a real edit has one
         base = conn.execute("select sha from skill where name = ?", (skill,)).fetchone()
         edit_id, _ = sk_db.write_edit(conn, tier, lesson_id, [{"old": o, "new": n} for o, n in changes],
-                                      base[0] if base else "", target=target)
+                                      base[0] if base else sha(SKILL_TEXT), target=target)
         conn.execute("update edit set state = ?, tries = ?, rewrites = ?, offered_at = ? where tier = ? and id = ?",
                      (state, tries, rewrites, when(day) if offered and state != "new" else "", tier, edit_id))
         if line or note:

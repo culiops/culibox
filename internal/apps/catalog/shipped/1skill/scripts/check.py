@@ -31,6 +31,7 @@ import sk_list
 import sk_rules
 import sk_text
 from pick import Look, counted, field, items, string
+from sk_text import Refused, apply, spans_of
 
 VERDICTS = ("edit", "covered", "project", "once", "obsolete")
 FAILED = (sk_db.NO_EFFECT, sk_db.WORSE)
@@ -40,10 +41,6 @@ UNSEEN = "it holds a character that cannot be seen"
 REFUSED = {"no": "you turned these words down before", "used": "you have taken these words before",
            "folded": "these words were set aside before", "rewritten": "these words did not work before",
            "there": "another suggestion has these words"}
-
-
-class Refused(Exception):
-    """Why an edit cannot be used, in the app's own words."""
 
 
 def read_changes(raw):
@@ -89,37 +86,6 @@ def check_rule(changes, rules):
         raise Refused("the rules file already has these words")
 
 
-def places(text, old):
-    """Where old is in text, overlapping places too; no more than two are of use."""
-    found, at = [], text.find(old)
-    while at >= 0 and len(found) < 2:
-        found.append(at)
-        at = text.find(old, at + 1)
-    return found
-
-
-def spans_of(changes, text):
-    """(start, end, new words) of each change in text, in the order of the text; Refused when they cannot be applied."""
-    spans = []
-    for c in changes:
-        if not c["old"].strip():
-            raise Refused("it has no old words")
-        found = places(text, c["old"])
-        if len(found) != 1:
-            raise Refused("its old words are not in the skill exactly once")
-        spans.append((found[0], found[0] + len(c["old"]), c["new"]))
-    spans.sort()
-    if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
-        raise Refused("its changes overlap")
-    return spans
-
-
-def apply(text, spans):
-    for a, b, new in reversed(spans):
-        text = text[:a] + new + text[b:]
-    return text
-
-
 def changed(edit, today):
     """(skill, rule) of the text as it would be; Refused when the changes no longer fit."""
     changes = json.loads(edit["changes_json"])
@@ -137,8 +103,9 @@ def too_long(edit, today):
         return False  # `cast` says that
 
 
-def check_skill(changes, text, grown):
-    """An edit of the skill's own text. grown is the words accepted edits have added to it."""
+def check_body(changes, text):
+    """text with the changes made, when they can be made in its body alone and nothing new runs while the skill loads;
+    else Refused."""
     start, spans = sk_text.body_start(text), spans_of(changes, text)
     if start is None or spans[0][0] < start:
         raise Refused("it changes more than the body")
@@ -147,6 +114,12 @@ def check_skill(changes, text, grown):
         raise Refused("it changes more than the body")
     if sk_text.runs_a_command(text, after, changes):
         raise Refused("it would run a command while the skill loads")
+    return after
+
+
+def check_skill(changes, text, grown):
+    """An edit of the skill's own text. grown is the words accepted edits have added to it."""
+    check_body(changes, text)
     # What `collect` would close the next day is never opened.
     if collect.why_closed(changes, text, text):
         raise Refused("the skill already has these words")
@@ -197,10 +170,8 @@ def cores(changes):
 
 def result(changes, text):
     """The text after the changes, folded; None when they cannot be applied to it."""
-    try:
-        return sk_text.fold(apply(text, spans_of(changes, text)))
-    except Refused:
-        return None
+    after = sk_text.made(changes, text)
+    return None if after is None else sk_text.fold(after)
 
 
 def same_words(changes, before, text, answered=False):

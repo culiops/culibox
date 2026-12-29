@@ -1,17 +1,20 @@
 """The step `report`: judge what was tried (sk_verdict), keep what came of it, and write report.md and report.json.
 
 report.json holds every open offered suggestion of a picked skill, on a day with nothing due too, and one entry for
-each stopped side. CuliBox refuses the whole list for one string it does not take: an entry that would hold one is left
-out and said. report.md is shown as markdown, so what a person, a note, a skill or an agent wrote is escaped, or stands
-in a fenced block that its own words cannot close.
+each stopped side. A suggestion that CuliBox may write into the skill itself says so with "apply" (apply_of). CuliBox
+refuses the whole list for one string it does not take: an entry that would hold one is left out and said. report.md is
+shown as markdown, so what a person, a note, a skill or an agent wrote is escaped, or stands in a fenced block that its
+own words cannot close.
 
 out/output.json is {"version", "waiting", "needs_you"}."""
+import datetime
 import json
 import os
 import re
 import sys
 import time
 
+import check
 import sk_db
 import sk_io
 import sk_list
@@ -40,6 +43,11 @@ CAREFUL = (("removes", "changes or removes words"), ("conflict", CONFLICT),
            ("further", "may go further than what was said"), ("code", "adds code"), ("address", "adds a web address"),
            ("path", "adds a file path"))
 UNCHECKED = {"loosens": "loosening was not checked", "further": "going further was not checked"}
+# Whose skill CuliBox writes, and the marks of new words that are copied by hand all the same.
+OWN = ("project", "person")
+BY_HAND = {"code", "address", "path"}
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 
 
 # ---- the look ----
@@ -186,6 +194,36 @@ def entry_of(ident, skill, title, options, edit=None):
     return out
 
 
+def apply_of(conn, edit, changes):
+    """{"skill", "whose", "base"} for CuliBox's button that writes the changes into the file of that owner with the
+    digest base; None when the person is to copy them. Only for a Host suggestion for words of a skill of the person's
+    own, with no code, address or path in the new words, that today's text takes as `check` would, in a skill that runs
+    nothing while it loads."""
+    if edit["tier"] != sk_db.HOST or edit["target"]:
+        return None
+    row = conn.execute("select s.whose, s.sha as text_sha, f.sha from skill s join skill_file f on f.name = s.name "
+                       "where s.name = ?", (edit["skill"],)).fetchone()
+    if row is None or row["whose"] not in OWN or not _DIGEST.fullmatch(row["sha"]):
+        return None
+    # A skill of the same name may be another one's now: then only the very text the edit was tried on.
+    whose, text_sha = sk_db.offered_on(conn, edit["tier"], edit["id"]) or ("", edit["base_sha"])
+    if whose != row["whose"] and text_sha != row["text_sha"]:
+        return None
+    today = sk_db.today_text(conn, edit["skill"])
+    # Marked when it was written, or marked in today's text, where its old words may stand in a block of code now.
+    marks = [m for m in kept_json(edit["marks_json"], list, []) if isinstance(m, str)]
+    if BY_HAND.intersection(marks + sk_text.marks(changes, today, edit["tier"], "")):
+        return None
+    try:
+        after = check.check_body(changes, today)
+    except check.Refused:
+        return None
+    # CuliBox writes no skill whose text, as it is or as it would be, runs a command while it loads.
+    if sk_text.load_hazards(today) or sk_text.load_hazards(after):
+        return None
+    return {"skill": edit["skill"], "whose": row["whose"], "base": row["sha"]}
+
+
 def finding_of(conn, edit):
     """The finding of an edit; None when CuliBox would refuse it."""
     try:
@@ -200,6 +238,9 @@ def finding_of(conn, edit):
     warn = sk_text.warn(edit["tier"], edit["box_text"])
     if warn:
         found["warn"] = warn
+    button = apply_of(conn, edit, changes)
+    if button:
+        found["apply"] = button
     title = "%s: %s" % (side_of(edit["skill"], edit["tier"]), sk_text.one_line(edit["lesson_text"], 300))
     return entry_of(edit["id"], edit["skill"], title, OPTIONS, found)
 
@@ -302,8 +343,12 @@ def untested_lines(shown):
     out = []
     for edit in shown:
         if edit["state"] == sk_db.NEW:
-            said = "It could not be tested yet (try %d of %d)." % (edit["tries"], sk_rules.MAX_TRIES) \
-                if edit["tries"] else "It is not tested yet."
+            if edit["tries_json"]:  # only one that was offered keeps what its test said
+                said = "The skill changed since it was tested, so it is to be tried again."
+            elif edit["tries"]:
+                said = "It could not be tested yet (try %d of %d)." % (edit["tries"], sk_rules.MAX_TRIES)
+            else:
+                said = "It is not tested yet."
             out.append(lesson_line(edit, said))
     return out
 
@@ -343,6 +388,51 @@ def heard_blocks(conn, app_run, tier):
             head = "- %s: %s%s" % (md_side(row["skill"], tier), md(row["lesson"], 400), after(sk_text.warn(tier, False)))
             out.append("\n\n".join([head] + quotes_of(conn, tier, lesson_id, HEARD_NOTE_CHARS)))
     return out
+
+
+def day_of(value):
+    """The day of a time of the state, as "28 Dec"."""
+    try:
+        day = datetime.date.fromisoformat(value[:10])
+    except ValueError:
+        return md(value, 10)
+    return "%d %s" % (day.day, MONTHS[day.month - 1])
+
+
+def since_block(conn, row):
+    """What happened since a suggestion's words came into the skill, in counts of the runs that looks have read and
+    that began after. A run that still loaded the text from before counts in neither number."""
+    edit = sk_db.edit_row(conn, row["tier"], row["edit"])
+    old, after = row["old_sha"], (edit["skill"], row["tier"], row["at"])
+    runs = conn.execute("select text_sha from run where skill = ? and tier = ? and start > ? and covered = 1",
+                        after).fetchall()
+    stale = sum(bool(old) and r["text_sha"] == old for r in runs)
+    read = len(runs) - stale
+    line = "Changed %s. %s" % (day_of(row["at"]),
+                              "%s read since." % counted(read, "run", "runs") if read else "No run read since.")
+    again = conn.execute(
+        "select v.quote, v.how, l.at, l.before from evidence v join line l on l.tier = v.tier and l.id = v.line "
+        "join run r on r.tier = l.tier and r.id = l.run where r.skill = ? and v.tier = ? and r.start > ? "
+        "and r.covered = 1 and v.lesson = ? and (? = '' or r.text_sha <> ?) order by l.at desc, v.rowid",
+        after + (edit["lesson"], old, old)).fetchone()
+    out = [name_line(edit)]
+    if again:
+        out += ["%s Seen again on %s:" % (line, day_of(again["at"])), quote_line(again)]
+    else:
+        out.append(line + (" Not seen again." if read else ""))
+    if stale:
+        out.append("%s still used the old text." % counted(stale, "more run", "more runs"))
+    return "\n\n".join(out)
+
+
+def since_blocks(conn, now):
+    """since_block of each change of the last KEEP_DAYS days in a picked skill, the newest first."""
+    first = sk_io.iso(datetime.datetime.fromisoformat(now).timestamp() - sk_rules.KEEP_DAYS * 86400)
+    rows = conn.execute(
+        "select c.tier, c.edit, c.at, c.old_sha from change c join edit e on e.tier = c.tier and e.id = c.edit "
+        "join lesson l on l.tier = e.tier and l.id = e.lesson join skill s on s.name = l.skill "
+        "where s.picked = 1 and c.at >= ? order by c.at desc, l.skill, c.tier desc, e.rowid", (first,)).fetchall()
+    return [since_block(conn, row) for row in rows]
 
 
 def room_for(entries, room, gap="\n"):
@@ -403,7 +493,7 @@ def today_line(conn, app_run, look, read, done):
     return "Looked today at %s: %s.%s" % (where, what, " No change worth making." if nothing else "")
 
 
-def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left):
+def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now):
     """report.md, within MD_LIMIT. left holds the ids of the findings the list has no room for."""
     head = ["# Skill review", ""]
     last = last_look(conn)
@@ -431,7 +521,8 @@ def markdown(conn, app_run, look, read, done, offered, stopped, unshown, left):
             missing = [edit for (edit, _), block in zip(offered, blocks) if block not in written]
             parts.append("%d more are not written here:\n\n%s" % (more, "\n".join(named(missing))))
     shown = sk_db.shown_edits(conn)
-    sections = [("Not tested yet", untested_lines(shown), "\n"),
+    sections = [("What happened since", since_blocks(conn, now), "\n\n"),
+                ("Not tested yet", untested_lines(shown), "\n"),
                 ("Tried and not offered", tried_lines(conn, look["tier"] if look else "", shown, done), "\n"),
                 ("Heard once, not enough", heard_blocks(conn, app_run, look["tier"]) if look and look["due"] else [],
                  "\n\n"),
@@ -492,7 +583,7 @@ def main(clock=time.time):
         last = last_look(conn)
         summary = {"at": now, "last_look": last["last_look"][:10] if last else "", "waiting": len(offered),
                    "needs_you": len(listed), "findings": len(found), "listed": len(listed)}
-        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done, offered, stopped, unshown, left))
+        sk_io.write_file("report.md", markdown(conn, app_run, look, read, done, offered, stopped, unshown, left, now))
         sk_io.write_file("report.json", '{"findings":[\n%s\n],\n"summary":%s}\n' % (",\n".join(listed),
                                                                                   sk_io.to_json(summary)))
         sk_io.write_output({"version": 1, "waiting": len(offered), "needs_you": len(listed)})

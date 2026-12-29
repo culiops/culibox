@@ -1,6 +1,6 @@
 app: 1skill
 version: 1.0.0
-summary: Once a day it reads how one of your picked skills really ran, suggests small word changes and tries them. It changes nothing.
+summary: Once a day it reads how one of your picked skills really ran, suggests small word changes and tries them. It changes nothing by itself.
 workspace: none
 notify: needs_you
 schedule: { default: "0 6 * * *", timezone: host, missed: catch_up_once }

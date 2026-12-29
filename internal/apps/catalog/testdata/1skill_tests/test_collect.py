@@ -16,6 +16,7 @@ import sk_rules
 
 COLUMNS = {
     "app_run": "run_id key value",
+    "change": "tier edit at old_sha",
     "edit": "tier id lesson changes_json base_sha state tries rewrites tries_json failed_answer marks_json conflict "
             "offered_at answer answered_at why box_text target was_json",
     "evidence": "tier lesson line note quote how session",
@@ -27,9 +28,10 @@ COLUMNS = {
     "rule": "n name body box_may_write",
     "run": "tier id skill session start text_sha messages interrupts refused left_out unread covered",
     "skill": "name sha whose picked box_may_write",
+    "skill_file": "name sha",
     "text": "sha skill first_seen body",
 }
-TIERED = ("edit", "evidence", "lesson", "line", "look", "note", "run")
+TIERED = ("change", "edit", "evidence", "lesson", "line", "look", "note", "run")
 
 
 def count(conn, table, where="1", args=()):
@@ -544,6 +546,7 @@ class AppliedTests(Case):
     RULES = ("withdrawn", "its words are in the project's rules now")
     THERE = ("withdrawn", "its words are there, but whether it was taken cannot be told")
     OPEN = ("offered", "")
+    AGAIN = ("new", "")  # open, and to be tried again: the body changed
 
     def after(self, changes, text):
         """What becomes of an offered suggestion made from BASE when the skill's body reads text."""
@@ -568,10 +571,10 @@ class AppliedTests(Case):
         self.check(swap, "Read the changes.", "Skim.", self.CHANGED)
         shorter = (("Ask before you publish anything.", "Ask before you publish"),)
         self.check(shorter, "publish anything.", "publish", self.IN)
-        self.check(shorter, "Friday", "Monday", self.OPEN)
+        self.check(shorter, "Friday", "Monday", self.AGAIN)
         longer = (("Read the changes.", "Read the changes.\nSort them."),)
         self.check(longer, "Read the changes.", "Read the changes.\nSort them.", self.IN)
-        self.check(longer, "Friday", "Monday", self.OPEN)
+        self.check(longer, "Friday", "Monday", self.AGAIN)
 
     def test_added_and_removed(self):
         adds = (("", "Keep it short."),)
@@ -585,7 +588,7 @@ class AppliedTests(Case):
 
     def test_new_words_that_were_there_before(self):
         again = (("Ask before you publish anything.", "Read the changes."),)
-        self.check(again, "Friday", "Monday", self.OPEN)
+        self.check(again, "Friday", "Monday", self.AGAIN)
         # The old words are gone, and the new ones are only where they always were.
         self.check(again, "Ask before you publish anything.", "Just publish.", self.CHANGED)
         self.check(again, "Ask before you publish anything.", "Read the changes.", self.IN)

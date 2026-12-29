@@ -3,14 +3,19 @@
 A look is a skill on one side (tier "host" or "box"). The two sides never meet: every table of a look has the tier
 in its key, and the foreign keys carry it, so a box line cannot be joined to a Host lesson, nor a box edit.
 
-meta: the schema version, and for each skill and side the time of the newest line dropped over the cap.
+meta: the schema version, and for each skill and side the time of the newest line dropped over the cap, and
+  whether a changed text sent a suggestion back and its look was not chosen since; for each edit that was offered,
+  whose the skill was and the sha of the text, as it was last offered.
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
   a box can write its file, or has. A skill no longer picked stays, with picked 0.
+skill_file: CuliBox's digest of the bytes of each skill's file of today, as it came.
 text: the versions of a skill, by sha. body is the whole SKILL.md for a version that was today's on some day, ""
   for one only a run named.
 rule: the project's rules files of today, each with the same mark as a skill.
 lesson: pending = 1 while it was said and not yet judged by `suggest`, so one that has to wait is not lost.
 edit: target is "" for words of the skill itself, else the name of the rules file the words are a rule for.
+  base_sha is the text the words were made from, and once offered the text they were last tried on.
+change: a suggestion whose words are in the skill: since when, and the sha of the text before.
 look: when a look was last chosen and last ended, how often it was chosen since it ended, and whether it is
   stopped.
 run, line, note: what happened and what was said. covered = 1 once a look that ended has read it.
@@ -42,8 +47,8 @@ _OPEN = "('new', 'offered', 'no_effect', 'worse')"
 # Why `check` folded an edit that can never be tried: until a report has said it, and after.
 TOO_LONG, TOO_LONG_SAID = "too long to be tried", "too long to be tried, and said"
 
-# The person's answers on a finding.
-USED, NOT_USEFUL, GO_ON = "used", "no", "go_on"
+# The person's answers on a finding. CuliBox answers "later" too when the person takes a written edit back.
+USED, NOT_USEFUL, LATER, GO_ON = "used", "no", "later", "go_on"
 
 # Why an open suggestion was closed by `collect`. Those in NOT_UNUSED do not count towards stopping a look: the
 # person took it without saying so, or may have.
@@ -75,6 +80,7 @@ create table if not exists text(sha text not null, skill text not null, first_se
     body text not null default '', primary key(skill, sha));
 create table if not exists rule(n integer primary key, name text not null, body text not null,
     box_may_write integer not null default 0);
+create table if not exists skill_file(name text primary key, sha text not null default '');
 create table if not exists look(skill text not null, {tier}, last_look text not null default '',
     last_chosen text not null default '', unfinished integer not null default 0,
     stopped text not null default '', went_on text not null default '',
@@ -123,6 +129,9 @@ create table if not exists edit(
     target text not null default '', was_json text not null default '',
     primary key(tier, id), foreign key(tier, lesson) references lesson(tier, id));
 create index if not exists edit_of_lesson on edit(tier, lesson);
+create table if not exists change(
+    {tier}, edit text not null, at text not null, old_sha text not null,
+    primary key(tier, edit), foreign key(tier, edit) references edit(tier, id));
 create trigger if not exists edit_made after insert on edit begin {mark_box_text}; end;
 create trigger if not exists edit_remade after update of changes_json on edit begin {mark_box_text}; end;
 create trigger if not exists edit_reopened after update of state, base_sha on edit
@@ -208,6 +217,12 @@ def today_text(conn, name):
     row = conn.execute("select t.body from skill s join text t on t.skill = s.name and t.sha = s.sha "
                        "where s.name = ? and s.sha <> ''", (name,)).fetchone()
     return row[0] if row else ""
+
+
+def kept_text(conn, name, sha):
+    """A version of a skill's SKILL.md; None when its text is not kept."""
+    row = conn.execute("select body from text where skill = ? and sha = ?", (name, sha)).fetchone()
+    return row[0] if row and row[0] else None
 
 
 def rules(conn):
@@ -316,6 +331,12 @@ def shown_edits(conn):
                         "order by l.skill, e.tier desc, e.rowid" % _OPEN).fetchall()
 
 
+def shown_once(conn, skill):
+    """The edits of a skill's own words that were offered at some time, open or not, on both sides."""
+    return conn.execute(_EDITS + "where l.skill = ? and e.target = '' and e.offered_at <> '' order by e.rowid",
+                        (skill,)).fetchall()
+
+
 def rework(conn, skill, tier):
     """The edits to write again: they changed nothing, or made things worse, and were not rewritten yet."""
     return [e for e in open_edits(conn, skill, tier)
@@ -413,19 +434,39 @@ def say_too_long(conn):
     return [{"id": r["id"], "tier": r["tier"], "skill": r["skill"]} for r in rows]
 
 
+def _offered_key(tier, edit_id):
+    return "offered %s %s" % (tier, edit_id)
+
+
+def offered_on(conn, tier, edit_id):
+    """(whose, sha) of the skill as the edit was last tried on it and offered; None when that is not known."""
+    row = conn.execute("select value from meta where key = ?", (_offered_key(tier, edit_id),)).fetchone()
+    return None if row is None else tuple(row[0].split(" ", 1))
+
+
 def offer(conn, tier, edit_id, now):
-    """Mark an edit as shown to the person. The first time is what counts for stopping a look."""
-    conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end "
+    """Mark an edit as shown to the person. The first time is what counts for stopping a look. It was tried on
+    today's text, which from now on is its base."""
+    conn.execute("update edit set state = 'offered', offered_at = case offered_at when '' then ? else offered_at end, "
+                 "base_sha = coalesce((select s.sha from skill s join lesson l on l.skill = s.name "
+                 "where l.tier = edit.tier and l.id = edit.lesson and s.sha <> ''), base_sha) "
                  "where tier = ? and id = ?", (now, tier, edit_id))
+    conn.execute("insert or replace into meta(key, value) select ?, s.whose || ' ' || s.sha from skill s "
+                 "join lesson l on l.skill = s.name join edit e on e.tier = l.tier and e.lesson = l.id "
+                 "where e.tier = ? and e.id = ?", (_offered_key(tier, edit_id), tier, edit_id))
 
 
 def apply_answers(conn, answers):
-    """Used it / Not useful answer a suggestion, a later one replaces an earlier one; Later changes nothing.
-    answers is sk_io.read_feedback()."""
+    """Used it / Not useful answer a suggestion, a later one replaces an earlier one. Later opens again one that was
+    used, and changes nothing else. answers is sk_io.read_feedback()."""
     for finding, (answer, at) in answers.items():
         if answer in (USED, NOT_USEFUL):
             conn.execute("update edit set state = 'answered', answer = ?, answered_at = ?, why = '' "
                          "where id = ? and (answer = '' or answered_at < ?)", (answer, at, finding, at))
+        elif answer == LATER:
+            # CuliBox holds one answer a suggestion: a "later" not older than the "used" kept here has replaced it.
+            conn.execute("update edit set state = 'offered', answer = '', answered_at = '' "
+                         "where id = ? and answer = ? and answered_at <= ?", (finding, USED, at))
 
 
 # Stopping a look whose suggestions are not used.

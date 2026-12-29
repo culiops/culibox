@@ -172,6 +172,51 @@ def quoted(quote, text):
     return ""
 
 
+# Making a change.
+
+class Refused(Exception):
+    """Why an edit cannot be used, in the app's own words."""
+
+
+def places(text, old):
+    """Where old is in text, overlapping places too; no more than two are of use."""
+    found, at = [], text.find(old)
+    while at >= 0 and len(found) < 2:
+        found.append(at)
+        at = text.find(old, at + 1)
+    return found
+
+
+def spans_of(changes, text):
+    """(start, end, new words) of each change in text, in the order of the text; Refused when they cannot be applied."""
+    spans = []
+    for c in changes:
+        if not c["old"].strip():
+            raise Refused("it has no old words")
+        found = places(text, c["old"])
+        if len(found) != 1:
+            raise Refused("its old words are not in the skill exactly once")
+        spans.append((found[0], found[0] + len(c["old"]), c["new"]))
+    spans.sort()
+    if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
+        raise Refused("its changes overlap")
+    return spans
+
+
+def apply(text, spans):
+    for a, b, new in reversed(spans):
+        text = text[:a] + new + text[b:]
+    return text
+
+
+def made(changes, text):
+    """text with the changes made in it; None when they cannot be."""
+    try:
+        return apply(text, spans_of(changes, text))
+    except Refused:
+        return None
+
+
 # Sentences.
 
 _SENTENCE_RE = re.compile(r"(?<=[.!?\u2026])\s+|(?<=[\u3002\uff01\uff1f])")
