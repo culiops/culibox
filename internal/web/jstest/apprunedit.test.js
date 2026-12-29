@@ -32,7 +32,7 @@ function page(copyOk = true) {
     copyText: (text, done) => { copied.push(text); done(copyOk); },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
   });
-  for (const f of ["apprun.js", "apprunedit.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["apprun.js", "apprunedit.js", "apprunuse.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { ctx, copied, timers, block: (edit) => ctx.apprunEditBlock(edit) };
 }
 

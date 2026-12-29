@@ -1,0 +1,504 @@
+"use strict";
+// apprunuse.js (1skill slice 2, task 5): [Use this], [Undo] and [Look again] under a finding's words on the run page, and "Changed by you".
+// Driven through the run page itself (apprunOpen, then clicks), in a vm context with NO require, against the JSON of the routes.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const STATIC = path.join(__dirname, "..", "static");
+const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
+
+// An element as the run page touches one. textContent is the only way text gets in; markup throws. As in a browser, the keyboard is lost
+// when the element that had it is taken off the page, and a disabled button does not take it.
+class Node {
+  constructor(tag, doc) {
+    this.tag = tag; this.doc = doc; this.className = ""; this.children = []; this.parentNode = null; this.own = ""; this.dataset = {};
+    this.attrs = {}; this.disabled = false; this.open = false;
+  }
+  get localName() { return this.tag; }
+  get textContent() { return this.own + this.children.map((c) => c.textContent).join(""); }
+  set textContent(v) { this.drop(); this.own = String(v); }
+  set innerHTML(v) { throw new Error("innerHTML written"); }
+  set outerHTML(v) { throw new Error("outerHTML written"); }
+  insertAdjacentHTML() { throw new Error("insertAdjacentHTML called"); }
+  setAttribute(n, v) { this.attrs[n] = String(v); }
+  getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
+  addEventListener() {}
+  drop() {
+    for (const c of this.children) if (typeof c !== "string") { if (c.contains(this.doc.activeElement)) this.doc.activeElement = this.doc.body; c.parentNode = null; }
+    this.children = [];
+    this.own = "";
+  }
+  append(...cs) { for (const c of cs) { const n = typeof c === "string" ? Object.assign(new Node("#text", this.doc), { own: c }) : c; n.parentNode = this; this.children.push(n); } }
+  replaceChildren(...cs) { this.drop(); this.append(...cs); }
+  contains(n) { for (let x = n; x; x = x.parentNode) if (x === this) return true; return false; }
+  focus() { if (!this.disabled) this.doc.activeElement = this; }
+  click() { if (!this.disabled && this.onclick) this.onclick({ target: this }); } // aria-disabled does not stop a press, as in a browser
+  showModal() { this.open = true; }
+  all(pred, out = []) { for (const c of this.children) { if (pred(c)) out.push(c); c.all(pred, out); } return out; }
+}
+
+const byCls = (root, cls) => root.all((n) => n.className.split(/\s+/).includes(cls));
+const texts = (root, cls) => byCls(root, cls).map((n) => n.textContent);
+const buttons = (root) => root.all((n) => n.tag === "button");
+const labels = (root) => buttons(root).map((n) => n.textContent);
+const btn = (root, label) => buttons(root).find((n) => n.textContent === label);
+const tick = async (n) => { for (let i = 0; i < (n || 8); i++) await new Promise((r) => setImmediate(r)); };
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+const APP = "/api/projects/infra-prod/apps/skill-review";
+const RUN = "fedcba9876543210";
+const OPTIONS = [{ id: "used", label: "Used it" }, { id: "no", label: "Not useful" }, { id: "later", label: "Later" }];
+const EDIT = () => ({ target: "release-notes", changes: [{ old: "Otherwise wait.", new: "Fix it on the spot." }], lines: ["Seen in: 2 runs"], warn: "Removes a line." });
+const FINDING = (id, use, over) => Object.assign({ id, group: "release-notes", title: "title " + id, options: OPTIONS, answer: null, needs_you: true, edit: EDIT() },
+  use ? { use } : {}, over);
+const CAN = () => ({ state: "can", place: "~/work/.claude/skills/release-notes" });
+const USED = () => ({ state: "used", place: "~/work/.claude/skills/release-notes", change_id: "c1" });
+const CHANGE = (over) => Object.assign({ id: "c1", finding_id: "a", skill: "release-notes", place: "~/work/.claude/skills/release-notes",
+  at: "2026-12-29T09:00:00+07:00", can_undo: true, why: "" }, over);
+const refused = (code, message, status) => Object.assign(new Error(message || "server words"), { status: status || 409, code });
+
+// page: the run page open on an ended run. o.findings and o.changes are what the server holds (a test changes box.findings and box.changes,
+// or box.post does); o.post(path, body) answers a POST (a value, a promise, or a throw); o.get(path) may answer a GET instead.
+async function page(o) {
+  const doc = {};
+  doc.body = new Node("body", doc);
+  doc.activeElement = doc.body;
+  const els = {};
+  for (const [id, tag] of [["app-runs-page", "dialog"], ["apprun-title", "h1"], ["apprun-desc", "p"], ["apprun-body", "div"], ["apprun-back", "button"]]) {
+    els[id] = new Node(tag, doc);
+  }
+  Object.assign(doc, { createElement: (t) => new Node(t, doc), getElementById: (id) => els[id] || null, hidden: false, addEventListener() {} });
+  const box = {
+    document: doc, console: { log() {}, warn() {}, error() {} }, copied: [], gets: [], posts: [],
+    findings: (o && o.findings) || [], changes: (o && o.changes) || [], post: (o && o.post) || null, get: (o && o.get) || null,
+    copyText: (text, done) => { box.copied.push(text); done(true); },
+    setTimeout: () => 1, clearTimeout: () => {},
+    openDialog: (id) => { els[id].open = true; },
+    currentPage: () => "app-runs-page",
+    api: async (p, opt) => {
+      if (opt && opt.method === "POST") {
+        const body = JSON.parse(opt.body);
+        box.posts.push([p, body]);
+        assert.strictEqual(opt.credentials, "same-origin");
+        assert.strictEqual(opt.headers["Content-Type"], "application/json");
+        return box.post ? box.post(p, body) : {};
+      }
+      box.gets.push(p);
+      if (box.get) { const v = box.get(p); if (v !== undefined) return v; }
+      if (p === APP) return { app: { app: "skill-review", project: "infra-prod", state: "approved", problems: [] } };
+      if (p === APP + "/skill-changes") return plain({ changes: box.changes });
+      if (p === APP + "/runs/" + RUN + "/findings") return plain({ findings: box.findings });
+      if (p === APP + "/runs/" + RUN) return { run: { id: RUN, trigger: "now", state: "succeeded", class: "ok", created: "2026-12-29T07:00:00+07:00" }, steps: [], map: [], has_report: false };
+      if (p.startsWith(APP + "/runs?")) return { runs: [] };
+      throw new Error("unexpected GET " + p);
+    },
+  };
+  const ctx = vm.createContext(box);
+  for (const f of ["appsmodel.js", "apprunmodel.js", "apprunedit.js", "apprunuse.js", "apprun.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  const run = (code) => new vm.Script(code).runInContext(ctx);
+  ctx.apprunOpen({ project: "infra-prod", app: "skill-review" }, RUN);
+  await tick();
+  const body = els["apprun-body"];
+  return {
+    box, doc, body, run,
+    row: (i) => byCls(body, "apprun-finding")[i || 0],
+    edit: (i) => byCls(body, "apprun-edit")[i || 0],
+    changes: () => byCls(body, "apprun-use-change"),
+    reads: () => box.gets.filter((p) => p.endsWith("/findings")).length,
+    focused: () => doc.activeElement,
+  };
+}
+const answers = (t, i) => byCls(t.row(i), "apprun-finding-btns").flatMap(labels);
+const errs = (root) => byCls(root, "apprun-err").map((n) => { assert.strictEqual(n.getAttribute("role"), "alert"); return n.textContent; });
+// after: the edit block from the warn on: what stands there, in order.
+const fromWarn = (edit) => {
+  const at = edit.children.findIndex((n) => n.className.includes("apprun-edit-warn"));
+  return edit.children.slice(at).map((n) => [n.tag, n.textContent]);
+};
+const deferred = () => { let ok, no; const p = new Promise((a, b) => { ok = a; no = b; }); return { p, ok, no }; };
+
+// --- the four states ----------------------------------------------------------------------------------------------------------------------
+
+test("can: [Use this] right below the warning, where it writes under it, no Copy and no Used it", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())] });
+  assert.deepStrictEqual(fromWarn(t.edit()), [["p", "Removes a line."], ["button", "Use this"], ["p", "Writes to ~/work/.claude/skills/release-notes"]]);
+  assert.deepStrictEqual(labels(t.edit()), ["Use this"]);
+  assert.deepStrictEqual(answers(t), ["Not useful", "Later"]);
+  assert.deepStrictEqual(texts(t.edit(), "apprun-edit-text"), ["Otherwise wait.", "Fix it on the spot."]);
+});
+
+test("used: the day it went in and [Undo] below the warning, and no answers", async () => {
+  const t = await page({ findings: [FINDING("a", USED(), { answer: { answer: "used", at: "2026-12-29T02:00:00Z" } })], changes: [CHANGE()] });
+  assert.deepStrictEqual(fromWarn(t.edit()), [["p", "Removes a line."], ["button", "Undo"]]);
+  assert.ok(t.edit().textContent.includes("In the skill since 29 Dec."), t.edit().textContent);
+  assert.deepStrictEqual(labels(t.row()), ["Undo"]);
+});
+
+test("used: the day is the change's, else the used answer's, in host time; with neither it is just said to be in", async () => {
+  const said = async (answer, changes) => {
+    const t = await page({ findings: [FINDING("a", USED(), { answer })], changes });
+    return texts(t.edit(), "apprun-use-note")[0];
+  };
+  // The change entry with the same id wins over the answer.
+  assert.strictEqual(await said({ answer: "used", at: "2026-12-30T02:00:00Z" }, [CHANGE({ at: "2026-12-27T09:00:00+07:00" })]), "In the skill since 27 Dec.");
+  // No entry with that id: the answer's time, which the server writes in UTC: 20:00 UTC on the 27th is the 28th where the host is (+07:00).
+  assert.strictEqual(await said({ answer: "used", at: "2026-12-27T20:00:00Z" }, [CHANGE({ id: "other", at: "2026-12-01T09:00:00+07:00" })]), "In the skill since 28 Dec.");
+  assert.strictEqual(await said(null, []), "In the skill.");
+  assert.strictEqual(await said({ answer: "later", at: "2026-12-27T02:00:00Z" }, []), "In the skill.", "another answer's time is not the day it went in");
+  assert.strictEqual(await said({ answer: "used", at: "soon" }, []), "In the skill.");
+});
+
+test("used with no change id: no button at all, and no Copy in its place", async () => {
+  const t = await page({ findings: [FINDING("a", { state: "used" })] });
+  assert.deepStrictEqual(labels(t.row()), []);
+  assert.deepStrictEqual(fromWarn(t.edit()), [["p", "Removes a line."]]);
+});
+
+test("changed: it says so above the warning, [Look again] below it, and what that does; the answers stay", async () => {
+  const t = await page({ findings: [FINDING("a", { state: "changed", why: "The skill changed since this report." })] });
+  assert.deepStrictEqual(fromWarn(t.edit()), [["p", "Removes a line."], ["button", "Look again"], ["p", "Starts one run."]]);
+  assert.deepStrictEqual(texts(t.edit(), "apprun-use-note"), ["The skill changed since this report.", "Starts one run."]);
+  assert.deepStrictEqual(answers(t), ["Used it", "Not useful", "Later"]);
+});
+
+test("copy: Copy as today, warning first, with why under it when there is one", async () => {
+  const why = "This skill is in two places with the same text.";
+  const t = await page({ findings: [FINDING("a", { state: "copy", why }), FINDING("b", { state: "copy", why: "" })] });
+  assert.deepStrictEqual(fromWarn(t.edit(0)), [["p", "Removes a line."], ["button", "Copy"], ["p", why]]);
+  assert.deepStrictEqual(fromWarn(t.edit(1)), [["p", "Removes a line."], ["button", "Copy"]]);
+  assert.deepStrictEqual(answers(t, 0), ["Used it", "Not useful", "Later"]);
+  btn(t.edit(0), "Copy").click();
+  assert.strictEqual(t.box.copied[0].split("\n")[0], "Removes a line.");
+});
+
+test("no use, a state this page does not know, or a shape that is none: exactly as today", async () => {
+  const uses = [null, { state: "later", place: "~/x", why: "new words" }, { state: "constructor" }, "can", ["can"]];
+  const t = await page({ findings: uses.map((u, i) => FINDING("f" + i, u)), changes: [] });
+  for (let i = 0; i < uses.length; i++) {
+    assert.deepStrictEqual(t.edit(i).children.map((n) => n.className), t.edit(0).children.map((n) => n.className), "row " + i);
+    assert.deepStrictEqual(labels(t.edit(i)), ["Copy"]);
+    assert.deepStrictEqual(answers(t, i), ["Used it", "Not useful", "Later"]);
+    assert.strictEqual(byCls(t.row(i), "apprun-use-note").length, 0);
+  }
+});
+
+test("a use on a finding with no words to show draws nothing and hides no answer", async () => {
+  const t = await page({ findings: [FINDING("a", CAN(), { edit: undefined }), FINDING("b", USED(), { edit: undefined })] });
+  assert.deepStrictEqual(labels(t.row(0)), ["Used it", "Not useful", "Later"]);
+  assert.deepStrictEqual(labels(t.row(1)), ["Used it", "Not useful", "Later"]);
+});
+
+test("in every state the element right before the edit's button is the warning", async () => {
+  const uses = [null, CAN(), USED(), { state: "changed" }, { state: "copy", why: "w" }];
+  const t = await page({ findings: uses.map((u, i) => FINDING("f" + i, u)) });
+  for (let i = 0; i < uses.length; i++) {
+    const kids = t.edit(i).children;
+    const at = kids.findIndex((n) => n.tag === "button");
+    assert.ok(at > 0, "row " + i + " has a button");
+    assert.match(kids[at - 1].className, /\bapprun-edit-warn\b/, "row " + i);
+  }
+});
+
+test("every string of the server is text", async () => {
+  const evil = "<img src=x onerror=alert(1)>";
+  const t = await page({
+    findings: [FINDING("a", { state: "can", place: evil + "p" }), FINDING("b", { state: "copy", why: evil + "w" })],
+    changes: [CHANGE({ skill: evil + "s", can_undo: false, why: evil + "n" })],
+  });
+  assert.strictEqual(texts(t.edit(0), "apprun-use-note")[0], "Writes to " + evil + "p");
+  assert.strictEqual(texts(t.edit(1), "apprun-use-note")[0], evil + "w");
+  assert.deepStrictEqual(texts(t.changes()[0], "apprun-use-skill"), [evil + "s"]);
+  assert.deepStrictEqual(texts(t.changes()[0], "apprun-use-why"), [evil + "n"]);
+  assert.strictEqual(t.body.all((n) => n.tag === "img").length, 0);
+});
+
+// --- Use this and Undo ----------------------------------------------------------------------------------------------------------------------
+
+test("Use this: one POST, Writing… and every button of the row off until the page was read again, then the keyboard is on Undo", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").focus();
+  const use = btn(t.row(), "Use this");
+  use.click();
+  use.click();
+  await tick();
+  assert.deepStrictEqual(plain(t.box.posts), [[APP + "/runs/" + RUN + "/use", { finding_id: "a" }]]);
+  assert.deepStrictEqual(buttons(t.row()).map((n) => [n.textContent, n.disabled]), [["Writing…", true], ["Not useful", true], ["Later", true]]);
+  t.box.findings = [FINDING("a", USED(), { answer: { answer: "used", at: "2026-12-29T02:00:00Z" } })];
+  t.box.changes = [CHANGE()];
+  d.ok({ finding_id: "a", state: "used" });
+  await tick();
+  assert.deepStrictEqual(labels(t.row()), ["Undo"]);
+  assert.strictEqual(btn(t.row(), "Undo").disabled, false);
+  assert.strictEqual(t.focused(), btn(t.row(), "Undo"));
+  assert.strictEqual(t.changes().length, 1, "Changed by you shows it at once");
+  assert.ok(t.row().textContent.includes("Marked: Used it"));
+  assert.deepStrictEqual(errs(t.row()), []);
+});
+
+test("Undo on the row: the change's id is sent, and the keyboard is on Use this", async () => {
+  const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE()] });
+  const d = deferred();
+  t.box.post = () => d.p;
+  btn(t.row(), "Undo").focus();
+  btn(t.row(), "Undo").click();
+  await tick();
+  assert.deepStrictEqual(plain(t.box.posts), [[APP + "/undo", { change_id: "c1" }]]);
+  assert.strictEqual(btn(t.row(), "Writing…").disabled, true);
+  t.box.findings = [FINDING("a", CAN(), { answer: { answer: "later", at: "2026-12-29T03:00:00Z" }, needs_you: false })];
+  t.box.changes = [];
+  d.ok({ finding_id: "a", state: "can" });
+  await tick();
+  assert.deepStrictEqual(labels(t.row()), ["Use this", "Not useful", "Later"]);
+  assert.strictEqual(t.focused(), btn(t.row(), "Use this"));
+  assert.strictEqual(t.changes().length, 0);
+});
+
+test("the keyboard is not taken from where the person went while it was writing", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").click();
+  await tick();
+  btn(t.body, "Read again").focus();
+  t.box.findings = [FINDING("a", USED())];
+  d.ok({ finding_id: "a", state: "used" });
+  await tick();
+  assert.strictEqual(t.focused().textContent, "Read again");
+});
+
+test("a refusal is said in the row, in the words for its code, and the button is back with the keyboard", async () => {
+  const words = {
+    changed: "The skill changed since this report.",
+    twice: "This skill is in two places with the same text.",
+    copy_only: "CuliBox does not write this file. Copy the words instead.",
+    newer_change: "Undo the newer change of this skill first.",
+    running: "This run is still going.",
+    failed: "The file could not be written. Nothing was changed.",
+    no_finding: "server words",
+    constructor: "server words",
+  };
+  for (const [code, said] of Object.entries(words)) {
+    const t = await page({ findings: [FINDING("a", CAN())], post: () => { throw refused(code, "server words", code === "failed" ? 500 : 409); } });
+    btn(t.row(), "Use this").focus();
+    btn(t.row(), "Use this").click();
+    await tick();
+    assert.deepStrictEqual(errs(t.row()), [said], code);
+    assert.strictEqual(t.reads(), code === "changed" ? 2 : 1, code + ": only a changed skill has the list read again");
+    assert.strictEqual(t.focused(), btn(t.row(), "Use this"), code);
+    assert.strictEqual(btn(t.row(), "Use this").disabled, false, code);
+  }
+});
+
+test("an answer with no code is shown as the other rows show one", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => { throw new TypeError("Failed to fetch"); } });
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["The words could not be used: Failed to fetch"]);
+  const u = await page({ findings: [FINDING("a", USED())], post: () => { throw refused("", "boom", 500); } });
+  btn(u.row(), "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(u.row()), ["The change could not be undone: boom"]);
+});
+
+test("after changed the row turns to Look again and the sentence is said once", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())] });
+  t.box.post = () => {
+    t.box.findings = [FINDING("a", { state: "changed", why: "The skill changed since this report." })];
+    throw refused("changed");
+  };
+  btn(t.row(), "Use this").focus();
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.ok(btn(t.row(), "Look again"));
+  assert.strictEqual(t.focused(), btn(t.row(), "Look again"), "the pressed button is gone: the keyboard goes to the one in its place");
+  assert.strictEqual(t.row().textContent.split("The skill changed since this report.").length - 1, 1);
+});
+
+test("written, but the page cannot be read again: the row says where it stands and that the read failed", async () => {
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => ({ finding_id: "a", state: "used" }) });
+  t.box.get = (p) => { if (p.endsWith("/findings")) throw refused("", "down", 500); };
+  t.box.changes = [CHANGE()];
+  btn(t.row(), "Use this").click();
+  await tick();
+  assert.ok(!btn(t.row(), "Use this") && !btn(t.row(), "Writing…"), "it is in the skill: not offered again");
+  assert.deepStrictEqual(errs(t.row()), ["The findings could not be read: down"]);
+  assert.strictEqual(t.changes().length, 1, "Undo is still found below");
+});
+
+test("two presses on two rows: an older read that comes back last does not put the old button back", async () => {
+  const t = await page({ findings: [FINDING("a", CAN()), FINDING("b", CAN())], post: (p, body) => ({ finding_id: body.finding_id, state: "used" }) });
+  const held = [];
+  t.box.get = (p) => {
+    if (!p.endsWith("/findings")) return undefined;
+    const d = deferred();
+    held.push([d, plain({ findings: t.box.findings })]);
+    return d.p;
+  };
+  t.box.findings = [FINDING("a", USED()), FINDING("b", CAN())];
+  btn(t.row(0), "Use this").click();
+  await tick();
+  t.box.findings = [FINDING("a", USED()), FINDING("b", Object.assign(USED(), { change_id: "c2" }))];
+  btn(t.row(1), "Use this").click();
+  await tick();
+  assert.strictEqual(held.length, 2);
+  held[1][0].ok(held[1][1]);
+  await tick();
+  held[0][0].ok(held[0][1]);
+  await tick();
+  assert.deepStrictEqual(labels(t.row(0)), ["Undo"]);
+  assert.deepStrictEqual(labels(t.row(1)), ["Undo"]);
+});
+
+test("another view while it writes: nothing of the answer is drawn into it", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", CAN())], post: () => d.p });
+  btn(t.row(), "Use this").click();
+  btn(t.body, "Read again").click();
+  await tick();
+  const reads = t.reads();
+  d.ok({ finding_id: "a", state: "used" });
+  await tick();
+  assert.strictEqual(t.reads(), reads, "the old view's write asks for nothing in the new one");
+  assert.deepStrictEqual(labels(t.row()), ["Use this", "Not useful", "Later"]);
+});
+
+// --- Look again -------------------------------------------------------------------------------------------------------------------------
+
+test("Look again starts exactly what Run now starts, once, and says that it did", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", { state: "changed" }), FINDING("b", { state: "changed" })], post: () => d.p });
+  btn(t.row(0), "Look again").focus();
+  btn(t.row(0), "Look again").click();
+  await tick();
+  const starting = buttons(t.body).filter((n) => n.textContent === "Starting…");
+  assert.strictEqual(starting.length, 2, "one run for the page: both rows wait");
+  for (const b of starting) assert.strictEqual(b.getAttribute("aria-disabled"), "true");
+  assert.strictEqual(t.focused(), starting[0], "the keyboard stays");
+  starting[1].click();
+  starting[0].click();
+  d.ok({ app: {} });
+  await tick();
+  assert.deepStrictEqual(plain(t.box.posts), [[APP + "/run", {}]]);
+  const done = buttons(t.body).filter((n) => n.textContent === "Started");
+  assert.strictEqual(done.length, 2);
+  assert.strictEqual(done[0].getAttribute("aria-disabled"), "true");
+  assert.strictEqual(t.focused(), done[0]);
+  done[0].click();
+  assert.strictEqual(t.box.posts.length, 1);
+  // All runs reads the history anew: the run just started is in it.
+  const lists = () => t.box.gets.filter((p) => p.includes("/runs?")).length;
+  const before = lists();
+  btn(t.body, "All runs").click();
+  await tick();
+  assert.strictEqual(lists(), before + 1);
+});
+
+test("Look again refused: the server's words in the row, and it can be pressed again", async () => {
+  const t = await page({ findings: [FINDING("a", { state: "changed" })], post: () => { throw refused("refused", "no runs left today"); } });
+  btn(t.row(), "Look again").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["no runs left today"]);
+  assert.strictEqual(btn(t.row(), "Look again").getAttribute("aria-disabled"), null);
+  // A run's code is not a file's: a 500 "failed" must not say that a file could not be written.
+  t.box.post = () => { throw refused("failed", "the log has the reason", 500); };
+  btn(t.row(), "Look again").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.row()), ["The run could not be started: the log has the reason"]);
+  assert.strictEqual(t.box.posts.length, 2);
+});
+
+// --- Changed by you -------------------------------------------------------------------------------------------------------------------------
+
+test("Changed by you stands below the findings, a row for each change: the skill, the day, Undo or why not", async () => {
+  const t = await page({ findings: [], changes: [CHANGE(), CHANGE({ id: "c2", finding_id: "z", skill: "deploy-notes", at: "2026-12-20T09:00:00+07:00", can_undo: false,
+    why: "Undo the newer change of this skill first." })] });
+  assert.deepStrictEqual(t.body.children.slice(-2).map((n) => byCls(n, "apprun-h2")[0].textContent), ["Findings", "Changed by you"]);
+  const [one, two] = t.changes();
+  assert.deepStrictEqual([texts(one, "apprun-use-skill"), texts(one, "apprun-use-day"), labels(one)], [["release-notes"], ["29 Dec"], ["Undo"]]);
+  assert.deepStrictEqual([texts(two, "apprun-use-skill"), texts(two, "apprun-use-day"), labels(two)], [["deploy-notes"], ["20 Dec"], []]);
+  assert.deepStrictEqual(texts(two, "apprun-use-why"), ["Undo the newer change of this skill first."]);
+});
+
+test("Changed by you is not there when there is none, nor on a server without the route; a failed read says so", async () => {
+  const none = await page({ findings: [FINDING("a", null)] });
+  assert.ok(!none.body.textContent.includes("Changed by you"));
+  assert.ok(none.box.gets.includes(APP + "/skill-changes"));
+  const old = await page({ findings: [FINDING("a", null)], get: (p) => { if (p.endsWith("/skill-changes")) throw refused("", "not found", 404); } });
+  assert.ok(!old.body.textContent.includes("Changed by you"));
+  assert.deepStrictEqual(errs(old.body), []);
+  const down = await page({ findings: [FINDING("a", null)], get: (p) => { if (p.endsWith("/skill-changes")) throw refused("", "down", 500); } });
+  assert.deepStrictEqual(errs(down.body), ["The changes could not be read: down"]);
+});
+
+test("Undo in the list: Writing…, then the keyboard is on the finding's Use this, or else on the next Undo", async () => {
+  const d = deferred();
+  const t = await page({ findings: [FINDING("a", USED())], changes: [CHANGE(), CHANGE({ id: "c2", finding_id: "z", skill: "deploy-notes" })], post: () => d.p });
+  btn(t.changes()[0], "Undo").focus();
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(plain(t.box.posts), [[APP + "/undo", { change_id: "c1" }]]);
+  assert.strictEqual(btn(t.changes()[0], "Writing…").disabled, true);
+  assert.strictEqual(btn(t.row(), "Writing…").disabled, true, "the same change on the row above waits too");
+  t.box.findings = [FINDING("a", CAN())];
+  t.box.changes = [CHANGE({ id: "c2", finding_id: "z", skill: "deploy-notes" })];
+  d.ok({ finding_id: "a", state: "can" });
+  await tick();
+  assert.strictEqual(t.focused(), btn(t.row(), "Use this"));
+
+  // A change whose suggestion is not in this report.
+  t.box.post = () => { t.box.changes = [CHANGE({ id: "c3", finding_id: "y" })]; return { finding_id: "z", state: "can" }; };
+  btn(t.changes()[0], "Undo").focus();
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.strictEqual(t.focused(), btn(t.changes()[0], "Undo"));
+
+  // The last one: nothing left to undo, so the keyboard goes to Read again, not to the page.
+  t.box.post = () => { t.box.changes = []; return { finding_id: "y", state: "can" }; };
+  btn(t.changes()[0], "Undo").focus();
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.strictEqual(t.focused().textContent, "Read again");
+});
+
+test("a refused Undo in the list is said in its row; after changed the list is read again", async () => {
+  const t = await page({ findings: [], changes: [CHANGE()], post: () => { throw refused("newer_change"); } });
+  btn(t.changes()[0], "Undo").focus();
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.deepStrictEqual(errs(t.changes()[0]), ["Undo the newer change of this skill first."]);
+  assert.strictEqual(t.reads(), 1);
+  assert.strictEqual(t.focused(), btn(t.changes()[0], "Undo"));
+  t.box.post = () => { t.box.changes = [CHANGE({ can_undo: false, why: "The skill changed since this report." })]; throw refused("changed"); };
+  btn(t.changes()[0], "Undo").click();
+  await tick();
+  assert.strictEqual(t.reads(), 2);
+  assert.deepStrictEqual(errs(t.changes()[0]), [], "the row's why already says it");
+  assert.strictEqual(t.changes()[0].textContent.split("The skill changed since this report.").length - 1, 1);
+});
+
+// --- the file -------------------------------------------------------------------------------------------------------------------------------
+
+test("on the phone the new buttons are at the tap height, and a long skill name wraps in the list", () => {
+  const rule = (file, sel) => {
+    const css = read(file).replace(/\/\*[\s\S]*?\*\//g, "");
+    const m = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find((r) => r[1].trim() === sel);
+    assert.ok(m, file + ": " + sel);
+    return m[2];
+  };
+  assert.match(rule("phone.css", "#app-runs-page .apprun-use-btn"), /min-height: var\(--tap\);/);
+  assert.match(rule("app.css", "#app-runs-page .apprun-use-skill"), /overflow-wrap: anywhere;/);
+  assert.match(rule("app.css", "#app-runs-page .apprun-use-change"), /flex-wrap: wrap;/);
+});
+
+test("apprunuse.js: every top-level name starts with apprunUse, no markup call, and index.html loads it", () => {
+  const src = read("apprunuse.js");
+  const names = [...src.matchAll(/^(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm)].map((m) => m[1]);
+  assert.ok(names.length > 3, "names found");
+  assert.deepStrictEqual(names.filter((n) => !n.startsWith("apprunUse")), []);
+  const code = src.replace(/^\s*\/\/.*$/gm, "");
+  for (const bad of [/\.innerHTML\b/, /\.outerHTML\b/, /insertAdjacentHTML/, /DOMParser/, /document\.write/, /createContextualFragment/]) assert.doesNotMatch(code, bad);
+  assert.ok(read("index.html").includes('<script src="/apprunuse.js"></script>'));
+});

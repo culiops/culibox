@@ -291,10 +291,11 @@ function appRunWantsFindings(detail) {
 }
 
 // appRunFindingsRows: the findings reply as rows for the page, split by "collapsed" into the open ones and the set-aside ones, each in the
-// reply's order. A row is {id, group, title, options: [{id, label}], answer: null | {id, label, at}, needs, edit?}: the answer's label is
+// reply's order. A row is {id, group, title, options: [{id, label}], answer: null | {id, label, at}, needs, edit?, use?}: the answer's label is
 // its option's label (its id when the option is not in the list); needs: it waits for the person, who has not answered yet. An entry that
 // is not an object with an id is left out. error is the server's one line when it could not read the list ("" when it could). Every value
-// is a string the page sets as text; edit is the server's checked object (apprunedit.js draws it), and a finding with none has no such key.
+// is a string the page sets as text; edit is the server's checked object (apprunedit.js draws it), use what CuliBox says can be done with it
+// (apprunuse.js reads it); a finding with none has no such key.
 function appRunFindingsRows(resp) {
   const r = appRunObj(resp);
   const out = { open: [], setAside: [], error: appRunStr(r.error) };
@@ -306,6 +307,7 @@ function appRunFindingsRows(resp) {
     const a = appRunObj(o.answer);
     const row = { id: o.id, group: appRunStr(o.group), title: appRunStr(o.title), options, answer: null, needs: false };
     if (o.edit) row.edit = o.edit;
+    if (o.use) row.use = o.use;
     if (appRunStr(a.answer) !== "") {
       const opt = options.find((x) => x.id === a.answer);
       row.answer = { id: a.answer, label: opt ? opt.label : a.answer, at: appRunStr(a.at) };

@@ -2,14 +2,16 @@
 
 // The exact words a finding of an app's report would change (apps contract: a finding's "edit"), drawn in its row on the run page: each
 // change as what goes and what comes, the report's lines about it, and Copy. CuliBox writes nothing to the target: the person pastes the
-// words where they belong.
+// words where they belong, or (apprunuse.js) has CuliBox write them.
 //
 // The words may have been written by an agent in a box. Each is a text node (apprunMk), never markup. The warn is the one safety line: it
-// stands directly above Copy and leads what Copy puts on the clipboard.
+// stands directly above the button, whichever it is, and leads what Copy puts on the clipboard.
 //
 // Classic script: every top-level name starts with apprunEdit. Read bare at call time: apprun.js's apprunMk and apprunBtn, and
 // app.js's copyText.
-function apprunEditBlock(edit, key) {
+// use (apprunuse.js apprunUseParts), when the finding has one: what stands before the warn, the button under it (undefined: Copy; null:
+// none) and what stands after the button.
+function apprunEditBlock(edit, key, use = {}) {
   const box = apprunMk("div", "apprun-edit");
   const adds = edit.changes.every((c) => !c.old);
   box.append(apprunMk("p", "apprun-edit-target t-sm muted", (adds ? "Add to " : "In ") + edit.target));
@@ -29,9 +31,14 @@ function apprunEditBlock(edit, key) {
     for (const l of edit.lines) lines.append(apprunMk("p", "apprun-edit-line t-sm", l));
     box.append(lines);
   }
+  box.append(...(use.before || []));
   if (edit.warn) box.append(apprunMk("p", "apprun-edit-warn apprun-warn t-sm", edit.warn));
-  const copy = apprunBtn("Copy", "btn btn-sm apprun-edit-copy", () => apprunEditCopy(copy, apprunEditText(edit)), key);
-  box.append(copy);
+  let button = use.button;
+  if (button === undefined) {
+    button = apprunBtn("Copy", "btn btn-sm apprun-edit-copy", () => apprunEditCopy(button, apprunEditText(edit)), key);
+  }
+  if (button) box.append(button);
+  box.append(...(use.after || []));
   return box;
 }
 
