@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/datacompat"
 )
@@ -141,5 +142,150 @@ func TestOpenTokenStoreNullRecordRefused(t *testing.T) {
 	}
 	if got := readFile(t, p); got != body {
 		t.Errorf("tokens.json changed: %q", got)
+	}
+}
+
+// openAt opens a store whose clock the test moves.
+func openAt(t *testing.T, path string, o TokenOptions, now *time.Time) *TokenStore {
+	t.Helper()
+	s, err := OpenTokenStoreWith(path, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return *now }
+	return s
+}
+
+func TestTokenPrefix(t *testing.T) {
+	s, err := OpenTokenStoreWith(filepath.Join(t.TempDir(), "status.json"), TokenOptions{Prefix: "cbs_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _, err := s.Create("link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(plain, "cbs_") || len(plain) != len("cbs_")+28 {
+		t.Fatalf("key has the wrong shape: %d characters", len(plain))
+	}
+	if _, ok := s.Verify(plain); !ok {
+		t.Fatal("a fresh key does not verify")
+	}
+	d, err := OpenTokenStoreWith(filepath.Join(t.TempDir(), "tokens.json"), TokenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain, _, _ := d.Create("x"); !strings.HasPrefix(plain, "abx_") {
+		t.Fatal("the default prefix changed")
+	}
+}
+
+func TestSaveEveryHour(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	start := time.Unix(1_800_000_000, 0)
+	now := start
+	s := openAt(t, path, TokenOptions{Prefix: "cbs_", SaveEvery: time.Hour}, &now)
+	plain, _, err := s.Create("link")
+	if err != nil {
+		t.Fatal(err)
+	}
+	made := readFile(t, path)
+	verifyAt := func(d time.Duration) string {
+		t.Helper()
+		now = start.Add(d)
+		if _, ok := s.Verify(plain); !ok {
+			t.Fatalf("at +%s the key does not verify", d)
+		}
+		if got := s.List()[0].LastUsedAt; got != now.Unix() {
+			t.Fatalf("at +%s last use = %d, want %d", d, got, now.Unix())
+		}
+		return readFile(t, path)
+	}
+	first := verifyAt(0)
+	if first == made {
+		t.Fatal("the first use was not saved")
+	}
+	for _, d := range []time.Duration{10 * time.Second, 59 * time.Minute} {
+		if verifyAt(d) != first {
+			t.Fatalf("at +%s the file was written", d)
+		}
+	}
+	if verifyAt(61*time.Minute) == first {
+		t.Fatal("after an hour the last use was not saved")
+	}
+
+	// A restart does not start the hour again, nor write at the first use.
+	saved := readFile(t, path)
+	s = openAt(t, path, TokenOptions{Prefix: "cbs_", SaveEvery: time.Hour}, &now)
+	if verifyAt(62*time.Minute) != saved {
+		t.Fatal("the first use after a restart was written within the hour")
+	}
+}
+
+func TestDefaultStoreStillSavesEachSecond(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokens.json")
+	now := time.Unix(1_800_000_000, 0)
+	s := openAt(t, path, TokenOptions{}, &now)
+	plain, _, _ := s.Create("cli")
+	s.Verify(plain)
+	first := readFile(t, path)
+	s.Verify(plain)
+	if readFile(t, path) != first {
+		t.Fatal("two uses in one second wrote twice")
+	}
+	now = now.Add(time.Second)
+	s.Verify(plain)
+	if readFile(t, path) == first {
+		t.Fatal("a use one second later was not saved")
+	}
+}
+
+func TestRevokeWritesAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	now := time.Unix(1_800_000_000, 0)
+	o := TokenOptions{Prefix: "cbs_", SaveEvery: time.Hour}
+	s := openAt(t, path, o, &now)
+	plain, info, _ := s.Create("link")
+	s.Verify(plain)
+	now = now.Add(10 * time.Second)
+	if err := s.Revoke(info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Verify(plain); ok {
+		t.Fatal("a revoked key still verifies")
+	}
+	if _, ok := openAt(t, path, o, &now).Verify(plain); ok {
+		t.Fatal("a revoked key verifies after a restart")
+	}
+}
+
+// before runs with the id the key will have and before anything is saved; its
+// error makes no key.
+func TestCreateBefore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	s, err := OpenTokenStoreWith(path, TokenOptions{Prefix: "cbs_"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("no audit")
+	if plain, _, err := s.CreateBefore("link", func(TokenInfo) error { return boom }); !errors.Is(err, boom) || plain != "" {
+		t.Fatalf("err = %v, and a key was returned: %v", err, plain != "")
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(s.List()) != 0 {
+		t.Fatal("a refused key was saved")
+	}
+	var seen TokenInfo
+	plain, info, err := s.CreateBefore("link", func(i TokenInfo) error {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Error("the file was written before the check")
+		}
+		seen = i
+		return nil
+	})
+	if err != nil || seen != info || info.ID == "" {
+		t.Fatalf("err %v, seen %+v, info %+v", err, seen, info)
+	}
+	if _, ok := s.Verify(plain); !ok {
+		t.Fatal("the key does not verify")
 	}
 }

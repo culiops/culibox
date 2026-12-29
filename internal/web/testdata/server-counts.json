@@ -1,0 +1,18 @@
+[
+  {"name": "no sessions", "sessions": [], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "an ended agent is not counted", "sessions": [{"exited": true, "attention": "block", "activity": "working"}], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "a shell is not counted", "sessions": [{"shell_prompt": true, "activity": "working"}, {"shell_prompt": true, "attention": "block"}], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "a session under another one is not counted", "sessions": [{"parent_id": "p1", "attention": "block"}, {"parent_id": "p1", "activity": "working"}], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "block is waiting", "sessions": [{"attention": "block", "activity": "waiting"}], "want": {"working": 0, "waiting": 1, "finished": 0}},
+  {"name": "block wins over an activity of working", "sessions": [{"attention": "block", "activity": "working"}], "want": {"working": 0, "waiting": 1, "finished": 0}},
+  {"name": "done is finished", "sessions": [{"attention": "done", "activity": "waiting"}], "want": {"working": 0, "waiting": 0, "finished": 1}},
+  {"name": "background is working", "sessions": [{"attention": "background", "activity": "waiting"}], "want": {"working": 1, "waiting": 0, "finished": 0}},
+  {"name": "no attention and an activity of working is working", "sessions": [{"activity": "working"}], "want": {"working": 1, "waiting": 0, "finished": 0}},
+  {"name": "an agent that had no turn yet is not counted", "sessions": [{"activity": "idle"}], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "an attention word this build does not know is not counted", "sessions": [{"attention": "later", "activity": "working"}], "want": {"working": 0, "waiting": 0, "finished": 0}},
+  {"name": "a mixed list", "sessions": [
+    {"activity": "working"}, {"activity": "working"}, {"attention": "background", "activity": "waiting"},
+    {"attention": "block", "activity": "waiting"}, {"attention": "done", "activity": "waiting"}, {"attention": "done", "activity": "waiting"},
+    {"activity": "idle"}, {"exited": true, "activity": "working"}, {"shell_prompt": true, "activity": "working"}, {"parent_id": "p1", "attention": "done"}
+  ], "want": {"working": 3, "waiting": 1, "finished": 2}}
+]

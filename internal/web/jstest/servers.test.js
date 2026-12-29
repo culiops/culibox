@@ -1,0 +1,322 @@
+"use strict";
+// servers.js: the Servers block of the sidebar and its polling, against the shared fake DOM and the page's real serversmodel.js. api,
+// fetch, the timers, the clock, document.hidden and location are the test's own.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { Node, Text } = require("./fakedom.js");
+
+const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
+const KEY = "cbs_" + "aB3d".repeat(7);
+const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
+const row = (id, over) => ({ id, url: `https://${id}.example.com`, key: KEY, name: id, color: "#b45309", added: "2026-12-29T00:00:00Z", ...over });
+const answer = (over) => ({ v: 1, name: "prd-3", color: "#b45309", working: 0, waiting: 0, finished: 0, ...over });
+
+function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
+  const doc = { hidden: false, ev: {}, activeElement: null };
+  doc.createElement = (t) => new Node(t, doc);
+  doc.createTextNode = (t) => new Text(t);
+  doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
+  const nav = doc.createElement("nav");
+  nav.hidden = true;
+  doc.getElementById = (id) => (id === "servers" ? nav : null);
+  const timers = new Map();
+  let nextTimer = 1;
+  const p = {
+    doc, nav, timers, now: 1_800_000_000_000, list, asked: [], lists: 0,
+    // What a server answers: a value to give, or a function of the request.
+    reply: () => ({ status: 200, json: answer() }),
+    held: null, // an array: requests wait here until the test settles them
+    replaced: [],
+  };
+  const respond = (r) => new Response(r.json === undefined ? r.body || "not JSON" : JSON.stringify(r.json), { status: r.status });
+  class FakeDate extends Date { static now() { return p.now; } }
+  const box = {
+    document: doc, console, Date: FakeDate, URL, Math, JSON, Promise, Map, Set, TextDecoder,
+    addEventListener: (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); },
+    location: { hash, pathname: "/", search: "", protocol, origin: protocol + "//pc.example.com" },
+    history: { state: { x: 1 }, replaceState: (...a) => p.replaced.push(a) },
+    api: async (u) => { assert.strictEqual(u, "/api/servers"); p.lists++; if (p.listFails) throw new Error("down"); return { servers: p.list, corrupt: false, newer: false }; },
+    deadlineSignal: (ms) => ({ ms }),
+    fetch: (u, o) => {
+      p.asked.push({ u, o });
+      if (p.held) return new Promise((resolve, reject) => p.held.push({ resolve: (r) => resolve(respond(r)), reject }));
+      const r = p.reply(u, o);
+      return r instanceof Error ? Promise.reject(r) : Promise.resolve(respond(r));
+    },
+    setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+  };
+  box.window = box;
+  if (envLabel) { box.__envLabel = envLabel; box.__envColor = "#2f6f9f"; }
+  box.globalThis = box;
+  const ctx = vm.createContext(box);
+  for (const f of ["serversmodel.js", "servers.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  p.box = box;
+  // tick: the time of every live timer passes.
+  p.tick = async (ms) => {
+    for (const [id, t] of [...timers.entries()]) { if (!timers.has(id)) continue; timers.delete(id); p.now += ms === undefined ? t.ms : ms; t.fn(); }
+    await flush();
+  };
+  p.show = async (visible) => { doc.hidden = !visible; for (const fn of doc.ev.visibilitychange || []) fn({}); await flush(); };
+  p.start = async () => { box.srvStart(); await flush(); return p; };
+  p.rows = () => nav.querySelectorAll(".srv-row");
+  p.says = (i) => p.rows()[i].querySelector(".srv-state").textContent;
+  p.name = (i) => p.rows()[i].querySelector(".srv-name").textContent;
+  return p;
+}
+
+test("no servers: no block, no request, no timer", async () => {
+  const p = await page().start();
+  assert.strictEqual(p.nav.hidden, true);
+  assert.strictEqual(p.asked.length, 0);
+  assert.strictEqual(p.timers.size, 0);
+});
+
+test("the block: this machine first and no link, then a plain link per server", async () => {
+  const p = page({ list: [row("a"), row("b")], envLabel: "home PC" });
+  p.reply = (u) => ({ status: 200, json: answer(u.startsWith("https://a.") ? { name: "prd-3", waiting: 1, working: 2 } : { name: "lab", color: "red;x" }) });
+  await p.start();
+  p.box.srvPaintSelf([{ activity: "working" }, { activity: "working" }]);
+  assert.strictEqual(p.nav.hidden, false);
+  assert.strictEqual(p.nav.querySelector(".srv-h").textContent, "Servers");
+  assert.deepStrictEqual(p.rows().map((r) => r.tag), ["div", "a", "a"]);
+  const [self, a, b] = p.rows();
+  assert.strictEqual(self.getAttribute("aria-current"), "true");
+  assert.strictEqual(self.href, undefined);
+  assert.strictEqual(p.name(0), "home PC");
+  assert.strictEqual(p.says(0), "2 working");
+  assert.strictEqual(self.querySelector(".srv-dot").style.backgroundColor, "#2f6f9f");
+  assert.strictEqual(a.href, "https://a.example.com/");
+  assert.strictEqual(a.rel, "noreferrer");
+  assert.strictEqual(a.target, undefined, "the same tab");
+  assert.strictEqual(p.name(1), "prd-3", "the live name wins over the saved one");
+  assert.strictEqual(p.says(1), "1 waiting for you");
+  assert.ok(a.classList.contains("is-waiting"));
+  assert.strictEqual(p.says(2), "nothing running");
+  assert.strictEqual(b.querySelector(".srv-dot").style.backgroundColor, "", "a colour that is not #rrggbb is grey");
+});
+
+test("this machine without a label, and before the first session list", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  assert.strictEqual(p.name(0), "This machine");
+  assert.strictEqual(p.says(0), "");
+  p.box.srvPaintSelf(undefined); // the label came, the list did not
+  assert.strictEqual(p.says(0), "");
+  p.box.srvPaintSelf([]);
+  assert.strictEqual(p.says(0), "nothing running");
+});
+
+test("the request: the key in a header, no cookie, no referrer, no redirect, five seconds", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  const { u, o } = p.asked[0];
+  assert.strictEqual(u, "https://a.example.com/api/server-status");
+  assert.strictEqual(o.headers.Authorization, "Bearer " + KEY);
+  assert.strictEqual(o.credentials, "omit");
+  assert.strictEqual(o.cache, "no-store");
+  assert.strictEqual(o.redirect, "error");
+  assert.strictEqual(o.referrerPolicy, "no-referrer");
+  assert.strictEqual(o.signal.ms, 5000);
+});
+
+test("srvAsk: an answer, a refusal, none, and one that is not a CuliBox's", async () => {
+  const p = page();
+  const ask = () => p.box.srvAsk("https://a.example.com", KEY);
+  p.reply = () => ({ status: 200, json: answer({ working: 3 }) });
+  assert.strictEqual((await ask()).status.working, 3);
+  for (const [reply, code] of [[{ status: 401 }, 401], [{ status: 502 }, 502], [new TypeError("Failed to fetch"), 0], [{ status: 200 }, 0], [{ status: 200, json: { hello: 1 } }, 0]]) {
+    p.reply = () => reply;
+    const r = await ask();
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.code, code);
+  }
+});
+
+test("a hidden page asks nothing; shown again it asks at once", async () => {
+  const p = page({ list: [row("a")] });
+  p.doc.hidden = true;
+  await p.start();
+  assert.strictEqual(p.asked.length, 0);
+  assert.strictEqual(p.timers.size, 0);
+  await p.show(true);
+  assert.strictEqual(p.asked.length, 1);
+  assert.deepStrictEqual([...p.timers.values()].map((t) => t.ms), [10000]);
+  await p.show(false);
+  assert.strictEqual(p.timers.size, 0, "the timer goes with the page");
+  await p.show(true);
+  assert.strictEqual(p.asked.length, 2);
+  assert.strictEqual(p.timers.size, 1);
+});
+
+test("a slow answer never leads to two requests at once", async () => {
+  const p = page({ list: [row("a"), row("b")] });
+  p.held = [];
+  await p.start();
+  assert.strictEqual(p.asked.length, 2, "one per server");
+  await p.tick();
+  await p.show(false);
+  await p.show(true);
+  await p.show(true);
+  assert.strictEqual(p.asked.length, 2, "nothing more while these are out");
+  assert.strictEqual(p.timers.size, 0);
+  const out = p.held.splice(0);
+  out[0].resolve({ status: 200, json: answer({ working: 1 }) });
+  await flush();
+  assert.strictEqual(p.says(1), "1 working", "a row does not wait for the slowest server");
+  assert.strictEqual(p.asked.length, 2);
+  out[1].reject(new Error("aborted"));
+  await flush();
+  assert.strictEqual(p.asked.length, 4, "the page came back during the round, so the next one follows at once");
+  assert.strictEqual(p.timers.size, 0, "and it is out: no timer beside it");
+});
+
+test("an answer that does not end is cut off after a few KB, and is a miss", async () => {
+  const p = page();
+  let sent = 0, cancelled = false;
+  const body = new ReadableStream({ pull(c) { if (++sent > 64) c.close(); else c.enqueue(new Uint8Array(1024).fill(32)); }, cancel() { cancelled = true; } });
+  p.reply = () => ({ status: 200, body });
+  assert.strictEqual(JSON.stringify(await p.box.srvAsk("https://a.example.com", KEY)), '{"ok":false,"code":0}');
+  assert.ok(sent < 20, sent + " KB were read");
+  assert.strictEqual(cancelled, true);
+});
+
+test("a server link pasted into an open page loses its key too", async () => {
+  const p = await page().start();
+  p.box.location.hash = "#server=" + KEY;
+  for (const fn of p.doc.ev.hashchange) fn({});
+  assert.deepStrictEqual(p.replaced.map((a) => a[2]), ["/"]);
+});
+
+test("100 rounds with no answer leave one timer and one request a round", async () => {
+  const p = page({ list: [row("a")] });
+  p.reply = () => new TypeError("Failed to fetch");
+  await p.start();
+  for (let i = 0; i < 100; i++) await p.tick();
+  assert.strictEqual(p.asked.length, 101);
+  assert.strictEqual(p.timers.size, 1);
+  assert.strictEqual(p.says(1), "no answer");
+});
+
+test("a night without an answer: the row says how long and comes back by itself", async () => {
+  const p = page({ list: [row("a")] });
+  p.reply = () => ({ status: 200, json: answer({ working: 2 }) });
+  await p.start();
+  p.reply = () => new TypeError("Failed to fetch");
+  await p.tick();
+  assert.strictEqual(p.says(1), "2 working", "one miss changes nothing");
+  await p.tick();
+  assert.strictEqual(p.says(1), "no answer");
+  assert.ok(p.rows()[1].classList.contains("is-off"));
+  await p.tick(8 * 3600e3);
+  assert.strictEqual(p.says(1), "no answer for 8h");
+  p.reply = () => ({ status: 200, json: answer({ finished: 1 }) });
+  await p.tick();
+  assert.strictEqual(p.says(1), "1 finished");
+  assert.ok(!p.rows()[1].classList.contains("is-off"));
+  assert.strictEqual(p.timers.size, 1);
+});
+
+test("a 401 says link removed and stops the asking until the list is read again", async () => {
+  const p = page({ list: [row("a")] });
+  p.reply = () => ({ status: 401 });
+  await p.start();
+  assert.strictEqual(p.says(1), "link removed");
+  assert.strictEqual(p.timers.size, 0, "nobody left to ask");
+  await p.show(false);
+  await p.show(true);
+  assert.strictEqual(p.asked.length, 1);
+  p.reply = () => ({ status: 200, json: answer({ working: 1 }) });
+  await p.box.srvReload();
+  await flush();
+  assert.strictEqual(p.asked.length, 2);
+  assert.strictEqual(p.says(1), "1 working");
+});
+
+test("an http server on an https page is not asked, and still opens", async () => {
+  const p = await page({ list: [row("a", { url: "http://100.64.0.7:9000" })] }).start();
+  assert.strictEqual(p.asked.length, 0);
+  assert.strictEqual(p.timers.size, 0);
+  assert.strictEqual(p.says(1), "state needs https");
+  assert.strictEqual(p.rows()[1].href, "http://100.64.0.7:9000/");
+  const q = await page({ list: [row("a", { url: "http://100.64.0.7:9000" })], protocol: "http:" }).start();
+  assert.strictEqual(q.asked.length, 1);
+});
+
+test("a hostile name is text, and the saved name shows while there is no answer", async () => {
+  const p = page({ list: [row("a", { name: "<b>x</b>" }), row("b", { name: "" })] });
+  p.reply = (u) => (u.startsWith("https://a.") ? { status: 200, json: answer({ name: "<img src=x onerror=1>" }) } : new TypeError("off"));
+  await p.start();
+  assert.strictEqual(p.name(1), "<img src=x onerror=1>");
+  assert.strictEqual(p.nav.querySelector("img"), null);
+  assert.strictEqual(p.name(2), "b.example.com", "no name at all: the host");
+  p.reply = () => new TypeError("off");
+  const q = page({ list: [row("a", { name: "<b>x</b>" })] });
+  q.reply = () => new TypeError("off");
+  await q.start();
+  assert.strictEqual(q.name(1), "<b>x</b>");
+  assert.strictEqual(q.nav.querySelector("b"), null);
+});
+
+test("rows are updated in place, so the focus stays", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  const a = p.rows()[1], state = a.querySelector(".srv-state");
+  p.reply = () => ({ status: 200, json: answer({ waiting: 2 }) });
+  for (let i = 0; i < 3; i++) await p.tick();
+  await p.box.srvReload();
+  await flush();
+  assert.strictEqual(p.rows()[1], a);
+  assert.strictEqual(a.querySelector(".srv-state"), state);
+  assert.strictEqual(state.textContent, "2 waiting for you");
+});
+
+test("srvReload: an added server is asked at once, a removed one is forgotten, the last one takes the block along", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  p.list = [row("a"), row("b")];
+  await p.box.srvReload();
+  await flush();
+  assert.strictEqual(p.rows().length, 3);
+  assert.ok(p.asked.some((x) => x.u.startsWith("https://b.")));
+  assert.strictEqual(p.box.srvStateOf("b").code, 200);
+  p.list = [];
+  await p.box.srvReload();
+  await flush();
+  assert.strictEqual(p.nav.hidden, true);
+  assert.strictEqual(p.timers.size, 0);
+  assert.strictEqual(p.box.srvStateOf("a"), null);
+});
+
+test("an answer that comes after its server was removed changes nothing", async () => {
+  const p = page({ list: [row("a"), row("b")] });
+  p.held = [];
+  await p.start();
+  p.list = [row("b")];
+  await p.box.srvReload();
+  await flush();
+  const out = p.held.splice(0);
+  out[0].resolve({ status: 200, json: answer({ waiting: 1 }) });
+  out[1].resolve({ status: 200, json: answer({ working: 1 }) });
+  await flush();
+  assert.strictEqual(p.box.srvStateOf("a"), null);
+  assert.strictEqual(p.rows().length, 2);
+  assert.strictEqual(p.says(1), "1 working");
+});
+
+test("the list could not be read at load: it is read again, once at a time", async () => {
+  const p = page({ list: [row("a")] });
+  p.listFails = true;
+  await p.start();
+  assert.strictEqual(p.nav.hidden, true);
+  assert.strictEqual(p.timers.size, 1);
+  p.listFails = false;
+  await p.tick();
+  assert.strictEqual(p.rows().length, 2);
+  assert.strictEqual(p.lists, 2);
+});
+
+test("a link opened as a page: its fragment goes from the address bar; another fragment stays", async () => {
+  const p = await page({ hash: "#server=" + KEY }).start();
+  assert.deepStrictEqual(p.replaced, [[{ x: 1 }, "", "/"]]);
+  for (const hash of ["", "#session=abc", "#servers"]) assert.deepStrictEqual((await page({ hash }).start()).replaced, [], hash);
+});

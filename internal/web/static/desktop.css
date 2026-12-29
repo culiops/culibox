@@ -78,6 +78,13 @@
      lives in the drawer once moved, and is still in the sidebar until the first
      use, so the rule is scoped to #sidebar and never hides it in #drawer). The
      ids out-rank app.css's .sessions-collapsed / .files-collapsed selectors. */
+  /* --- servers (servers.js) ------------------------------------------------ */
+  /* The person's CuliBox machines, above the list. The name gives way, the state never does. */
+  #sidebar > #servers { flex: none; padding: 5px 8px 8px; border-bottom: 1px solid var(--line); }
+  #sidebar > #servers .srv-h { padding: 0 8px; margin-bottom: 1px; font-size: var(--t-xs); line-height: var(--lh-xs); color: var(--muted); }
+  #sidebar > #servers .srv-row { min-height: 30px; font-size: var(--t-sm); }
+  #sidebar > #servers .srv-state { font-size: var(--t-xs); }
+
   #sidebar #sessions-pane { flex: 1 1 auto; min-height: 0; }
   /* The list is as tall as its rows, up to what is there; then it scrolls, with Past sessions still under it. */
   #sidebar #sessions-pane > #sessions { display: block; flex: 0 1 auto; }
@@ -2422,6 +2429,7 @@
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="vmfolders"] { order: 6; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="wsroots"] { order: 7; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="tokens"] { order: 8; }
+  #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="servers-page"] { order: 8; } /* after Device tokens, as in index.html */
   #page-host > #settings-modal.as-page > #settings-tabs .pg-group:nth-of-type(3) { order: 9; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="settings"] { order: 10; }
   #page-host > #settings-modal.as-page > #settings-tabs .t[data-tab="linktrust"] { order: 11; }
@@ -2491,7 +2499,7 @@
   #page-host > #settings-modal.as-page > .dft { grid-column: 2; grid-row: 3; max-width: 884px; height: auto; min-height: 0; flex-wrap: wrap; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--bg); }
   #page-host > #settings-modal.as-page [data-close]:not(#settings-esc) { display: none; }
   #page-host > #settings-modal.as-page > #foot-creds, #page-host > #settings-modal.as-page > #foot-about,
-  #page-host > #settings-modal.as-page > #foot-tokens, #page-host > #settings-modal.as-page > #foot-accounts, #page-host > #settings-modal.as-page > #foot-settings, #page-host > #settings-modal.as-page > #foot-vmfolders, #page-host > #settings-modal.as-page > #foot-wsroots { display: none; }
+  #page-host > #settings-modal.as-page > #foot-tokens, #page-host > #settings-modal.as-page > #foot-servers-page, #page-host > #settings-modal.as-page > #foot-accounts, #page-host > #settings-modal.as-page > #foot-settings, #page-host > #settings-modal.as-page > #foot-vmfolders, #page-host > #settings-modal.as-page > #foot-wsroots { display: none; }
   /* The Credentials drawer's foot (#cred-drawer-foot, over the profile page) is the same kit footer: its buttons are named in
      this rule, so the drawer's Check all / Cancel / Save are the page footer's 28px buttons by construction. The secondary fill,
      its hover (which skips an aria-disabled button) and the primary come from the Credentials `.btn` rules, which are the same
@@ -2739,6 +2747,9 @@
   @container (max-width: 180px) {
     #page-host > #settings-modal.as-page #tok-list .tok-tbl td.num { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin-top: 4px; }
   }
+
+  /* Servers: the page head has Add server; the page's own button is the phone's (serverspage.css has the rest). */
+  #page-host > #settings-modal.as-page > #servers-page .sp-add { display: none; }
 
   /* Trusted hosts (#348): linktrust.js draws the hint, one card holding the Device tokens look of table (fixed quarters: Host · Covers · Added ·
      Remove…; the same 7px cells, 16px and 12px ends, 24px buttons, in-row red confirm), and the note under it. The tokens rules are pinned to #tok-list and #tokens by

@@ -79,3 +79,46 @@ If local port 8899 is taken, pick another, for example `-L 9000:127.0.0.1:8899`,
 ```
 
 Restart CuliBox. Notifications are tied to the origin, so allow them again for it.
+
+## Two machines
+
+When CuliBox runs on more than one of your machines, each one can show the others in its sidebar: a row per machine with how many agents wait for you, work or have finished. A click on the row opens that CuliBox in the same tab, where you sign in as usual. The machines do not talk to each other: your browser asks each one.
+
+### Add the other machine
+
+1. On the other machine, open **Settings › Servers**, check the address in the field and press **Copy link**.
+2. On this one, open **Settings › Servers**, press **Add server** and paste the link.
+
+For the other direction, do the same the other way round. The link holds a key that opens the name, the colour and the three counts of that machine and nothing else ([Security](SECURITY.md#other-servers)). To take it back, press **Remove** beside "Link made" on the machine that made it. A list holds up to 10 machines, and a machine makes up to 20 links.
+
+The address must be one that the device in your hand can open: `https://`, or `http://` with an IP address of your private network. Both machines need v0.86.0 or later.
+
+| The row says | What it means |
+|---|---|
+| `no answer`, `no answer for 5m` | That machine sleeps, CuliBox is stopped there, or this device cannot reach it. It comes back by itself. |
+| `link removed` | The link was removed on that machine. Remove the row, and add it again with a new link. |
+| `state needs https` | This page is on `https` and that machine on `http`, and a browser does not let the one read the other. A click still opens it. Give the other machine an `https` address (Option A). |
+
+### A machine that answers only on itself
+
+A CuliBox on a PC that you open at `http://127.0.0.1:8899` has no address for your other devices, so Settings says "Other machines cannot reach this CuliBox yet". Give it one with [Option A](#option-a-https-on-a-tailnet-name), then open CuliBox at that address and copy the link there. Use that address on the PC itself too: the PC and your phone then have the same page and the same list.
+
+A tailnet that lets every device reach every other one also lets your servers reach your PC. To let your own devices reach it and leave the servers out, [tag the servers](https://tailscale.com/kb/1068/tags) and use a [grant](https://tailscale.com/docs/reference/syntax/grants) to `autogroup:self`, which covers devices you own and signed in to yourself, never tagged ones:
+
+```json
+{
+  "grants": [
+    {"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+    {"src": ["autogroup:member"], "dst": ["tag:server"], "ip": ["tcp:22", "tcp:443"]}
+  ]
+}
+```
+
+`tag:server` and the ports are an example: keep what your tailnet needs. Rules only add access, so a rule that allows everything (`"src": ["*"], "dst": ["*"]`) must go, or the two above change nothing. Read your whole policy before you save it.
+
+### Good to know
+
+- **Two CuliBox on one host name share the sign-in.** A browser keeps a cookie per host name, whatever the port, so signing in to one signs you out of the other. The counts still work. Give each one its own name to stay signed in to both.
+- **A sign-in in front of CuliBox blocks the counts.** Behind a front door such as Cloudflare Access, the request for the counts is sent to its sign-in page and the row says `no answer`. A click still opens the machine. Do not open the whole address for this.
+- **One Telegram bot per machine.** Two CuliBox with one bot token take each other's messages. Make a second bot for the second machine (see [Telegram](TELEGRAM.md)).
+- **The list belongs to the CuliBox, not to the browser.** Your phone and your PC see the same rows on the same address.

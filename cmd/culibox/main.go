@@ -51,6 +51,7 @@ import (
 	"github.com/culiops/culibox/internal/savedprompts"
 	"github.com/culiops/culibox/internal/secretchain"
 	"github.com/culiops/culibox/internal/secretstore"
+	"github.com/culiops/culibox/internal/servers"
 	"github.com/culiops/culibox/internal/session"
 	"github.com/culiops/culibox/internal/store"
 	"github.com/culiops/culibox/internal/storerefs"
@@ -574,6 +575,16 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if err != nil {
 		log.Fatalf("auth: %v", err)
 	}
+	// Keys with which another CuliBox reads this one's three counts, and nothing
+	// else. A file of its own: an older build ignores it. Polled every 10 s per open
+	// page, so the last use is saved once an hour.
+	statusKeys, err := auth.OpenTokenStoreWith(filepath.Join(dataDir, "status-tokens.json"),
+		auth.TokenOptions{Prefix: "cbs_", SaveEvery: time.Hour})
+	if err != nil {
+		log.Printf("servers: links to this machine are off: %v", err) // the rest must still start
+		statusKeys = nil
+	}
+	hostName, _ := os.Hostname()
 	// Browser session cookie, signed with the persisted secret. 30-day sliding.
 	sess := auth.NewSession(cookie.Secret(), 30*24*time.Hour)
 	// Session persistence via abduco: agents run under abduco so they survive a
@@ -1245,6 +1256,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		API:              api,
 		Session:          sess,
 		Tokens:           tokens,
+		StatusKeys:       statusKeys,
+		StatusLinksOff:   statusKeys == nil,
+		StatusAudit:      storeAudit,
+		HostName:         hostName,
+		Servers:          servers.NewService(dataDir, web.ServersAudit(storeAudit), time.Now),
 		Password:         login.Secret,
 		Profiles:         pm,
 		Home:             home,
