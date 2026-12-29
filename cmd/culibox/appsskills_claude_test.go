@@ -181,9 +181,17 @@ func TestAppsWiringSkillRuns(t *testing.T) {
 
 // Nobody waits for the step's reading, and a month of conversations takes over a minute on a busy machine.
 func TestAppsStepReadsFiveMinutes(t *testing.T) {
-	d, _, _, _ := skillDeps(t)
-	if got := appsStepCollector(d).Clock.Time; got != 5*time.Minute {
-		t.Errorf("the step's reading has %s", got)
+	if appsReadTime != 5*time.Minute {
+		t.Errorf("the step's reading has %s", appsReadTime)
+	}
+	// And the step's collector goes by it.
+	defer func(old time.Duration) { appsReadTime = old }(appsReadTime)
+	appsReadTime = time.Nanosecond
+	d, _, repo, _ := skillDeps(t)
+	writeFile(t, filepath.Join(d.home, ".claude", "projects", memhome.ClaudeProjectSlug(repo), "s1.jsonl"), "{}\n")
+	in, _, err := appsWiring(d).run.SkillRuns(context.Background(), "proj", []string{"ship"})
+	if err != nil || len(in.Late) == 0 {
+		t.Errorf("with no time: late %v, %v", in.Late, err)
 	}
 }
 

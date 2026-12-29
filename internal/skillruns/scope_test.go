@@ -847,6 +847,22 @@ func TestLateIsToldOfEachSide(t *testing.T) {
 			t.Errorf("late %v", in.Late)
 		}
 	})
+	t.Run("a list that is not whole gives no number", func(t *testing.T) {
+		w := newWorld(t)
+		many(w)
+		for calls := 1; calls < 60; calls++ {
+			w.clock(calls, 131*time.Second)
+			w.c.Clock = Limits{Time: 150 * time.Second}
+			r, err := w.c.newReading(context.Background(), w.project())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.readRuns(w.project(), func(string) bool { return true }, false)
+			if r.unlisted && (r.left[TierHost] != 0 || r.left[TierBox] != 0) {
+				t.Fatalf("after %d: %v", calls, r.left)
+			}
+		}
+	})
 	t.Run("nothing was listed", func(t *testing.T) {
 		w := newWorld(t)
 		many(w)

@@ -27,6 +27,7 @@ type claudeOffer struct {
 type claudeDialog struct {
 	answers json.RawMessage
 	offers  map[string]claudeOffer // by the question
+	noted   map[string]bool        // by the question: claudeNoted
 	// other says that the result holds something that is not known here, such as
 	// that nobody answered: the agent's program then writes the answers.
 	other bool
@@ -35,62 +36,123 @@ type claudeDialog struct {
 // readClaudeDialog reads the result of a question dialog; ok is false when it
 // is none.
 func readClaudeDialog(raw json.RawMessage) (d claudeDialog, ok bool) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return d, false
-	}
-	for dec.More() {
-		key, err := dec.Token()
-		var value json.RawMessage
-		if err != nil || dec.Decode(&value) != nil {
-			return d, false
-		}
+	ok = claudeFields(raw, maxBlocks, func(key string, value json.RawMessage) bool {
 		switch key {
 		case "answers":
 			d.answers = value
 		case "questions":
 			d.offers = claudeOffers(value)
 		case "annotations":
+			noted, ok := claudeNoted(value)
+			d.noted, d.other = noted, d.other || !ok
 		default:
-			d.other = d.other || !slices.Contains([]string{"null", "{}", "[]", `""`, "false"}, string(value))
+			d.other = d.other || !claudeEmpty(value)
 		}
-	}
-	return d, true
+		return true
+	})
+	return d, ok
 }
 
+// claudeOffers is the options of each question; nil when the questions cannot
+// all be read.
 func claudeOffers(raw json.RawMessage) map[string]claudeOffer {
-	var questions []json.RawMessage
-	if json.Unmarshal(raw, &questions) != nil || len(questions) > maxAnswers {
-		return nil
-	}
 	offers, unread := map[string]claudeOffer{}, map[string]bool{}
-	for _, one := range questions {
+	ok := claudeParts(raw, maxAnswers, func(one json.RawMessage) bool {
 		var q struct {
-			Question    string            `json:"question"`
-			MultiSelect bool              `json:"multiSelect"`
-			Options     []json.RawMessage `json:"options"`
+			Question    string          `json:"question"`
+			MultiSelect bool            `json:"multiSelect"`
+			Options     json.RawMessage `json:"options"`
 		}
-		bad := json.Unmarshal(one, &q) != nil || len(q.Options) == 0 || len(q.Options) > maxOptions
+		bad := json.Unmarshal(one, &q) != nil
 		offer := offers[q.Question] // two questions of the same words are one
 		offer.multi = offer.multi || q.MultiSelect
-		if !bad {
-			for _, o := range q.Options {
-				var option struct {
-					Label string `json:"label"`
-				}
-				bad = bad || json.Unmarshal(o, &option) != nil
-				label := strings.TrimSpace(option.Label)
-				bad = bad || label == "" || len(label) > maxOptionBytes
-				offer.labels = append(offer.labels, label)
+		n := len(offer.labels)
+		bad = bad || !claudeParts(q.Options, maxOptions, func(o json.RawMessage) bool {
+			var option struct {
+				Label string `json:"label"`
 			}
-		}
+			err := json.Unmarshal(o, &option)
+			label := strings.TrimSpace(option.Label)
+			offer.labels = append(offer.labels, label)
+			return err == nil && label != "" && len(label) <= maxOptionBytes
+		}) || len(offer.labels) == n
 		unread[q.Question] = unread[q.Question] || bad
 		if unread[q.Question] {
 			offer.labels = nil
 		}
 		offers[q.Question] = offer
+		return true
+	})
+	if !ok {
+		return nil
 	}
 	return offers
+}
+
+// claudeParts hands on the parts of a list one at a time, so that a line of
+// millions of empty ones does not cost many times its own size. It is false for
+// anything but a list of at most limit parts that take all took.
+func claudeParts(raw json.RawMessage, limit int, take func(json.RawMessage) bool) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+		return false
+	}
+	for n := 0; dec.More(); n++ {
+		var part json.RawMessage
+		if n == limit || dec.Decode(&part) != nil || !take(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeNoted is the questions that have a note which is not known here, such
+// as that the person did not answer; ok is false when that cannot be told.
+func claudeNoted(raw json.RawMessage) (noted map[string]bool, ok bool) {
+	if claudeEmpty(raw) {
+		return nil, true
+	}
+	noted = map[string]bool{}
+	ok = claudeFields(raw, maxAnswers, func(question string, note json.RawMessage) bool {
+		return claudeFields(note, maxAnswers, func(key string, value json.RawMessage) bool {
+			if key != "preview" && key != "notes" && !claudeEmpty(value) {
+				noted[question] = true
+			}
+			return true
+		})
+	})
+	return noted, ok
+}
+
+// claudeFields is claudeParts for the fields of an object.
+func claudeFields(raw json.RawMessage, limit int, take func(string, json.RawMessage) bool) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return false
+	}
+	for n := 0; dec.More(); n++ {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		var value json.RawMessage
+		if n == limit || err != nil || !ok || dec.Decode(&value) != nil || !take(name, value) {
+			return false
+		}
+	}
+	return true
+}
+
+// claudeEmpty reports a value that says nothing.
+func claudeEmpty(raw json.RawMessage) bool {
+	return slices.Contains([]string{"", "null", "{}", "[]", `""`, "false"}, string(raw))
+}
+
+// claudePrefilled reports a call of a question dialog that brings answers with
+// it: they are the agent's.
+func claudePrefilled(input json.RawMessage) bool {
+	var in struct {
+		Answers json.RawMessage `json:"answers"`
+	}
+	return json.Unmarshal(input, &in) == nil && !claudeEmpty(in.Answers)
 }
 
 // split tells the options chosen in an answer from what the person typed; one
@@ -99,9 +161,10 @@ func claudeOffers(raw json.RawMessage) map[string]claudeOffer {
 func (d claudeDialog) split(question, answer string) (picked, typed string) {
 	answer = strings.TrimSpace(answer)
 	offer := d.offers[question]
-	if d.other || len(offer.labels) == 0 || claudeNoAnswer(answer) {
+	if d.other || d.noted[question] || len(offer.labels) == 0 || claudeNoAnswer(answer) {
 		return answer, ""
 	}
+	answer = strings.TrimSpace(strings.TrimSuffix(answer, claudeImage))
 	from := offer.chosen(answer)
 	switch {
 	case from == len(answer):
@@ -148,7 +211,8 @@ func (o claudeOffer) chosen(answer string) int {
 			if rest == "" {
 				return len(answer)
 			}
-			if rest, ok = strings.CutPrefix(rest, ","); !ok {
+			// A label can end in a space, which was cut off it.
+			if rest, ok = strings.CutPrefix(strings.TrimLeft(rest, " "), ","); !ok {
 				continue
 			}
 			next := len(answer) - len(strings.TrimPrefix(rest, " "))
@@ -160,8 +224,12 @@ func (o claudeOffer) chosen(answer string) int {
 	return far
 }
 
+// claudeImage is what Claude Code writes for an image pasted into an answer.
+const claudeImage = "(Image attached)"
+
 // claudeNoAnswer reports what Claude Code itself writes in place of an answer
 // ("[No preference]", "[User dismissed …").
 func claudeNoAnswer(answer string) bool {
-	return strings.HasPrefix(answer, "[") || strings.HasPrefix(answer, "The user did not answer")
+	return strings.HasPrefix(answer, "[") || strings.HasPrefix(answer, "The user did not answer") ||
+		answer == claudeImage || answer == "__other__"
 }

@@ -364,9 +364,9 @@ def closed_lines(conn, closed):
     out = []
     for x in closed:
         edit = sk_db.edit_row(conn, x["tier"], x["id"])
-        out.append(lesson_line(edit, "It is closed: the skill changed and it no longer fits. The lesson may be suggested "
-                                     "again." if edit["why"] == sk_db.SKILL_CHANGED else
-                                     "It is closed: %s." % edit["why"]))
+        why = "the skill changed and it no longer fits" if edit["why"] == sk_db.SKILL_CHANGED else edit["why"]
+        out.append(lesson_line(edit, "It is closed: %s.%s" % (
+            why, " The lesson may be suggested again." if x["again"] else "")))
     return out
 
 
@@ -615,7 +615,8 @@ def ran_out(left):
 def today_line(conn, app_run, look, read, done):
     late = sk_db.get_value(conn, app_run, "late", {})
     if not look or not look["due"]:
-        return ("No look was due in what was read today: the %s." % ran_out(sum(late.values())) if late else
+        left = sum(late.values()) if all(late.values()) else 0
+        return ("No look was due in what was read today: the %s." % ran_out(left) if late else
                 "No look was due today.")
     where = md_side(look["skill"], look["tier"])
     if read is None:
@@ -635,10 +636,15 @@ def today_line(conn, app_run, look, read, done):
         what = "no new run to read; a suggestion was tried or written again"
     after = " No change worth making." if nothing else ""
     if look["tier"] in late:  # what was left may hold more
-        times = sk_db.late_looks(conn, look["skill"], look["tier"])
-        after = " The %s, %s." % (ran_out(late[look["tier"]]),
-                                 "so it is looked at again on a later run" if times < sk_rules.MAX_LATE else
-                                 "%d looks in a row, so the next look waits %d days" % (times, sk_rules.LOOK_DAYS))
+        key = (look["skill"], look["tier"])
+        times = sk_db.late_looks(conn, *key)
+        if key in [x[:2] for x in sk_db.stopped_skills(conn)]:
+            then = ""
+        elif times < sk_rules.MAX_LATE or sk_db.rework(conn, *key) or sk_db.untested(conn, *key):
+            then = ", so it is looked at again on a later run"
+        else:
+            then = ", %d looks in a row, so the next look waits %d days" % (times, sk_rules.LOOK_DAYS)
+        after = " The %s%s." % (ran_out(late[look["tier"]]), then)
     return "Looked today at %s: %s.%s" % (where, what, after)
 
 

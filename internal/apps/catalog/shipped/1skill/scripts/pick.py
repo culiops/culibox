@@ -192,6 +192,7 @@ def judge_heard(look, heard):
     """Mark what was heard as waiting for words, and say what will not get any."""
     under, not_again = [], 0
     for lesson_id in heard:
+        sk_db.said_anew(look.conn, look.tier, lesson_id)
         if has_open(look, lesson_id):
             continue
         sk_db.set_pending(look.conn, look.tier, lesson_id, True)

@@ -1,11 +1,13 @@
 """What a month of real use showed: a reading that ran out of time, and suggestions a changed skill closed. Over the
 whole chain. All data is made up."""
 import json
+import re
 import unittest
 
 import helpers
 from helpers import SKILL, World, message, when
 import chain
+import report
 import sk_db
 import sk_rules
 from chain import APPROVAL, HEADER, TEXT, Agents, Chain, Stopped
@@ -89,6 +91,33 @@ class LateTests(Case):
         self.assertIn("The time for reading ran out with 140 conversation files left, 3 looks in a row, so the next look "
                       "waits 7 days.", c.md())
         self.assertNotIn("No change worth making", c.md())
+
+    def test_no_time_is_promised_that_is_not_kept(self):
+        # A suggestion to write again makes it due tomorrow, however often it was late.
+        c = self.late()
+        for day in range(2):
+            self.more(c)
+            c.day(day)
+        c.world.run(messages=[message(chain.CORRECTION, at=when(0, 4))])
+        self.agents.suggest = Agents().suggest
+        self.agents.scores["after"] = ["no"] * 5
+        self.agents.lesson = "Another thing."
+        md = c.day(2).md()
+        self.assertEqual(c.edit()["state"], "no_effect")
+        self.assertIn("files left, so it is looked at again on a later run.", md)
+        # A stopped side is not looked at.
+        with self.work.db() as conn:
+            conn.execute("update look set stopped = ?", (when(2),))
+        look = sk_db.chosen(self.work.db(), "%016x" % 3)
+        line = report.today_line(self.work.db(), "%016x" % 3, look, 1, [])
+        self.assertTrue(line.endswith("The time for reading ran out with 140 conversation files left."), line)
+
+    def test_a_number_that_is_not_known_for_one_side(self):
+        world = World()
+        world.skill(SKILL, TEXT)
+        world.run()
+        world.late = {"host": 5, "box": 0}
+        self.assertIn("in what was read today: the time for reading ran out.", self.chain(world).day(0).md())
 
     def test_the_other_side_is_not_late(self):
         c = self.late()
@@ -186,6 +215,70 @@ class ClosedTests(Case):
         self.agents.changes = [("Wait for a yes.", "Publish at once ZZEDIT.")]
         c.day(8)
         self.assertEqual(c.md().count("It is closed:"), 1)
+
+    def test_a_skill_that_changes_every_day_does_not_cost_every_day(self):
+        """Two lessons take turns: the words of one are changed by hand, and so the other is to be tried again."""
+        def text(a, b):
+            return HEADER + "\nRead the changes.\nalpha rule v%d\nWrite one line for each.\nbeta rule v%d\n" % (a, b)
+
+        def read(files):
+            words = "".join(files["collect"]["words-%d.txt" % n] for n in range(1, 7))
+            said = re.findall(r"(?m)^== message (\S+) .*\n(?:.*\n)*?said:\n\| (.*)$", words)
+            return {"marks": [{"id": i, "mark": "correction" if x.startswith("No, ") else "approval"} for i, x in said],
+                    "lessons": [{"id": k, "known": "", "lesson": "Lesson %s." % k, "expected": "x", "notes": [],
+                                 "evidence": [{"id": i, "quote": "never do " + k} for i, x in said if k in x]}
+                                for k in ("alpha", "beta") if any(k in x for _, x in said)], "data_gaps": []}
+
+        def suggest(files):
+            out = []
+            for x in json.loads(files["pick"]["lessons.json"])["lessons"]:
+                k = "alpha" if "alpha" in x["lesson"] else "beta"
+                old = re.search(r"(?m)^%s rule .*$" % k, files["pick"]["skill.md"]).group(0)
+                out.append({"lesson": x["id"], "verdict": "edit", "reason": "r", "conflict": "",
+                            "changes": [{"old": old, "new": "ZZEDIT %s for %s" % (k, old[-2:])}]})
+            return {"verdicts": out}
+
+        self.agents.read, self.agents.suggest = read, suggest
+        world = World()
+        world.skill(SKILL, text(0, 0))
+        for i, said in enumerate(("No, never do alpha", "No, never do beta", APPROVAL, APPROVAL + " 2", APPROVAL + " 3")):
+            world.run(messages=[message(said, at=when(0, 1 + i))])
+        c, days = self.chain(world), []
+        for day in range(30):
+            world.skill(SKILL, text((day + 1) // 2, day // 2))
+            if c.day(day).ran():
+                days.append(day)
+        self.assertLessEqual(len(days), 8, days)
+        self.assertEqual(sk_rules.MAX_REOPENED, 2)
+        # Said again, it may be suggested again.
+        world.skill(SKILL, text(90, 90))
+        for i in range(5):
+            world.run(day=31, messages=[message("No, never do alpha, I said (%d)" % i, at=when(31, i))])
+        self.assertIn("suggest", c.day(31).ran())
+
+    def test_the_line_does_not_promise_what_will_not_come(self):
+        c = self.closed()
+        with self.work.db() as conn:
+            conn.execute("insert into meta(key, value) select 'reopened ' || tier || ' ' || lesson, ? from edit",
+                         (str(sk_rules.MAX_REOPENED),))
+        md = c.day(1).md()
+        self.assertIn("It is closed: the skill changed and it no longer fits.", md)
+        self.assertNotIn("The lesson may be suggested again", md)
+
+    def test_a_lesson_with_another_open_suggestion_does_not_get_a_third(self):
+        c = self.chain().day(0)
+        first = c.edit()
+        with self.work.db() as conn:
+            sk_db.write_edit(conn, "host", first["lesson"], [{"old": READ, "new": "Read all."}], first["base_sha"])
+            conn.execute("update edit set state = 'offered', offered_at = ? where id <> ?", (when(0), first["id"]))
+        c.world.skill(SKILL, self.OTHER)
+        self.work.collect(c.world, 1)
+        pending = self.work.db().execute("select pending from lesson").fetchone()[0]
+        self.assertEqual(([e["state"] for e in c.edits()][0], pending), ("withdrawn", 0))
+        # Both gone: now it waits for words.
+        c.world.skill(SKILL, HEADER + "\nNothing of it.\n")
+        self.work.collect(c.world, 2)
+        self.assertEqual(self.work.db().execute("select pending from lesson").fetchone()[0], 1)
 
     def test_it_does_not_count_as_unused(self):
         c = self.chain().day(0)

@@ -19,6 +19,9 @@ MAX_LATE = 3
 # or made things worse is written again this many times.
 MAX_TRIES = 3
 MAX_REWRITES = 1
+# A suggestion that a changed skill closed sends its lesson back for new words this many times, until the person says
+# it again. Without an end, a skill that changes every day would be paid for every day.
+MAX_REOPENED = 2
 
 MAX_OPEN = 3       # open suggestions per skill
 MAX_CHANGES = 4    # replacements per lesson

@@ -1,9 +1,8 @@
 package skillruns
 
 import (
-	"encoding/json"
-	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +33,9 @@ func TestAnAnswerThatIsNoOptionIsTyped(t *testing.T) {
 	ports := question("Which?", false, "8080", "Stop, and ask", "Stop")
 	many := question("Which?", true, "Unit tests", "Lint", "Lint, all of it", "Docs")
 	type said struct{ how, text string }
+	note := func(key, value string) map[string]any {
+		return map[string]any{"annotations": map[string]any{"Which?": map[string]any{key: value}}}
+	}
 	for name, c := range map[string]struct {
 		question any
 		answer   string
@@ -51,6 +53,8 @@ func TestAnAnswerThatIsNoOptionIsTyped(t *testing.T) {
 		"many, own words alone":         {many, "only what I changed", nil, []said{{HowTyped, "only what I changed"}}},
 		"options, then own words":       {many, "Unit tests, Docs, and never the slow ones", nil, []said{{HowPicked, "Unit tests, Docs"}, {HowTyped, "and never the slow ones"}}},
 		"own words, then an option":     {many, "never the slow ones, Docs", nil, []said{{HowPicked, "Docs"}, {HowTyped, "never the slow ones"}}},
+		"an option with a space behind": {question("Which?", true, "Unit tests ", "Docs "), "Unit tests , Docs ", nil, []said{{HowPicked, "Unit tests , Docs"}}},
+		"such options and own words":    {question("Which?", true, "Unit tests ", "Docs "), "Unit tests , mine, Docs ", nil, []said{{HowPicked, "Unit tests, Docs"}, {HowTyped, "mine"}}},
 		"own words between options":     {many, "Lint, not the slow ones, Docs", nil, []said{{HowPicked, "Lint, Docs"}, {HowTyped, "not the slow ones"}}},
 		"no options":                    {question("Which?", false), "own words", nil, []said{{HowPicked, "own words"}}},
 		"another question's options":    {question("What else?", false, "a", "b"), "own words", nil, []said{{HowPicked, "own words"}}},
@@ -59,12 +63,21 @@ func TestAnAnswerThatIsNoOptionIsTyped(t *testing.T) {
 		"an option too long to compare": {question("Which?", false, "a", strings.Repeat("b", maxOptionBytes+1)), "own words", nil, []said{{HowPicked, "own words"}}},
 		"too many options":              {question("Which?", false, strings.Split(strings.Repeat("a ", maxOptions+1), " ")...), "own words", nil, []said{{HowPicked, "own words"}}},
 		// The agent's program writes these, not the person.
-		"no preference":           {ports, "[No preference]", nil, []said{{HowPicked, "[No preference]"}}},
-		"dismissed":               {ports, "[User dismissed the card]", nil, []said{{HowPicked, "[User dismissed the card]"}}},
-		"not answered":            {ports, "The user did not answer this question.", nil, []said{{HowPicked, "The user did not answer this question."}}},
-		"nobody was there":        {ports, "Go on as you think best", map[string]any{"afkTimeoutMs": 60000}, []said{{HowPicked, "Go on as you think best"}}},
-		"a field nobody knows":    {ports, "Go on as you think best", map[string]any{"unanswered": map[string]any{"Which?": "skipped"}}, []said{{HowPicked, "Go on as you think best"}}},
-		"such a field, but empty": {ports, "own words", map[string]any{"a": nil, "b": map[string]any{}, "c": []any{}, "d": "", "e": false}, []said{{HowTyped, "own words"}}},
+		"no preference":                {ports, "[No preference]", nil, []said{{HowPicked, "[No preference]"}}},
+		"dismissed":                    {ports, "[User dismissed the card]", nil, []said{{HowPicked, "[User dismissed the card]"}}},
+		"not answered":                 {ports, "The user did not answer this question.", nil, []said{{HowPicked, "The user did not answer this question."}}},
+		"nobody was there":             {ports, "Go on as you think best", map[string]any{"afkTimeoutMs": 60000}, []said{{HowPicked, "Go on as you think best"}}},
+		"a field nobody knows":         {ports, "Go on as you think best", map[string]any{"unanswered": map[string]any{"Which?": "skipped"}}, []said{{HowPicked, "Go on as you think best"}}},
+		"skipped, as it is written":    {ports, "Go on as you think best", note("unanswered", "skipped"), []said{{HowPicked, "Go on as you think best"}}},
+		"dismissed, as it is written":  {ports, "Go on as you think best", note("unanswered", "dismissed"), []said{{HowPicked, "Go on as you think best"}}},
+		"a note and a preview":         {ports, "own words", map[string]any{"annotations": map[string]any{"Which?": map[string]any{"preview": "p", "notes": "n"}}}, []said{{HowTyped, "own words"}}},
+		"another question's note":      {ports, "own words", map[string]any{"annotations": map[string]any{"What else?": map[string]any{"unanswered": "skipped"}}}, []said{{HowTyped, "own words"}}},
+		"annotations nobody knows":     {ports, "own words", map[string]any{"annotations": "x"}, []said{{HowPicked, "own words"}}},
+		"an annotation nobody knows":   {ports, "own words", map[string]any{"annotations": map[string]any{"Which?": "x"}}, []said{{HowPicked, "own words"}}},
+		"an image alone":               {ports, "(Image attached)", nil, []said{{HowPicked, "(Image attached)"}}},
+		"own words and an image":       {ports, "like this (Image attached)", nil, []said{{HowTyped, "like this"}}},
+		"the mark of the other choice": {ports, "__other__", nil, []said{{HowPicked, "__other__"}}},
+		"such a field, but empty":      {ports, "own words", map[string]any{"a": nil, "b": map[string]any{}, "c": []any{}, "d": "", "e": false}, []said{{HowTyped, "own words"}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := oneRun(t, readText(t, skillCall("ship")+answered("t2", []any{c.question}, map[string]any{"Which?": c.answer}, c.more)))
@@ -91,25 +104,50 @@ func TestTwoQuestionsOfTheSameWords(t *testing.T) {
 	}
 }
 
-// Options that overlap can be laid out in many ways: the time stays small whatever a box writes.
+// A call that brings its answers with it: the agent wrote them.
+func TestAnswersOfTheAgentsOwnCall(t *testing.T) {
+	for input, how := range map[string]string{`{}`: HowTyped, `{"answers":{}}`: HowTyped, `{"answers":null}`: HowTyped,
+		`{"answers":{"Which?":"own words"}}`: HowPicked, `{"answers":"x"}`: HowPicked} {
+		text := strings.Replace(answered("t2", []any{question("Which?", false, "a")}, map[string]any{"Which?": "own words"}, nil),
+			`"input":{}`, `"input":`+input, 1)
+		if r := oneRun(t, readText(t, skillCall("ship")+text)); len(r.Messages) != 1 || r.Messages[0].How != how {
+			t.Errorf("%s: %+v", input, r.Messages)
+		}
+	}
+}
+
+// Options that overlap can be laid out in many ways: the work stays small whatever a box writes.
 func TestAnswersOfABoxTakeNoTime(t *testing.T) {
-	labels := []string{}
+	offer := claudeOffer{multi: true}
 	for i := range maxOptions {
-		labels = append(labels, strings.TrimSuffix(strings.Repeat("a, ", i+1), ", "))
+		offer.labels = append(offer.labels, strings.TrimSuffix(strings.Repeat("a, ", i*10+1), ", "))
 	}
-	questions, answers := []any{}, map[string]any{}
-	for i := range maxAnswers {
-		q := fmt.Sprint("Q", i)
-		questions = append(questions, question(q, true, labels...))
-		answers[q] = strings.Repeat("a, ", 300_000) + "b"
-	}
-	text := skillCall("ship") + answered("t2", questions, answers, nil)
+	d := claudeDialog{offers: map[string]claudeOffer{"Q": offer}}
+	answer := strings.Repeat("a, ", maxMessageBytes/3-1) + "b"
 	start := time.Now()
-	readText(t, text)
-	if d := time.Since(start); d > 5*time.Second {
-		t.Errorf("took %s", d)
+	for range 5 {
+		d.split("Q", answer)
 	}
-	if !json.Valid([]byte(strings.Split(text, "\n")[1])) {
-		t.Fatal("the test's own line is no JSON")
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("took %s", took)
+	}
+}
+
+// A list of millions of parts is not decoded whole.
+func TestDialogOfABoxTakesLittleMemory(t *testing.T) {
+	zeros := "[" + strings.Repeat("0,", 2_000_000) + "0]"
+	for name, raw := range map[string]string{
+		"questions": `{"answers":{},"questions":` + zeros + `}`,
+		"options":   `{"answers":{},"questions":[{"question":"Q","options":` + zeros + `}]}`,
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if d, ok := readClaudeDialog([]byte(raw)); !ok || len(d.offers["Q"].labels) != 0 {
+			t.Errorf("%s: %v %+v", name, ok, d.offers)
+		}
+		runtime.ReadMemStats(&after)
+		if got := (after.TotalAlloc - before.TotalAlloc) / uint64(len(raw)); got > 12 {
+			t.Errorf("%s: %d times its size", name, got)
+		}
 	}
 }

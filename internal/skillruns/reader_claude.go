@@ -109,7 +109,7 @@ type claudeReader struct {
 	stop func() bool
 	out  Transcript
 	seen map[string]struct{} // record ids
-	asks map[string]bool     // question dialogs without an answer yet
+	asks map[string]bool     // question dialogs without an answer yet; true: the call brought answers (claudePrefilled)
 	last time.Time           // of the latest record
 
 	saving map[string]SavedNote // memory notes being written, by the call's id
@@ -444,7 +444,7 @@ func (c *claudeReader) assistant(l *claudeLine, at time.Time) {
 				c.unread()
 				continue
 			}
-			c.asks[b.ID] = true
+			c.asks[b.ID] = claudePrefilled(b.Input)
 		case b.Type == "tool_use" && b.Name == claudeWriteTool && c.tier == TierHost && c.only == nil:
 			c.saves(l.SessionID, b)
 		}
@@ -649,7 +649,7 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 			c.out.Saved[note] = true
 		}
 	}
-	asked := c.asks[b.ToolUseID]
+	prefilled, asked := c.asks[b.ToolUseID]
 	delete(c.asks, b.ToolUseID)
 	switch {
 	case c.open == nil:
@@ -669,6 +669,7 @@ func (c *claudeReader) result(l *claudeLine, b claudeBlock, alone bool, at time.
 			c.unread()
 			return
 		}
+		dialog.other = dialog.other || prefilled
 		pairs, whole := claudeAnswers(dialog.answers)
 		if !whole {
 			c.unread()

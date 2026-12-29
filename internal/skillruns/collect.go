@@ -390,7 +390,10 @@ func (r *reading) readRuns(p Project, want func(string) bool, startsOnly bool) [
 	for _, s := range sides { // the Host's first
 		read(s, true)
 	}
-	r.left = map[Tier]int{TierHost: len(sides[0].queue), TierBox: len(sides[1].queue)}
+	r.left = map[Tier]int{TierHost: 0, TierBox: 0}
+	if !r.unlisted { // else the number would be too low
+		r.left[TierHost], r.left[TierBox] = len(sides[0].queue), len(sides[1].queue)
+	}
 	return out
 }
 
