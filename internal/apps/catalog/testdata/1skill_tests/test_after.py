@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import unittest
+from unittest import mock
 
 import helpers
 from helpers import SKILL, World, message, when
@@ -12,6 +13,7 @@ from chain import Agents, Chain, Stopped
 import collect
 import report
 import sk_db
+import sk_rules
 import sk_text
 
 ASK, NEW_WORDS = chain.ASK
@@ -19,6 +21,14 @@ TEXT = chain.TEXT
 USED_TEXT = TEXT.replace(ASK, NEW_WORDS)
 CHANGED = TEXT + "Say when it is done.\n"
 READ = ("Read the changes.", "Read every change.")
+UNSCORED = ["yes", "yes", "yes", None, None]
+
+
+def since_part(md):
+    """The section "What happened since" of a report.md, "" for none."""
+    if "## What happened since\n\n" not in md:
+        return ""
+    return md.split("## What happened since\n\n")[1].split("\n\n## ")[0].split("\n\nA suggestion is")[0]
 
 
 class Case(unittest.TestCase):
@@ -397,6 +407,73 @@ class TryAgainTests(Case):
         self.sql("update look set stopped = ?", when(0))
         self.assertEqual(self.next_day(CHANGED), [("offered", helpers.sha(TEXT), 0)])
 
+    def sent_back(self):
+        """Offered on day 0, and the skill has another body from day 1 on."""
+        c = self.chain().day(0)
+        c.world.skill(SKILL, CHANGED)
+        return c
+
+    def test_sent_back_and_never_scored_is_offered_again(self):
+        for name, spoil in (("too few scores", lambda: self.agents.scores.update(after=UNSCORED)),
+                            ("no situations", lambda: setattr(self.agents, "scenes",
+                                                              lambda files: {"lessons": [], "normal": []}))):
+            with self.subTest(name):
+                self.setUp()
+                self.agents = Agents()
+                c = self.sent_back()
+                tested = c.findings()[0]["edit"]["lines"]
+                spoil()
+                c.day(1)
+                self.assertEqual((c.edit()["state"], c.edit()["tries"]), ("new", 2))
+                c.day(2)
+                self.assertEqual((c.edit()["state"], c.edit()["tries"], c.edit()["base_sha"]),
+                                 ("offered", 3, helpers.sha(TEXT)))
+                (found,) = c.findings()
+                self.assertEqual((found["edit"]["lines"], found["edit"]["apply"]["base"]),
+                                 (tested, helpers.file_sha(CHANGED)))
+                self.assertNotIn("set aside", c.md())
+                self.assertEqual(c.day(3).ran(), [])
+
+    def test_one_offered_before_its_text_was_kept_is_offered_again_too(self):
+        c = self.sent_back()
+        self.sql("delete from meta where key like 'offered %'")  # as a state from before has it
+        self.agents.scores["after"] = UNSCORED
+        for day in (1, 2):
+            c.day(day)
+        self.assertEqual((c.edit()["state"], c.edit()["base_sha"]), ("offered", helpers.sha(TEXT)))
+
+    def test_a_retry_that_was_scored_goes_its_usual_way(self):
+        for after, state in ((["no"] * 5, "no_effect"), (["yes", "yes", "yes", "no", "no"], "worse")):
+            with self.subTest(state):
+                self.setUp()
+                self.agents = Agents()
+                c = self.sent_back()
+                self.agents.scores = {"before": ["yes"] * 5 if state == "worse" else ["no"] * 5, "after": after}
+                c.day(1)
+                self.assertEqual(c.edit()["state"], state)
+
+    def test_rewritten_words_never_scored_are_not_offered(self):
+        c = self.sent_back()
+        self.agents.scores = {"before": ["no"] * 5, "after": ["no"] * 5}
+        c.day(1)
+        self.agents.changes = [(ASK, "Publish now ZZEDIT.")]
+        self.agents.scores["after"] = UNSCORED
+        for day in (2, 3, 4):
+            c.day(day)
+        self.assertEqual((c.edit()["state"], c.edit()["tries"], c.findings()), ("folded", 3, []))
+
+    def test_undoing_the_suggestion_it_was_written_on_is_no_change(self):
+        for name, undone, state in (("undone", True, ("offered", 0)), ("taken out by hand", False, ("new", 1))):
+            with self.subTest(name):
+                self.setUp()
+                first = self.offered(changes=(chain.ASK,))
+                self.world.skill(SKILL, USED_TEXT)
+                self.work.collect(self.world, 1, answers=[(first, "used", when(0, 30))])
+                second = self.work.suggestion(changes=(READ,), lesson="Read all.", day=1)
+                self.world.skill(SKILL, TEXT)
+                self.work.collect(self.world, 2, answers=[(first, "later", when(1, 30))] if undone else [])
+                self.assertEqual(self.rows("select state, tries from edit where id = ?", second), [state])
+
     def test_old_words_gone_is_closed_as_before(self):
         self.offered()
         self.next_day(TEXT.replace(ASK, "Wait."))
@@ -415,6 +492,18 @@ class GoesFirstTests(Case):
         self.assertEqual(self.work.collect(self.world, 1)["skill"], "zz-skill")
         # It did not get to its end: from now on it takes its turn like the others.
         self.assertEqual(self.work.collect(self.world, 2)["skill"], SKILL)
+
+    def test_the_flag_goes_with_its_suggestion(self):
+        self.work.collect(self.world, 0)
+        self.work.suggestion()
+        self.sql("update look set unfinished = 9, last_chosen = ?", when(0))  # not taken for a week
+        flags = "select key from meta where key like 'changed %'"
+        self.world.skill(SKILL, CHANGED)
+        self.work.collect(self.world, 1)
+        self.assertEqual(self.rows(flags), [("changed host release-notes",)])
+        self.world.skill(SKILL, TEXT.replace(ASK, "Wait."))  # closed: its words are gone
+        self.work.collect(self.world, 2)
+        self.assertEqual(self.rows(flags), [])
 
     def test_without_a_change_the_one_that_waited_goes(self):
         self.world.skill("zz-skill", TEXT)
@@ -462,6 +551,14 @@ class ChangeNoteTests(Case):
         edit = self.offered(changes=(chain.ASK,), tries=2)  # not sent back: its base stays the text of day 0
         self.day(1, CHANGED)
         self.assertEqual(self.day(2, CHANGED.replace(ASK, NEW_WORDS)), [("host", edit, when(2), helpers.sha(CHANGED))])
+
+    def test_the_text_before_is_one_that_lacked_the_words(self):
+        edit = self.offered(changes=(chain.ASK,))
+        self.day(1, USED_TEXT)
+        self.sql("delete from change")  # as a state from before has it
+        more = USED_TEXT + "More.\n"
+        self.assertEqual(self.day(2, more, [(edit, "used", when(0, 30))]),
+                         [("host", edit, when(0, 30), helpers.sha(TEXT))])
 
     def test_first_seen_with_the_words_already_there_the_day_before(self):
         edit = self.offered(changes=(chain.ASK,), offered=False)
@@ -521,6 +618,8 @@ class SinceTests(Case):
     def setUp(self):
         super().setUp()
         self.work.collect(self.world, 0)
+        for sha, body in (("old", TEXT), ("new", TEXT.replace(ASK, "Publish."))):
+            self.sql("insert into text(sha, skill, first_seen, body) values (?, ?, ?, ?)", sha, SKILL, when(0), body)
 
     def changed(self, tier="host", day=CHANGED_ON, **more):
         """A suggestion whose words are in the skill since `day`; returns (its id, its lesson's)."""
@@ -536,10 +635,10 @@ class SinceTests(Case):
                      tier, "r%d" % self.seq, skill, when(day), text_sha, covered)
         return "r%d" % self.seq
 
-    def again(self, lesson, run, day=AGAIN, said="never ask me", tier="host"):
+    def again(self, lesson, run, day=AGAIN, said="never ask me", tier="host", covered=1):
         line = "%s.m%d" % (run, day)
-        self.sql("insert into line(tier, id, run, how, before, text, at) values (?, ?, ?, 'typed', 'Done?', ?, ?)",
-                 tier, line, run, said, when(day))
+        self.sql("insert into line(tier, id, run, how, before, text, at, covered) "
+                 "values (?, ?, ?, 'typed', 'Done?', ?, ?, ?)", tier, line, run, said, when(day), covered)
         self.sql("insert into evidence(tier, lesson, line, quote, how, session) values (?, ?, ?, ?, 'typed', 's')",
                  tier, lesson, line, said)
 
@@ -560,9 +659,7 @@ class SinceTests(Case):
         self.runs(12, 120)
         before = self.runs(3, 117)                   # began before the change
         self.again(lesson, before, day=117)
-        unread = self.runs(2, 121, covered=0)        # no look has read these
-        self.again(lesson, unread, day=121)
-        self.runs(1, 120, tier="box")
+        self.runs(2, 121, covered=0)                 # no look has read these
         self.runs(1, 120, skill="other")
         self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\n"
                                        "Changed 28 Dec. 12 runs read since. Not seen again.")
@@ -592,12 +689,96 @@ class SinceTests(Case):
         self.assertTrue(self.since().endswith("Changed 28 Dec. No run read since.\n\n"
                                               "1 more run still used the old text."))
 
-    def test_without_an_old_text_every_run_counts(self):
+    def test_a_run_whose_text_is_not_known_is_in_no_count_of_runs_since(self):
+        _, lesson = self.changed()
+        self.runs(1, 120, text_sha="")
+        unknown = self.runs(1, self.AGAIN, text_sha="never-today")
+        self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. No run read since.\n\n"
+                                       "2 other runs used a text that is not known.")
+        # A correction in one of them is no "seen again", and no run with the new words says it was not.
+        self.again(lesson, unknown)
+        self.runs(3, 120)
+        self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 3 runs read since."
+                                       "\n\n2 other runs used a text that is not known.")
+
+    def test_the_text_before_is_old_also_when_it_is_no_longer_kept(self):
         self.changed()
-        self.sql("update change set old_sha = ''")
-        self.runs(2, 120, text_sha="")
-        self.assertIn("2 runs read since. Not seen again.", self.since())
-        self.assertNotIn("old text", self.since())
+        self.sql("update text set body = '' where sha = 'old'")
+        self.runs(1, 120, text_sha="old")
+        self.assertIn("1 more run still used the old text.", self.since())
+
+    def test_words_said_before_the_change_are_not_seen_again(self):
+        _, lesson = self.changed()
+        run = self.runs(1, 120)
+        self.again(lesson, run, day=117)  # its time says it was said before
+        self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 1 run read since.")
+
+    def test_a_run_of_which_not_all_reached_the_app_says_nothing_was_not_seen(self):
+        for column in ("left_out", "unread"):
+            with self.subTest(column):
+                self.setUp()
+                self.changed()
+                self.runs(2, 120)
+                self.sql("update run set %s = 1" % column)
+                self.runs(1, 120)
+                self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 3 runs read since.")
+
+    def test_words_of_a_run_that_began_before_are_not_quoted(self):
+        _, lesson = self.changed()
+        self.runs(2, 120)
+        self.again(lesson, self.runs(1, 117), day=121)
+        self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 2 runs read since.")
+
+    def note(self, lesson, first_seen, session):
+        ident = "n%d-%s" % (first_seen, session)
+        self.sql("insert into note(tier, id, name, sha, skill, session, text, first_seen) "
+                 "values ('host', ?, ?, 'x', ?, ?, 'It asked again.', ?)", ident, ident, SKILL, session, when(first_seen))
+        self.sql("insert into evidence(tier, lesson, note, quote, how, session) values ('host', ?, ?, '', 'note', ?)",
+                 lesson, ident, session)
+
+    def test_what_a_saved_note_says(self):
+        seen = "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 1 run read since."
+        nothing = seen + " Not seen again."
+        noted = seen + "\n\nA note was saved about it again in a session of 30 Dec:\n\n```\nIt asked again.\n```"
+        for name, first_seen, text_sha, said in (
+                ("saved before the change", 110, "new", nothing), ("of a run with the words", 122, "new", noted),
+                ("of a run with the old text", 122, "old", nothing + "\n\n1 more run still used the old text."),
+                ("of a run with a text not known", 122, "", seen + "\n\n1 other run used a text that is not known."),
+                ("of a session with no run", 122, None, seen)):
+            with self.subTest(name):
+                self.setUp()
+                _, lesson = self.changed()
+                self.runs(1, 119 if text_sha in ("old", "") else 120)
+                if text_sha in ("old", ""):
+                    self.sql("update run set start = ?", when(117))
+                    self.runs(1, 119)
+                    self.sql("insert into run(tier, id, skill, session, start, text_sha, covered) "
+                             "values ('host', 'noted', ?, 's-note', ?, ?, 1)", SKILL, when(120), text_sha)
+                elif text_sha:
+                    self.sql("update run set session = 's-note'")
+                self.note(lesson, first_seen, "s-note")
+                self.assertEqual(self.since(), said)
+
+    def test_a_box_note_of_a_session_on_the_host(self):
+        _, lesson = self.changed(tier="box")
+        self.sql("insert into run(tier, id, skill, session, start, text_sha) values ('host', 'h', ?, 's-note', ?, 'new')",
+                 SKILL, when(120))
+        self.sql("insert into note(tier, id, name, sha, skill, session, text, first_seen) "
+                 "values ('box', 'n', 'n', 'x', ?, 's-note', 'It asked again.', ?)", SKILL, when(122))
+        self.sql("insert into evidence(tier, lesson, note, quote, how, session) "
+                 "values ('box', ?, 'n', '', 'note', 's-note')", lesson)
+        self.assertIn("A note was saved about it again in a session of 30 Dec:", self.since())
+
+    def test_words_no_ended_look_has_read_are_not_quoted_and_nothing_says_they_were_not_seen(self):
+        _, lesson = self.changed()
+        self.runs(2, 120)
+        self.again(lesson, self.runs(1, 121, covered=0), day=121, covered=0)
+        self.assertEqual(self.since(), "- release-notes (Host): Ask less.\n\nChanged 28 Dec. 2 runs read since.")
+
+    def test_the_days_are_said_to_be_utc(self):
+        self.changed()
+        self.assertEqual(self.md().count("Days are in UTC."), 1)
+        self.assertTrue(self.md().endswith("\n\nDays are in UTC.\n"))
 
     def test_the_host_and_boxes_apart(self):
         _, host = self.changed()
@@ -606,9 +787,11 @@ class SinceTests(Case):
         run = self.runs(3, self.AGAIN, tier="box")
         self.again(box, run, said="put it last", tier="box")
         since = self.since()
-        self.assertIn("- release-notes (Host): Ask less.\n\nChanged 28 Dec. 2 runs read since. Not seen again.", since)
+        self.assertIn("- release-notes (Host): Ask less.\n\nChanged 28 Dec. 2 runs read since. Not seen again.\n\n"
+                      "3 runs in boxes used the new text. What was said there is not compared.", since)
         self.assertIn("- release-notes (boxes): Say less. %s\n\nChanged 28 Dec. 3 runs read since. Seen again on "
-                      "4 Jan:\n\n- the agent had said: Done?\\\n  typed, 2027-01-04: put it last" % sk_text.BOX_ONLY,
+                      "4 Jan:\n\n- the agent had said: Done?\\\n  typed, 2027-01-04: put it last\n\n"
+                      "2 runs on the Host used the new text. What was said there is not compared." % sk_text.BOX_ONLY,
                       since)
 
     def test_what_a_person_wrote_is_only_text(self):
@@ -652,6 +835,159 @@ class SinceOverTheDaysTests(Case):
         self.assertIn("read", c.ran())
         self.assertIn("Changed 1 Sep. 5 runs read since. Seen again on 9 Sep:\n\n- the agent had said: Done?\\\n"
                       "  typed, 2026-09-09: never ask me", c.md())
+
+
+class DaysCase(Case):
+    """The suggestion of day 0 is in the skill and answered "used" on day 1: "Changed 1 Sep"."""
+
+    def used(self, world=None, tier="host"):
+        c = self.chain(world).day(0)
+        self.edit = c.edit()["id"]
+        c.world.skill(SKILL, USED_TEXT)
+        c.day(1, answers=[(self.edit, "used", when(0, 30))])
+        self.head = "- release-notes (%s): Publish without asking.%s" % (
+            sk_db.SIDES[tier], "" if tier == "host" else " " + sk_text.BOX_ONLY)
+        return c
+
+    def runs(self, c, day, n=5, tier="host", correction=False, **more):
+        for i in range(n):
+            said = chain.CORRECTION + " Again." if correction and i == 0 else "%s %d/%d" % (chain.APPROVAL, day, i)
+            c.world.run(day=day, tier=tier, messages=[message(said, at=when(day, i + 1))], **more)
+
+    def assert_since(self, c, *parts):
+        self.assertEqual(since_part(c.md()), "\n\n".join((self.head,) + parts))
+
+
+class SinceTextTests(DaysCase):
+    def test_runs_on_any_text_without_the_words_are_on_the_old_one(self):
+        c = self.used()
+        second = self.work.suggestion(changes=(READ,), lesson="Read all.", day=1)
+        both = USED_TEXT.replace(*READ)
+        c.world.skill(SKILL, both)
+        answers = [(self.edit, "used", when(0, 30)), (second, "used", when(2, 30))]
+        c.day(3, answers=answers)
+        self.runs(c, 8, 3, text_sha=helpers.sha(TEXT))
+        self.runs(c, 8, 2)
+        self.runs(c, 8, 1, text_sha="")
+        self.runs(c, 8, 1, text_sha="never-today")
+        c.day(8, answers=answers)
+        counts = ("3 more runs still used the old text.", "2 other runs used a text that is not known.")
+        self.assertEqual(since_part(c.md()), "\n\n".join(
+            ("- release-notes (Host): Read all.", "Changed 3 Sep. 2 runs read since. Not seen again.") + counts +
+            ("- release-notes (Host): Publish without asking.", "Changed 1 Sep. 2 runs read since. Not seen again.")
+            + counts))
+
+
+class SinceDateTests(DaysCase):
+    def test_words_taken_out_and_put_back_are_changed_from_then(self):
+        c = self.used()
+        c.world.skill(SKILL, TEXT)
+        c.day(3)
+        c.world.skill(SKILL, USED_TEXT)
+        c.day(10)
+        self.assert_since(c, "Changed 11 Sep. No run read since.")
+
+    def test_used_it_pressed_days_before_the_words_are_there(self):
+        c = self.chain().day(0)
+        edit = c.edit()["id"]
+        answers = [(edit, "used", when(0, 30))]
+        c.day(1, answers=answers)
+        c.day(4, answers=answers)
+        c.world.skill(SKILL, USED_TEXT)
+        c.day(5, answers=answers)
+        self.assertIn("Changed 6 Sep. No run read since.", c.md())
+
+
+class SinceSeenTests(DaysCase):
+    NOTE = "It asked before publishing again."
+
+    def note_read(self):
+        """`read` answers that the saved note is this lesson once more."""
+        usual = Agents().read
+
+        def read(files):
+            out = usual(files)
+            out["lessons"] = [{"id": "L", "known": "", "lesson": self.agents.lesson, "expected": "E.", "evidence": [],
+                               "notes": [self.work.note_id(self.NOTE)]}]
+            return out
+
+        self.agents.read = read
+
+    def test_a_saved_note_of_a_session_since(self):
+        c = self.used()
+        self.runs(c, 8, 4)
+        self.runs(c, 8, 1, session="s-again")
+        c.world.note(self.NOTE, "s-again")
+        self.note_read()
+        c.day(8)
+        self.assert_since(c, "Changed 1 Sep. 5 runs read since.",
+                          "A note was saved about it again in a session of 9 Sep:", "```\n%s\n```" % self.NOTE)
+
+    def test_a_new_note_of_a_session_that_began_before(self):
+        c = self.used()
+        self.runs(c, 8)
+        c.world.note(self.NOTE, "session-1")
+        self.note_read()
+        c.day(8)
+        self.assert_since(c, "Changed 1 Sep. 5 runs read since.")
+
+    def test_a_correction_read_in_a_run_that_did_not_fit_whole(self):
+        c = self.used()
+        big = [message("y" * 39000 + str(i), at=when(8, 2 + i)) for i in range(7)]
+        c.world.run(day=8, messages=[message(chain.CORRECTION + " Again.", at=when(8, 1))] + big)
+        self.runs(c, 9, 4)
+        c.day(10)
+        self.assertEqual(self.rows("select covered from run order by rowid desc limit 5")[-1], (0,))
+        self.assert_since(c, "Changed 1 Sep. 4 runs read since. Seen again on 9 Sep:",
+                          "- the agent had said: Done?\\\n  typed, 2026-09-09: never ask me")
+
+    def test_a_quote_stays_when_newer_messages_pass_the_cap(self):
+        with mock.patch.object(sk_rules, "MAX_LINES", 8):
+            c = self.used()
+            self.runs(c, 8, correction=True)
+            c.day(8)
+            self.assertIn("Seen again on 9 Sep:", since_part(c.md()))
+            self.runs(c, 9, 12)
+            c.day(9)
+            self.assert_since(c, "Changed 1 Sep. Seen again on 9 Sep:",
+                              "- the agent had said: Done?\\\n  typed, 2026-09-09: never ask me",
+                              "Some messages since then are no longer kept.")
+
+    def test_messages_dropped_after_a_look_read_them_are_no_loss(self):
+        with mock.patch.object(sk_rules, "MAX_LINES", 8):
+            c = self.used()
+            self.runs(c, 8)
+            c.day(8)
+            self.runs(c, 16, 6)
+            c.day(16)
+            # The newest 8, and the one the suggestion was made from.
+            self.assertEqual(self.rows("select count(*) from line"), [(9,)])
+            self.assert_since(c, "Changed 1 Sep. 11 runs read since. Not seen again.")
+
+    def test_messages_dropped_unread_say_nothing_was_not_seen(self):
+        with mock.patch.object(sk_rules, "MAX_LINES", 8):
+            c = self.used()
+            self.runs(c, 2, 10, correction=True)
+            self.runs(c, 3, 5)
+            c.day(8)
+            self.assert_since(c, "Changed 1 Sep. 5 runs read since.", "Some messages since then are no longer kept.")
+
+
+class SinceSidesTests(DaysCase):
+    def test_boxes_beside_a_host_change(self):
+        c = self.used()
+        self.runs(c, 2, 4, tier="box")
+        self.runs(c, 2, 1, tier="box", text_sha=helpers.sha(TEXT))
+        c.day(2)
+        self.assert_since(c, "Changed 1 Sep. No run read since.",
+                          "4 runs in boxes used the new text. What was said there is not compared.")
+
+    def test_the_host_beside_a_box_change(self):
+        c = self.used(chain.started(World(), tier="box"), tier="box")
+        self.runs(c, 2, 1)
+        c.day(2)
+        self.assert_since(c, "Changed 1 Sep. No run read since.",
+                          "1 run on the Host used the new text. What was said there is not compared.")
 
 
 # ---- a state from slice 1 ----

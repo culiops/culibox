@@ -235,12 +235,23 @@ def note_changes(conn, before, now):
             key, used = (e["tier"], e["id"]), e["answer"] == sk_db.USED
             noted = conn.execute("select 1 from change where tier = ? and edit = ?", key).fetchone()
             base = "" if noted or used else sk_db.kept_text(conn, name, e["base_sha"])
-            if not words_in(sk_db.changes(e), today, base):
+            changes, without = sk_db.changes(e), "without %s %s" % key
+            if not words_in(changes, today, base):
                 conn.execute("delete from change where tier = ? and edit = ?", key)
+                conn.execute("insert or replace into meta(key, value) values (?, ?)", (without, now))
             elif not noted:
-                old = next((x for x in (before.get(name), e["base_sha"]) if x and x != row["sha"]), "")
-                conn.execute("insert into change(tier, edit, at, old_sha) values (?, ?, ?, ?)",
-                             key + (used and e["answered_at"] or now, old))
+                old = next((x for x in (before.get(name), e["base_sha"])
+                            if x and x != row["sha"] and lacks(conn, name, x, changes)), "")
+                # An answer says when only if the words were not read missing after it.
+                missing = conn.execute("select value from meta where key = ?", (without,)).fetchone()
+                at = e["answered_at"] if used and e["answered_at"] > (missing[0] if missing else "") else now
+                conn.execute("insert into change(tier, edit, at, old_sha) values (?, ?, ?, ?)", key + (at, old))
+
+
+def lacks(conn, skill, sha, changes):
+    """Whether the version of that sha is kept and does not hold the words."""
+    body = sk_db.kept_text(conn, skill, sha)
+    return body is not None and not words_in(changes, body, "")
 
 
 def body_of(text):
@@ -248,16 +259,23 @@ def body_of(text):
 
 
 def used_since(conn, edit, tried, today):
-    """Whether the body of today is the one the edit was tried on with nothing but other suggestions made in it. They
-    are made here one after another, oldest first, each or not: an answer "used" alone does not say its words are in."""
+    """Whether the body of today is the one the edit was tried on with nothing but other suggestions made in it, or
+    taken back out of it. Each is done here one after another, oldest first, or not: an answer "used" alone does not say
+    its words are in."""
+    own = "from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
     rows = conn.execute(
-        "select e.changes_json from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
+        "select e.changes_json, coalesce(c.at, e.answered_at) as at, 0 as back " + own +
         "left join change c on c.tier = e.tier and c.edit = e.id where l.skill = ? and e.target = '' "
-        "and (e.answer = ? or c.edit is not null) order by coalesce(c.at, e.answered_at) desc limit ?",
-        (edit["skill"], sk_db.USED, sk_rules.USED_SINCE)).fetchall()
+        "and (e.answer = ? or c.edit is not null) "
+        "union all select e.changes_json, m.value, 1 " + own +
+        "join meta m on m.key = 'undone ' || e.tier || ' ' || e.id where l.skill = ? and e.target = '' "
+        "order by at desc limit ?",
+        (edit["skill"], sk_db.USED, edit["skill"], sk_rules.USED_SINCE)).fetchall()
     texts = {body_of(tried)}
     for row in reversed(rows):
-        changes = json.loads(row[0])
+        changes = json.loads(row["changes_json"])
+        if row["back"]:
+            changes = [{"old": c["new"], "new": c["old"]} for c in changes]
         texts |= {sk_text.made(changes, t) for t in texts} - {None}
     return sk_text.fold(body_of(today)) in {sk_text.fold(t) for t in texts}
 
@@ -280,6 +298,7 @@ def try_again(conn):
             tried = sk_db.kept_text(conn, row["name"], e["base_sha"])
             if tried is not None and used_since(conn, e, tried, today):
                 continue
+            sk_db.keep_offered_on(conn, e["tier"], e["id"], e["base_sha"])
             conn.execute("update edit set state = ?, base_sha = ?, tries = tries + 1 where tier = ? and id = ?",
                          (sk_db.NEW, row["sha"], e["tier"], e["id"]))
             conn.execute("insert or replace into meta(key, value) values (?, '')", (changed_key(row["name"], e["tier"]),))
@@ -289,6 +308,17 @@ def changed_key(skill, tier):
     return "changed %s %s" % (tier, skill)
 
 
+def drop_changed_keys(conn):
+    """A look goes first for a suggestion that was sent back: not once none of its side is waiting to be tried."""
+    conn.execute("delete from meta where key like 'changed %' and key not in (select 'changed ' || e.tier || ' ' || "
+                 "l.skill from edit e join lesson l on l.tier = e.tier and l.id = e.lesson "
+                 "where e.state = 'new' and e.offered_at <> '')")
+
+
+# Whether this line is why a lesson is one whose words are in the skill: "What happened since" quotes it.
+_SINCE = ("exists(select 1 from evidence v join edit e on e.tier = v.tier and e.lesson = v.lesson "
+          "join change c on c.tier = e.tier and c.edit = e.id where v.tier = line.tier and v.line = line.id)")
+
 # Whether an open suggestion uses this line or note.
 _USED = ("exists(select 1 from evidence v join edit e on e.tier = v.tier and e.lesson = v.lesson "
          "where v.tier = {table}.tier and v.{table} = {table}.id and e.state in ('new', 'offered', 'no_effect', 'worse'))")
@@ -296,12 +326,13 @@ _USED = ("exists(select 1 from evidence v join edit e on e.tier = v.tier and e.l
 
 def drop_over_cap(conn, app_run):
     """Delete the lines over MAX_LINES of one skill and side. A record still on the disk brings them back the next
-    day, so each side keeps the time of the newest line it dropped: only what is newer is said."""
+    day, so each side keeps the time of the newest line it dropped: only what is newer is said. It also keeps the time
+    of the newest one dropped unread, for "What happened since"."""
     rows = conn.execute(
         "select line.rowid, r.skill, line.tier, line.at, line.covered from line join run r on r.tier = line.tier "
         "and r.id = line.run where line.rowid in (select rowid from (select l.rowid as rowid, row_number() over "
         "(partition by r.skill, l.tier order by l.at desc, l.rowid desc) as n from line l join run r "
-        "on r.tier = l.tier and r.id = l.run) where n > ?) and not " + _USED.format(table="line"),
+        "on r.tier = l.tier and r.id = l.run) where n > ?) and not " + _USED.format(table="line") + " and not " + _SINCE,
         (sk_rules.MAX_LINES,)).fetchall()
     sides = collections.defaultdict(list)
     for r in rows:
@@ -311,9 +342,13 @@ def drop_over_cap(conn, app_run):
         key = "over_cap %s %s" % (tier, skill)
         row = conn.execute("select value from meta where key = ?", (key,)).fetchone()
         said = row[0] if row else ""
-        unread += sum(not r["covered"] and r["at"] > said for r in dropped)
+        fresh = [r["at"] for r in dropped if not r["covered"] and r["at"] > said]
+        unread += len(fresh)
         conn.execute("insert or replace into meta(key, value) values (?, ?)",
                      (key, max([said] + [r["at"] for r in dropped])))
+        if fresh:  # newer than `said`, so newer than any kept before
+            conn.execute("insert or replace into meta(key, value) values (?, ?)",
+                         ("unread_cap %s %s" % (tier, skill), max(fresh)))
     conn.executemany("delete from line where rowid = ?", [(r["rowid"],) for r in rows])
     if unread:
         was, them = ("was", "it") if unread == 1 else ("were", "them")
@@ -564,6 +599,7 @@ def main(clock=time.time):
         note_changes(conn, before, now)
         sk_db.stop_unused(conn, now)
         try_again(conn)
+        drop_changed_keys(conn)
         prune(conn, app_run, today_notes, cutoff)
         say_not_read(conn, app_run, index["not_read"])
         look = sk_db.chosen(conn, app_run)

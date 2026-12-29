@@ -5,7 +5,9 @@ in its key, and the foreign keys carry it, so a box line cannot be joined to a H
 
 meta: the schema version, and for each skill and side the time of the newest line dropped over the cap, and
   whether a changed text sent a suggestion back and its look was not chosen since; for each edit that was offered,
-  whose the skill was and the sha of the text, as it was last offered.
+  whose the skill was and the sha of the text, as it was last offered. For "What happened since" and what goes with
+  it: for a suggestion whose words were not in the skill, when that was last read; for one the person took back,
+  when; and for each skill and side the time of the newest message dropped over the cap before any look read it.
 skill: the picked skills as of today: the sha of today's text ("" when it was not read), whose it is, and whether
   a box can write its file, or has. A skill no longer picked stays, with picked 0.
 skill_file: CuliBox's digest of the bytes of each skill's file of today, as it came.
@@ -456,6 +458,17 @@ def offer(conn, tier, edit_id, now):
                  "where e.tier = ? and e.id = ?", (_offered_key(tier, edit_id), tier, edit_id))
 
 
+def keep_offered_on(conn, tier, edit_id, sha):
+    """Before an offered edit is sent back to be tried: the text its test was made on, when offer() has not kept it."""
+    conn.execute("insert or ignore into meta(key, value) values (?, ?)", (_offered_key(tier, edit_id), " " + sha))
+
+
+def offer_again(conn, tier, edit_id, tries):
+    """Offer once more an edit that was sent back and could not be tried: with the test it has, on that text."""
+    conn.execute("update edit set state = 'offered', tries = ?, base_sha = ? where tier = ? and id = ?",
+                 (tries, offered_on(conn, tier, edit_id)[1], tier, edit_id))
+
+
 def apply_answers(conn, answers):
     """Used it / Not useful answer a suggestion, a later one replaces an earlier one. Later opens again one that was
     used, and changes nothing else. answers is sk_io.read_feedback()."""
@@ -465,8 +478,12 @@ def apply_answers(conn, answers):
                          "where id = ? and (answer = '' or answered_at < ?)", (answer, at, finding, at))
         elif answer == LATER:
             # CuliBox holds one answer a suggestion: a "later" not older than the "used" kept here has replaced it.
-            conn.execute("update edit set state = 'offered', answer = '', answered_at = '' "
-                         "where id = ? and answer = ? and answered_at <= ?", (finding, USED, at))
+            # That it was taken back is kept: a text without its words is then one the person clicked for.
+            taken_back = "where id = ? and answer = ? and answered_at <= ?"
+            conn.execute("insert or replace into meta(key, value) select 'undone ' || tier || ' ' || id, ? from edit "
+                         + taken_back, (at, finding, USED, at))
+            conn.execute("update edit set state = 'offered', answer = '', answered_at = '' " + taken_back,
+                         (finding, USED, at))
 
 
 # Stopping a look whose suggestions are not used.

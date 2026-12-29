@@ -112,3 +112,5 @@ Write one line for each, the newest first.
 A suggestion is tested in words only: the test does not see your machine, your files or your tools.
 
 Your own rules for all projects are not read.
+
+Days are in UTC.

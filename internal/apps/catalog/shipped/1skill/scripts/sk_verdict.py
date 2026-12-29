@@ -7,7 +7,8 @@ once, on a later run, and folded after that. With fewer than 4 scored situations
 not scored where the edit would be offered, it is not tested: it stays new, and after 3 such tries it is folded. So is
 one `scenes` was asked about and `cast` could not cast: what can never be cast would be asked about for ever, and hold
 a place. An edit that the room, the money or the time did not reach is not counted, unless it was first in the list,
-so that the count cannot stand still. A run that failed never gets to `report`, so it counts nothing."""
+so that the count cannot stand still. A run that failed never gets to `report`, so it counts nothing. One that was
+offered, sent back to be tried on a changed text and never scored there is offered again after its last try."""
 import json
 
 import sk_db
@@ -65,9 +66,14 @@ def failed_answer(kept, found, state):
 def count_try(conn, tier, row):
     """One try that ended without a verdict; returns what the edit is now, "folded" or "untested"."""
     tries = row["tries"] + 1
-    folded = tries >= sk_rules.MAX_TRIES
-    sk_db.set_tried(conn, tier, row["id"], sk_db.FOLDED if folded else sk_db.NEW, tries)
-    return sk_db.FOLDED if folded else UNTESTED
+    spent = tries >= sk_rules.MAX_TRIES
+    # A new edit that holds what a test said was offered and sent back (a rewrite clears it): that test still stands.
+    said = row["tries_json"]
+    if spent and said:
+        sk_db.offer_again(conn, tier, row["id"], tries)
+        return sk_db.OFFERED
+    sk_db.set_tried(conn, tier, row["id"], sk_db.FOLDED if spent else sk_db.NEW, tries, said)
+    return sk_db.FOLDED if spent else UNTESTED
 
 
 def count_uncast(conn, tier, uncast):
