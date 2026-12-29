@@ -343,6 +343,25 @@ func TestFindSkillNotRead(t *testing.T) {
 		}, errLate},
 		{"no file left to open", failOpen(syscall.EMFILE), syscall.EMFILE},
 		{"a failing disk", failOpen(syscall.EIO), syscall.EIO},
+		{"a dead mount", failOpen(syscall.ENOTCONN), syscall.ENOTCONN},
+		{"not allowed", failOpen(syscall.EACCES), syscall.EACCES},
+		{"a folder on the way that may not be opened", func(t *testing.T, w *world, _ *Project) {
+			locked(t, filepath.Join(w.data, "accounts", "work", "claude"), 0o000)
+		}, syscall.EACCES},
+		// The link is refused for its form, but where it leads is what tells whose
+		// the project's skill is.
+		{"an account links into a folder that may not be opened", func(t *testing.T, w *world, _ *Project) {
+			kit := filepath.Join(w.home, "kit")
+			w.link(filepath.Join(kit, "skills"), filepath.Join(w.data, "accounts", "work", "claude", "skills"))
+			locked(t, kit, 0o000)
+		}, syscall.EACCES},
+		// The person's own link to the project is judged with the records of the
+		// boxes' work.
+		{"the records of box work cannot be read", func(_ *testing.T, w *world, p *Project) {
+			p.Folder = filepath.Join(w.home, "short")
+			w.link(w.proj, p.Folder)
+			w.write(filepath.Join(w.data, "clone-imports"), "")
+		}, errUntold},
 		{"the list of box folders cannot be read", func(_ *testing.T, w *world, _ *Project) {
 			w.mkdir(filepath.Join(w.data, "clone-dirs"))
 		}, nil},
@@ -362,16 +381,149 @@ func TestFindSkillNotRead(t *testing.T) {
 		})
 	}
 
-	// A file that may not be opened is the file's own state.
-	t.Run("not allowed", func(t *testing.T) {
-		w := newWorld(t)
-		w.write(shipAt(w.proj), body)
-		p := w.project()
-		failOpen(syscall.EACCES)(t, w, &p)
-		if _, err := w.find(p, "ship", WhoseProject, sha(body)); !errors.Is(err, ErrSkillNotWritable) {
-			t.Errorf("%v", err)
+	// What says that the name is another thing is the file's own state.
+	for _, errno := range []syscall.Errno{syscall.ELOOP, syscall.ENOTDIR, syscall.ENXIO} {
+		t.Run("another form: "+errno.Error(), func(t *testing.T) {
+			w := newWorld(t)
+			w.write(shipAt(w.proj), body)
+			failOpen(errno)(t, w, nil)
+			if _, err := w.find(w.project(), "ship", WhoseProject, sha(body)); !errors.Is(err, ErrSkillNotWritable) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+}
+
+// locked gives path the mode, until the test ends.
+func locked(t *testing.T, path string, mode fs.FileMode) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("root opens it all the same")
+	}
+	if err := errors.Join(os.MkdirAll(path, 0o755), os.Chmod(path, mode)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o755) })
+}
+
+// Whose a project's skill is, and whether there is a second copy, is told from
+// the accounts too: without their list nothing is.
+func TestFindSkillAccountsNotListed(t *testing.T) {
+	body := skillFile("ship", "Ship it.")
+	// moved puts path elsewhere and a link to it in its place.
+	moved := func(w *world, path string) {
+		away := filepath.Join(w.root, "away")
+		if err := os.Rename(path, away); err != nil {
+			w.t.Fatal(err)
 		}
-	})
+		w.link(away, path)
+	}
+	for _, c := range []struct {
+		name string
+		lay  func(t *testing.T, w *world, accounts string)
+	}{
+		{"not to be opened", func(t *testing.T, _ *world, accounts string) { locked(t, accounts, 0o000) }},
+		{"listed but not looked into", func(t *testing.T, _ *world, accounts string) { locked(t, accounts, 0o400) }},
+		{"a link", func(_ *testing.T, w *world, accounts string) { moved(w, accounts) }},
+		{"an account that is a link", func(_ *testing.T, w *world, accounts string) { moved(w, filepath.Join(accounts, "work")) }},
+		{"more than are listed", func(t *testing.T, w *world, accounts string) {
+			was := maxAccountEntries
+			t.Cleanup(func() { maxAccountEntries = was })
+			maxAccountEntries = 1
+			w.mkdir(filepath.Join(accounts, "second"))
+		}},
+	} {
+		for _, asked := range []struct {
+			whose string
+			lay   func(w *world, p *Project, project, person string)
+		}{
+			// An account's own skill, as it was.
+			{WhosePerson, func(w *world, _ *Project, _, _ string) {
+				w.write(filepath.Join(w.data, "accounts", "work", "claude", "skills", "ship", "SKILL.md"), body)
+			}},
+			// The project's skill, which an account's skills are a link to.
+			{WhoseProject, accountLinked(body)},
+		} {
+			t.Run(c.name+", "+asked.whose, func(t *testing.T) {
+				w := newWorld(t)
+				p := w.project()
+				asked.lay(w, &p, shipAt(w.proj), shipAt(w.home))
+				c.lay(t, w, filepath.Join(w.data, "accounts"))
+				f, err := w.find(p, "ship", asked.whose, sha(body))
+				if f != nil || err == nil || !noneOfThree(err) {
+					t.Fatalf("got %v (file %v)", err, f != nil)
+				}
+				if strings.Contains(err.Error(), w.root) {
+					t.Errorf("the error holds a path: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// An editor saves by renaming a new file over the old one. That gives the file
+// another number while it is looked for, and changes nothing of whose it is.
+func TestFindSkillSavedMeanwhile(t *testing.T) {
+	body := skillFile("ship", "Ship it.")
+	linked := func(w *world, _ *Project, project, person string) {
+		w.write(project, body)
+		w.link(project, person)
+	}
+	for _, c := range []struct {
+		name  string
+		lay   func(w *world, p *Project, project, person string)
+		at    int // the open of a skill's file before which it is saved
+		whose string
+		want  error
+	}{
+		{"the home as the project, at the first open", inHome(body), 1, WhoseProject, ErrSkillNotWritable},
+		{"the home as the project, at the second open", inHome(body), 2, WhoseProject, ErrSkillNotWritable},
+		{"the home as the project, the person's, at the first open", inHome(body), 1, WhosePerson, nil},
+		{"the home as the project, the person's, at the second open", inHome(body), 2, WhosePerson, nil},
+		{"the home's file is a link to the project's", linked, 1, WhoseProject, ErrSkillNotWritable},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			p := w.project()
+			c.lay(w, &p, shipAt(w.proj), shipAt(w.home))
+			saved := shipAt(p.Folder)
+			was, opens := openSkillFile, 0
+			t.Cleanup(func() { openSkillFile = was })
+			openSkillFile = func(root *os.Root, name string, flag int, mode fs.FileMode) (*os.File, error) {
+				if opens++; opens == c.at {
+					if err := os.Rename(w.write(saved+".swp", body), saved); err != nil {
+						t.Error(err)
+					}
+				}
+				return was(root, name, flag, mode)
+			}
+			f, err := w.find(p, "ship", c.whose, sha(body))
+			if opens < c.at || !errors.Is(err, c.want) || (err == nil) != (f != nil) {
+				t.Errorf("got %v (file %v) after %d opens, want %v", err, f != nil, opens, c.want)
+			}
+		})
+	}
+}
+
+// A look that failed is told apart from one that found a box's link.
+func TestBoxTurnSaysWhenItCouldNotLook(t *testing.T) {
+	w := newWorld(t)
+	shut := filepath.Join(w.home, "shut")
+	w.mkdir(filepath.Join(shut, "in"))
+	locked(t, shut, 0o000)
+	r, err := w.c.newReading(context.Background(), w.project())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		path   string
+		untold bool
+	}{{filepath.Join(shut, "in"), true}, {filepath.Join(w.home, "gone", "in"), false}} {
+		r.untold = false
+		if _, ok := r.boxTurn(c.path, c.path); ok || r.untold != c.untold {
+			t.Errorf("%s: ok %v, untold %v", filepath.Base(filepath.Dir(c.path)), ok, r.untold)
+		}
+	}
 }
 
 func noneOfThree(err error) bool {

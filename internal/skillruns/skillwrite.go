@@ -33,22 +33,39 @@ var (
 // errNotPlain is a name that is not the real folder or the plain file it has to be.
 var errNotPlain = errors.New("skillruns: not a folder or a file of its own")
 
-// errBoxesUnread stops a search: without the list of what boxes can write, no
-// place can be judged.
-var errBoxesUnread = errors.New("skillruns: the list of folders a box can write could not be read")
+// errBoxesUnread and errAccountsUnlisted stop a search: without the list of
+// what boxes can write no place can be judged, and without the accounts it is not
+// known whose a file is, nor whether there is a second one. errUntold is a place
+// that could not be judged.
+var (
+	errBoxesUnread      = errors.New("skillruns: the list of folders a box can write could not be read")
+	errAccountsUnlisted = errors.New("skillruns: the agent accounts could not be listed")
+	errUntold           = errors.New("skillruns: whether a box can write the skill could not be told")
+)
 
-// cannotRead is err as "could not be read", when it says nothing of what a file
-// or a folder is: the system ran out of something, or the disk failed. ok is
-// false for any other. The error holds no path.
+// cannotRead is err as "could not be read". ok is false when err says what is
+// there: nothing, or another thing than the folder or the file it has to be.
+// Whatever else it is says nothing of the skill.
 func cannotRead(err error) (error, bool) {
-	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		switch errno {
-		case syscall.EMFILE, syscall.ENFILE, syscall.ENOMEM, syscall.EIO, syscall.ESTALE, syscall.ETIMEDOUT, syscall.EINTR, syscall.EAGAIN:
-			return fmt.Errorf("skillruns: the skill's file could not be read: %w", errno), true
+	// ENXIO is how a socket or a device answers an open.
+	for _, says := range []error{fs.ErrNotExist, errNotPlain, syscall.ELOOP, syscall.ENOTDIR, syscall.ENXIO} {
+		if err == nil || errors.Is(err, says) {
+			return nil, false
 		}
 	}
-	return nil, false
+	if errors.Is(err, errUntold) {
+		return errUntold, true // it was not the file
+	}
+	return unreadable(err), true
+}
+
+// unreadable is err without the path it may name.
+func unreadable(err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return fmt.Errorf("skillruns: the skill's file could not be read: %w", errno)
+	}
+	return errors.New("skillruns: the skill's file could not be read")
 }
 
 // SkillFile is a skill's file, found and held open for one Replace.
@@ -57,11 +74,11 @@ type SkillFile struct {
 	SHA   string // their SHA-256, in hex: Skill.FileSHA
 	Place string // as Skill.Place
 
-	base  string   // the folder it was reached from, its links resolved
-	parts []string // from base to the skill's folder
-	dir   *os.Root // the skill's folder, as it was opened
-	mode  fs.FileMode
-	info  fs.FileInfo // of the file
+	base   string      // the folder it was reached from, its links resolved
+	parts  []string    // from base to the skill's folder
+	dir    *os.Root    // the skill's folder, as it was opened
+	folder fs.FileInfo // of dir
+	mode   fs.FileMode
 }
 
 // Close lets the skill's folder go.
@@ -79,10 +96,10 @@ type skillPlace struct {
 
 // FindSkill finds the file of the skill name whose digest is one of accept, for
 // the owner whose: WhoseProject looks in the project's skills folder,
-// WhosePerson in the home's and in each account's (claudeWritePlaces). A file
-// that a person's place leads to is the person's, by whatever name it is reached,
-// as every project loads it: it is not given as the project's, so no skill is
-// when the project's folder is the home.
+// WhosePerson in the home's and in each account's (claudeWritePlaces). A skill
+// in a folder that a person's place leads to is the person's, by whatever name it
+// is reached, as every project loads it: it is not given as the project's, so no
+// skill is when the project's folder is the home.
 //
 // A file is written only when it is a regular file with one name that its owner
 // may write, of at most maxLoadedBytes, without a byte-order mark or CRLF line
@@ -97,12 +114,13 @@ type skillPlace struct {
 // different ones are ErrSkillTwice: which one an agent loads is not known. The
 // one that counts is returned when it is whose. Otherwise the places of whose
 // alone decide: ErrSkillNotWritable when one holds the name in a form that is
-// refused (an account's link to a file judged in the home is none),
+// refused (an account's link into a folder judged in the home is none),
 // ErrSkillChanged else. A plugin's skill, no skill's name or another whose is
 // ErrSkillNotWritable.
 //
 // Any other error says nothing of the skill: the time for reading ran out, the
-// caller left, or a list or a file could not be read.
+// caller left, or something could not be read: the list of box folders or of
+// agent accounts, what tells whether a box can write a place, or a file.
 //
 // On a disk that folds case (macOS) a Skill.md or a .Claude is found, as an
 // agent there finds it, and Replace writes over that same file; how its name is
@@ -123,23 +141,20 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 	if r.fence.unsure {
 		return nil, errBoxesUnread
 	}
+	if r.accountsUnlisted {
+		return nil, errAccountsUnlisted
+	}
 	r.deadline = r.until
 	places := r.claudeWritePlaces(p, name)
-	var persons []fs.FileInfo // what the person's places lead to
-	for _, at := range places {
-		if at.whose == WhosePerson {
-			if fi, err := os.Stat(at.file()); err == nil {
-				persons = append(persons, fi)
-			}
-		}
-	}
 	var (
-		found  *SkillFile
-		first  fs.FileInfo // of the first file with a digest of accept
-		twice  bool
-		unread error
-		plain  []fs.FileInfo // the person's files in a form that is written
-		odd    []skillPlace  // the places of whose that are refused
+		found     *SkillFile
+		first     fs.FileInfo // the folder of the first file with a digest of accept
+		twice     bool
+		unread    error
+		plain     []fs.FileInfo // the folders of the person's files in a form that is written
+		project   fs.FileInfo   // the folder of the project's, when it is in such a form
+		projectAt skillPlace
+		odd       []skillPlace // the places of whose that are refused
 	)
 	for _, at := range places {
 		if r.late() {
@@ -154,25 +169,34 @@ func (c Collector) FindSkill(ctx context.Context, p Project, name, whose string,
 			}
 			continue
 		}
-		owner := at.whose
-		if isOneOf(f.info, persons) {
-			owner = WhosePerson
-		}
 		if at.whose == WhosePerson {
-			plain = append(plain, f.info)
-		} else if owner != at.whose && whose == at.whose {
-			odd = append(odd, at) // reached as the project's, but the person's
-		}
-		accepted := slices.Contains(accept, f.SHA)
-		if accepted && first == nil {
-			first = f.info
-		} else if accepted {
-			twice = twice || !os.SameFile(first, f.info)
-		}
-		if accepted && found == nil && at.whose == whose && owner == whose {
-			found = f
+			plain = append(plain, f.folder)
 		} else {
-			f.Close()
+			project, projectAt = f.folder, at
+		}
+		if slices.Contains(accept, f.SHA) {
+			if first == nil {
+				first = f.folder
+			} else if !os.SameFile(first, f.folder) {
+				twice = true
+			}
+			if found == nil && at.whose == whose {
+				found = f
+				continue
+			}
+		}
+		f.Close()
+	}
+	// Asked when every file is open, and of folders, which a save by rename keeps.
+	persons, err := ledTo(places)
+	if err != nil {
+		unread = err
+	}
+	if whose == WhoseProject && project != nil && isOneOf(project, persons) {
+		odd = append(odd, projectAt) // reached as the project's, but the person's
+		if found != nil {
+			found.Close()
+			found = nil
 		}
 	}
 	switch {
@@ -207,16 +231,44 @@ func isOneOf(fi fs.FileInfo, files []fs.FileInfo) bool {
 	return slices.ContainsFunc(files, func(o fs.FileInfo) bool { return os.SameFile(fi, o) })
 }
 
-// leadsToOneOf reports that path, its links followed, is one of files, as an
-// account's link to the home's skills is. Nothing is read by it. It is asked of
-// an account's place alone, whose links are CuliBox's.
-func leadsToOneOf(path string, files []fs.FileInfo) bool {
-	fi, err := os.Stat(path)
-	return err == nil && isOneOf(fi, files)
+// folderLedTo is the folder that the file at path really is in, its links
+// followed. Nothing is read.
+func folderLedTo(path string) (fs.FileInfo, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	return os.Stat(filepath.Dir(real))
+}
+
+// ledTo is the folders that the person's places lead to. A place that leads
+// nowhere is passed over; one that cannot be followed is an error, as it may lead
+// to the project's skill.
+func ledTo(places []skillPlace) (folders []fs.FileInfo, err error) {
+	for _, at := range places {
+		if at.whose != WhosePerson {
+			continue
+		}
+		switch fi, err := folderLedTo(at.file()); {
+		case err == nil:
+			folders = append(folders, fi)
+		case !absent(err):
+			return folders, unreadable(err)
+		}
+	}
+	return folders, nil
+}
+
+// leadsToOneOf reports that path leads into one of folders, as an account's link
+// to the home's skills does. It is asked of an account's place alone, whose links
+// are CuliBox's.
+func leadsToOneOf(path string, folders []fs.FileInfo) bool {
+	fi, err := folderLedTo(path)
+	return err == nil && isOneOf(fi, folders)
 }
 
 // openSkill opens the skill's file at one place. fs.ErrNotExist says the place
-// holds no file of that name; an error that cannotRead knows, that it could not
+// holds no file of that name; an error that cannotRead takes, that it could not
 // be told; any other, that it holds one in a form that is not written.
 func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 	// A link on the way to nothing is no skill that is refused.
@@ -228,12 +280,16 @@ func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 		return nil, err
 	}
 	b, fi, err := readSkill(dir, claudeSkillFile)
+	var folder fs.FileInfo
+	if err == nil {
+		folder, err = dir.Stat(".")
+	}
 	if err != nil {
 		dir.Close()
 		return nil, err
 	}
 	return &SkillFile{Text: string(b), SHA: fileSHA(b), Place: r.place(filepath.Join(base, filepath.Join(at.parts...)), false),
-		base: base, parts: at.parts, dir: dir, mode: fi.Mode().Perm(), info: fi}, nil
+		base: base, parts: at.parts, dir: dir, folder: folder, mode: fi.Mode().Perm()}, nil
 }
 
 // openPlace opens the skill's folder at a place, and says the base it was reached
@@ -244,11 +300,20 @@ func (r *reading) openSkill(at skillPlace) (*SkillFile, error) {
 func (r *reading) openPlace(at skillPlace) (base string, dir *os.Root, err error) {
 	open := func() (string, *os.Root, error) {
 		spelled := filepath.Clean(at.base)
-		base := resolved(spelled)
-		file := filepath.Join(base, filepath.Join(at.parts...), claudeSkillFile)
+		base, err := filepath.EvalSymlinks(spelled)
+		if err != nil {
+			return "", nil, err
+		}
+		if r.fence.holds(filepath.Join(base, filepath.Join(at.parts...), claudeSkillFile)) {
+			return "", nil, errNotPlain
+		}
 		// The links on the way to base are judged as for reading; below it there
 		// is none.
-		if _, ok := r.boxTurn(spelled, base); !ok || r.fence.holds(file) {
+		r.untold = false
+		if _, ok := r.boxTurn(spelled, base); !ok {
+			if r.untold {
+				return "", nil, errUntold
+			}
 			return "", nil, errNotPlain
 		}
 		dir, err := openFolder(base, at.parts)
@@ -313,6 +378,10 @@ func openFolder(base string, parts []string) (*os.Root, error) {
 func openRealFolder(parent *os.Root, name string) (*os.Root, error) {
 	dir, err := parent.OpenRoot(name + "/.")
 	if err != nil {
+		// A link that leads out of parent is refused with an error of no errno.
+		if named, e := parent.Lstat(name); e == nil && !named.IsDir() {
+			return nil, errNotPlain
+		}
 		return nil, err
 	}
 	opened, err := dir.Stat(".")
@@ -334,6 +403,10 @@ func openRealFolder(parent *os.Root, name string) (*os.Root, error) {
 func readSkill(dir *os.Root, name string) ([]byte, fs.FileInfo, error) {
 	f, err := openSkillFile(dir, name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		// As in openRealFolder; a socket or a device is told by its name too.
+		if named, e := dir.Lstat(name); e == nil && !named.Mode().IsRegular() {
+			return nil, nil, errNotPlain
+		}
 		return nil, nil, err
 	}
 	defer f.Close()
@@ -377,8 +450,11 @@ func fileSHA(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// renameSkill is os.Root's Rename; a test makes it fail.
-var renameSkill = (*os.Root).Rename
+// renameSkill and lstatTemp are os.Root's Rename and Lstat; a test makes them fail.
+var (
+	renameSkill = (*os.Root).Rename
+	lstatTemp   = (*os.Root).Lstat
+)
 
 // Replace puts text in the file's place, with the old mode, and returns its
 // digest. It writes a new file beside it and renames it over the old one, so the
@@ -431,8 +507,11 @@ func (f *SkillFile) Replace(text string) (sha string, err error) {
 	if err := f.unchanged(); err != nil {
 		return "", err
 	}
-	if now, err := f.dir.Lstat(tmp); err != nil || !os.SameFile(now, written) {
+	switch now, err := lstatTemp(f.dir, tmp); {
+	case absent(err), err == nil && !os.SameFile(now, written):
 		return "", errors.New("skillruns: the skill was not written: the new file was moved before it was in place")
+	case err != nil:
+		return "", notWritten(err)
 	}
 	if err := renameSkill(f.dir, tmp, claudeSkillFile); err != nil {
 		return "", notWritten(err)

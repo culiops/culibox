@@ -194,7 +194,11 @@ type reading struct {
 	home, data, folder, spelled string
 	fence                       fence
 	accounts                    []string // the folders in <data>/accounts
-	gaps                        gaps
+	// accountsUnlisted says that accounts is not all of them: FindSkill judges
+	// nothing then. untold says that a look boxTurn needed failed, so that its
+	// refusal says nothing of a box.
+	accountsUnlisted, untold bool
+	gaps                     gaps
 }
 
 func (c Collector) newReading(ctx context.Context, p Project) (*reading, error) {
@@ -248,14 +252,22 @@ func noBoxFolder(data string) bool {
 	return ok && !more && len(ents) == 0
 }
 
+// maxAccountEntries bounds the listing of the accounts' folder. A variable so a
+// test can lower it.
+var maxAccountEntries = maxDirEntries
+
 // listAccounts finds the agent accounts' folders. Links are not followed: one
 // may lead into a folder a box can write.
 func (r *reading) listAccounts() {
 	const unread = "The folder of agent accounts could not be read"
+	unlisted := func(line string) {
+		r.accountsUnlisted = true
+		r.gaps.say("%s", line)
+	}
 	root, err := os.OpenRoot(r.data)
 	if err != nil {
 		if !absent(err) {
-			r.gaps.say("CuliBox's data folder could not be read")
+			unlisted("CuliBox's data folder could not be read")
 		}
 		return
 	}
@@ -264,21 +276,27 @@ func (r *reading) listAccounts() {
 	case absent(err):
 		return
 	case err != nil:
-		r.gaps.say(unread)
+		unlisted(unread)
 		return
 	case fi.Mode()&fs.ModeSymlink != 0:
-		r.gaps.say("The folder of agent accounts is a link: it is not read")
+		unlisted("The folder of agent accounts is a link: it is not read")
 		return
 	}
-	ents, more, ok := boxread.ReadDirIn(root, "accounts", maxDirEntries)
+	// A folder that can be listed but not looked into gives an empty list.
+	if _, err := root.Lstat("accounts/."); err != nil {
+		unlisted(unread)
+		return
+	}
+	ents, more, ok := boxread.ReadDirIn(root, "accounts", maxAccountEntries)
 	if !ok {
-		r.gaps.say(unread)
+		unlisted(unread)
 	}
 	r.gaps.more = r.gaps.more || more
+	r.accountsUnlisted = r.accountsUnlisted || more
 	for _, e := range ents {
 		switch {
 		case e.Mode&fs.ModeSymlink != 0:
-			r.gaps.say("A linked agent account folder is not read")
+			unlisted("A linked agent account folder is not read")
 		case e.Mode.IsDir():
 			r.accounts = append(r.accounts, e.Name)
 		}

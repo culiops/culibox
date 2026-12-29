@@ -216,7 +216,7 @@ func TestReplaceSkill(t *testing.T) {
 	})
 
 	// Not read is not changed.
-	for _, errno := range []unix.Errno{unix.EIO, unix.EMFILE} {
+	for _, errno := range []unix.Errno{unix.EIO, unix.EMFILE, unix.ENOTCONN, unix.EACCES} {
 		t.Run("not read again: "+errno.Error(), func(t *testing.T) {
 			w, path, old, f := found(t)
 			failOpen(errno)(t, w, nil)
@@ -258,6 +258,25 @@ func TestReplaceSkill(t *testing.T) {
 			wantBytes(t, path, old)
 			if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
 				t.Errorf("the skill: %v, %v", fi.Mode(), err)
+			}
+		})
+	}
+
+	// The last look at the new file failed, or did not find it: each is said.
+	for _, errno := range []unix.Errno{unix.EIO, unix.ENOENT} {
+		t.Run("no look at the new file: "+errno.Error(), func(t *testing.T) {
+			w, path, old, f := found(t)
+			was := lstatTemp
+			t.Cleanup(func() { lstatTemp = was })
+			lstatTemp = func(*os.Root, string) (fs.FileInfo, error) {
+				return nil, &fs.PathError{Op: "lstatat", Path: w.root, Err: errno}
+			}
+			wantNotWritten(t, w, f, newText, nil, filepath.Dir(path))
+			wantBytes(t, path, old)
+			_, err := f.Replace(newText)
+			moved := err != nil && strings.Contains(err.Error(), "moved")
+			if gone := errno == unix.ENOENT; moved != gone || !gone && !errors.Is(err, errno) {
+				t.Errorf("%v", err)
 			}
 		})
 	}

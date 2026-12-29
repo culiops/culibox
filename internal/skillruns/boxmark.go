@@ -151,10 +151,13 @@ func (r *reading) writtenBy(p string) (at string, can bool) {
 		// A folder boxed in place that is left here has p in what its guards keep.
 		here := onList(r.boxed, folderOf(dir))
 		switch g := r.repository(dir); {
-		case g.copied, g.boxed && !here, g.git && !g.sure && !r.neverBoxed:
+		case g.copied, g.boxed && !here:
+			return dir, true
+		case g.git && !g.sure && !r.neverBoxed:
+			r.untold = true
 			return dir, true
 		case !g.sure && !r.neverBoxed && doubt == "":
-			doubt = dir
+			r.untold, doubt = true, dir
 		}
 	}
 	// Time that ran out during the last look leaves the answer in doubt.
@@ -200,6 +203,7 @@ func (r *reading) boxTurn(path, real string) (turned, ok bool) {
 		fi, err := os.Lstat(next)
 		switch {
 		case err != nil:
+			r.untold = r.untold || !absent(err) // a step that is gone was looked at
 			return true, false
 		case fi.Mode()&fs.ModeSymlink == 0:
 			at = next
@@ -216,6 +220,7 @@ func (r *reading) boxTurn(path, real string) (turned, ok bool) {
 		}
 		to, err := os.Readlink(next)
 		if err != nil {
+			r.untold = true
 			return true, false
 		}
 		if filepath.IsAbs(to) {
