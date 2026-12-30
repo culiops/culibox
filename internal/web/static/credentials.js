@@ -3926,8 +3926,8 @@ async function credUseAdd(st, hosts) {
       if (body.runtime === "host") {
         // It stays on Host: say what that means for the connection, unless something else opens it on Box anyway (pfHostLock).
         if (pfHostLock(row).length === 0) then = profile + " opens on Host, where credentials are the default, not a limit.";
-      } else if (row && row.runtime !== "box") {
-        // The tier the project's list row showed (the effective one) was not Box: the save moved it, so say so (profileform.js).
+      } else if (row && row.runtime !== "box" && pfHostLock(row).length === 0) {
+        // New session opened the project on Host (its list row, and nothing that kept it on Box): the save moved it, so say so (profileform.js).
         then = pfMovedLine(pfBoxReasons(body, credHostKeeps(doc)));
       }
     }

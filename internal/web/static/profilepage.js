@@ -2651,9 +2651,10 @@ async function pfvSaveBlock(id, opts) {
   // one that holds credentials nobody chose Host for: the server refuses those as they are, and a refusal here was a loop. After the
   // tier merge, the keep merge and the host question, so what it looks at is exactly what is sent.
   const sent = pfvSettle(doc, asked);
-  // The moved line names what the user's own edit holds, not the websites it brought along (the draft before the keep merge).
+  // The moved line names what the user's own edit holds, not the websites it brought along (the draft before the keep merge). None when
+  // something else had New session open the project on Box already (pfHostLock): nothing the user sees has moved.
   const editReasons = pfBoxReasons(draft.doc, sent.hostKeeps);
-  const movedLine = sent.moved ? pfMovedLine(editReasons.length ? editReasons : pfBoxReasons(sent.doc, sent.hostKeeps)) : "";
+  const movedLine = sent.moved && pfHostLock(c.view).length === 0 ? pfMovedLine(editReasons.length ? editReasons : pfBoxReasons(sent.doc, sent.hostKeeps)) : "";
   return pfvSendDoc(sent.doc, { ids, block: id, btn: rec.nodes ? rec.nodes.save : null, line: movedLine, failed: (e) => pfvShowError(e, id) });
 }
 

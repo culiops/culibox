@@ -295,8 +295,10 @@ function appsGhRefusal(e) {
   return e && e.status ? appsGhCap(msg) : "The project could not be changed" + (msg ? ": " + msg : "");
 }
 
-// appsGhPress: one press that changes the project (go), then the preview again, whatever came of it. A dialog that is gone by then gets no
-// preview, and a refusal goes to the app's card.
+// appsGhPress: one press that changes the project (go), then the project's row and page (pfappProjectMoved), then the preview again, whatever
+// came of it: in that order, as what the preview is drawn with (appsGhOnHost) reads the row. The press is out until the row is read, so
+// nothing else is pressed on the answer that is about to go. A dialog that is gone by then gets no preview, and a refusal goes to the
+// app's card.
 async function appsGhPress(st, id, go) {
   if (appsGhOut(st)) return;
   st.gh.busy = id;
@@ -309,12 +311,14 @@ async function appsGhPress(st, id, go) {
   } catch (e) {
     err = e || new Error("");
   }
-  st.gh.busy = "";
   if (err) {
     st.err = appsGhRefusal(err);
     if (err.code === "project_read_only") st.gh.locked = true;
   }
-  if ((!err || appsGhMoved(err)) && typeof pfappProjectMoved === "function") pfappProjectMoved(st.project);
+  if ((!err || appsGhMoved(err)) && typeof pfappProjectMoved === "function") {
+    try { await pfappProjectMoved(st.project); } catch (_) { /* the press is done; the preview says what the project allows now */ }
+  }
+  st.gh.busy = "";
   if (pfappenSt !== st) {
     if (err && typeof pfappLate === "function") pfappLate(st.project, st.app, st.err);
     return;

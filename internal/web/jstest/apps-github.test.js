@@ -349,6 +349,35 @@ test("Allow it where New session opens on Box already says nothing of a move: a 
   }
 });
 
+test("two websites missing on a Host project: the second is asked about as the Box project it is by then, never with the Host note", async () => {
+  const OTHER = Object.assign({}, HOST, { text: "this project does not allow api.example.com", host: "api.example.com" });
+  let read;
+  const t = strict(await turnOn(reply({ unmet: [HOST, OTHER] }), { profiles: [HOST_SHOP], doc: HOST_SHOP_DOC }));
+  t.box.pfappProjectMoved = async (name) => {
+    t.box.moved.push(name);
+    await new Promise((r) => { read = r; });
+    t.box.profiles = [Object.assign({}, HOST_SHOP, { runtime: "box" })];
+  };
+  assert.deepStrictEqual(texts(body(t), "appgh-need-note"), [HOST_NOTE, HOST_NOTE]);
+  await press(t, "Allow it");
+  assert.strictEqual(t.box.previews.length, 1, "the list is read first");
+  assert.strictEqual(buttons(t).find((b) => b.textContent === "Allow it").getAttribute("aria-disabled"), "true", "and nothing else can be pressed on what is about to go");
+  read();
+  await tick();
+  await answer(t, reply({ unmet: [OTHER] }));
+  assert.deepStrictEqual(texts(body(t), "appgh-need-note"), ["Its sessions can then reach it too."]);
+  assert.deepStrictEqual(texts(body(t), "appen-said"), [MOVED]);
+});
+
+test("a project that could not be read again after a press: the preview is read all the same", async () => {
+  const t = await turnOn(reply({ unmet: [HOST] }), { pfappProjectMoved: async () => { throw new Error("offline"); } });
+  await press(t, "Allow it");
+  assert.strictEqual(t.box.previews.length, 2);
+  await answer(t, reply());
+  assert.deepStrictEqual(texts(body(t), "appgh-need-t"), []);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), [], "the press itself was done");
+});
+
 // ---- the repositories of other projects -------------------------------------------------------------------------------------------------
 
 const ELSEWHERE = [

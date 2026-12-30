@@ -4216,7 +4216,8 @@ test("Use in project: a Host project something keeps on Box is asked which websi
   await settle();
   assert.strictEqual(usePuts(p).length, 1);
   assert.deepStrictEqual([usePuts(p)[0].body.runtime, usePuts(p)[0].body.egress_allow], ["box", ["pypi.org"]]);
-  assert.ok(usePanel(p).textContent.includes("New session now opens on Box, because this project has websites."), usePanel(p).textContent);
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host."));
+  assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent), "it opened there before this save as well");
   const w = await useAdd(HOST_DOC, keep, drops);
   panelBtn(w, "Save without them").onclick();
   await settle();

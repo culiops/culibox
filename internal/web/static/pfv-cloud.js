@@ -116,7 +116,7 @@ function pfcRowNode(rec, r, o) {
 function pfcInputRow(rec, o) {
   const row = pfvMk("div", o.off === true ? "pfv-row pfv-off" : "pfv-row");
   row.append(pfvMk("span", "pfv-k", o.kind));
-  const input = pfvTextCtl(rec, o.key, o.entry[o.prop], true, (val) => { o.entry[o.prop] = val; box.clear(); if (o.vm) o.vm.set(val, VMRP_DEBOUNCE_MS); pfvPaint(); }, () => {});
+  const input = pfvTextCtl(rec, o.key, o.entry[o.prop], true, (val) => { o.entry[o.prop] = val; box.clear(); if (o.vm) o.vm.set(val, VMRP_DEBOUNCE_MS); pfcHostCredsPaint(rec); pfvPaint(); }, () => {});
   input.setAttribute("placeholder", o.placeholder);
   if (o.title) input.setAttribute("title", o.title);
   const box = pfvFieldBox(rec, o.errKey, o.label, input, [o.hint]);
@@ -650,12 +650,13 @@ function pfcGithubFields(rec, c, i, at, withPerms) {
     ownBox.clear();
     // A list read for the old owner is not this owner's: it goes, and the picker is drawn again.
     if (pick && rec.ui.ghRepos && rec.ui.ghRepos[i] && !pfcGhState(rec, i, g)) pick.refill();
+    pfcHostCredsPaint(rec);
     pfvPaint();
   }, () => {});
   own.setAttribute("placeholder", "culiops");
   const ownBox = pfvFieldBox(rec, key("owner"), "GitHub org or user", own, []);
   // One line, comma separated (a paste with line breaks is read the same: pfcRepos splits on both).
-  const repos = pfvTextCtl(rec, "gh:" + i + ":repos", g.repos, true, (val) => { g.repos = val; reposBox.clear(); pfvPaint(); }, () => {});
+  const repos = pfvTextCtl(rec, "gh:" + i + ":repos", g.repos, true, (val) => { g.repos = val; reposBox.clear(); pfcHostCredsPaint(rec); pfvPaint(); }, () => {});
   repos.setAttribute("placeholder", "payments-api, runbooks");
   const reposBox = pfvFieldBox(rec, key("repos"), "Repos", repos, ["Comma separated."]);
   out.append(ownBox, reposBox);
@@ -943,11 +944,11 @@ const pfcTierFixed = (v) => v.editable === false || v.source === "config" || (v.
 
 // pfcHostCredsNodes: what Access says after its rows, in the read view and in edit alike, on a project that holds credentials and stays on
 // Host (pfvStaysHost: saved as Host, and nothing else opens it on Box): PFC_HOST_CREDS_LINE and the button to Box. [] for any other.
-// c: pfvEditCtx. draft: in edit, the project with the open form in it, so the line is there with the first credential, before Save.
-// No button where the tier is not this page's to change or there is no box; off while a block is open, as the page redraws after the
-// save and what was typed there would be lost.
-function pfcHostCredsNodes(c, draft) {
-  if (!pfvStaysHost(c.view, c.doc) || pfCredsPhrase(draft || c.doc) === "") return [];
+// c: pfvEditCtx. rec: in edit, the open Access block: the two are always in its form then, and shown by what it holds
+// (pfcHostCredsPaint). No button where the tier is not this page's to change or there is no box; off while a block is open, as the page
+// redraws after the save and what was typed there would be lost.
+function pfcHostCredsNodes(c, rec) {
+  if (!pfvStaysHost(c.view, c.doc) || (!rec && pfCredsPhrase(c.doc) === "")) return [];
   const out = [pfvMk("p", "pfv-tnote", PFC_HOST_CREDS_LINE)];
   if (c.boxAvailable && !pfcTierFixed(c.view)) {
     const b = pfvKitBtn(PFC_OPEN_ON_BOX, "btn-sm pfv-onbox", () => pfcOpenOnBox(b));
@@ -955,7 +956,22 @@ function pfcHostCredsNodes(c, draft) {
     if (b.disabled) b.title = PFC_OPEN_ON_BOX_WAIT;
     out.push(b);
   }
+  if (rec) {
+    rec.hostCreds = out;
+    pfcHostCredsPaint(rec);
+  }
   return out;
+}
+
+// pfcHostCredsPaint: show or hide the two in the open form, by what its save would leave on Host: there with the first credential, before
+// Save, and gone while the form also holds what takes the project to Box (a folder, a website, the network switch: pfvSettle). A GitHub
+// row that names no owner is no credential yet. In place: a text input calls it for every letter, and a form drawn again would take the caret.
+function pfcHostCredsPaint(rec) {
+  if (!rec.hostCreds || !rec.hostCreds.length) return;
+  const doc = pfvSettle(pfvTieredDraft([rec.id], pfvEditCtx()).doc, false).doc;
+  const named = !!doc.github && (doc.github.owners || []).some((o) => o && o.owner);
+  const on = doc.runtime === "host" && pfCredsPhrase(named ? doc : Object.assign({}, doc, { github: null })) !== "";
+  for (const n of rec.hostCreds) n.hidden = !on;
 }
 
 // pfcOpenOnBox: the stored project with runtime "box" and nothing else changed, saved as every other save of the page is (pfvSendDoc).
@@ -991,7 +1007,8 @@ function pfcAccessDraw(rec, c) {
   const extra = [];
   // The note comes once, after the rows, while any token is still bound.
   if (pfcLive(v.tokens).length) extra.push(pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
-  extra.push(...pfcHostCredsNodes(c, pfvDraftDoc([rec.id], c).doc), ...pfvNetworkForm(rec, c));
+  rec.hostCreds = [];
+  extra.push(...pfcHostCredsNodes(c, rec), ...pfvNetworkForm(rec, c));
   out.splice(out.length - 1, 0, ...extra);
   return out;
 }

@@ -9464,8 +9464,9 @@ test("Host picked beside a pending first credential: no keep question (the proje
 // --- Access on a Host project that holds credentials: the line, and Open on Box instead (design H3) -----------------------------------
 const HOST_CREDS_LINE = "This project opens on Host. There its credentials are the default, not a limit: any program running as you can get them.";
 const OPEN_ON_BOX = "Open on Box instead";
-const lineNode = (t) => byCls(t.els["pfv-in"], "pfv-tnote").find((n) => n.textContent === HOST_CREDS_LINE);
-const boxBtn = (t) => byText(t.els["pfv-in"], "button", OPEN_ON_BOX)[0];
+// As the user sees them: in edit they are hidden while the form's save would not leave a credential on Host.
+const lineNode = (t) => byCls(t.els["pfv-in"], "pfv-tnote").find((n) => n.textContent === HOST_CREDS_LINE && !n.hidden);
+const boxBtn = (t) => byText(t.els["pfv-in"], "button", OPEN_ON_BOX).find((n) => !n.hidden);
 const withToken = (over, doc) => hostInfra(over, Object.assign({ tokens: ["grafana-prod"] }, doc));
 
 test("Access of a Host project with a credential says what Host means for it, after the rows, then Open on Box instead", async () => {
@@ -9770,6 +9771,55 @@ test("Access in edit follows the credentials in the form: the line comes with th
   assert.strictEqual(boxBtn(bare), undefined);
 });
 
+test("typing a GitHub owner into a Host project shows the line at once, and clearing it takes the line away; the input is never drawn again", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "github", login: "app:acme-app" }), true);
+  const owner = field(t, "gh:0:owner"), repos = field(t, "gh:0:repos");
+  assert.strictEqual(lineNode(t), undefined, "a blank row is no credential");
+  typeInto(repos, "payments-api");
+  assert.strictEqual(lineNode(t), undefined, "nor is one that names nobody");
+  typeInto(owner, "c");
+  assert.ok(lineNode(t), "with the first letter");
+  assert.strictEqual(boxBtn(t).disabled, true);
+  typeInto(owner, "culiops");
+  assert.ok(lineNode(t));
+  typeInto(owner, "");
+  assert.strictEqual(lineNode(t), undefined);
+  assert.strictEqual(boxBtn(t), undefined);
+  assert.strictEqual(field(t, "gh:0:owner"), owner, "the same input, so the caret stays where it is");
+  // The first credential of a project that names no tier moves it to Box.
+  const bare = bareInfra();
+  await bare.box.pfvShow("infra-terraform");
+  edit(bare, "access");
+  assert.strictEqual(bare.box.pfvAddRow("access", { kind: "github", login: "app:acme-app" }), true);
+  typeInto(field(bare, "gh:0:owner"), "culiops");
+  assert.strictEqual(lineNode(bare), undefined);
+});
+
+test("the line goes while the same form holds what its save takes to Box, a website, a folder or the network switch, and comes back with it gone", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.ok(lineNode(t));
+  for (const [what, key] of [[{ kind: "domain" }, "domain:0"], [{ kind: "folder" }, "folder:0"]]) {
+    assert.strictEqual(t.box.pfvAddRow("access", what), true);
+    const input = field(t, key);
+    assert.ok(lineNode(t), key + ": a blank row is sent as nothing");
+    typeInto(input, what.kind === "folder" ? "/home/you/docs" : "api.example.com");
+    assert.strictEqual(lineNode(t), undefined, key);
+    assert.strictEqual(boxBtn(t), undefined, key);
+    assert.strictEqual(field(t, key), input, "not drawn again");
+    typeInto(input, "");
+    assert.ok(lineNode(t) && boxBtn(t), key + " cleared");
+  }
+  tick(t, "egress_open", true);
+  assert.strictEqual(lineNode(t), undefined);
+  tick(t, "egress_open", false);
+  assert.ok(lineNode(t));
+});
+
 test("a project saved as Host that something else keeps on Box is asked with its first credential: its box gets a list", async () => {
   const t = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
   await addSandbox(t);
@@ -9778,7 +9828,15 @@ test("a project saved as Host that something else keeps on Box is asked with its
   await keepClick(t, "Save with 2 websites");
   assert.strictEqual(t.box.puts.length, 1);
   assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].egress_allow], ["box", ["pypi.org", "files.pythonhosted.org"]], "websites need Box named");
-  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
+  assert.deepStrictEqual(movedLines(t), [], "New session opened it on Box before this save as well");
+  // The same with a website added by hand.
+  const h = withDrops(withToken());
+  await h.box.pfvShow("infra-terraform");
+  edit(h, "access");
+  addWebsite(h);
+  await saveBlock(h, "access");
+  assert.strictEqual(h.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(movedLines(h), []);
   // Without them nothing needs the tier changed.
   const w = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
   await addSandbox(w);
