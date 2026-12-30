@@ -437,6 +437,22 @@ test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toa
   assert.deepStrictEqual(box.toasts.map((t) => t[0]), ["1 reopened, 1 failed — see the stopped rows"]);
 });
 
+test("Reopen all: from the press to the list after the end the sessions that come were asked for on this page, and then no more", async () => {
+  const { box, list: slot, fire } = page();
+  box.getReplies = [{ running: true, total: 2, reopened: 1, failed: 0 }, { running: false, total: 2, reopened: 2, failed: 0 }];
+  box.stoppedBannerStart();
+  const seen = [], refresh = box.refreshSessions, post = box.fetch;
+  box.refreshSessions = (...a) => { seen.push(box.stoppedAskedHere()); return refresh(...a); };
+  box.fetch = (...a) => { seen.push(box.stoppedAskedHere()); return post(...a); };
+  assert.strictEqual(box.stoppedAskedHere(), false);
+  click(controlsOf(slot)[0]);
+  await flush();
+  await fire();
+  await fire();
+  assert.deepStrictEqual(seen, [true, true, true, true], "the POST, the list after it, and the list of each poll");
+  assert.strictEqual(box.stoppedAskedHere(), false);
+});
+
 test("Reopen all: the list is refreshed right after the 202, so the rows show reopening… in a short run", async () => {
   const { box, list: slot } = page();
   box.getReplies = [{ running: true, total: 2, reopened: 0, failed: 0 }];

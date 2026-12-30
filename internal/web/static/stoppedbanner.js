@@ -258,6 +258,9 @@ async function stoppedRowsNow() {
   try { await refreshSessions(); } catch (_) { /* the poll tries again */ }
 }
 
+// stoppedAskedHere: Reopen all was pressed on this page and has not ended, so the sessions that come are this page's (tabs.js tabsShowTaken).
+function stoppedAskedHere() { return stoppedBusy; }
+
 // stoppedReopenAll: the Reopen all button. POST sent as the restart POST is (method only, same-origin credentials).
 // 202 {queued}: poll until the run ends (queued 0 is nothing to reopen: no poll, no toast). 409 reopen_running: a run
 // already goes (another tab): poll it, no error. 423 store_locked: the server's sentence and the Unlock banner.
@@ -326,6 +329,6 @@ async function stoppedEndAll() {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     stoppedBannerModel, stoppedBannerText, stoppedReopenSummary, stoppedReopenFailText, stoppedNotHomeItems, stoppedEndAllOpts,
-    paintStoppedBanner, stoppedBannerSync, stoppedBannerStart,
+    paintStoppedBanner, stoppedBannerSync, stoppedBannerStart, stoppedAskedHere,
   };
 }

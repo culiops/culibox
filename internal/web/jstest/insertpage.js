@@ -120,7 +120,7 @@ function page(over, opts) {
       setTitle(n) { this.name = n; }
       status() { return this.parked ? "taken over" : "connected"; }
       take(id, s) { this.went.push("take " + id); this.id = id; this.name = (s && s.name) || id; } // sessionterm.test.js runs the real ones
-      goOn() { this.went.push("on"); }
+      goOn(asked) { this.went.push(asked ? "on, asked" : "on"); }
       retryNow() { this.went.push("retry"); this.parked = false; }
       sendText(t) { return __send(this.id, t); }
       grabFocus() { __focus(this.id); }

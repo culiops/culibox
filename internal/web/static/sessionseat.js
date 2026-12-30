@@ -65,12 +65,28 @@ function seatOlder(mem, sessions) {
   return false;
 }
 
+// seatSame: `mem`, with each entry under the seat the list gives its session. One id with one time is one session: a CuliBox from before the
+// seats, run for a while in between, has dropped the seat, and the next one made another.
+function seatSame(mem, holders) {
+  const now = new Map([...holders].map(([seat, h]) => [h.id, { seat, at: h.at }]));
+  const out = new Map(mem);
+  for (const [seat, m] of mem) {
+    const n = now.get(m.id);
+    if (holders.has(seat) || !n || !n.at || n.at !== m.at) continue;
+    const o = out.get(n.seat);
+    out.delete(seat);
+    out.set(n.seat, { id: m.id, at: m.at, was: seatIds([...m.was, ...(o ? o.was : [])]) });
+  }
+  return out;
+}
+
 // seatStep: a list that is not older -> the next memory and the moves it makes, [[from, to]], in the order they are to be made. `to` is
 // "" when the number belongs to another session now and nothing here can say whose the kept things are. `boot`: the first list of the
 // page, so what is stored may be under any id the seat had. A page that never saw the seat has its first id to go by. A list of only
 // one session (seatTook) moves that one and leaves the rest as they are.
 function seatStep(mem, sessions, boot) {
   const holders = seatHolders(sessions);
+  mem = seatSame(mem, holders);
   const listed = new Map(); // id -> its seat, in this list
   for (const [seat, h] of holders) listed.set(h.id, seat);
   const owner = new Map(); // id -> the seat of the session the kept things under it are of

@@ -651,6 +651,15 @@ test("Restart pressed on a terminal another page had taken over connects here; a
   assert.deepStrictEqual(plain(x.tab("a2").went), ["take a2", "on", "retry"]);
 });
 
+test("the terminals know whether Reopen all was pressed on this page", () => {
+  for (const asked of [false, true]) {
+    const w = three();
+    w.p.ctx.stoppedAskedHere = () => asked;
+    w.poll([A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+    assert.deepStrictEqual(plain(w.tab("a2").went), ["take a2", asked ? "on, asked" : "on"]);
+  }
+});
+
 test("Restart from a row, with no terminal open, opens the new session", async () => {
   const w = boot(storage(), [A, B]);
   w.open("b");

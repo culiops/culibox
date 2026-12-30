@@ -74,6 +74,23 @@ test("a number used again: the old session's things go with it, and never to the
   assert.deepStrictEqual(steps([row("s1", 0)], [], [row("s1", 20, B)], [row("s1", 20, B)]), [[], [], [["s1", ""]], []]);
 });
 
+test("an older CuliBox in between forgets the seats: the session with the same number and the same time is the same one", () => {
+  const A = seatOf("s1", 0);
+  let r = S.seatStep(new Map(), [row("s1", 0)], true);
+  r = S.seatStep(r.mem, [row("s4", 19, A)], false); // s1 was started again as s4; the older CuliBox drops the seat, the next one makes s4 its own
+  const own = seatOf("s4", 19);
+  for (const boot of [true, false]) {
+    let n = S.seatStep(r.mem, [row("s4", 19)], boot);
+    assert.deepStrictEqual(n.moves, boot ? [["s1", "s4"]] : [], "nothing of it goes: a page that has just been opened looks under its earlier number too");
+    assert.deepStrictEqual([...n.mem.keys()], [own]);
+    n = S.seatStep(S.seatMerge(r.mem, n.mem), [row("s4", 19)], false); // what is stored still names the old seat
+    assert.deepStrictEqual(n.moves, [], "nor at the next list");
+    assert.deepStrictEqual(S.seatStep(n.mem, [row("s6", 30, own)], false).moves, [["s4", "s6"]], "and it goes on with the next restart, once");
+  }
+  // Another time is another session with the number.
+  assert.deepStrictEqual(S.seatStep(r.mem, [row("s4", 40)], false).moves, [["s4", ""]]);
+});
+
 test("what the seat's older numbers kept is left alone once another session has the number", () => {
   const A = seatOf("s1", 0), B = seatOf("s1", 20);
   let r = S.seatStep(new Map(), [row("s1", 0)], true);

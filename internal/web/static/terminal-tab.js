@@ -1047,17 +1047,20 @@ class TerminalTab {
     this.reattaching = false;
     this.reattachFailed = false;
     this.ctrlArmed = false;
+    this.elsewhere = !!s && s.attached === true;
     this.learnWhere(s);
   }
 
-  // goOn connects a tab to the session it goes on with. Nobody asked for it here, so it is a reconnect to takesKeys: it takes no keyboard from
-  // the place the person types in. One that another page had taken over stays parked: the new session is that page's too.
-  goOn() {
+  // goOn connects a tab to the session it goes on with. It is a reconnect to takesKeys: it takes no keyboard from the place the person types
+  // in. One that another page had taken over stays parked: the new session is that page's too. So is one that another page is on already, as
+  // the one where Restart was pressed is: to connect would put it out (learnConn says the same of a Reattach). `asked`: it was asked for on
+  // this page (Reopen all), whoever was faster.
+  goOn(asked) {
     if (this.closed) return;
     this.wasOpen = true;
     if (this.endedBar) { this.endedBar.remove(); this.endedBar = null; }
     this.hideTrouble();
-    if (this.statusText !== "taken over") { this.connect(); return; }
+    if (this.statusText !== "taken over" && (asked || !this.elsewhere)) { this.connect(); return; }
     this.term.reset();
     this.markTakenOver();
   }

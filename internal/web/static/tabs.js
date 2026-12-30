@@ -219,7 +219,8 @@ function tabsShowTaken(on, gone) {
     const c = cells.find((x) => x.tabs.includes(tab) || x.dockTabFor(tab.id) === tab);
     if (c && c.tabs.includes(tab)) c.closeTab(tab); else if (c) c.removeShell(tab.id);
   }
-  for (const tab of on) tab.goOn();
+  const asked = typeof stoppedAskedHere === "function" && stoppedAskedHere();
+  for (const tab of on) tab.goOn(asked);
   for (const c of cells) {
     if (![...c.tabs, ...c.dockTabs.values()].some((t) => on.includes(t))) continue;
     c.renderBar();
