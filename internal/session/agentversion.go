@@ -231,7 +231,7 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 		return nil, "", err
 	}
 	note = m.keepMode(s, l, before)
-	ns, err = m.restartSwitched(s, actor)
+	ns, err = m.Restart(s.ID, actor)
 	return ns, note, err
 }
 
@@ -325,15 +325,4 @@ func (m *Manager) endLive(s *Session, late error) error {
 	case <-time.After(endForSwitch):
 		return late
 	}
-}
-
-// restartSwitched restarts s after endLive, with the shells beside it: for the
-// person the session did not end.
-func (m *Manager) restartSwitched(s *Session, actor string) (*Session, error) {
-	ns, err := m.Restart(s.ID, actor)
-	if err != nil {
-		return nil, err
-	}
-	m.carryShellsTo(s.ID, ns.ID, actor)
-	return ns, nil
 }

@@ -910,6 +910,11 @@ type Info struct {
 	Box string `json:"box,omitempty"`
 	// ParentID is the session this one is a companion shell of ("" = top-level).
 	ParentID string `json:"parent_id,omitempty"`
+	// Seat stays the same through every restart, while ID does not (seat.go);
+	// ParentSeat is the seat of the session ParentID names, "" when it was linked
+	// before there were seats.
+	Seat       string `json:"seat,omitempty"`
+	ParentSeat string `json:"parent_seat,omitempty"`
 	// Options are the per-spawn option overrides this session started with
 	// (bools and enum choices — never secrets). Duplicate pre-fills from them.
 	Options map[string]any `json:"options,omitempty"`
@@ -1150,9 +1155,13 @@ type Session struct {
 	Runtime string // box | host; immutable for the session's lifetime
 	Box     string // container name for a boxed session; "" on the host tier
 	Bin     string // resolved agent binary (for claude-only features like usage)
-	// ParentID is the session this is a companion shell of. Written before
-	// publication and by relink under s.mu; read under s.mu once published.
-	ParentID string
+	// ParentID is the session this is a companion shell of, and parentSeat the seat
+	// that one is on ("" for a link from before seats). Written before publication
+	// and by linkTo under s.mu; read under s.mu once published.
+	ParentID   string
+	parentSeat string
+	// seat is the seat this session is on (seat.go); immutable once published.
+	seat string
 	// Account is the agent account the session runs under ("" = default).
 	// ConfigDir is that account's config dir, set only for a host-tier session
 	// under a non-default account: a boxed session's config lives in its box,
@@ -1980,7 +1989,7 @@ func (s *Session) Info() Info {
 	if s.status != statusDetached {
 		activity = activityOf(s.exited, s.exitCodeKnown, s.exitCode, s.lastActivityAt, time.Now(), idleThreshold, s.agentKind, s.submitted)
 	}
-	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: acct, ConfigDir: s.ConfigDir, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
+	in := Info{ID: s.ID, Agent: s.Agent, Cwd: s.Cwd, Created: s.Created, Exited: s.exited, Status: s.status, Activity: activity, Name: s.name, Runtime: s.Runtime, Box: s.Box, ParentID: s.ParentID, Seat: s.seat, ParentSeat: s.parentSeat, Attached: s.sub != nil, Replyable: s.replyable, Options: s.options, Account: acct, ConfigDir: s.ConfigDir, ResumeSkipped: s.resumeSkipped, StartNotice: s.startNotice}
 	if s.stopped {
 		in.Stopped = true
 		t := s.stoppedAt
@@ -2697,6 +2706,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		if err := r.SpawnRefusal(); err != nil {
 			return nil, err
 		}
+	}
+	if spec.ParentID != "" { // the seat too, when only the id was given: the parent can be replaced before the end of this
+		m.mu.Lock()
+		spec.ParentID, spec.ParentSeat = m.linkLocked(spec.ParentID, spec.ParentSeat)
+		m.mu.Unlock()
 	}
 	// Decide the tier FIRST and make it authoritative on the spec, so the
 	// launcher composes for the tier the session will actually run on. Deciding
@@ -4254,7 +4268,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if cl != nil {
 		cloneOf = cl.Of
 	}
-	wsRoot := m.workspaceRootFor(spec.Cwd, cloneOf, spec.ParentID)
+	wsRoot := m.workspaceRootFor(spec, cloneOf)
 	if cwdForms == nil && spec.Cwd != "" {
 		// Outside m.mu, like wsRoot: Info's cwd_resolved reads it, so the page can match a cwd typed through a link
 		// (macOS /tmp) with the resolved workspace roots without a symlink walk per poll.
@@ -4356,14 +4370,21 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	sess.options = opts
 	nameGiven := strings.TrimSpace(spec.Name) != "" && !spec.NameAuto
 	sess.launch, sess.givenID, sess.nameGiven = launch, givenID, nameGiven
-	sess.ParentID = spec.ParentID
+	sess.ParentID, sess.parentSeat = m.linkLocked(spec.ParentID, spec.ParentSeat)
+	sess.seat = seatOf(id, created)
 	sess.workspace = wsPath
 	sess.transcriptKey = transcriptKey
 	// Never wider than the box it joins (#95): its token works from the
 	// publication just below, before refreshEgressBox can run. m.mu is held.
 	liveMeta := m.joinBoxEgressLocked(sess, created)
+	var gone []replaced
+	var shells []string
+	if plan.Over != nil {
+		gone, shells = m.handOverLocked(sess, plan.Over())
+	}
 	// For the record below: once published, the poll writes these.
 	chatID, chatIDs, costComplete := sess.claudeSessionID, slices.Clone(sess.claudeSessionIDs), sess.costComplete
+	link, linkSeat := sess.ParentID, sess.parentSeat
 	m.sessions[id] = sess
 	held.releaseLocked() // the session has the conversation from here
 	sc := m.sidecar
@@ -4372,11 +4393,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	releaseDesk()  // published: a spawn of the other Desk tier sees this session as live
 
 	if sc != nil {
-		sc.put(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
+		sc.handOver(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
 			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
-			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: spec.ParentID, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven})
+			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: link, Seat: sess.seat, ParentSeat: linkSeat, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven}, gone, shells)
 	}
 	m.recordStart(sess, onChat)
 	if onChat && givenID == "" {
@@ -4405,16 +4426,14 @@ func workspaceRootOf(cwd, cloneOf string) string {
 // shell takes its parent's value (its own cwd may be the agent's clone dir). A
 // parent that is not registered leaves the shell to its own cwd. WorkspaceRoot
 // is immutable once published, so the parent is read after the lock is released.
-func (m *Manager) workspaceRootFor(cwd, cloneOf, parentID string) string {
-	if parentID != "" {
-		m.mu.Lock()
-		p := m.sessions[parentID]
-		m.mu.Unlock()
-		if p != nil {
-			return p.WorkspaceRoot
-		}
+func (m *Manager) workspaceRootFor(spec launcher.SpawnSpec, cloneOf string) string {
+	m.mu.Lock()
+	p := m.parentLocked(spec.ParentID, spec.ParentSeat)
+	m.mu.Unlock()
+	if p != nil {
+		return p.WorkspaceRoot
 	}
-	return workspaceRootOf(cwd, cloneOf)
+	return workspaceRootOf(spec.Cwd, cloneOf)
 }
 
 // workspaceRootOfMeta is the load-time value for a record without one. A shell
@@ -5536,20 +5555,39 @@ func (m *Manager) Reconcile() error {
 	return nil
 }
 
-// dropOrphanParent clears a record's ParentID when the parent has no record at
-// all, alive or dead: a stranger must never adopt the shell or end it with
-// itself. A parent that is only stopped keeps its children. The cleared link is
-// persisted.
+// dropOrphanParent clears a record's ParentID when the parent has no record at all,
+// alive or dead, or another session has its id: a stranger must never adopt the shell
+// or end it with itself. A parent that is only stopped keeps its children, and the
+// session that is on its seat now takes them: a shell's record can be written just
+// after its session was replaced, and name the old one. A changed link is persisted.
 func (m *Manager) dropOrphanParent(sc *sidecar, id string, md sessionMeta, meta map[string]sessionMeta, aliveSet map[string]bool) sessionMeta {
 	if md.ParentID == "" {
 		return md
 	}
-	// An alive parent with no record (orphan-adopted, put in the sidecar after
-	// meta was read) still counts.
-	if _, ok := meta[md.ParentID]; ok || aliveSet[md.ParentID] {
+	pm, ok := meta[md.ParentID]
+	named := ok && (md.ParentSeat == "" || md.ParentSeat == metaSeat(pm, md.ParentID))
+	if named && !pm.Left {
 		return md
 	}
-	md.ParentID = ""
+	for pid, pm := range meta {
+		if md.ParentSeat != "" && pid != id && !pm.Left && metaSeat(pm, pid) == md.ParentSeat {
+			md.ParentID = pid
+			if sc != nil {
+				sc.put(id, md)
+			}
+			return md
+		}
+	}
+	if named {
+		return md
+	}
+	if !ok && aliveSet[md.ParentID] {
+		// An alive parent with no record (orphan-adopted, put in the sidecar after
+		// meta was read) still counts, but nothing says which seat it was on.
+		md.ParentSeat = ""
+		return md
+	}
+	md.ParentID, md.ParentSeat = "", ""
 	if sc != nil {
 		sc.put(id, md)
 	}
@@ -5775,7 +5813,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 	if sessionIDRe.MatchString(md.GivenSessionID) {
 		sess.givenID = md.GivenSessionID
 	}
-	sess.ParentID = md.ParentID
+	sess.ParentID, sess.parentSeat, sess.seat = md.ParentID, md.ParentSeat, metaSeat(md, id)
 	sess.costComplete = md.CostComplete
 	if sessionIDRe.MatchString(md.ClaudeSessionID) { // never trust a path-ish id, even our own file's
 		sess.claudeSessionID = md.ClaudeSessionID

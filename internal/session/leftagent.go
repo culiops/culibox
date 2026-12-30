@@ -105,7 +105,9 @@ func (m *Manager) keepLeftLocked(s *Session) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m.boxes != nil && s.Runtime == config.RuntimeBox && s.agentKind && !s.agentGone && s.conversationLocked() != "" {
-		m.left = append(m.left, s)
+		if !slices.Contains(m.left, s) {
+			m.left = append(m.left, s)
+		}
 		return true
 	}
 	return false
@@ -137,6 +139,7 @@ func (m *Manager) restoreLeft(sc *sidecar, meta map[string]sessionMeta, alive ma
 		}
 		if alive[id] {
 			md.Left, md.EndAsked = false, false
+			md.Seat = seatOf(id, now) // the one it had is another session's now
 			meta[id] = md
 			sc.put(id, md)
 			continue

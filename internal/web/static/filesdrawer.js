@@ -401,6 +401,40 @@ function dockMount(sid, tab, o) {
   return v;
 }
 
+// dockTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored; drawn by dockTookShow). A file read inside its
+// box and All changes ask by the session's id, so their viewers are made again, as they were left. Every other viewer stays whole: an
+// edit that is not saved is still there.
+function dockTook(from, to) {
+  const inBox = "b:" + from + ":", review = "r:" + from;
+  const key = (k) => (k.startsWith(inBox) ? "b:" + to + ":" + k.slice(inBox.length) : k === review ? "r:" + to : k);
+  const shown = dockViewersSid;
+  for (const [k, v] of [...dockViewers]) {
+    if (key(k) === k) continue;
+    if (typeof v.leave === "function") dockLeft.set(dockLeftKey(shown, k), v.leave());
+    dockDropViewer(k);
+  }
+  if (dockViewersSid === from) dockViewersSid = to || null;
+  for (const [k, left] of [...dockLeft]) {
+    const [sid, tab] = JSON.parse(k);
+    if (sid !== from && key(tab) === tab) continue;
+    dockLeft.delete(k);
+    if (to) dockLeft.set(dockLeftKey(sid === from ? to : sid, key(tab)), left);
+  }
+  for (const [sid, st] of dockStates) dockStates.set(sid, seatFilesTook(st, from, to));
+  seatMoveMap(dockStates, from, to);
+  seatMoveMap(drawerChangedFiles, from, to);
+  if (drawerKept && drawerKept.sid === from) drawerKept.sid = to || null;
+  if (mobileFilesSid === from) mobileFilesSid = to || null;
+  if (to && drawerWhereLast.sid === from) drawerWhereLast = Object.assign({}, drawerWhereLast, { sid: to });
+}
+
+// dockTookShow: the dock under the new names.
+function dockTookShow() {
+  if (drawerState.open === "files") dockShow();
+  const sid = drawerDotsSid();
+  if (sid) drawerLoadChanged(sid);
+}
+
 // dockAttached: the viewer on screen in the column, or null.
 function dockAttached() {
   const host = drawerEl("drawer-vhost");
@@ -628,6 +662,14 @@ function dockSaveSoon() {
   dockUnsaved = true;
   if (!dockLoaded || dockSaveTimer) return;
   dockSaveTimer = setTimeout(dockSaveNow, DOCK_SAVE_MS);
+}
+
+// dockStands: nothing `fn` does to the dock is a reason to store it (tabs.js layoutStands).
+function dockStands(fn) {
+  const had = dockUnsaved, armed = dockSaveTimer;
+  fn();
+  if (!armed && dockSaveTimer) { clearTimeout(dockSaveTimer); dockSaveTimer = null; }
+  if (!had) dockUnsaved = false;
 }
 
 // dockSaveNow writes the tabs of every session, and whether the dock is open, under

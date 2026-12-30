@@ -573,6 +573,7 @@ class TerminalTab {
     // session newer than that list, and when it fails the next poll teaches the tab (tabsLearnWhere, tabs.js).
     this.learnWhere((typeof lastSessions !== "undefined" && lastSessions || []).find((x) => x && x.id === id));
     api("/api/sessions").then((list) => {
+      if (this.id !== id) return; // the session goes on under another id already (take)
       const s = (list || []).find((x) => x.id === id);
       this.learnWhere(s);
       if (s && s.cwd) {
@@ -989,6 +990,7 @@ class TerminalTab {
     // a restore opens every pane's socket at once, and whichever answered last
     // would otherwise end up holding the cursor while another pane is outlined.
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.openedAt = Date.now(); this.setStatus("connected"); this.sendResize();
       if (!this.takesKeys()) return;
       this.grabFocus();
@@ -1022,7 +1024,42 @@ class TerminalTab {
       this.scheduleRetry();
       this.diagnose();
     };
-    ws.onerror = () => this.setStatus("error");
+    ws.onerror = () => { if (this.ws === ws) this.setStatus("error"); }; // closing one that was still connecting (take) errors too
+  }
+
+  // take: the session of this tab was started again and goes on as `id` (`s`, its record: tabs.js tabsTook, #495). The tab is the same one: its
+  // place, its size and the keyboard stay as they are. Its old socket goes, and all that was known of the ended session. goOn connects it.
+  take(id, s) {
+    const ws = this.ws;
+    this.ws = null; // its close is not this tab's to act on
+    try { if (ws) ws.close(); } catch (_) {}
+    this.id = id;
+    this.name = (s && s.name) || id;
+    this.clearRetry();
+    this.retries = 0;
+    this.openedAt = 0;
+    this.probeFails = 0;
+    this.ended = false;
+    this.endedStatus = null;
+    this.endedNoRestart = false;
+    this.detachedParked = false;
+    this.signedParked = false;
+    this.reattaching = false;
+    this.reattachFailed = false;
+    this.ctrlArmed = false;
+    this.learnWhere(s);
+  }
+
+  // goOn connects a tab to the session it goes on with. Nobody asked for it here, so it is a reconnect to takesKeys: it takes no keyboard from
+  // the place the person types in. One that another page had taken over stays parked: the new session is that page's too.
+  goOn() {
+    if (this.closed) return;
+    this.wasOpen = true;
+    if (this.endedBar) { this.endedBar.remove(); this.endedBar = null; }
+    this.hideTrouble();
+    if (this.statusText !== "taken over") { this.connect(); return; }
+    this.term.reset();
+    this.markTakenOver();
   }
 
   scheduleRetry() {
@@ -1084,8 +1121,9 @@ class TerminalTab {
   // diagnose refines the trouble message and may end the terminal. It is advisory:
   // every branch that does not definitively end the session leaves the retry armed.
   async diagnose() {
+    const id = this.id;
     const probe = await probeServer();
-    if (this.closed || !this.retryTimer) return; // reconnected or ended meanwhile
+    if (this.closed || !this.retryTimer || this.id !== id) return; // reconnected, ended or taken on (take) meanwhile
     this.probeFails = probe === "ok" ? 0 : (this.probeFails || 0) + 1;
     if (probe === "unauthorized") {
       // E9: the retry used to stay armed and keep reconnecting a stale login. Tell the page (the one flag the
@@ -1097,7 +1135,7 @@ class TerminalTab {
     if (probe === "unreachable") { this.showTrouble("offline"); return; }
     const rec = await sessionRecord(this.id);
     const status = rec.status;
-    if (this.closed || !this.retryTimer) return;
+    if (this.closed || !this.retryTimer || this.id !== id) return;
     if (status === null || status === "exited") { this.clearRetry(); this.markEnded(status === "exited", rec.restartBlocked); return; }
     if (rec.gaveUp) { this.parkDetached(); return; }
     if (status === "detached") { this.showTrouble("detached"); return; }
@@ -1134,7 +1172,7 @@ class TerminalTab {
   // loop waits meanwhile, or a retry would draw over the button and open a second socket.
   async reattach() {
     if (this.reattaching || this.closed || this.ended) return;
-    const parked = this.detachedParked;
+    const parked = this.detachedParked, id = this.id;
     this.clearRetry();
     this.reattaching = true;
     this.reattachFailed = false;
@@ -1142,6 +1180,7 @@ class TerminalTab {
     const got = await reattachSession(this.id);
     // The list says which ended bar it is: Restart is offered only for a session that is still there and may.
     const rec = got === "ended" || got === "gone" ? await sessionRecord(this.id) : null;
+    if (this.id !== id) return; // it goes on with another session (take), which has its own state
     this.reattaching = false;
     if (this.closed || this.ended) return;
     if (rec && (rec.status === null || rec.status === "exited")) { this.markEnded(rec.status === "exited", rec.restartBlocked); return; }
@@ -1472,6 +1511,7 @@ class TerminalTab {
       bar.append(rb);
     }
     bar.append(btn);
+    this.endedBar = bar;
     this.el.insertBefore(bar, this.el.firstChild);
     this.fit();
   }

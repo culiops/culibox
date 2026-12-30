@@ -48,6 +48,20 @@ test("a parent created after its shell is a later session that reused the id, no
   assert.deepEqual(n.liveShellsOf("p", [stranger, old]), [], "End all must not reach it");
 });
 
+test("a parent that was started again is newer than its shells and keeps them: the seat says who it is (#495)", () => {
+  const again = { id: "p2", name: "agent", seat: "p@1", created: "2026-10-27T10:00:00Z", status: "live" };
+  const kept = { id: "o", name: "sh:old", parent_id: "p2", parent_seat: "p@1", created: "2026-10-27T09:30:00Z", status: "live" };
+  assert.equal(n.isNestedShell(kept, [again, kept]), true);
+  assert.deepEqual(n.liveShellsOf("p2", [again, kept]).map((s) => s.id), ["o"], "End all reaches it");
+  // The seat decides alone, in both directions: another session with that number is not the parent, however old it is.
+  const stranger = { ...again, seat: "x@1", created: "2026-10-27T08:00:00Z" };
+  assert.equal(n.isNestedShell(kept, [stranger, kept]), false);
+  assert.deepEqual(n.liveShellsOf("p2", [stranger, kept]), []);
+  // One side without a seat: a link made by an older CuliBox. The times decide.
+  assert.equal(n.isNestedShell({ ...kept, parent_seat: undefined }, [again, kept]), false);
+  assert.equal(n.isNestedShell(kept, [{ ...again, seat: undefined, created: "2026-10-27T09:00:00Z" }, kept]), true);
+});
+
 test("a parent created at or before its shell still nests it", () => {
   const same = { id: "s3", parent_id: "p", created: parent.created };
   assert.equal(n.isNestedShell(sh1, [parent, sh1]), true);

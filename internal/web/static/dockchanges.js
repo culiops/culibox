@@ -482,6 +482,16 @@ function dkcTopsPrune(live) {
   for (const sid of [...dkcTops.keys()]) if (sid && !live.has(sid)) dkcTops.delete(sid);
 }
 
+// dkcTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored): its scope and the place of its list.
+function dkcTook(from, to) {
+  if (dkcPrefs && dkcPrefs.has(from)) {
+    dkcPrefs = new Map(dkcPrefs); // identity says "new"
+    seatMoveMap(dkcPrefs, from, to);
+  }
+  seatMoveMap(dkcTops, from, to);
+  if (to && dkcTopSid === from) dkcTopSid = to;
+}
+
 function dkcTopApply(list) {
   if (dkcTopBack !== null && list.clientHeight) list.scrollTop = dkcTopBack;
 }

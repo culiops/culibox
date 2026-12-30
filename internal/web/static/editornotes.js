@@ -72,6 +72,22 @@ function notesLoad(sids) {
   ntChanged(null);
 }
 
+// notesTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored; drawn by its seatShow): its notes, a note box
+// that was open, and whether its sent notes are drawn.
+function notesTook(from, to) {
+  if (ntStore) {
+    seatMoveMap(ntStore, from, to);
+    seatDirtyTook(ntDirty, from, to, NOTES_KEY);
+    if (ntDirty.size && ntTimer === null) ntSchedule();
+  }
+  seatMoveMap(ntShowSent, from, to);
+  for (const [k, d] of [...ntDrafts]) {
+    if (!k.startsWith(from + "\n")) continue;
+    ntDrafts.delete(k);
+    if (to) ntDrafts.set(to + k.slice(from.length), d);
+  }
+}
+
 const NT_NONE = Object.freeze([]);
 
 // ntRaw: the session's notes as the store holds them, with no sync of the open tabs' lines first (the sync itself reads it).
@@ -137,6 +153,7 @@ function ntFlush() {
   if (ntTimer !== null) { clearTimeout(ntTimer); ntTimer = null; }
   const st = ntStorage();
   if (st && ntStore) for (const sid of ntDirty) saveNotes(st, sid, ntRaw(sid));
+  if (typeof seatSaved === "function") seatSaved(ntDirty);
   ntDirty.clear();
 }
 

@@ -181,6 +181,27 @@ func TestShellSpawnFlattenSkipsNewerParent(t *testing.T) {
 	}
 }
 
+// A restarted parent is newer than a shell that ran on beside it, and is still its
+// parent: the seat says so (#495). Another session with the same id is not.
+func TestShellSpawnFlattensToARestartedParent(t *testing.T) {
+	t0 := time.Now()
+	parent := liveParent()
+	parent.Created, parent.Seat = t0, "p0@5"
+	for seat, want := range map[string]string{"p0@5": "p1", "p1@9": ""} {
+		child := session.Info{ID: "s1", Cwd: "/x", Runtime: "host", ParentID: "p1", ParentSeat: seat, Created: t0.Add(-time.Hour)}
+		svc := &mockSvc{list: []session.Info{parent, child}, spawnInfo: session.Info{ID: "s2"}}
+		rec := httptest.NewRecorder()
+		shellAPI(svc, "sh").handleSession(rec, shellReq("s1", "http://"+host, "", credCookie))
+		if rec.Code != 201 {
+			t.Fatalf("got %d %s", rec.Code, rec.Body)
+		}
+		sp := svc.spawnedSpec
+		if sp.ParentID != want || want != "" && sp.ParentSeat != "p0@5" {
+			t.Fatalf("a shell linked to %s: parent %q (%q), want %q", seat, sp.ParentID, sp.ParentSeat, want)
+		}
+	}
+}
+
 // A hand-made chain (the target's parent is itself a shell) is never followed:
 // the client lists such a target as top-level, so it gets an unlinked shell.
 func TestShellSpawnFlattenStopsAtShellParent(t *testing.T) {

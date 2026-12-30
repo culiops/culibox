@@ -112,6 +112,7 @@ func (m *Manager) SpawnAppOpen(spec AppOpenSpec) (*Session, error) {
 	sess.agentKind = isAgentBin(appOpenAgentBin) // before publication: no reader can see sess yet
 	sess.appOpen = &rec
 	sess.appOpenEnd = spec.End
+	sess.seat = seatOf(id, created)
 	m.sessions[id] = sess
 	sc := m.sidecar
 	m.mu.Unlock()

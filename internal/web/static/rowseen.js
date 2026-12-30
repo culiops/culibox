@@ -109,6 +109,17 @@ function seenRelease(id) {
   seenHeld.delete(id);
 }
 
+// seenTook: session `id` goes on as `to` (sessionseat.js). The mark goes with it; a start is no finish, so the time is the new one's.
+function seenTook(id, to, s) {
+  const held = seenHeld.delete(id);
+  if (held && to) seenHeld.add(to);
+  const rec = seenLoad();
+  if (!rec[id]) return;
+  if (to && !rec[to]) rec[to] = { t: seenTime(s && s.state_since), u: rec[id].u };
+  delete rec[id];
+  seenSave(rec);
+}
+
 // ageText: how long the state has lasted. A time in the future (the two clocks differ) reads "now".
 function ageText(since, nowMs) {
   const at = Date.parse(seenTime(since));
@@ -164,5 +175,5 @@ function paintRowsSeen(ul, sessions, nowMs) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { SEEN_KEY, SEEN_ARIA, seenStep, seenRun, seenUnread, seenCanMark, seenMark, seenRelease, ageText, rowSeenWrap, rowSeenPaint, paintRowsSeen };
+  module.exports = { SEEN_KEY, SEEN_ARIA, seenStep, seenRun, seenUnread, seenCanMark, seenMark, seenRelease, seenTook, ageText, rowSeenWrap, rowSeenPaint, paintRowsSeen };
 }

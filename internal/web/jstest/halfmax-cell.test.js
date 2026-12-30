@@ -18,8 +18,8 @@ function storage() {
 // What the strips read, in the page's own order; layout.js last, as tabs.js reads the stored layout while it loads.
 const BEFORE = ["attention.js", "activity.js", "tier.js", "sessionrow.js", "claudemark.js", "shortcuts.js", "deskshell.js", "layout.js"];
 const ROWS = () => [
-  { id: "a", name: "alpha", activity: "working", need: "", claude: true },
-  { id: "b", name: "beta", activity: "working", need: "", claude: true },
+  { id: "a", name: "alpha", activity: "working", need: "", claude: true, seat: "a@1" },
+  { id: "b", name: "beta", activity: "working", need: "", claude: true, seat: "b@1" },
   { id: "as1", name: "as1", parent_id: "a", activity: "idle", need: "" },
 ];
 const BS1 = { id: "bs1", name: "bs1", parent_id: "b", activity: "idle", need: "" };
@@ -1160,7 +1160,7 @@ test("a session ends with the keyboard in it: nobody has it until the next click
 // The server answers seconds after a restart or a new shell was asked for. ask(): it is asked for, with the keyboard where it is;
 // the returned answer() is the server's. Every press and key counts (keysHeld), as the page's own listener sees them.
 function slowServer(w) {
-  w.run("var shellSpawning = new WeakSet(), ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), replyDrafts = new Map(), keptNew = new Set(), keysSeq = 0;"
+  w.run("var shellSpawning = new WeakSet(), ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), replyDrafts = new Map(), keysSeq = 0; seatSync(lastSessions);"
     + "endedMark = () => {}; restartNotice = () => ''; escOwnedBy = (el) => !!el && el !== document.body && !el.isButton; resolveCellNeighbour = async (c) => ({ id: cellTerminal(c).id });"
     + "currentShellProfile = async () => 'bash'; shellSpawnPlan = () => ({ mode: 'spawn' }); pendingToast = () => () => {};");
   for (const n of ["keysHeld", "restartSessionRun", "spawnShellRun"]) w.run(fnSource("app.js", n));
@@ -1244,21 +1244,34 @@ function realAsk(w) {
   return async (yes) => { shut(yes); await new Promise((r) => setImmediate(r)); w.files.flush(); };
 }
 
-test("a session ends or restarts while the person types in its file: Cancel to the question about the edit goes back to the file, not to a terminal", async () => {
-  for (const how of ["", "shell"]) for (const act of ["end", "restart"]) for (const yes of [false, true]) {
+test("a session ends while the person types in its file: Cancel to the question about the edit goes back to the file, not to a terminal", async () => {
+  for (const how of ["", "shell"]) for (const yes of [false, true]) {
     const w = boot(null, { rows: [BS1], width: 1600 });
     w.open("a");
     BY[how](w);
     w.open("b");
     const type = file(w);
     const answer = realAsk(w);
-    if (act === "end") { type(); w.run('closeTerminal("b")'); } else await slowServer(w)(RESTART_B, type);
-    const label = [how, act, yes].join(" · ");
+    type();
+    w.run('closeTerminal("b")');
+    const label = [how, yes].join(" · ");
     assert.strictEqual(w.files.asks.length, 1, label);
     await answer(yes);
     assert.deepStrictEqual(w.files.dirty(), yes ? [] : ["/work/b.go"], label);
     if (!yes) assert.strictEqual(keysAt(w), "file:/work/b.go", label);
     else assert.notStrictEqual(keysAt(w), "file:/work/b.go", label); // it has left the dock
+  }
+  // A restart asks nothing: its files go on with the session, the edit in them too (#495).
+  for (const how of ["", "shell"]) {
+    const w = boot(null, { rows: [BS1], width: 1600 });
+    w.open("a");
+    BY[how](w);
+    w.open("b");
+    const type = file(w), viewer = w.files.viewers.at(-1);
+    realAsk(w);
+    await slowServer(w)(RESTART_B, type);
+    assert.deepStrictEqual([w.files.asks.length, w.files.sid(), w.files.dirty(), keysAt(w)], [0, "b2", ["/work/b.go"], "file:/work/b.go"], how);
+    assert.deepStrictEqual([w.files.viewers.at(-1) === viewer, viewer.disposed], [true, false], how);
   }
   // Another session's file, which a restart of the one beside it makes the dock leave.
   let w = boot(null, { rows: [BS1], width: 1600 });

@@ -165,6 +165,31 @@ test("Mark as unread: on the session on screen it sticks until it has left the s
   assert.equal(p.seenCanMark(working("s")), false);
 });
 
+test("a session that was started again keeps its mark, and its start is no finish of its own (#495)", () => {
+  const T3 = "2026-12-23T12:00:00Z";
+  const p = page(memStorage());
+  p.seenRun([working("u", T1), working("r", T1)], new Set());
+  p.seenRun([done("u", T2), done("r", T2)], new Set(["r"])); // u is unread, r was looked at
+  const u2 = done("u2", T3), r2 = done("r2", T3);
+  p.seenTook("u", "u2", u2);
+  p.seenTook("r", "r2", r2);
+  for (const list of [[u2, r2], [u2, r2]]) {
+    assert.deepEqual([p.seenUnread(u2), p.seenUnread(r2)], [true, false]);
+    p.seenRun(list, new Set());
+  }
+  // Marked by hand while on screen: it stays until it has left the screen once, as before the restart.
+  p.seenRun([r2], new Set(["r2"]));
+  p.seenMark(r2, true);
+  const r3 = done("r3", T3);
+  p.seenTook("r2", "r3", r3);
+  p.seenRun([r3], new Set(["r3"]));
+  assert.equal(p.seenUnread(r3), true);
+  // The number is another session's now: nothing of the old one is told of it.
+  p.seenTook("r3", "", null);
+  p.seenRun([done("r3", T3)], new Set());
+  assert.equal(p.seenUnread(done("r3", T3)), false);
+});
+
 test("blocked wins over the mark: unread only while finished", () => {
   const p = page(memStorage());
   p.seenRun([working("s", T1)], new Set());

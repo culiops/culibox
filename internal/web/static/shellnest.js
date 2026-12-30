@@ -11,21 +11,26 @@
 // hiding sessions: only top-level rows are ever walked for children, so a
 // nested row whose parent is also nested would never be listed at all.
 //
-// A third rule: the parent must not be newer than the shell. A row with the
-// parent's id but created after the shell is a later session that reused a
-// freed id (ids restart from live sessions after a daemon restart), and must
-// never adopt the shell or end it with itself. A missing `created` on either
-// side does not block nesting.
+// A third rule: the row with the parent's id must be the parent. A later
+// session that got a freed number must never adopt the shell or end it with
+// itself. The link names the parent's seat (sessionseat.js), which a parent that
+// was started again still has, so it may well be newer than its shell (#495). A
+// link without a seat (made by an older CuliBox) has only the times to go by:
+// the parent must not be newer; a missing `created` on either side does not
+// block nesting.
 
 function shellParentOf(s, sessions) {
   if (!s || !s.parent_id) return null;
   for (const p of sessions || []) {
-    if (p && p.id === s.parent_id) {
-      if (p.parent_id) return null;
-      return Date.parse(p.created) > Date.parse(s.created) ? null : p;
-    }
+    if (p && p.id === s.parent_id) return p.parent_id || !shellLinked(s, p) ? null : p;
   }
   return null;
+}
+
+// shellLinked: `p`, the row with the number shell `s` names as its parent, is that parent.
+function shellLinked(s, p) {
+  if (s.parent_seat && p.seat) return p.seat === s.parent_seat;
+  return !(Date.parse(p.created) > Date.parse(s.created));
 }
 
 // shellChildren: Map<parentId, shells[]>, each list oldest first (ties and
@@ -222,5 +227,5 @@ function shellEndList(labels) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { notHomeAskLink, shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, headerShells, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc };
+  module.exports = { notHomeAskLink, shellEndList, shellChildren, isNestedShell, shellLabel, liveShellsOf, headerShells, killDialogOpts, notHomeNote, killDialogDeskOpts, endNeedsAsk, killIdsFor, shellMidTrunc, shellLinked };
 }

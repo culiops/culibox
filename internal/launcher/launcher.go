@@ -105,6 +105,9 @@ type SpawnSpec struct {
 	// the web layer's shell endpoint, never from a spawn request body. Build
 	// ignores it; it is never put in an agent's env.
 	ParentID string
+	// ParentSeat is the seat ParentID was on when the caller read it: a shell whose
+	// session was replaced since belongs to the one there now. "" = the id alone.
+	ParentSeat string
 	// NameAuto: CuliBox made Name up. Set only by a Restart of a session that
 	// nobody named. Build ignores it.
 	NameAuto bool

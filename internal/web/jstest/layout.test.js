@@ -35,6 +35,17 @@ test("a tab whose session is gone is dropped", () => {
   assert.deepStrictEqual(plan.cells, [{ tabs: [{ id: "a" }], active: 0 }]);
 });
 
+test("a session that CuliBox stopped (a reboot) keeps its place, with its dock from an old snapshot; an exited one does not (#495)", () => {
+  const stopped = (id) => ({ id, status: "exited", exited: true, stopped: true });
+  const saved = {
+    v: 1, cap: 4, focused: 1, maximized: 1,
+    cells: [{ tabs: [{ id: "x" }], active: 0 }, { tabs: [{ id: "y" }, { id: "s" }], active: 1, dock: { placement: "right", ids: ["sh"], active: "sh" } }],
+  };
+  const plan = reconcileLayout(saved, [{ id: "x", status: "exited", exited: true }, stopped("s"), stopped("y"), stopped("sh")]);
+  assert.deepStrictEqual(plan.cells.map((c) => [c.tabs, c.active, c.dock && c.dock.ids]), [[[{ id: "y" }, { id: "s" }], 1, ["sh"]]]);
+  assert.deepStrictEqual([plan.focused, plan.maximized], [0, 0]);
+});
+
 test("an exited session is dropped, a detached one is kept", () => {
   const sessions = [
     { id: "dead", status: "exited", exited: true },

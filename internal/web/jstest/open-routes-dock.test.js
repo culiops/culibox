@@ -247,9 +247,9 @@ test("restoreLayout still ends the restore when the migration throws", () => {
   assert.equal(st.ended, 1, "the finally re-arms layout saving");
 });
 
-// The pane's session is chosen the way reconcileLayout chooses it: from the RUNNING sessions (layout.js runningIds), not from
-// every listed one. An exited session is still listed, but a restore does not bring its terminal back, so the pane shows the
-// next terminal that runs; the files must go to that session's dock, not to the exited one's.
+// The pane's session is chosen the way reconcileLayout chooses it: from the sessions that keep their place (layout.js
+// placedIds), not from every listed one. An exited session is still listed, but a restore does not bring its terminal back, so the
+// pane shows the next terminal that does come back; the files must go to that session's dock, not to the exited one's.
 test("restoreLayout: a pane whose first terminal has exited but is still listed shows the running one, and its files go there", () => {
   const saved = {
     v: 1, cap: 4, focused: 0, maximized: null,
@@ -265,6 +265,14 @@ test("restoreLayout: a pane whose first terminal has exited but is still listed 
   const b = restorer(1440, JSON.parse(JSON.stringify(saved)));
   b.ctx.restoreLayout([{ id: "x", status: "exited" }, { id: "y" }]);
   assert.deepEqual(adoptedSessions(b.st), ["y"]);
+});
+
+test("restoreLayout: a stopped session keeps its pane, and the files that were in it go to its dock (#495)", () => {
+  const saved = { v: 1, cap: 4, focused: 0, maximized: null, cells: [{ tabs: [{ id: "x" }, { path: "/a.go", scroll: 3 }], active: 1 }] };
+  const { ctx, st } = restorer(1440, saved);
+  ctx.restoreLayout([{ id: "x", exited: true, status: "exited", stopped: true }]);
+  assert.deepEqual(st.plans[0].cells.map((c) => c.tabs), [[{ id: "x" }]]);
+  assert.deepEqual(adoptedSessions(st), ["x"]);
 });
 
 test("restoreLayout: a pane whose terminals have all exited is not restored, so its files are dropped with it", () => {

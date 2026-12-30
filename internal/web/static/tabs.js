@@ -155,6 +155,7 @@ function shellDocksSaveNow() {
   if (shellDocksTimer) { clearTimeout(shellDocksTimer); shellDocksTimer = null; }
   if (!shellDocksLoaded || !shellDocksDirty.size) return;
   writeShellDocks(shellDocksText(readShellDocks(), shellDocks, shellDocksDirty));
+  if (typeof seatSaved === "function") seatSaved(shellDocksDirty);
   shellDocksDirty.clear();
 }
 
@@ -175,16 +176,105 @@ function shellDocksRestore(sessions) {
   shellDocksSaveSoon();
 }
 
-// shellDockRename: a restarted session comes back under a new id; its dock state
-// goes with it (unless the new id somehow has one already).
-function shellDockRename(from, to) {
-  const st = shellDockOf(from);
-  if (!st || !to || from === to) return;
-  if (!shellDockOf(to)) shellDockPut(to, st);
-  shellDockPut(from, null);
+// shellDocksTook: session `from`, a parent or one of the shells, goes on as `to` (sessionseat.js, which has moved what is stored).
+function shellDocksTook(from, to) {
+  for (const [pid, st] of shellDocks) shellDocks.set(pid, seatDockTook(st, from, to));
+  seatMoveMap(shellDocks, from, to);
+  seatDirtyTook(shellDocksDirty, from, to, SHELL_DOCKS_KEY);
+  shellDocksSaveSoon();
 }
 
 window.addEventListener("pagehide", () => { if (shellDocksDirty.size) shellDocksSaveNow(); });
+
+// --- a session that goes on under a new id (sessionseat.js, #495) -------------
+// tabsTook renames, for each move; tabsTookShow then draws the panes once, connects the tabs to the new sessions and closes the ones that
+// have none: `gone` when the number is another session's now, or the new session has a tab of its own on this page already.
+let tabsTaken = { on: [], gone: [] };
+
+function tabsTook(from, to, s) {
+  if (restoring) seatLayoutTook(bootLayout, from, to); // read before the list was here
+  shellDocksTook(from, to);
+  if (maxInfo) for (const f of [maxInfo.files, maxInfo.pane && maxInfo.pane.files]) drawerRefTook(f, from, to);
+  const tab = terminalTabFor(from);
+  const on = !!tab && !!to && !terminalTabFor(to);
+  for (const c of cells) {
+    if (!to) break;
+    for (const t of c.dockTabs.values()) if (t._dockOf === from) t._dockOf = to;
+    for (const t of c.tabs) if (t.kind === "viewer" && t.box === from) Object.assign(t, { box: to, id: "view:box:" + to + ":" + t.path }); // viewer-tab.js
+    if (on && c.dockTabFor(from) === tab) c.dockTabs = new Map([...c.dockTabs].map(([id, t]) => [t === tab ? to : id, t]));
+  }
+  if (on) { tab.take(to, s); tab._kept = true; }
+  if (tab) (on ? tabsTaken.on : tabsTaken.gone).push(tab);
+}
+
+function tabsTookShow() {
+  const { on, gone } = tabsTaken;
+  tabsTaken = { on: [], gone: [] };
+  if (on.length || gone.length) keysStay(() => layoutStands(() => tabsShowTaken(on, gone)));
+  keptAsk();
+}
+
+function tabsShowTaken(on, gone) {
+  for (const tab of gone) {
+    const c = cells.find((x) => x.tabs.includes(tab) || x.dockTabFor(tab.id) === tab);
+    if (c && c.tabs.includes(tab)) c.closeTab(tab); else if (c) c.removeShell(tab.id);
+  }
+  for (const tab of on) tab.goOn();
+  for (const c of cells) {
+    if (![...c.tabs, ...c.dockTabs.values()].some((t) => on.includes(t))) continue;
+    c.renderBar();
+    c._syncView();
+    c.syncDockBar();
+    c.syncShells();
+  }
+  if (!on.length) return;
+  syncFocusedTree();
+  renderSteerRail();
+  if (typeof syncSelectedRow === "function") syncSelectedRow();
+}
+
+// layoutStands: what `fn` draws is no change of the person's, so it is no reason to store the grid or the open files: the page may lie
+// behind another one of the browser (`unsaved`, above).
+function layoutStands(fn) {
+  const had = unsaved, armed = saveTimer;
+  if (typeof dockStands === "function") dockStands(fn); else fn();
+  if (!armed && saveTimer) { clearTimeout(saveTimer); saveTimer = null; } // what was there to store without a timer (a scroll) waits for pagehide, as before
+  if (!had) unsaved = false;
+}
+
+// keysStay: `fn` draws panes again for something nobody pressed. An element that is moved in the page loses the keyboard, and what the
+// person types next would go nowhere: it is given back to where it was, unless `fn` gave it to something else.
+function keysStay(fn) {
+  const at = document.activeElement;
+  fn();
+  if (at && at !== document.activeElement && (!document.activeElement || document.activeElement === document.body) && at.isConnected) at.focus({ preventScroll: true });
+}
+
+// keptAsk: a session that came back as it was left (started again, or by a page load) asks its first question: what it came back with gives
+// way, so the answer buttons are on screen: its shell's half, its view, Files in Full mode over it, and another pane that a page load
+// maximized while this one was stopped (maxRestore). Runs on every list. Only the first one: what the person makes after it stays. A page
+// that is not the one in use stores none of it.
+function keptAsk() {
+  for (const c of cells) for (const t of c.tabs) if (t._kept === "late" && !tabWaits(t)) t._kept = false; // answered elsewhere
+  const asks = cells.filter((c) => c.activeTab && c.activeTab._kept && tabWaits(c.activeTab));
+  if (!asks.length) return;
+  const give = () => {
+    for (const c of asks) {
+      // A forced Full closes, so not under someone's hands: this stays to be done until the keyboard leaves it.
+      const dr = document.getElementById("drawer");
+      const typing = c === focusedCell && !!dr && dr.dataset.forced === "1" && filesHasKeys();
+      c.activeTab._kept = typing && "late";
+      if (halfOf(c) === "shell") maxEnd();
+      else if (maximized && maximized !== c && c.activeTab._under) maxEnd(true);
+      if (!typing) filesOff(c, c.activeTab.id);
+      if (c.view === "terminal") continue;
+      c.view = "terminal"; // not setView: that gives the terminal the keyboard
+      c.renderBar();
+      c._syncView();
+    }
+  };
+  keysStay(() => { if (document.hidden || !document.hasFocus()) layoutStands(give); else give(); });
+}
 
 // gridCols → columns/rows the grid uses, derived from the live cell count.
 function gridCols() { return Math.min(Math.max(cells.length, 1), 4); }
@@ -2244,6 +2334,8 @@ function toggleHalf(cell, half) {
 }
 
 function maxStart(cell, half) {
+  if (cell.activeTab) cell.activeTab._kept = false; // made by hand: it stays, whatever its agent asks
+  for (const c of cells) if (c.activeTab) c.activeTab._under = false; // and over whom
   setFocusedCell(cell); // the keys go where the eye does; it also ends another pane's maximize
   const was = maximized === cell ? { files: (maxInfo && maxInfo.files) || null } : null;
   maxInfo = { half, files: drawerAside(), pane: half ? was : null };
@@ -2311,6 +2403,12 @@ function viewLeft(tab) {
 function tabWaits(tab) {
   const s = tab && tab.kind === "terminal" ? (lastSessions || []).find((x) => x && x.id === tab.id) : null;
   return !!s && typeof attentionClass === "function" && attentionClass(s) === "block";
+}
+
+// tabStopped: the tab's session is stopped: a restart of the machine or of CuliBox ended it, and it can be opened again.
+function tabStopped(tab) {
+  const s = tab && tab.kind === "terminal" ? (lastSessions || []).find((x) => x && x.id === tab.id) : null;
+  return !!s && s.stopped === true;
 }
 
 // tabIsShell: the tab is a shell: what is typed there runs.
@@ -2433,11 +2531,27 @@ function halfForget(tab) {
   if (st && st.half) shellDockPut(tab.id, keptHalf(st, null));
 }
 
-// maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane.
+// maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane. Not over a session
+// that waits for an answer (#489): the shell's half gives way to its own agent, and all of it to another pane's; Files, which it had
+// hidden, then comes back.
 function maxRestore(cell, info) {
+  let i = info || null, whole = true;
+  if (!(typeof mobileActive === "function" && mobileActive(window.innerWidth))) { // a phone draws none of it: kept for the desktop width
+    const files = i && (i.files || (i.pane && i.pane.files)) || null;
+    if (i && i.half === "shell" && tabWaits(cell.activeTab)) {
+      whole = !!i.pane;
+      i = { half: null, files, pane: null };
+    }
+    if (!whole || hidesPrompt(cell)) {
+      if (files && typeof dockKeepOpen === "function") dockKeepOpen();
+      return;
+    }
+  }
   maximized = cell;
-  maxInfo = info || null;
-  if (currentMaximized() !== cell) { renderGrid(); return; } // a phone: kept for the desktop width
+  maxInfo = i;
+  if (currentMaximized() !== cell) { renderGrid(); return; }
+  if (cell.activeTab) cell.activeTab._kept = true;
+  for (const c of cells) if (c !== cell && c.activeTab) c.activeTab._under = tabStopped(c.activeTab); // whether it waits cannot be told yet (keptAsk)
   setFocusedCell(cell);
   if (maxInfo && maxInfo.half) cell._dockFocus = maxInfo.half === "shell";
   maxPaint(cell);
@@ -2586,6 +2700,26 @@ function applyCap(n) {
   // the follow-guard.
   syncFocusedTree();
   renderSteerRail();
+}
+
+// showAsIs: a session that has just been started again by hand is in front of a pane on the screen already: the pane gets the focus and the
+// keyboard, and everything on it stays, a half that fills it and Activity too. Under Files in Full mode the file has the keyboard, as
+// after a press on the row. False when it has to be opened, or waits for an answer, or is a shell that Files covers.
+function showAsIs(tab) {
+  const c = cells.find((x) => x.activeTab === tab);
+  const max = currentMaximized();
+  if (!c || (max && max !== c) || tabWaits(tab)) return false;
+  if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) return false;
+  if (typeof currentPage === "function" && currentPage()) return false;
+  const dock = document.getElementById("drawer");
+  if (dock && !dock.hidden && dock.dataset.max === "1" && shellParentId(tab.id)) return false;
+  if (typeof seenRelease === "function") seenRelease(tab.id); // as openTerminal does
+  if (halfOf(c) !== "shell") c._dockFocus = false; // the agent was asked for, not the shell beside it
+  setFocusedCell(c);
+  c._focusShown();
+  if (typeof dockTakeKeys === "function") dockTakeKeys();
+  drawerBackLate(true); // edits that waited for this session are back
+  return true;
 }
 
 // openTerminal auto-splits a new window per session up to `cap`; beyond the cap
@@ -3043,12 +3177,12 @@ function restoreLayout(sessions) {
     let saved = bootLayout;
     // Desktop: files that were open in panes are tabs of the dock of the session each pane shows. They are taken out of the
     // layout before it is reconciled (reconcileLayout then never sees a viewer), and put in the dock's own map, which
-    // dockRestore has already filled from storage (restoreBoot runs it first). A pane with no running terminal (its session
+    // dockRestore has already filled from storage (restoreBoot runs it first). A pane with no terminal to restore (its session
     // is gone or has exited) is not restored, so its files are dropped with it (dockCellSid: null). The layout this boot
     // stores next has no viewers, so a migration runs once. The phone keeps its pane viewers.
     if (saved && saved.v === LAYOUT_V && opensInDock() && typeof dockFromLayout === "function") { // a layout reconcileLayout would refuse is left alone
-      const running = runningIds(sessions); // the set reconcileLayout restores terminals from, so a pane's session is chosen the same way
-      const moved = dockFromLayout(saved, (i) => dockCellSid(saved.cells[i], running));
+      const placed = placedIds(sessions); // the set reconcileLayout restores terminals from, so a pane's session is chosen the same way
+      const moved = dockFromLayout(saved, (i) => dockCellSid(saved.cells[i], placed));
       dockAdopt(moved.map);
       saved = moved.layout;
     }
