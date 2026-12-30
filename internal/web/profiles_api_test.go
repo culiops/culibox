@@ -787,8 +787,24 @@ func TestSaveWarningsUnresolvedSecret(t *testing.T) {
 	if w := secretStoredOutsideWarning("GONE", true); !strings.Contains(w, `{"type": "store"}`) || !strings.Contains(w, "Stored value") || !strings.Contains(w, "restart CuliBox") {
 		t.Fatalf("stored-outside warning should name the store source, the Stored value and the restart: %q", w)
 	}
-	if w := secretStoredOutsideWarning("GONE", false); !strings.Contains(w, "run in a Box") {
-		t.Fatalf("a non-Box profile is told a service token needs the Box tier: %q", w)
+	const toBoxOrHost = "or set the profile to run in a Box or on Host and give it a service token instead"
+	if w := secretStoredOutsideWarning("GONE", false); !strings.Contains(w, toBoxOrHost) {
+		t.Errorf("a project with no stored tier is told a service token needs one: %q", w)
+	}
+	// Box and Host both take a service token as they are (changes #414); only a
+	// project with no stored tier has to be given one first.
+	s.SecretStoredOutside = func(name string) bool { return name == "GONE" }
+	for runtime, taken := range map[string]bool{"box": true, "host": true, "": false} {
+		rec = put(s, `{"name":"u1","bin":"claude","runtime":"`+runtime+`","secrets":["GONE"]}`)
+		out.Warnings = nil
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Warnings) != 1 {
+			t.Fatalf("runtime %q: code %d body %s, want one warning", runtime, rec.Code, rec.Body)
+		}
+		long := strings.Contains(out.Warnings[0], toBoxOrHost)
+		short := strings.Contains(out.Warnings[0], "or give the profile a service token instead")
+		if short != taken || long == taken {
+			t.Errorf("runtime %q: warning %q", runtime, out.Warnings[0])
+		}
 	}
 	s.SecretStoredOutside = nil
 	s.SecretCheck = nil

@@ -220,7 +220,7 @@ func saveWarnings(s *Server, p config.AgentConfig) []string {
 			}
 			if pres == secretchain.Absent {
 				if s.SecretStoredOutside != nil && s.SecretStoredOutside(name) {
-					warnings = append(warnings, secretStoredOutsideWarning(name, p.Runtime == config.RuntimeBox))
+					warnings = append(warnings, secretStoredOutsideWarning(name, p.Runtime == config.RuntimeBox || p.Runtime == config.RuntimeHost))
 				} else {
 					warnings = append(warnings, secretUnresolvedWarning(name))
 				}
@@ -241,11 +241,12 @@ func secretUnresolvedWarning(name string) string {
 
 // secretStoredOutsideWarning is the Save warning for a secret name the store
 // holds while no store secret_source is configured, so nothing reads it (#336).
-// A service token binds only a Box profile (config validateTokens).
-func secretStoredOutsideWarning(name string, boxed bool) string {
+// tierStored says the profile's stored runtime is box or host: a service token
+// binds only then (config validateTokens).
+func secretStoredOutsideWarning(name string, tierStored bool) string {
 	token := "or give the profile a service token instead"
-	if !boxed {
-		token = "or set the profile to run in a Box and give it a service token instead"
+	if !tierStored {
+		token = "or set the profile to run in a Box or on Host and give it a service token instead"
 	}
 	return fmt.Sprintf(`secret %q is a Stored value, but the credential store is not one of the configured secret_sources, so a session with this profile will refuse to start. Add {"type": "store"} to secret_sources in config.json and restart CuliBox, %s`, name, token)
 }
