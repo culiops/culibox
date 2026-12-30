@@ -55,7 +55,8 @@ function loShown(name, doc) {
   else loHeld = null;
 }
 
-// loLoad: ask, and keep the answer only while `name` is still the project on screen and no newer request is out.
+// loLoad: ask, and keep the answer only while `name` is still the project on screen and no newer request is out. The lines on screen
+// already are left alone: a Copy that has the focus keeps it.
 async function loLoad(name) {
   const held = loHeld;
   if (!held || held.name !== name) return;
@@ -63,7 +64,9 @@ async function loLoad(name) {
   let result = null;
   try { result = await api("/api/profiles/" + encodeURIComponent(name) + "/leftovers"); } catch (_) { /* loLines says so */ }
   if (loHeld !== held || seq !== held.seq || pfvState.name !== name) return;
-  held.lines = loLines(result);
+  const lines = loLines(result);
+  if (JSON.stringify(lines) === JSON.stringify(held.lines)) return;
+  held.lines = lines;
   loPaint(held);
 }
 

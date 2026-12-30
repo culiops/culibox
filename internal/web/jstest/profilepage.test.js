@@ -9691,9 +9691,12 @@ test("a leftover answer for the project the user left is not drawn on the one no
   t.box.leftovers = () => new Promise((r) => { release = () => r(LEFT); });
   await t.box.pfvShow("infra-terraform");
   await settleN();
+  const left = byCls(t.els["pfv-in"], "pfv-leftover")[0];
+  assert.ok(left, "the first project's place for the lines");
   await t.box.pfvShow("aws-ops");
   release();
   await settleN();
+  assert.strictEqual(left.children.length, 0, "the answer is dropped, not drawn where nobody sees it");
   assert.strictEqual(leftNodes(t).length, 0);
   assert.doesNotMatch(t.els["pfv-in"].textContent, /also set in/);
 });

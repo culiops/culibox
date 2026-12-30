@@ -130,6 +130,49 @@ test("the page opened again asks again, the old lines standing until the answer;
   assert.strictEqual(nodes[0].children.length, 0);
 });
 
+test("a project that went to Box and back to Host is asked about anew, whether the page was opened again in between or only drawn", async () => {
+  const boxed = doc({ runtime: "box" });
+  const ways = {
+    "opened again": (t) => t.box.loShown("app", boxed),
+    "drawn again": (t) => assert.strictEqual(t.box.loNodes("app", boxed).length, 0),
+  };
+  for (const [what, toBox] of Object.entries(ways)) {
+    const t = page();
+    t.box.loNodes("app", doc());
+    t.asked[0].resolve(FOUND);
+    await settle();
+    toBox(t);
+    assert.strictEqual(t.asked.length, 1, what + ": a Box project is not asked about");
+    const back = t.box.loNodes("app", doc());
+    assert.deepStrictEqual(paragraphs(back), [], what + ": the old answer is gone");
+    assert.strictEqual(t.asked.length, 2, what);
+    t.asked[1].resolve(FOUND);
+    await settle();
+    assert.deepStrictEqual(paragraphs(back), [FOUND_TEXT], what);
+  }
+});
+
+test("an answer with the lines already on screen leaves them alone, so Copy keeps the focus; one that differs is drawn", async () => {
+  const t = page();
+  const [node] = t.box.loNodes("app", doc());
+  t.asked[0].resolve(FOUND);
+  await settle();
+  const line = node.children[0], copy = node.all("button")[0];
+  t.box.loShown("app", doc());
+  t.asked[1].resolve(answer({ found: [hit()] }));
+  await settle();
+  assert.strictEqual(node.children[0], line);
+  assert.strictEqual(node.all("button")[0], copy, "the very button");
+  // The same words, but another path to copy: "~" is not the whole path.
+  t.box.loShown("app", doc());
+  t.asked[2].resolve(answer({ found: [hit({ path: "/home/v/.zshrc" })] }));
+  await settle();
+  node.all("button")[0].onclick();
+  assert.deepStrictEqual(t.copied, ["/home/v/.zshrc:12"]);
+  // A page drawn anew has a new node: the held lines go into it.
+  assert.deepStrictEqual(paragraphs(t.box.loNodes("app", doc())), [FOUND_TEXT]);
+});
+
 test("an answer that arrives after the user moved to another project is dropped, and never lands on that project's lines", async () => {
   const t = page("a");
   const a = t.box.loNodes("a", doc());
