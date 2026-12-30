@@ -1602,6 +1602,22 @@ test("a 409 shows changed-elsewhere inside the block and keeps nothing pending a
   assert.strictEqual(t.box.puts.length, 1, "Reload writes nothing");
 });
 
+test("Reload drops the open block's changes on purpose, whatever its click hands it, and the page has the list's new row", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  pickModel(t, "claude-sonnet-5");
+  t.box.putFail = apiErr(409, { error: "the profile changed", code: "profile_changed" });
+  await clickBtn(blockOf(t, "more"), "Save");
+  t.box.docs["aws-ops"] = Object.assign({}, DOCS["aws-ops"], { rev: "r7" });
+  t.box.loadProfiles = async () => { t.box.profiles = PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { note: "fresh" }) : p)); return true; };
+  await byText(blockOf(t, "more"), "button", "Reload")[0].onclick({ type: "click" });
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), []);
+  assert.strictEqual(t.run("pfvState").openBlock, "");
+  assert.strictEqual(t.run("pfvState").doc.rev, "r7");
+  assert.strictEqual(t.run("pfvState").view.note, "fresh");
+});
+
 test("a 409 for a profile deleted meanwhile says so, offers no Reload, and moves to the next profile", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");

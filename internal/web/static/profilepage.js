@@ -15,7 +15,7 @@
 // decides what a save writes and what a refusal means; this file draws the forms, keeps
 // what the user has typed and runs the save. A block editor in a file of its own registers
 // through pfvRegisterEditor (see PFV_EDITORS) and is loaded after this one.
-// Classic script: api, askConfirm, openSpawnDialog, openSettings, loadProfiles,
+// Classic script: api, askConfirm, openSpawnDialog, openSettings, loadProfiles, refreshProfilesQuiet,
 // withPending, buildSeg and the profile globals are app.js's and the helpers',
 // read at call time; every top-level name here starts with pfv/PFV_ (the page
 // scripts share one scope).
@@ -2765,7 +2765,9 @@ function pfvTakeRow(name) {
 
 // pfvReload: the profile changed elsewhere: take what is stored now and drop the pending changes.
 // A profile that is gone by now says so, like the save did.
-async function pfvReload() {
+// keep: true when nobody asked for the drop (pfappProjectMoved): a block opened while the read was out then stays as it is, and only the
+// list is read again. Only true counts: the Reload link hands its click event in here, and it drops the changes on purpose.
+async function pfvReload(keep) {
   const name = pfvState.name;
   if (!name || pfvState.saving) return;
   pfvSeq++; // an older pfvShow answer must not land over what this fetches
@@ -2780,7 +2782,10 @@ async function pfvReload() {
     pfvPaint();
     return;
   }
-  if (pfvState.name !== name) return;
+  if (pfvState.name !== name || (keep === true && pfvState.openBlock)) {
+    await refreshProfilesQuiet(); // the list's row changed all the same
+    return;
+  }
   pfvState.doc = doc;
   pfvDropEdits();
   await loadProfiles(false); // the list's row changed too
