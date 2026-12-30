@@ -880,7 +880,7 @@ func (l *AgentLauncher) tokensOf(cfg config.AgentConfig) (tokens, pats []config.
 	find := func(n string) (config.StaticToken, error) {
 		e, ok := config.TokenByName(entries, n)
 		if !ok {
-			return config.StaticToken{}, fmt.Errorf("profile %q names token entry %q, which is not defined in static_tokens", cfg.Name, n)
+			return config.StaticToken{}, tokenGoneError{cfg.Name, n}
 		}
 		return e, nil
 	}
@@ -907,6 +907,14 @@ func (l *AgentLauncher) tokensOf(cfg config.AgentConfig) (tokens, pats []config.
 	slices.SortFunc(tokens, byName)
 	slices.SortFunc(pats, byName)
 	return tokens, pats, nil
+}
+
+// tokenGoneError is a token entry that a profile names and nobody defines. A type
+// of its own because a command is told so in other words (CommandProject).
+type tokenGoneError struct{ profile, token string }
+
+func (e tokenGoneError) Error() string {
+	return fmt.Sprintf("profile %q names token entry %q, which is not defined in static_tokens", e.profile, e.token)
 }
 
 // CloneFor returns a copy of the profile's clone spec, or nil, nil for a profile

@@ -122,7 +122,7 @@ func partsOrNil(parts []Part, masked string) []Part {
 
 // credentialParts: "aws culipulse-prod · role agent-ops · elevated",
 // "github culiops · 3 repos", "token datadog-read", "openai given to a command in
-// web", "MCP linear".
+// web", "token openai asked for by a command in web", "MCP linear".
 func credentialParts(r rawRow) []Part {
 	switch r.a {
 	case "github":
@@ -133,10 +133,14 @@ func credentialParts(r rawRow) []Part {
 		return p
 	case "static":
 		token := first(r.b, r.c)
-		if r.n3 == 3 && r.f == "fetched" && token != "" { // no session on the row says where it went
+		if r.n3 != 3 || token == "" {
+			return labelled("token", token)
+		}
+		// A command's: no session on the row says where it went, or who asked.
+		if r.f == "fetched" {
 			return []Part{ident(token), txt(" given to a command in "), ident(r.d)}
 		}
-		return labelled("token", token)
+		return []Part{txt("token "), ident(token), txt(" asked for by a command in "), ident(r.d)}
 	case providerMCP: // a refused MCP stream; its exchanges are mcp_audit rows
 		return labelled("MCP", r.b)
 	}

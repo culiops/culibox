@@ -12,11 +12,13 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/hosthelper"
 	"github.com/culiops/culibox/internal/netlimit"
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 // The command's socket: `culibox env TOKEN... -- CMD`, run by hand or by a
@@ -162,7 +164,7 @@ func (b *Broker) serveCommand(w http.ResponseWriter, r *http.Request) {
 		denied := rows[0]
 		denied.Outcome = OutcomeRateLimited
 		b.recordDenied(denied)
-		replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("more than %d token fetches in a minute; slow down", staticFetchesPerMinute))
+		replyErr(w, http.StatusTooManyRequests, fmt.Sprintf("this would be more than %d tokens from %s in a minute; wait a minute and try again", staticFetchesPerMinute, project))
 		return
 	}
 
@@ -178,8 +180,12 @@ func (b *Broker) serveCommand(w http.ResponseWriter, r *http.Request) {
 			replyErr(w, http.StatusServiceUnavailable, commandLockedMsg)
 			return
 		}
-		if b.storeUnavailableReply(w, rows[i], err) {
+		if kind, unavailable := b.recordUnavailable(rows[i], err); unavailable {
+			replyErr(w, http.StatusServiceUnavailable, commandUnavailableMsg(kind))
 			return
+		}
+		if err == nil && !utf8.Valid(value) {
+			err = errNotUTF8
 		}
 		if err != nil {
 			denied := rows[i]
@@ -192,6 +198,9 @@ func (b *Broker) serveCommand(w http.ResponseWriter, r *http.Request) {
 		if e.ConfigEnv == nil {
 			reply.Tokens[i].ConfigEnv = map[string]string{}
 		}
+	}
+	if r.Context().Err() != nil {
+		return // the client left while its project or a value was read: nothing is given, so no row says so
 	}
 	// Then the rows, before any value leaves (fail closed). When a later one cannot
 	// be written, the ones before it say more than was given; never less.
@@ -206,6 +215,24 @@ func (b *Broker) serveCommand(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(reply)
+}
+
+// errNotUTF8 refuses a value that the reply cannot hold: JSON puts another
+// character where the bytes are not UTF-8, and the command would get a key that
+// is not the one saved.
+var errNotUTF8 = errors.New("its value is not UTF-8 text, so it cannot be passed on; save it again")
+
+// commandUnavailableMsg is what `culibox env` says when the store gives no value.
+// It is boxUnavailableMsg for the user at a terminal of this machine, who is the
+// operator and can act. The path and the reason are what culibox doctor shows.
+func commandUnavailableMsg(k secretstore.UnavailableKind) string {
+	switch k {
+	case secretstore.KindAccess:
+		return "the store's key could not be read from the macOS Keychain; unlock the login keychain, or click Allow when macOS asks about CuliBox, then run the command again"
+	case secretstore.KindKeyLost:
+		return "the store's key is lost, so its values cannot be read; run: culibox doctor"
+	}
+	return "CuliBox cannot read its store; run: culibox doctor"
 }
 
 // readCommandRequest reads exactly one well-formed CommandRequest. An unknown

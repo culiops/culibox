@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -53,7 +53,9 @@ func cmdLauncher(defaultRuntime string, agents ...config.AgentConfig) *AgentLaun
 
 const (
 	noFolderHolds = "no project's folder holds "
+	cannotOpen    = "CuliBox cannot open "
 	nameOne       = "; name a Host project with -project NAME"
+	notSavedHost  = " is not saved as Host, so a command gets no tokens from it; set it to Host, then tick its tokens"
 	opensOnBox    = " opens on Box, so its tokens are for its boxes. Set it to Host, or name a Host project with -project."
 )
 
@@ -105,8 +107,8 @@ func TestCommandProject(t *testing.T) {
 			cwd: at("twin/x"), fail: "a and b both open on Host in " + at("twin") + "; name one with -project"},
 		{what: "two Host projects above a deeper one", agents: []config.AgentConfig{host("a", root), host("b", root), host("app", at("app"))}, cwd: at("app"), want: "app"},
 		{what: "no project there", agents: []config.AgentConfig{host("app", at("app"))}, cwd: at("none"), fail: noFolderHolds + at("none") + nameOne},
-		{what: "a folder that is gone", agents: []config.AgentConfig{host("top", root)}, cwd: at("gone"), fail: noFolderHolds + at("gone") + nameOne},
-		{what: "a relative folder", agents: []config.AgentConfig{host("top", "/")}, cwd: "app", fail: noFolderHolds + "app" + nameOne},
+		{what: "a folder that is gone", agents: []config.AgentConfig{host("top", root)}, cwd: at("gone"), fail: cannotOpen + at("gone") + nameOne},
+		{what: "a relative folder", agents: []config.AgentConfig{host("top", "/")}, cwd: "app", fail: cannotOpen + "app" + nameOne},
 		{what: "a project on the root folder", agents: []config.AgentConfig{host("top", "/")}, cwd: at("none"), want: "top"},
 		{what: "projects with no folder, a folder that is gone, a relative one", agents: []config.AgentConfig{host("nowhere", ""), host("lost", at("lost")), host("rel", ".")},
 			cwd: at("none"), fail: noFolderHolds + at("none") + nameOne},
@@ -120,11 +122,13 @@ func TestCommandProject(t *testing.T) {
 		{what: "no tier, the instance opens on Box", agents: []config.AgentConfig{{Name: "plain", Bin: "claude", DefaultCwd: at("app")}}, cwd: at("app"),
 			want: "plain", fail: "plain" + opensOnBox},
 		{what: "no tier, the instance opens on Host", def: config.RuntimeHost, agents: []config.AgentConfig{{Name: "plain", Bin: "claude", DefaultCwd: at("app")}},
-			cwd: at("app"), want: "plain", noTokens: true},
+			cwd: at("app"), want: "plain", fail: "plain" + notSavedHost},
+		{what: "a Host project with no tokens", agents: []config.AgentConfig{{Name: "bare", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: at("app")}},
+			cwd: at("app"), want: "bare", noTokens: true},
 		// Only a file edited by hand holds these two: nobody said yes to their
 		// tokens on Host.
 		{what: "no tier but tokens, the instance opens on Host", def: config.RuntimeHost,
-			agents: []config.AgentConfig{{Name: "plain", Bin: "claude", DefaultCwd: at("app"), Tokens: []string{"openai"}}}, cwd: at("app"), want: "plain", noTokens: true},
+			agents: []config.AgentConfig{{Name: "plain", Bin: "claude", DefaultCwd: at("app"), Tokens: []string{"openai"}}}, cwd: at("app"), want: "plain", fail: "plain" + notSavedHost},
 		{what: "never on Host, saved on Host", agents: []config.AgentConfig{{Name: "locked", Bin: "claude", Runtime: config.RuntimeHost, BoxOnly: true,
 			DefaultCwd: at("app"), Tokens: []string{"openai"}}}, cwd: at("app"), want: "locked", fail: "locked" + opensOnBox},
 		{what: "never on Host and no tier, beside a Host project", def: config.RuntimeHost, agents: []config.AgentConfig{
@@ -177,11 +181,22 @@ func TestCommandProjectRefusedWhileProfilesAreNewer(t *testing.T) {
 // A ticked name that no token has is a refusal, as it is for a session: never
 // the rest of the list as if it were all.
 func TestCommandProjectWithATokenNobodyDefines(t *testing.T) {
+	const want = `app uses the token "gone", which is not in Credentials any more; add it there again, or remove it from the project's Access`
 	root := cmdRoot(t)
-	l := cmdLauncher("", config.AgentConfig{Name: "app", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: root, Tokens: []string{"openai", "gone"}})
-	project, tokens, err := l.CommandProject("", root)
-	if err == nil || !strings.Contains(err.Error(), `"gone"`) || project != "app" || tokens != nil {
-		t.Fatalf("%q, %d tokens, %v", project, len(tokens), err)
+	app := config.AgentConfig{Name: "app", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: root, Tokens: []string{"openai"}}
+	ticked, forGitHub := app, app
+	ticked.Tokens = []string{"openai", "gone"}
+	forGitHub.GitHub = &config.GitHubBinding{Owners: []config.GitHubOwner{{Owner: "acme", Token: "gone"}}}
+	for what, cfg := range map[string]config.AgentConfig{"ticked": ticked, "for a GitHub owner": forGitHub} {
+		l := cmdLauncher("", cfg)
+		project, tokens, err := l.CommandProject("", root)
+		if err == nil || err.Error() != want || project != "app" || tokens != nil {
+			t.Errorf("%s: %q, %d tokens, %v", what, project, len(tokens), err)
+		}
+		// A session keeps its own words.
+		if _, _, err := l.TokensFor("app"); err == nil || err.Error() != `profile "app" names token entry "gone", which is not defined in static_tokens` {
+			t.Errorf("%s: a session is told %v", what, err)
+		}
 	}
 }
 
@@ -230,7 +245,58 @@ func TestCommandProjectWithADiskThatDoesNotAnswer(t *testing.T) {
 	if project, tokens, err := l.CommandProject("", at("app/inner/x")); project != "inner" || tokens != nil || err == nil || err.Error() != "inner"+opensOnBox {
 		t.Errorf("in a Box project that gives no answer: %q, %d tokens, %v", project, len(tokens), err)
 	}
-	if project, _, err := l.CommandProject("", at("dead")); project != "" || err == nil || err.Error() != noFolderHolds+at("dead")+nameOne {
+	if project, _, err := l.CommandProject("", at("dead")); project != "" || err == nil || err.Error() != at("dead")+" did not answer in time, so CuliBox cannot tell whose folder it is"+nameOne {
 		t.Errorf("from a folder that gives no answer: %q, %v", project, err)
+	}
+}
+
+// The projects' folders are looked at together: dead disks cost one time limit,
+// not one each, or the reply comes after the server has given up writing it. A
+// look here ends only once all of them have begun, so one that waits for the one
+// before it gets no answer, and a project saved by a link is then not found. Each
+// folder is looked at once, however many projects have it.
+func TestCommandProjectLooksAtAllFoldersTogether(t *testing.T) {
+	root := cmdRoot(t, "app/x", "b", "c", "copy", "repo")
+	at := func(p string) string { return filepath.Join(root, p) }
+	cmdLink(t, at("app"), at("a-link"))
+	dirs := []string{at("a-link"), at("b"), at("c"), at("copy"), at("repo")}
+
+	var mu sync.Mutex
+	looks := map[string]int{}
+	all := make(chan struct{}) // closed once each of dirs is being looked at
+	before := box.ToolReads
+	box.ToolReads = &box.FolderReads{Answer: 2 * time.Second, Check: 2 * time.Second, Look: func(p string) error {
+		if !slices.Contains(dirs, p) {
+			return nil // the command's own folder
+		}
+		mu.Lock()
+		looks[p]++
+		if looks[p] == 1 && len(looks) == len(dirs) {
+			close(all)
+		}
+		mu.Unlock()
+		<-all
+		return nil
+	}}
+	t.Cleanup(func() { box.ToolReads = before })
+
+	agents := []config.AgentConfig{
+		{Name: "a", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: at("a-link"), Tokens: []string{"openai"}},
+		{Name: "copied", Bin: "claude", DefaultCwd: at("copy"), CloneOf: at("repo")},
+	}
+	for _, name := range []string{"b1", "b2", "b3", "b4", "b5", "b6"} {
+		agents = append(agents, config.AgentConfig{Name: name, Bin: "claude", DefaultCwd: at("b")})
+	}
+	agents = append(agents, config.AgentConfig{Name: "c", Bin: "claude", DefaultCwd: at("c")})
+	project, tokens, err := cmdLauncher("", agents...).CommandProject("", at("app/x"))
+	if err != nil || project != "a" || len(tokens) != 1 {
+		t.Errorf("%q, %d tokens, %v", project, len(tokens), err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, d := range dirs {
+		if looks[d] != 1 {
+			t.Errorf("%s was looked at %d times, want once", d, looks[d])
+		}
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/hosthelper"
 	"github.com/culiops/culibox/internal/proxyline"
+	"github.com/culiops/culibox/internal/secretstore"
 )
 
 // cmdValues are the values of the test tokens, by the variable each is read
@@ -32,6 +33,7 @@ var cmdValues = map[string]string{
 	"CMD_OA": "oa-FAKE-value-1",
 	"CMD_TG": `tg-FAKE "two" $HOME 'x' <&> \n`,
 	"CMD_OR": "or-FAKE-value-3",
+	"CMD_L1": "l1-FAKE-\xe9-value-4", // not UTF-8
 }
 
 func cmdToken(name, variable, env string) config.StaticToken {
@@ -332,20 +334,91 @@ func TestCommandLockedStore(t *testing.T) {
 	}
 }
 
+// JSON has no way to hold a value that is not UTF-8: the command would get
+// another one than was saved, and nobody would see why it is refused.
+func TestCommandValueThatIsNotUTF8(t *testing.T) {
+	const why = "its value is not UTF-8 text, so it cannot be passed on; save it again"
+	r := startCommand(t, inProject("marketing", append(cmdTokens(), cmdToken("latin", "CMD_L1", "LATIN_TOKEN"))...))
+	code, body := r.ask(t, "openai", "latin")
+	r.wantRefused(t, code, body, http.StatusServiceUnavailable, "latin: "+why)
+	rows := r.rec.snapshot()
+	if len(rows) != 1 || rows[0].Outcome != OutcomeUnresolved || rows[0].Subject != "latin" || rows[0].Error != why || rows[0].Tier != TierCommand {
+		t.Fatalf("rows %+v", rows)
+	}
+}
+
+// Nobody is left to give the tokens to, so no row says that they were given.
+func TestCommandClientThatLeft(t *testing.T) {
+	r := startCommand(t, nil)
+	requests := make(chan context.Context, 1)
+	l := listenCommand(shortDir(t), "linux")
+	if l == nil {
+		t.Fatal("no listener")
+	}
+	done := make(chan struct{})
+	h := r.b.Handler()
+	srv := &http.Server{BaseContext: BaseContext, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		defer close(done)
+		requests <- req.Context()
+		h.ServeHTTP(w, req)
+	})}
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	conn, err := net.Dial("unix", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// The client leaves while its project is looked for, and the server sees it.
+	r.b.SetCommandSource(func(string, string) (string, []config.StaticToken, error) {
+		ctx := <-requests
+		conn.Close()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			t.Error("the server did not see that the client left")
+		}
+		return "marketing", cmdTokens(), nil
+	})
+	const body = `{"cwd":"/srv/app","names":["openai","telegram"]}`
+	if _, err := fmt.Fprintf(conn, "POST /v1/command/tokens HTTP/1.1\r\nHost: culibox\r\nContent-Length: %d\r\n\r\n%s", len(body), body); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the request did not end")
+	}
+	if rows := r.rec.snapshot(); len(rows) != 0 {
+		t.Fatalf("rows %+v for tokens that nobody got", rows)
+	}
+}
+
+// The reader is the user at a terminal, not a program in a box: the words say
+// what the user does. The row keeps the whole reason, as for a session.
 func TestCommandUnavailableStore(t *testing.T) {
+	want := map[secretstore.UnavailableKind]string{
+		secretstore.KindAccess:          "the store's key could not be read from the macOS Keychain; unlock the login keychain, or click Allow when macOS asks about CuliBox, then run the command again",
+		secretstore.KindKeyLost:         "the store's key is lost, so its values cannot be read; run: culibox doctor",
+		secretstore.KindStoreUnreadable: "CuliBox cannot read its store; run: culibox doctor",
+	}
+	if n := len(unavailableKinds()); n != len(want) {
+		t.Fatalf("%d kinds, %d texts", n, len(want))
+	}
 	for _, ue := range unavailableKinds() {
 		r := startCommand(t, inProject("marketing", cmdTokens()...))
 		r.fails["CMD_OA"] = ue
 		code, body := r.ask(t, "openai")
-		r.wantRefused(t, code, body, http.StatusServiceUnavailable, boxUnavailableMsg(ue.Kind))
-		if rows := r.rec.snapshot(); len(rows) != 1 || rows[0].Outcome != OutcomeStoreUnavailable || rows[0].Profile != "marketing" || rows[0].Tier != TierCommand {
+		r.wantRefused(t, code, body, http.StatusServiceUnavailable, want[ue.Kind])
+		if rows := r.rec.snapshot(); len(rows) != 1 || rows[0].Outcome != OutcomeStoreUnavailable || rows[0].Profile != "marketing" ||
+			rows[0].Tier != TierCommand || rows[0].Error != ue.Error() {
 			t.Fatalf("rows %+v", rows)
 		}
 	}
 }
 
 func TestCommandSixtyTokensAMinute(t *testing.T) {
-	const slow = "more than 60 token fetches in a minute; slow down"
+	const slow = "this would be more than 60 tokens from marketing in a minute; wait a minute and try again"
 	r := startCommand(t, func(name, _ string) (string, []config.StaticToken, error) {
 		if name == "" {
 			name = "marketing"

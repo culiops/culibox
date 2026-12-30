@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
@@ -49,9 +50,13 @@ func (l *AgentLauncher) CommandProject(name, cwd string) (project string, tokens
 		// Host only by the instance's default. No save gives such a project a
 		// token, so one that has some was edited by hand, and nobody said yes to
 		// them on Host (SavedOnHost).
-		return cfg.Name, nil, nil
+		return cfg.Name, nil, fmt.Errorf("%s is not saved as Host, so a command gets no tokens from it; set it to Host, then tick its tokens", cfg.Name)
 	}
 	tokens, _, err = l.tokensOf(cfg)
+	var gone tokenGoneError
+	if errors.As(err, &gone) {
+		err = fmt.Errorf("%s uses the token %q, which is not in Credentials any more; add it there again, or remove it from the project's Access", cfg.Name, gone.token)
+	}
 	if err != nil {
 		return cfg.Name, nil, err
 	}
@@ -67,11 +72,14 @@ func (l *AgentLauncher) opensOnHost(cfg config.AgentConfig) bool {
 
 // projectAt is the project whose folder holds cwd: see CommandProject.
 func (l *AgentLauncher) projectAt(agents map[string]config.AgentConfig, cwd string) (config.AgentConfig, error) {
-	none := fmt.Errorf("no project's folder holds %s; name a Host project with -project NAME", cwd)
 	here, ok := readFolder(cwd)
-	if !ok || here.id == nil {
-		return config.AgentConfig{}, none
+	if !ok {
+		return config.AgentConfig{}, fmt.Errorf("CuliBox cannot open %s; name a Host project with -project NAME", cwd)
 	}
+	if here.id == nil {
+		return config.AgentConfig{}, fmt.Errorf("%s did not answer in time, so CuliBox cannot tell whose folder it is; name a Host project with -project NAME", cwd)
+	}
+	folders := readFolders(agents)
 	var best []config.AgentConfig // those whose folder holds cwd at depth, by name
 	var at string                 // that folder
 	depth := -1
@@ -79,9 +87,8 @@ func (l *AgentLauncher) projectAt(agents map[string]config.AgentConfig, cwd stri
 		cfg := agents[name]
 		var mine folder
 		n := -1
-		// A private copy counts with its copy and with the repo it copies.
-		for _, dir := range []string{cfg.DefaultCwd, cfg.CloneOf} {
-			f, ok := readFolder(strings.TrimSpace(dir)) // trimmed, as a start reads it
+		for _, dir := range foldersOf(cfg) {
+			f, ok := folders[dir]
 			if ok && f.depth() > n && f.holds(here.path) {
 				mine, n = f, f.depth()
 			}
@@ -95,7 +102,7 @@ func (l *AgentLauncher) projectAt(agents map[string]config.AgentConfig, cwd stri
 		best = append(best, cfg)
 	}
 	if len(best) == 0 {
-		return config.AgentConfig{}, none
+		return config.AgentConfig{}, fmt.Errorf("no project's folder holds %s; name a Host project with -project NAME", cwd)
 	}
 	var hosts []config.AgentConfig
 	for _, cfg := range best {
@@ -140,6 +147,44 @@ func readFolder(dir string) (folder, bool) {
 		return folder{path: filepath.Clean(dir)}, true
 	}
 	return f, err == nil
+}
+
+// foldersOf is the folders a command can run in to be the project's. A private
+// copy counts with its copy and with the repo it copies.
+func foldersOf(cfg config.AgentConfig) []string {
+	return []string{strings.TrimSpace(cfg.DefaultCwd), strings.TrimSpace(cfg.CloneOf)} // trimmed, as a start reads them
+}
+
+// readFolders is the folders of all agents, by their path as foldersOf has it,
+// without those that are not there. They are read together, so that disks that do
+// not answer cost one time limit and not one each: the broker's server gives up
+// writing a reply after a while, and the audit would say that the tokens were
+// given. Each is read once, since only a few reads of one folder run at a time
+// (box.FolderReads) and many projects can share one.
+func readFolders(agents map[string]config.AgentConfig) map[string]folder {
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		out = map[string]folder{}
+	)
+	asked := map[string]bool{}
+	for _, cfg := range agents {
+		for _, dir := range foldersOf(cfg) {
+			if asked[dir] {
+				continue
+			}
+			asked[dir] = true
+			wg.Go(func() {
+				if f, ok := readFolder(dir); ok {
+					mu.Lock()
+					out[dir] = f
+					mu.Unlock()
+				}
+			})
+		}
+	}
+	wg.Wait()
+	return out
 }
 
 func (f folder) depth() int { return pathDepth(f.path) }

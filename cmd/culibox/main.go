@@ -1207,7 +1207,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// `culibox env` is answered from here on. Not where the broker starts: the
 		// launcher then holds config.json's projects alone, so a command below a
 		// stored Box project could have been given the tokens of one above it.
-		brokerSvc.Hooks.B.SetCommandSource(lnch.CommandProject)
+		brokerSvc.Hooks.B.SetCommandSource(commandSource(lnch, profilesPath, parseErr))
 		if boxes != nil {
 			es := elevationService{brk: brokerSvc.Hooks.B, get: mgr.Get, list: mgr.List, blocker: boxes.GrantBlocker, claim: boxes.ClaimForGrant,
 				hosts: newHostFolders()}
