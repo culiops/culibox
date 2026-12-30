@@ -345,6 +345,79 @@ func TestRestartCarriesTheAcknowledgementOnlyForTheKindsItHad(t *testing.T) {
 	}
 }
 
+// A restart while the project is saved as Host goes ahead whatever it gained, but
+// the new session's acknowledgement covers no more than the old one's did: saved
+// as Box again, the gained kinds are not carried.
+func TestRestartWhileSavedOnHostWidensNoAcknowledgement(t *testing.T) {
+	drop := []string{config.ToolPathEnv + " setting"}
+	for name, tc := range map[string]struct {
+		saved, ack  bool
+		guard, then []string // at the start, and once saved as Host
+		kinds       []string // covered by the acknowledgement
+	}{
+		"acknowledged for a token":  {false, true, tokenGuard, awsAndToken, []string{"token"}},
+		"never acknowledged at all": {true, false, nil, tokenGuard, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSavedProject(tc.saved, tc.guard, nil)
+			h := ownLoginHarness(t, p)
+			spec := hostSpec(t)
+			spec.HostDropsAck = tc.ack
+			old := exitedSession(t, h.m, spec)
+			p.save(true, tc.then, drop)
+			ns, err := h.m.Restart(old.ID, "")
+			if err != nil {
+				t.Fatalf("saved as Host: %v", err)
+			}
+			waitStatus(t, ns, statusExited, 5*time.Second)
+			if got := sidecarEntry(t, h.path, ns.ID).HostAckKinds; got == nil || !slices.Equal(got, tc.kinds) {
+				t.Fatalf("kinds covered = %#v, want %#v", got, tc.kinds)
+			}
+			rows := len(auditOf(h).ackRecords())
+			p.save(false, tc.then, drop)
+			_, err = h.m.Restart(ns.ID, "")
+			refusedStart(t, h.m, ns, err, newKinds("p"))
+			if got := auditOf(h).ackRecords(); len(got) != rows {
+				t.Fatalf("a refused Restart wrote a row: %+v", got)
+			}
+		})
+	}
+}
+
+// A carried acknowledgement is held against the save once more after the bindings
+// are resolved: saved as Box meanwhile, the kind it never covered is not handed over.
+func TestCarriedAcknowledgementAfterTheBindings(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kinds   []string // nil: a record from before
+		refused bool
+	}{
+		"covers a token only":            {[]string{"token"}, true},
+		"covers both":                    {[]string{"AWS", "token"}, false},
+		"a record from before the field": {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSavedProject(true, awsAndToken, nil)
+			md := stoppedHost(t, false)
+			md.HostAckKinds = tc.kinds
+			m, fa := reopenSaved(t, p, map[string]sessionMeta{"p-1": md})
+			old, _ := m.Get("p-1")
+			p.whileResolve = func() { p.save(false, awsAndToken, nil) }
+			ns, err := m.Restart(old.ID, "")
+			if tc.refused {
+				refusedStart(t, m, old, err, newKinds("p"))
+				if got := fa.ackRecords(); len(got) != 0 {
+					t.Fatalf("rows %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = m.Kill(ns.ID) })
+		})
+	}
+}
+
 // The check before the old session is touched is not the only one: a kind saved
 // between it and the gate gets no carried acknowledgement either.
 func TestRestartRefusesAKindAddedAfterTheEarlyCheck(t *testing.T) {
@@ -507,11 +580,12 @@ func TestLiveRestartsAreRefusedBeforeTheAgentEnds(t *testing.T) {
 type savedList struct {
 	*listLauncher
 	saved bool
+	drops []string
 }
 
 func (l *savedList) SavedOnHost(string) bool                   { return l.saved }
 func (l *savedList) HostGuardrailFor(string) ([]string, error) { return tokenGuard, nil }
-func (l *savedList) HostDropsFor(string) ([]string, error)     { return nil, nil }
+func (l *savedList) HostDropsFor(string) ([]string, error)     { return l.drops, nil }
 
 func newSavedListRig(t *testing.T) (*listRig, *savedList) {
 	t.Helper()
@@ -590,14 +664,38 @@ func TestOneClickOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 		wantForm(t, err, why)
 		r.nothing(t, 0)
 	})
-	t.Run("acknowledged for no credentials, saved as Host", func(t *testing.T) {
-		r, _ := newSavedListRig(t)
-		p, id := r.ran(t, "auto")
-		e, _ := r.st.Get(p, id)
-		e.HostAckSaved, e.HostAckKinds = false, []string{}
-		r.st.Put(e)
-		r.goesOn(t, p, id, nil)
-	})
+	// With no ended row the start is a new spawn, not a Restart: what it carries
+	// still covers no more than the record says.
+	for name, tc := range map[string]struct {
+		kinds, covered []string
+	}{
+		"acknowledged for no credentials, saved as Host": {[]string{}, []string{}},
+		"a record from before the field, saved as Host":  {nil, []string{"token"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, l := newSavedListRig(t)
+			l.drops = ctxDrops // the start is an acknowledged one, not one on the saved tier
+			p, id := r.ran(t, "auto")
+			e, _ := r.st.Get(p, id)
+			e.HostAckSaved, e.HostAckKinds = false, tc.kinds
+			r.st.Put(e)
+			s := r.goesOn(t, p, id, nil)
+			if got := s.hostAckKinds; got == nil || !slices.Equal(got, tc.covered) {
+				t.Fatalf("kinds covered = %#v, want %#v", got, tc.covered)
+			}
+			ends(t, s)
+			l.saved = false
+			ns, err := r.m.Restart(s.ID, "")
+			if tc.kinds == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = r.m.Kill(ns.ID) })
+				return
+			}
+			refusedStart(t, r.m, s, err, newKinds("claude"))
+		})
+	}
 }
 
 // The bindings are resolved after the gate: what is handed over is checked

@@ -112,9 +112,9 @@ type resumePlan struct {
 	// Over answers, right before the new session is listed and with m.mu held, the
 	// ended sessions it takes the place of, the newest first (handOverLocked). nil: none.
 	Over func() []*Session
-	// Acked is the credential kinds of the session whose acknowledgement this
-	// start carries (Session.hostAckKinds): it covers no other kind. nil: it
-	// carries none, or they are not known.
+	// Acked is the credential kinds covered by the acknowledgement this start
+	// carries from an earlier session (Session.hostAckKinds): it covers no other
+	// kind. nil: it carries none, or they are not known.
 	Acked []string
 }
 
@@ -215,7 +215,7 @@ func (m *Manager) restart(id string, under *Session, actor string) (*Session, er
 
 // restartConsent refuses to start s again when the project no longer carries what
 // its start was let through with: it relied on the project being saved as Host,
-// or it was acknowledged for fewer credential kinds than the project has now. The
+// or the project has a credential kind not covered by the acknowledgement. The
 // gate would refuse such a start too; asked here, the answer comes before
 // anything is ended or taken from s, and says what to do. A deleted project is
 // said to be unknown. A record that says neither is from before: nil.

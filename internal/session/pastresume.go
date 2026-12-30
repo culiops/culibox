@@ -74,6 +74,9 @@ func (m *Manager) ResumePast(p pastsessions.Place, id string, form *PastChoice, 
 			// start that relied on the project being saved as Host confirmed
 			// nothing: the gate asks whether it still is.
 			spec.HostDropsAck = spec.Runtime == config.RuntimeHost && !it.entry.HostAckSaved
+			if !it.entry.HostAckSaved {
+				plan.Acked = it.entry.HostAckKinds
+			}
 			return m.spawnResume(spec, plan)
 		}
 		s, _, err := m.restartCounted(it.SessionID, nil, actor, &restartPick{id: id, plan: plan, replies: replies})

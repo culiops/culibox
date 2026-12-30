@@ -1259,11 +1259,12 @@ type Session struct {
 	// (restartConsent). False for a start that was acknowledged. Immutable after
 	// publication, like the fields above.
 	hostAckSaved bool
-	// hostAckKinds is the credential kinds the project had when this Host start
-	// was let through ("AWS", "GitHub", "token"): all that a later start may
-	// carry its acknowledgement for. Empty and not nil for a project that had
-	// none; nil is not known (a Box session, a record from before). Immutable
-	// after publication.
+	// hostAckKinds is the credential kinds ("AWS", "GitHub", "token") covered by
+	// the acknowledgement of this Host session: all that a later start may carry
+	// it to. A start that carried one keeps to what it covered, also where the
+	// saved tier let it have more. Empty and not nil when it covers none; nil is
+	// not known (a Box session, a record from before). Immutable after
+	// publication.
 	hostAckKinds []string
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
@@ -2853,6 +2854,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
 			}
 			hostKinds = append([]string{}, ackKeeps...) // none is a list too, not "not known"
+			if plan.Acked != nil {
+				// A carried acknowledgement covers no more than it did, whatever
+				// the saved tier lets this start have.
+				hostKinds = slices.DeleteFunc(hostKinds, func(k string) bool { return !slices.Contains(plan.Acked, k) })
+			}
 		}
 	}
 	// A launcher that lists drops decides here what the host run lacks, so the
@@ -3013,6 +3019,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		added := slices.ContainsFunc(guard, func(g string) bool { return !slices.Contains(hostGuard, g) })
 		if len(hostGuard) > 0 && !saved && !spec.HostDropsAck {
 			return nil, hostAckRefusal(spec.Agent, hostGuard, hostDropped)
+		}
+		if !saved && addsKinds(hostGuard, plan.Acked) {
+			return nil, hostKindsRefusal(spec.Agent)
 		}
 		if added {
 			return nil, hostAckRefusal(spec.Agent, guard, hostDropped)

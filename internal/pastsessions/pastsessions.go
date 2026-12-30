@@ -90,8 +90,9 @@ type Entry struct {
 	// HostAckSaved: the Host start relied on the project being saved as Host, so
 	// nobody confirmed it then. Records from before lack it and read false.
 	HostAckSaved bool `json:"host_ack_saved,omitempty"`
-	// HostAckKinds: the credential kinds the Host start was let through with.
-	// Empty is "none"; absent (nil) is not known, as in records from before.
+	// HostAckKinds: the credential kinds covered by the acknowledgement of the
+	// Host start. Empty is "none"; absent (nil) is not known, as in records from
+	// before.
 	HostAckKinds []string        `json:"host_ack_kinds,omitzero"`
 	Launch       json.RawMessage `json:"-"` // stored once per content, under "launches"
 	Started      time.Time       `json:"started"`

@@ -155,8 +155,9 @@ type sessionMeta struct {
 	// HostAckSaved is Session.hostAckSaved. Records from before lack it and read
 	// false: every one of their Host starts was acknowledged at the start.
 	HostAckSaved bool `json:"host_ack_saved,omitempty"`
-	// HostAckKinds is Session.hostAckKinds. omitzero: an empty list is kept, and
-	// only a record that does not know has none.
+	// HostAckKinds is Session.hostAckKinds, the kinds covered by the
+	// acknowledgement. omitzero: an empty list is kept, and only a record that
+	// does not know has none.
 	HostAckKinds []string `json:"host_ack_kinds,omitzero"`
 	// Login marks a session that only signs an account in (#384), so a Restart
 	// and a reattach keep it one. Records from before lack it and read false.
