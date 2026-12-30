@@ -2,9 +2,10 @@ package main
 
 // `culibox env [-project <name>] <token>... -- <command>` runs a command with a
 // Host project's tokens in its environment, for a script started by hand or by a
-// schedule. It does not stay as the command's parent: it replaces itself with it. Inside a session it uses that session's credentials, as agentbox-env
-// does; else it asks the running CuliBox on the command's socket, which picks the
-// project and audits each token. It moves no data root, writes no file and
+// schedule. It does not stay as the command's parent: it replaces itself with
+// it. Inside a session it uses that session's credentials, as agentbox-env
+// does; else it asks the running CuliBox on the command's socket, which picks
+// the project and audits each token. It moves no data root, writes no file and
 // prints no value.
 
 import (

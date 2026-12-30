@@ -171,11 +171,12 @@ func brokerListening(h broker.Hooks) string {
 // started before the broker ran there, so it still starts, with none; a Host
 // session with credentials is then refused for want of the broker.
 func brokerFailed(err error, hostOnly bool) (line string, fatal bool) {
+	const without = ". CuliBox starts without it: a session with credentials will not start and `culibox env` gets no answer until this is fixed and CuliBox is restarted"
 	switch {
 	case errors.Is(err, errBrokerListen):
-		return fmt.Sprintf("%v (profiles with an AWS binding will refuse to spawn)", err), false
+		return err.Error() + without, false
 	case hostOnly:
-		return fmt.Sprintf("no credential broker: %v. CuliBox starts without it: a session with credentials will not start and `culibox env` gets no answer until this is fixed and CuliBox is restarted", err), false
+		return "no credential broker: " + err.Error() + without, false
 	}
 	return err.Error(), true
 }

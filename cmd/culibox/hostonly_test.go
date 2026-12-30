@@ -244,7 +244,7 @@ func TestBrokerThatCannotUseItsFiles(t *testing.T) {
 	listen := fmt.Errorf("%w: %v", errBrokerListen, "address in use")
 	for _, hostOnly := range []bool{true, false} {
 		line, fatal := brokerFailed(listen, hostOnly)
-		if fatal || line != listen.Error()+" (profiles with an AWS binding will refuse to spawn)" {
+		if fatal || line != listen.Error()+". CuliBox starts without it: a session with credentials will not start and `culibox env` gets no answer until this is fixed and CuliBox is restarted" {
 			t.Errorf("a listen failure, hostOnly %v: %q, fatal %v", hostOnly, line, fatal)
 		}
 	}

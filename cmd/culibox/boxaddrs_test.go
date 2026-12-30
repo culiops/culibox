@@ -186,8 +186,8 @@ func TestStartBrokerDarwinBindsTokensToTheBoxAddress(t *testing.T) {
 }
 
 // #114: on macOS the broker does not open without the relay key; the failure
-// wraps errBrokerListen, which the daemon logs (profiles with an AWS binding
-// then refuse to spawn) instead of exiting.
+// wraps errBrokerListen, which the daemon logs (a session with credentials
+// then does not start) instead of exiting.
 func TestStartBrokerDarwinRefusesWithoutARelayKey(t *testing.T) {
 	dir := shortRoot(t)
 	_, err := startBrokerWithStore(dir, dir, "darwin", 0,
