@@ -62,6 +62,8 @@ function phoneStatusWord(s, dotTitle) {
   if (!v.stopped) return dotTitle || "";
   const lbl = typeof connStateLabel === "function" ? connStateLabel : require("./activity.js").connStateLabel;
   if (v.reopening) return lbl("reopening");
+  const opens = (typeof opensAtWords === "function" ? opensAtWords : require("./activity.js").opensAtWords)(v.reopen_at, Date.now());
+  if (opens) return lbl("stopped") + " \u00b7 " + opens;
   return v.reopen_error ? lbl("stopped") + " \u00b7 Could not reopen: " + v.reopen_error : lbl("stopped");
 }
 

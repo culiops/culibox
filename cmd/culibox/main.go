@@ -72,6 +72,9 @@ var _ session.PidResolver = (*abduco.Adapter)(nil)
 // time: a drifted signature would silently skip the claim (#404).
 var _ session.DeskClaimer = (*box.Manager)(nil)
 
+// Optional on Boxes: without it a held copy is refreshed before its spawn is refused.
+var _ session.HoldChecker = (*box.Manager)(nil)
+
 // conversationPollEvery is how often live claude sessions are checked for a
 // new conversation (/clear), so history stays whole with no browser open.
 const conversationPollEvery = 5 * time.Second

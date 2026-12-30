@@ -432,6 +432,13 @@ function restartRefusal(body, over) {
   } };
 }
 
+test("Restart: a session that opens by itself later is no failure, and the toast says when", async () => {
+  const at = new Date(2036, 11, 30, 14, 32, 0);
+  const t = restartRefusal({ error: "workspace held: closed. This session opens by itself then.", code: "workspace_held", reopen_at: at.toISOString() }, { status: 409, dkRestartNamed: () => false, opensAtWords: require("../static/activity.js").opensAtWords });
+  await t.run();
+  assert.deepStrictEqual(t.toasts, [["docs opens at 14:32 by itself. Until then its folder is closed: AWS write credentials given out earlier may still be valid.", undefined]]);
+});
+
 test("Restart: a not_shared refusal keeps the server's sentence and links to the VM folders home with the refused path", async () => {
   const t = restartRefusal({ error: "~/work/<x> is not shared with the box VM", code: "not_shared", path: "~/work/<x>", pending: false, read_only: false, need_write: true });
   await t.run();

@@ -38,7 +38,7 @@ function setup(t, over) {
   tab.grabFocus = () => { w.focused++; };
   w.last = () => w.sockets[w.sockets.length - 1];
   w.text = () => tab.el.textContent;
-  w.goOn = (id) => { tab.take(id || "s4", { id: id || "s4", name: "docs", cwd: "/w", runtime: "container" }); tab.goOn(); };
+  w.goOn = (id, over, asked) => { tab.take(id || "s4", Object.assign({ id: id || "s4", name: "docs", cwd: "/w", runtime: "container" }, over), asked); tab.goOn(); };
   return Object.assign(w, { tab });
 }
 
@@ -94,6 +94,39 @@ test("a tab that another page had taken over stays parked: the new session is th
   assert.match(w.text(), /Take back|took over|taken over|another/i);
   w.tab.retryNow(); // Restart was pressed here (app.js restartSessionRun)
   assert.strictEqual(w.last().url, "ws://h/ws/s4");
+});
+
+test("a new session that another page is on already is said to be there, not taken from it", (t) => {
+  for (const before of ["connected", "ended", "reconnecting"]) {
+    const w = setup(t);
+    w.tab.connect();
+    w.last().open();
+    if (before === "ended") w.tab.markEnded(true, false);
+    if (before === "reconnecting") w.last().onclose({ code: 1006 });
+    const n = w.sockets.length;
+    w.goOn("s4", { attached: true }); // Restart was pressed on the other page: it is connected before this one's poll names s4
+    assert.strictEqual(w.sockets.length, n, before + ": no socket, it would put the other page out");
+    assert.deepStrictEqual([w.tab.statusText, w.tab.ended, w.timers.size, w.tab.elsewhere], ["taken over", false, 0, true], before);
+    w.tab.retryNow(); // Take back, or tabs.js tabsRetake
+    assert.deepStrictEqual([w.last().url, w.tab.elsewhere], ["ws://h/ws/s4", false], "it gave way once");
+    w.last().open();
+    w.goOn("s7", { attached: false }); // the next restart is judged by its own record
+    assert.strictEqual(w.last().url, "ws://h/ws/s7");
+  }
+});
+
+test("asked for on this page, the new session is this page's, whoever was faster; one it had lost before stays where it is", (t) => {
+  const w = setup(t);
+  w.tab.connect();
+  w.tab.markEnded(true, false);
+  w.goOn("s4", { attached: true }, true);
+  assert.strictEqual(w.last().url, "ws://h/ws/s4");
+  w.last().onclose({ code: 4001 });
+  assert.strictEqual(w.tab.elsewhere, false, "put out is not giving way: it does not come back by itself");
+  for (const asked of [true, false]) {
+    w.goOn("s7", { attached: true }, asked);
+    assert.deepStrictEqual([w.last().url, w.tab.statusText, w.tab.elsewhere], ["ws://h/ws/s4", "taken over", false]);
+  }
 });
 
 test("a retry, a diagnose and a Reattach that were on their way for the old session do nothing to the new one", async (t) => {

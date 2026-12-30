@@ -1029,7 +1029,9 @@ class TerminalTab {
 
   // take: the session of this tab was started again and goes on as `id` (`s`, its record: tabs.js tabsTook, #495). The tab is the same one: its
   // place, its size and the keyboard stay as they are. Its old socket goes, and all that was known of the ended session. goOn connects it.
-  take(id, s) {
+  // elsewhere: another page is on that one already, as the page where Restart was pressed is, and had not put this tab out before. To connect
+  // would put it out in turn, so goOn gives way (learnConn does the same after a Reattach). `asked`: the start was asked for on this page.
+  take(id, s, asked) {
     const ws = this.ws;
     this.ws = null; // its close is not this tab's to act on
     try { if (ws) ws.close(); } catch (_) {}
@@ -1047,17 +1049,19 @@ class TerminalTab {
     this.reattaching = false;
     this.reattachFailed = false;
     this.ctrlArmed = false;
+    this.elsewhere = this.statusText !== "taken over" && !asked && !!s && s.attached === true;
     this.learnWhere(s);
   }
 
-  // goOn connects a tab to the session it goes on with. Nobody asked for it here, so it is a reconnect to takesKeys: it takes no keyboard from
-  // the place the person types in. One that another page had taken over stays parked: the new session is that page's too.
+  // goOn connects a tab to the session it goes on with. It is a reconnect to takesKeys: it takes no keyboard from the place the person types
+  // in. One that another page had taken over stays parked: the new session is that page's too. One that gives way (take) is parked as well,
+  // until Take back, or until this page knows that the start was its own (tabs.js tabsRetake).
   goOn() {
     if (this.closed) return;
     this.wasOpen = true;
     if (this.endedBar) { this.endedBar.remove(); this.endedBar = null; }
     this.hideTrouble();
-    if (this.statusText !== "taken over") { this.connect(); return; }
+    if (this.statusText !== "taken over" && !this.elsewhere) { this.connect(); return; }
     this.term.reset();
     this.markTakenOver();
   }
@@ -1114,6 +1118,7 @@ class TerminalTab {
   // early is usable immediately instead of after the next scheduled attempt.
   retryNow() {
     if (this.closed) return;
+    this.elsewhere = false;
     this.retries = 0;
     this.connect();
   }

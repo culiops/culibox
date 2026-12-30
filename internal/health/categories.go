@@ -21,7 +21,7 @@ func categoryOf(top string, isDir bool) string {
 		return "bundle"
 	case top == "store":
 		return "store"
-	case strings.HasPrefix(top, "audit.db") || strings.HasPrefix(top, "analytics.db"):
+	case strings.HasPrefix(top, "audit.db") || top == "audit.mark" || strings.HasPrefix(top, "analytics.db"):
 		return "databases"
 	case top == "backups" && isDir:
 		return "backups"

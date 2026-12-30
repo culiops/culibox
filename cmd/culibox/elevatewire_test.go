@@ -271,24 +271,24 @@ func TestWriteHoldNamesTheSession(t *testing.T) {
 		},
 		claim: func(context.Context, string, string) (box.GrantBlock, error) { return box.GrantBlock{}, nil }}
 	brk.SetClaimCheck(e.claimCheck)
-	if why := e.writeHold("aws-1", time.Time{}); why != "" {
+	if why, _ := e.writeHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("no window: %q", why)
 	}
 	if _, err := brk.Elevate("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "x", Cred: broker.CredCookie}); err != nil {
 		t.Fatal(err)
 	}
-	if why := e.writeHold("aws-1", time.Time{}); !strings.HasPrefix(why, `session "deploy" (aws-1) has a write window open until `) {
+	if why, _ := e.writeHold("aws-1", time.Time{}); !strings.HasPrefix(why, `session "deploy" (aws-1) has a write window open until `) {
 		t.Fatalf("open window: %q", why)
 	}
 	brk.Drop("aws-1", broker.CredCookie)
-	if why := e.writeHold("aws-1", time.Time{}); why != "" {
+	if why, _ := e.writeHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("dropped, nothing issued: %q", why)
 	}
-	if why := e.writeHold("gone-1", time.Now()); !strings.HasPrefix(why, "session gone-1 was running when CuliBox or its box VM restarted") {
+	if why, _ := e.writeHold("gone-1", time.Now()); !strings.HasPrefix(why, "session gone-1 was running when CuliBox or its box VM restarted") {
 		t.Fatalf("an adopted box of a session not listed: %q", why)
 	}
 	// An exclusive box reaped at boot has no known session (#333).
-	if why := e.writeHold("", time.Now()); !strings.HasPrefix(why, "a session was running when CuliBox or its box VM restarted") {
+	if why, _ := e.writeHold("", time.Now()); !strings.HasPrefix(why, "a session was running when CuliBox or its box VM restarted") {
 		t.Fatalf("a reaped box of an unknown session: %q", why)
 	}
 }

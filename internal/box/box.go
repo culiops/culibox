@@ -190,6 +190,25 @@ var ErrBoxOwned = errors.New("box-owned directory")
 // user picked and the remedy, so it is shown to them.
 var ErrWorkspaceHeld = errors.New("workspace held")
 
+// HeldError is an ErrWorkspaceHeld that is over at Until whatever anyone does: what
+// holds the folder is only write credentials that expire then. The same spawn can be
+// tried again at that time.
+type HeldError struct {
+	Until time.Time
+	err   error
+}
+
+func (e *HeldError) Error() string { return e.err.Error() }
+func (e *HeldError) Unwrap() error { return e.err }
+
+// HeldUntil gives err, an ErrWorkspaceHeld, its end; one without an end stays as it is.
+func HeldUntil(err error, until time.Time) error {
+	if until.IsZero() {
+		return err
+	}
+	return &HeldError{Until: until, err: err}
+}
+
 // Overlaps reports whether two workspaces share files: equal, or one is an
 // ancestor of the other, compared component-wise. Callers pass absolute,
 // symlink-resolved paths; Clean takes care of trailing slashes and dot segments.
@@ -737,10 +756,11 @@ func (m *Manager) egressConfig() Egress {
 // credentials from a dropped window still valid, or (adoptedAt set: the box
 // was adopted after a restart at that time) credentials issued before the
 // restart that may still be valid. "" = it holds none, and other boxes may use
-// its folder (#325). The sentence names the session; it is shown as is.
+// its folder (#325). The sentence names the session; it is shown as is. until is
+// when that is over whatever anyone does; zero: it has no such time.
 //
 // It is called with opMu held, so it must not call back into the Manager.
-type WriteHold func(sessionID string, adoptedAt time.Time) string
+type WriteHold func(sessionID string, adoptedAt time.Time) (why string, until time.Time)
 
 // SetWriteHold installs the write-hold hook. Call it once at boot, before any
 // boxed spawn. Without it, an exclusive box of this instance refuses every
@@ -753,10 +773,11 @@ func (m *Manager) SetWriteHold(f WriteHold) {
 
 // HostHold is a Host session (#360) that may hold AWS write credentials: its
 // folder (symlink-resolved; "" = not known, which overlaps every folder) and
-// why, a WriteHold answer led by the session's name. Ended: the session has
-// ended, and write credentials it was given may still be valid (#333).
+// why and until when, a WriteHold answer led by the session's name. Ended: the
+// session has ended, and write credentials it was given may still be valid (#333).
 type HostHold struct {
 	Workspace, Why string
+	Until          time.Time
 	Ended          bool
 }
 
@@ -2289,6 +2310,40 @@ func (m *Manager) reuseRecord(ctx context.Context, name string, labels BoxLabels
 // and a live box with no usable workspace label is taken to overlap. cwd is the
 // symlink-resolved workspace. Caller holds opMu.
 func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bool) error {
+	return m.claim(ctx, name, cwd, exclusive, true)
+}
+
+// FolderHeld is claimCheck ahead of time, for a spawn that has work to do before its
+// box: a refusal that is certain already comes before the workspace is touched. It
+// changes nothing (an idle box stays) and takes no lock the box operations hold, so it
+// can miss what comes in between: the check right before `docker run` is the one that
+// counts. It names no box as the spawn's own: only a plain box is there before its
+// spawn, and one of this instance is never in the way of itself. (One that docker could
+// not list at the start left a boot hold, which refuses here until it is over.)
+func (m *Manager) FolderHeld(ctx context.Context, cwd string, exclusive bool) error {
+	real, err := resolvePath(cwd)
+	if err != nil {
+		real = filepath.Clean(cwd) // a copy that is not made yet
+	}
+	return m.claim(ctx, "", real, exclusive, false)
+}
+
+// claim is claimCheck; reap is whether idle boxes in the way are removed.
+//
+// A refusal with an end is given only when none without one stands, and then the one
+// that ends last: who waits for it is not refused again by the next.
+func (m *Manager) claim(ctx context.Context, name, cwd string, exclusive, reap bool) error {
+	var dated *HeldError
+	final := func(err error) bool {
+		var h *HeldError
+		if !errors.As(err, &h) {
+			return true
+		}
+		if dated == nil || h.Until.After(dated.Until) {
+			dated = h
+		}
+		return false
+	}
 	boxes, err := m.opts.Client.ListBoxes(ctx, LabelInstance) // the key alone: every instance
 	if err != nil {
 		return WithNext(fmt.Errorf("%w: listing boxes for the workspace check: %v", ErrBoxUnavailable, err), NextRetry)
@@ -2320,6 +2375,15 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 				"this CuliBox cannot see that instance's write windows. Use a separate folder or worktree, or end the session there.",
 				ErrWorkspaceHeld, cwd, b.Instance)
 		}
+		if m.idle(b.Name) && (!reap || dated != nil) {
+			// What its session may hold outlives the box (keepEndedHold).
+			if why, until := m.idleHeld(b); why != "" {
+				if err := heldByEnded(cwd, why, until); final(err) {
+					return err
+				}
+			}
+			continue
+		}
 		if m.idle(b.Name) {
 			if m.removeIdle(ctx, b.Name) == nil || !b.Exclusive {
 				continue // gone, or plain: a plain box never held write credentials
@@ -2330,8 +2394,10 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 		if !b.Exclusive {
 			continue // the exclusive spawn's own grant is refused while this box runs
 		}
-		if why := m.writeHeld(b.Name); why != "" {
-			return heldByWindow(cwd, why)
+		if why, until := m.writeHeld(b.Name); why != "" {
+			if err := heldByWindow(cwd, why, until); final(err) {
+				return err
+			}
 		}
 	}
 	// After the loop: removing an idle box above can leave an ended hold.
@@ -2347,11 +2413,14 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 		if h.name == name || !over(h.ws) {
 			continue
 		}
+		err := heldByEnded(cwd, h.why, h.until)
 		if !knownWorkspace(h.ws) {
-			return fmt.Errorf("%w: a box of a session that has ended was removed, and CuliBox could not read its folder, so no other box can start in any folder "+
-				"until write credentials of that session expire: %s. Wait until then.", ErrWorkspaceHeld, h.why)
+			err = HeldUntil(fmt.Errorf("%w: a box of a session that has ended was removed, and CuliBox could not read its folder, so no other box can start in any folder "+
+				"until write credentials of that session expire: %s. Wait until then.", ErrWorkspaceHeld, h.why), h.until)
 		}
-		return heldByEnded(cwd, h.why)
+		if final(err) {
+			return err
+		}
 	}
 	// Host sessions (#360) have no box for the loops above to see; last, so a
 	// box's refusal reads as before. A folder not known overlaps every one.
@@ -2369,11 +2438,17 @@ func (m *Manager) claimCheck(ctx context.Context, name, cwd string, exclusive bo
 			if !over(h.Workspace) {
 				continue
 			}
+			err := heldByWindow(cwd, h.Why, h.Until)
 			if h.Ended {
-				return heldByEnded(cwd, h.Why)
+				err = heldByEnded(cwd, h.Why, h.Until)
 			}
-			return heldByWindow(cwd, h.Why)
+			if final(err) {
+				return err
+			}
 		}
+	}
+	if dated != nil {
+		return dated
 	}
 	return nil
 }
@@ -2396,30 +2471,46 @@ func overlapsWith(cwd string, folders []string) func(ws string) bool {
 }
 
 // heldByWindow refuses a spawn into cwd while a session in it may write to AWS.
-func heldByWindow(cwd, why string) error {
-	return fmt.Errorf("%w: %s is closed to other boxes while a session in it can write to AWS: %s. "+
-		"Wait for it to end (or drop the window in that session), or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, why)
+func heldByWindow(cwd, why string, until time.Time) error {
+	return HeldUntil(fmt.Errorf("%w: %s is closed to other boxes while a session in it can write to AWS: %s. "+
+		"Wait for it to end (or drop the window in that session), or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, why), until)
 }
 
 // heldByEnded refuses a spawn into cwd while write credentials of an ended
 // session may still be valid.
-func heldByEnded(cwd, why string) error {
-	return fmt.Errorf("%w: %s is closed to other boxes until write credentials of a session that has ended expire: %s. "+
-		"Wait until then (drop the window first if that session is still listed), or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, why)
+func heldByEnded(cwd, why string, until time.Time) error {
+	return HeldUntil(fmt.Errorf("%w: %s is closed to other boxes until write credentials of a session that has ended expire: %s. "+
+		"Wait until then (drop the window first if that session is still listed), or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, why), until)
 }
 
 // writeHeld is why the session owning exclusive box name may hold AWS write
-// credentials ("" = it holds none). It fails closed: with no hook, or a box
-// whose session this process does not know, nothing can be ruled out. Caller
-// holds opMu (the hook runs under it), never mu.
-func (m *Manager) writeHeld(name string) string {
+// credentials ("" = it holds none), and until when (WriteHold). It fails closed: with
+// no hook, or a box whose session this process does not know, nothing can be ruled
+// out. Never called with mu held (the hook runs in it).
+func (m *Manager) writeHeld(name string) (why string, until time.Time) {
 	m.mu.Lock()
 	hook, sid, at := m.writeHold, m.owner[name], m.adoptedAt[name]
 	m.mu.Unlock()
 	if hook == nil || sid == "" {
-		return fmt.Sprintf("box %s belongs to a session that can be granted AWS write access, and this CuliBox cannot tell whether a write window is open", name)
+		return fmt.Sprintf("box %s belongs to a session that can be granted AWS write access, and this CuliBox cannot tell whether a write window is open", name), time.Time{}
 	}
 	return hook(sid, at)
+}
+
+// idleHeld is writeHeld for an idle box that would be removed, and so go by the hold
+// that would leave (keepEndedHold): none for a plain box, a boot hold for one that can
+// write and is nobody's.
+func (m *Manager) idleHeld(b BoxInfo) (why string, until time.Time) {
+	m.mu.Lock()
+	hook, h := m.writeHold, endedHold{sid: m.owner[b.Name], adoptedAt: m.adoptedAt[b.Name]}
+	m.mu.Unlock()
+	if h.sid == "" {
+		if !b.Exclusive || time.Since(m.started) >= bootHoldFor {
+			return "", time.Time{}
+		}
+		h.adoptedAt, h.boot = m.started, true
+	}
+	return h.ask(hook)
 }
 
 // endedHold is what an exclusive box leaves behind when it goes while its
@@ -2429,6 +2520,19 @@ type endedHold struct {
 	sid, ws   string
 	adoptedAt time.Time
 	boot      bool // reaped at boot (keepBootHold): held for bootHoldFor while no hook is installed
+}
+
+// ask is what the hook says of the hold; without one a boot hold stands by itself.
+func (h endedHold) ask(hook WriteHold) (why string, until time.Time) {
+	now := time.Now()
+	switch end := now.Add(h.adoptedAt.Add(bootHoldFor).Sub(now)); { // by the clock on the wall as it is now, as WriteHold
+	case hook != nil:
+		return hook(h.sid, h.adoptedAt)
+	case h.boot && now.Before(end):
+		return "a session was running when CuliBox or its box VM restarted, and write credentials it may have been given before then stay valid until " +
+			end.Local().Format("15:04") + " at the latest", end
+	}
+	return "", time.Time{}
 }
 
 // keepEndedHold is called before a box is removed: if the hook still holds the
@@ -2463,7 +2567,10 @@ func (m *Manager) keepEndedHold(ctx context.Context, name string) {
 		} // not listed: no container, so nothing of it to hold
 		return
 	}
-	if hook == nil || hook(sid, at) == "" {
+	if hook == nil {
+		return
+	}
+	if why, _ := hook(sid, at); why == "" {
 		return
 	}
 	if ws == "" { // adopted after a restart: the folder is on the box's label
@@ -2527,10 +2634,11 @@ func (m *Manager) labelRow(ctx context.Context, name string) (row BoxInfo, found
 // heldEnded is an ended hold the hook still holds, with the hook's reason.
 type heldEnded struct {
 	name, ws, why string
+	until         time.Time
 }
 
 // endedHolds asks the hook about every ended hold, drops those it no longer
-// holds and returns the rest. Caller holds opMu, never mu.
+// holds and returns the rest. Never called with mu held.
 func (m *Manager) endedHolds() []heldEnded {
 	m.mu.Lock()
 	hook := m.writeHold
@@ -2538,16 +2646,8 @@ func (m *Manager) endedHolds() []heldEnded {
 	m.mu.Unlock()
 	var out []heldEnded
 	for name, e := range snap {
-		why := ""
-		switch end := e.adoptedAt.Add(bootHoldFor); {
-		case hook != nil:
-			why = hook(e.sid, e.adoptedAt)
-		case e.boot && time.Now().Before(end):
-			why = "a session was running when CuliBox or its box VM restarted, and write credentials it may have been given before then stay valid until " +
-				end.Local().Format("15:04") + " at the latest"
-		}
-		if why != "" {
-			out = append(out, heldEnded{name, e.ws, why})
+		if why, until := e.ask(hook); why != "" {
+			out = append(out, heldEnded{name, e.ws, why, until})
 			continue
 		}
 		m.mu.Lock()

@@ -268,6 +268,13 @@ type LiveMountChecker interface {
 	LiveWithout(name, boxPath string) bool
 }
 
+// HoldChecker is implemented by box layers that can say, before a spawn does any work,
+// that its folder is closed to it (box.Manager.FolderHeld). Optional on Boxes, like
+// LiveMountChecker: Wrap makes the check that counts.
+type HoldChecker interface {
+	FolderHeld(ctx context.Context, cwd string, exclusive bool) error
+}
+
 // RuntimeResolver is implemented by launchers that understand tiers. It is an
 // optional interface so existing fake builders keep compiling.
 type RuntimeResolver interface {
@@ -883,6 +890,10 @@ type Info struct {
 	Reopening   bool   `json:"reopening,omitempty"`
 	ReopenErr   error  `json:"-"`
 	ReopenError string `json:"reopen_error,omitempty"`
+	// ReopenAt is when a stopped session opens by itself: its folder is closed until
+	// write credentials from before expire (#495). ReopenErr is the refusal. It stays
+	// while the session opens then (Reopening).
+	ReopenAt time.Time `json:"reopen_at,omitzero"`
 	// ReopenSessionID is the session that has the conversation, when that is why
 	// the reopen failed. Filled with ReopenError.
 	ReopenSessionID string `json:"reopen_session_id,omitempty"`
@@ -1363,6 +1374,8 @@ type Session struct {
 	// restarting latches the first Restart of an exited session, so a double
 	// click cannot start two replacements. Guarded by mu.
 	restarting bool
+	// ended: the user ends the session (KillAs), so nothing starts it again. Guarded by mu.
+	ended bool
 	// chatMoving: that Restart waits for the chat to leave the old account
 	// folder, so the restart alone does not keep the chat in use (moveChat).
 	chatMoving bool
@@ -1370,6 +1383,10 @@ type Session struct {
 	// yet done, and why the last reopen of this row failed (guarded by mu).
 	reopening bool
 	reopenErr error
+	// reopenAt and reopenTimer: the row opens by itself then (setReopenFailed).
+	// Guarded by mu; the zero time: it does not.
+	reopenAt    time.Time
+	reopenTimer *time.Timer
 	// agentGone: the agent of this boxed session is known not to run in its box any
 	// more, which the end of the session does not say (leftagent.go). endAsked: the
 	// user ended the session. Both guarded by mu; endMu orders the tries.
@@ -1996,6 +2013,9 @@ func (s *Session) Info() Info {
 		in.StoppedAt = &t
 	}
 	in.Reopening, in.ReopenErr = s.reopening, s.reopenErr
+	if at := s.reopenAt; !at.IsZero() {
+		in.ReopenAt = wallEnd(at, time.Now(), time.Until(at))
+	}
 	in.Reattach = s.reattach
 	in.Egress = EgressMode(s.EgressNonce != "", s.Bindings().Any() && !s.egressLocked().applied.Open)
 	if s.appOpen != nil { // G4: its own step principal, the agent's hosts only (the apps layer's grant)
@@ -2310,6 +2330,7 @@ type Manager struct {
 	// run. It nests outside m.mu and is never held across a restart.
 	reopenMu   sync.Mutex
 	reopen     ReopenStatus
+	heldSem    chan struct{}             // the rows that open by themselves, reopenParallel at a time (reopenHeld)
 	egress     EgressHooks               // nil = egress control not running; bound profiles are refused
 	egressAll  bool                      // every boxed spawn needs egress; see SetEgressAll
 	clone      CloneHooks                // nil = clone mode unavailable; clone profiles are refused
@@ -2658,6 +2679,7 @@ func NewManager(l launcher.Builder, backend Backend, ringCap int, retention time
 		retention:   retention,
 		endedSettle: 60 * time.Second,
 		procStart:   procStartOf,
+		heldSem:     make(chan struct{}, reopenParallel),
 
 		reattachIn:   reattachIn(),
 		clientSettle: clientSettle,
@@ -3402,6 +3424,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		stop()
 		if err != nil {
 			return nil, err
+		}
+		// A folder that is closed (a write window, or credentials one left) refuses the
+		// spawn at Wrap. Making or refreshing the copy for that takes minutes and moves
+		// the project's code under whoever holds it.
+		if hc, ok := boxes.(HoldChecker); ok && cl != nil {
+			if err := hc.FolderHeld(context.Background(), cl.Dir, hasElevate(binding, awsConns)); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -5354,6 +5384,9 @@ func (m *Manager) Kill(id string) error { return m.KillAs(id, "culibox") }
 func (m *Manager) KillAs(id, actor string) error {
 	m.mu.Lock()
 	s, ok := m.sessions[id]
+	if ok {
+		s.markEnded() // in this critical section: see endedMeanwhile
+	}
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotFound

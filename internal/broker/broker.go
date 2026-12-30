@@ -167,6 +167,9 @@ type Broker struct {
 	boxSrc BoxSource
 
 	started time.Time // when New ran (window.go: the restart hold)
+	// restartClear: the record says that no write credential from before this start
+	// can still be valid (SetRestartClear). False holds.
+	restartClear bool
 
 	mu        sync.Mutex
 	cache     map[connKey]cached

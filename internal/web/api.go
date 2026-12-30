@@ -251,6 +251,12 @@ func writeSpawnErr(w http.ResponseWriter, r *http.Request, svc SessionService, a
 		if errors.As(err, &open) && open.SessionID != "" {
 			body["session_id"] = open.SessionID // the session to go to, or to end
 		}
+	case "workspace_held":
+		body = map[string]any{"error": msg, "code": code}
+		var waits *session.ReopenWaitError
+		if errors.As(err, &waits) {
+			body["reopen_at"] = waits.At // the page says it in the reader's own time
+		}
 	case spawnFailedCode:
 		// The one class whose text is not fixed: the error's own reason, after the full error went to the log
 		// above. Scrubbed, on one line, bounded; the page shows it as text and offers a bug report.
@@ -346,6 +352,11 @@ func classifySpawnErr(err error) (status int, msg, code string) {
 		return http.StatusConflict, open.Error(), code
 	case errors.Is(err, session.ErrConversationBusy):
 		return http.StatusConflict, session.ErrConversationBusy.Error(), "conversation_busy"
+	case errors.Is(err, session.ErrEndedMeanwhile):
+		return http.StatusConflict, session.ErrEndedMeanwhile.Error(), ""
+	case errors.As(err, new(*session.ReopenWaitError)):
+		// Before box.ErrWorkspaceHeld, which it wraps: this session opens by itself.
+		return http.StatusConflict, err.Error(), "workspace_held"
 	case errors.As(err, new(*session.NeedsFormError)):
 		// The error is the reason of the row, in CuliBox's own words. New session opens, filled in.
 		return http.StatusConflict, err.Error(), "needs_form"

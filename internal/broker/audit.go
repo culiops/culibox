@@ -246,7 +246,10 @@ CREATE INDEX IF NOT EXISTS idx_mcp_session ON mcp_audit(session_id, ts);
 `
 
 // Audit is the SQLite-backed credential audit log (<data_dir>/audit.db).
-type Audit struct{ db *sql.DB }
+type Audit struct {
+	db   *sql.DB
+	path string
+}
 
 // OpenAudit opens (creating if needed) the audit store at path. Pragmas go in the
 // DSN, not a post-open Exec, so every pooled connection gets them (same as the
@@ -297,6 +300,10 @@ func OpenAudit(path string) (*Audit, error) {
 		db.Close()
 		return nil, fmt.Errorf("audit migrate: %w", err)
 	}
+	if _, err := db.Exec(startMarkSchema); err != nil { // after the columns it names
+		db.Close()
+		return nil, fmt.Errorf("audit schema: %w", err)
+	}
 	// SQLite creates the file 0644; it records who was granted write access and
 	// why, so only the owner may read it. The -wal/-shm siblings exist while the
 	// store is open and are tightened the same way.
@@ -305,7 +312,7 @@ func OpenAudit(path string) (*Audit, error) {
 			log.Printf("broker: audit store permissions (%s): %v", path+suffix, err)
 		}
 	}
-	return &Audit{db: db}, nil
+	return &Audit{db: db, path: path}, nil
 }
 
 // addColumnIfMissing adds a column to an existing store (CREATE TABLE IF NOT
@@ -325,7 +332,8 @@ func addColumnIfMissing(db *sql.DB, table, column, decl string) error {
 
 func (a *Audit) Close() error { return a.db.Close() }
 
-// Record appends one row. Times are stored as unix seconds.
+// Record appends one row. Times are stored as unix seconds. The row of a write
+// credential is on the disk when this returns: the next start asks it (RestartClear).
 func (a *Audit) Record(r Row) error {
 	var exp int64
 	if !r.Expires.IsZero() {
@@ -335,13 +343,12 @@ func (a *Audit) Record(r Row) error {
 	if provider == "" {
 		provider = ProviderAWS
 	}
-	_, err := a.db.Exec(`INSERT INTO credential_audit
+	return a.exec(r.Elevated && r.Outcome == OutcomeMinted, `INSERT INTO credential_audit
 		(ts, session_id, profile, account_id, role_arn, source_identity, scope_hash, expires, outcome, error, elevated,
 		 provider, subject, installation, repos, entry, mode, tier, full_access, request, narrowed)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Time.Unix(), r.SessionID, r.Profile, r.AccountID, r.RoleARN, r.SourceIdentity, r.ScopeHash, exp, string(r.Outcome), r.Error, b2i(r.Elevated),
 		provider, r.Subject, r.Installation, r.Repos, r.Entry, r.Mode, r.Tier, sanitizeN(r.FullAccess, maxGateErrLen+64), sanitize(r.Request), string(r.Narrowed))
-	return err
 }
 
 // RecordApproval appends one approval row. Times are unix seconds (until 0 when
@@ -354,12 +361,11 @@ func (a *Audit) RecordApproval(r ApprovalRow) error {
 	if !r.Until.IsZero() {
 		until = r.Until.Unix()
 	}
-	_, err := a.db.Exec(`INSERT INTO approval_audit
+	return a.exec(r.Action == ActionGranted || r.Action == ActionExtended, `INSERT INTO approval_audit
 		(ts, session_id, profile, account_id, role_arn, action, until, minutes, reason, cred, error, entry, guardrail)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.Time.Unix(), r.SessionID, r.Profile, r.AccountID, r.RoleARN, string(r.Action), until, r.Minutes,
 		sanitizeN(r.Reason, maxReasonBytes), r.Cred, sanitize(r.Error), r.Entry, sanitize(r.Guardrail))
-	return err
 }
 
 // maxStoreDetail bounds a store event's detail (an id or a TTL) in bytes.

@@ -35,6 +35,22 @@ test("model: reopening is true when any stopped row is reopening", () => {
   assert.strictEqual(m.count, 2);
 });
 
+test("model: a session that opens by itself asks nothing of the person, so it is not counted", () => {
+  const waits = (id) => stopped(id, { reopen_at: "2026-12-30T14:32:00Z", reopen_error: "closed" });
+  assert.deepStrictEqual(B.stoppedBannerModel([stopped("a"), waits("b")]), { count: 1, reopening: false, ids: ["a"] });
+  assert.strictEqual(B.stoppedBannerModel([waits("b"), waits("c")]), null);
+  // Its shells come back with it; a shell of another one does not.
+  const list = [waits("b"), stopped("b1", { parent_id: "b" }), stopped("a"), stopped("a1", { parent_id: "a" }), stopped("x1", { parent_id: "gone" })];
+  assert.deepStrictEqual(B.stoppedBannerModel(list).ids, ["a", "a1", "x1"]);
+  // While it opens too: no "Reopening…" with both buttons locked for what nobody started.
+  assert.deepStrictEqual(B.stoppedBannerModel([stopped("a"), { ...waits("b"), reopening: true }]), { count: 1, reopening: false, ids: ["a"] });
+  // Then the session is there and its shells still come back.
+  const live = { id: "n", status: "live" }, back = stopped("n1", { parent_id: "n", reopening: true });
+  assert.strictEqual(B.stoppedBannerModel([live, back]), null);
+  assert.deepStrictEqual(B.stoppedBannerModel([live, back, stopped("a", { reopening: true })]), { count: 1, reopening: true, ids: ["a"] });
+  assert.deepStrictEqual(B.stoppedBannerModel([live, stopped("n1", { parent_id: "n" })]).ids, ["n1"], "one that did not come back");
+});
+
 test("text: singular and plural title, body, labels", () => {
   const one = B.stoppedBannerText({ count: 1, reopening: false, ids: ["a"] });
   assert.strictEqual(one.title, "1 session stopped while CuliBox was off");
@@ -58,6 +74,8 @@ test("text: Reopening… and disabled while a run is going (rows say so, or this
 test("summary toast: N reopened, or with the failures; nothing when the run had no rows", () => {
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 3, failed: 0 }), "3 reopened");
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 2, failed: 1 }), "2 reopened, 1 failed — see the stopped rows");
+  assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 2, failed: 0, waiting: 1 }), "2 reopened, 1 opens later by itself — see the stopped rows");
+  assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 4, reopened: 1, failed: 1, waiting: 2 }), "1 reopened, 2 open later by themselves, 1 failed — see the stopped rows");
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 0, reopened: 0, failed: 0 }), "");
   assert.strictEqual(B.stoppedReopenSummary(null), "");
 });
@@ -417,6 +435,36 @@ test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toa
   assert.strictEqual(box.gets.length, 2);
   assert.strictEqual(timers.size, 0, "the run ended: the timer is cleared");
   assert.deepStrictEqual(box.toasts.map((t) => t[0]), ["1 reopened, 1 failed — see the stopped rows"]);
+});
+
+test("Reopen all: the sessions that were stopped at the press were asked for on this page, until the list after the end", async () => {
+  const { box, list: slot, fire } = page();
+  box.lastSessions = [stopped("a", { seat: "a@1" }), stopped("w", { seat: "w@1", reopen_at: "2026-12-30T14:32:00Z" }), stopped("n"), { id: "b", status: "live", seat: "b@1" }];
+  box.getReplies = [{ running: true, total: 2, reopened: 1, failed: 0 }, { running: false, total: 2, reopened: 2, failed: 0 }];
+  box.stoppedBannerStart();
+  const asked = () => ["a@1", "w@1", "b@1", undefined].map((seat) => box.stoppedAskedHere({ id: "x", seat }));
+  const seen = [], refresh = box.refreshSessions, post = box.fetch;
+  box.refreshSessions = (...a) => { seen.push(asked()); return refresh(...a); };
+  box.fetch = (...a) => { seen.push(asked()); return post(...a); };
+  const none = [false, false, false, false], a = [true, false, false, false];
+  assert.deepStrictEqual(asked(), none);
+  click(controlsOf(slot)[0]);
+  await flush();
+  box.lastSessions = [{ id: "a2", status: "live", seat: "a@1" }];
+  await fire();
+  await fire();
+  assert.deepStrictEqual(seen, [a, a, a, a], "the POST, the list after it, and the list of each poll");
+  assert.deepStrictEqual(asked(), none);
+});
+
+test("Reopen all that was refused asked for nothing", async () => {
+  const { box, list: slot } = page();
+  box.lastSessions = [stopped("a", { seat: "a@1" })];
+  box.fetch = () => Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
+  box.stoppedBannerStart();
+  click(controlsOf(slot)[0]);
+  await flush();
+  assert.strictEqual(box.stoppedAskedHere({ id: "a2", seat: "a@1" }), false);
 });
 
 test("Reopen all: the list is refreshed right after the 202, so the rows show reopening… in a short run", async () => {

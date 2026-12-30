@@ -17,21 +17,30 @@ import (
 // answers for a session with a write window. It also records what it was asked.
 type holdSet struct {
 	mu      sync.Mutex
-	held    map[string]string // session id -> why
+	held    map[string]string    // session id -> why
+	until   map[string]time.Time // session id -> when it is over; none = no such time
 	adopted map[string]time.Time
 }
 
 func newHoldSet(m *Manager) *holdSet {
-	h := &holdSet{held: map[string]string{}, adopted: map[string]time.Time{}}
+	h := &holdSet{held: map[string]string{}, until: map[string]time.Time{}, adopted: map[string]time.Time{}}
 	m.SetWriteHold(h.hold)
 	return h
 }
 
-func (h *holdSet) hold(sid string, adoptedAt time.Time) string {
+func (h *holdSet) hold(sid string, adoptedAt time.Time) (string, time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.adopted[sid] = adoptedAt
-	return h.held[sid]
+	return h.held[sid], h.until[sid]
+}
+
+// setUntil is set for a hold with an end.
+func (h *holdSet) setUntil(sid, why string, until time.Time) {
+	h.set(sid, why)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.until[sid] = until
 }
 
 func (h *holdSet) set(sid, why string) {

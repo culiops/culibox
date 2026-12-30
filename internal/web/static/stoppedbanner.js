@@ -19,6 +19,7 @@ const STOPPED_POLL_MAX_FAILS = 5;
 
 let stoppedStarted = false;
 let stoppedBusy = false; // a Reopen-all request or its poll is going
+let stoppedAsked = [];   // the seats of the sessions it was pressed for (sessionseat.js), while it goes
 let stoppedPolling = false;
 let stoppedTimer = null;
 let stoppedFails = 0;
@@ -30,9 +31,13 @@ let stoppedBannerOpen = false;
 
 // stoppedBannerModel(sessions): null with no stopped row, else { count, reopening, ids }. Only rows the server marked
 // `stopped` count (nested shells included, as the server counts them): an ended row that merely came back from disk is
-// plain exited and is never offered here. `reopening` is true while any of them is being reopened by a run.
+// plain exited and is never offered here. One that opens by itself (reopen_at) is not either, nor its shells, which come back with it (also when it is there already): nobody has to do a thing. `reopening` is true while any of them is being reopened by a run.
 function stoppedBannerModel(sessions) {
-  const rows = (Array.isArray(sessions) ? sessions : []).filter((s) => s && s.stopped);
+  const list = (Array.isArray(sessions) ? sessions : []).filter(Boolean);
+  const all = list.filter((s) => s.stopped);
+  const there = new Set(list.filter((s) => !s.stopped).map((s) => s.id));
+  const later = new Set(all.filter((s) => s.reopen_at).map((s) => s.id));
+  const rows = all.filter((s) => !later.has(s.id) && !later.has(s.parent_id) && !(s.reopening && there.has(s.parent_id)));
   if (!rows.length) return null;
   return { count: rows.length, reopening: rows.some((s) => !!s.reopening), ids: rows.map((s) => s.id) };
 }
@@ -58,8 +63,10 @@ function stoppedBannerText(model, running, ending) {
 // from GET /api/sessions/reopen-stopped. "" when the run had nothing in it.
 function stoppedReopenSummary(st) {
   if (!st || !(st.total > 0 || st.reopened > 0 || st.failed > 0)) return "";
-  const ok = st.reopened + " reopened";
-  return st.failed > 0 ? ok + ", " + st.failed + " failed — see the stopped rows" : ok;
+  const parts = [st.reopened + " reopened"];
+  if (st.waiting > 0) parts.push(st.waiting + (st.waiting === 1 ? " opens later by itself" : " open later by themselves"));
+  if (st.failed > 0) parts.push(st.failed + " failed");
+  return parts.join(", ") + (parts.length > 1 ? " — see the stopped rows" : "");
 }
 
 // stoppedReopenFailText: the error toast for a Reopen-all request that was refused or got no answer. `msg` is the
@@ -252,12 +259,18 @@ async function stoppedRowsNow() {
   try { await refreshSessions(); } catch (_) { /* the poll tries again */ }
 }
 
+// stoppedAskedHere: session `s` came back because Reopen all was pressed on this page, so it is this page's, also when another one is on it
+// already (terminal-tab.js take).
+function stoppedAskedHere(s) { return stoppedBusy && !!s && !!s.seat && stoppedAsked.includes(s.seat); }
+
 // stoppedReopenAll: the Reopen all button. POST sent as the restart POST is (method only, same-origin credentials).
 // 202 {queued}: poll until the run ends (queued 0 is nothing to reopen: no poll, no toast). 409 reopen_running: a run
 // already goes (another tab): poll it, no error. 423 store_locked: the server's sentence and the Unlock banner.
 async function stoppedReopenAll() {
   if (stoppedBusy) return;
   stoppedBusy = true;
+  const model = stoppedBannerModel(lastSessions);
+  stoppedAsked = model ? lastSessions.filter((s) => s && model.ids.includes(s.id)).map((s) => s.seat) : [];
   stoppedBannerSync();
   let res;
   try {
@@ -320,6 +333,6 @@ async function stoppedEndAll() {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     stoppedBannerModel, stoppedBannerText, stoppedReopenSummary, stoppedReopenFailText, stoppedNotHomeItems, stoppedEndAllOpts,
-    paintStoppedBanner, stoppedBannerSync, stoppedBannerStart,
+    paintStoppedBanner, stoppedBannerSync, stoppedBannerStart, stoppedAskedHere,
   };
 }

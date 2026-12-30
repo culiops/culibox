@@ -831,6 +831,7 @@ test("phoneStatusWord: a stopped phone row says stopped, reopening while reopene
   assert.strictEqual(phoneStatusWord(stopped, "exited"), "stopped");
   assert.strictEqual(phoneStatusWord({ ...stopped, reopening: true }, "exited"), "reopening\u2026");
   assert.strictEqual(phoneStatusWord({ ...stopped, reopen_error: "folder is gone" }, "exited"), "stopped \u00b7 Could not reopen: folder is gone");
+  assert.match(phoneStatusWord({ ...stopped, reopen_error: "closed", reopen_at: new Date(Date.now() + 3600000).toISOString() }, "exited"), /^stopped \u00b7 opens at \d\d:\d\d$/);
   assert.strictEqual(phoneStatusWord({ exited: true, status: "exited", activity: "done" }, "exited"), "exited");
   assert.strictEqual(phoneStatusWord({ activity: "working" }, "working"), "working");
   assert.strictEqual(phoneStatusWord(null, ""), "");

@@ -493,6 +493,30 @@ func TestRowInSidebarRestarts(t *testing.T) {
 	})
 }
 
+// The person resumes the conversation of a row, and ends the row while it starts: that
+// is no row that went on, to look for again.
+func TestRowEndedWhileItIsResumed(t *testing.T) {
+	r := newListRig(t, config.RuntimeBox)
+	s := r.begin(t, "auto", givenID)
+	r.file(t, s.givenID, r.cwd, "", time.Now())
+	ends(t, s)
+	wraps := 0
+	r.boxes.onWrap = func() {
+		if wraps++; wraps == 1 {
+			if err := r.m.Kill(s.ID); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	ns, err := r.again(t, s.place(), s.givenID, nil)
+	if !errors.Is(err, ErrEndedMeanwhile) || !errors.Is(err, ErrNoSession) || ns != nil || wraps != 1 {
+		t.Fatalf("err %v, %v, %d starts", err, ns, wraps)
+	}
+	if got := r.m.List(); len(got) != 0 || nClaims(r.m) != 0 {
+		t.Fatalf("left: %+v, %d claimed", got, nClaims(r.m))
+	}
+}
+
 // A click and a Restart of the same row, and many clicks: one agent.
 func TestOneClickRaces(t *testing.T) {
 	tiers(t, func(t *testing.T, r *listRig) {

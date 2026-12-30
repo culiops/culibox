@@ -2712,8 +2712,11 @@ async function restartSessionRun(s, action = "restart") {
         toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
       }
     }
+    // Its folder is closed until write credentials expire (#495): nothing failed and there is nothing to do.
+    const opens = code === "workspace_held" ? opensAtWords(body.reopen_at, Date.now()) : "";
+    if (opens) showToast((s.name || s.id) + " " + opens + " by itself. Until then its folder is closed: AWS write credentials given out earlier may still be valid.");
     // Refused before anything was ended: the agent works, or runs the installed version by now. With a code it is the start that failed.
-    if (action === "update-agent" && res.status === 409 && !code && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
+    else if (action === "update-agent" && res.status === 409 && !code && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
     else showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();
@@ -2727,6 +2730,7 @@ async function restartSessionRun(s, action = "restart") {
   const tab = terminalTabFor(ns.id);
   if (tab && tab.status() === "taken over") tab.retryNow(); // another page had the old one; the new one was asked for here
   await refreshSessions();
+  if (typeof tabsRetake === "function") tabsRetake(ns);
   at = typingAt(tab && tab.el) || at;
   if (!tab || !showAsIs(tab)) openTerminal(ns.id, ns.name);
   keysBack(at);
@@ -7953,6 +7957,7 @@ async function spawnSession(req, opts) {
       typeof loadWorkspaceRoots === "function" ? loadWorkspaceRoots() : null,
     ]);
   }
+  if (typeof tabsRetake === "function") tabsRetake(s); // a Resume goes on in the place of the ended session, and another page may have been there first
   openTerminal(s.id, s.name);
   // Either way the user hears about the root: a folder Files, git and search can now open is never added in silence.
   if (s.root && s.root.added === true && s.root.path) {

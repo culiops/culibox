@@ -180,6 +180,12 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	if err != nil {
 		return nil, fmt.Errorf("audit store: %w", err)
 	}
+	// What the last run gave is in the record only: whether a leftover box may still
+	// hold write credentials is asked before the next lines close its open windows.
+	restartClear, held := audit.RestartClear(time.Now())
+	if !restartClear {
+		log.Printf("broker: folders of boxes from before this start are held for up to 16 minutes: %s", held)
+	}
 	// Write windows live in memory only, so a restart ended any that were open.
 	// Give them their terminal audit row; never block or fail startup on it.
 	if n, err := audit.EndOpenWindows(time.Now()); err != nil {
@@ -202,6 +208,9 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 		}
 		return brokerSessionView(s, defined), true
 	}, unattendedMinter{Base: stsMinter, Keys: unattended.NewKeys(dataDir)}, audit)
+	if restartClear {
+		brk.SetRestartClear()
+	}
 	brk.SetSimulator(simulator)
 	brk.SetGate(broker.IAMGate)
 	// Always there: apps_scoped_sso says whether an app's connection may be limited

@@ -224,6 +224,10 @@ test("rowSig changes on stopped, reopening, reopen_error and restart_blocked, so
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopening: true }), s0, "stopped -> reopening");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "folder is gone" }), s0, "reopen failed");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, reopen_session_id: "s2" }), s0, "where its conversation is open");
+  const held = (ms) => rowSig({ ...stopped, stopped: true, reopen_error: "x", reopen_at: new Date(Date.now() + ms).toISOString() });
+  assert.notStrictEqual(held(3600000), rowSig({ ...stopped, stopped: true, reopen_error: "x" }), "it opens by itself");
+  assert.notStrictEqual(held(3600000), held(7200000), "later");
+  assert.notStrictEqual(held(3600000), held(-1000), "any moment");
   assert.notStrictEqual(rowSig({ ...stopped, stopped: true, restart_blocked: "parent stopped" }), s0, "restart blocked");
   assert.strictEqual(rowSig({ ...stopped, stopped: true, reopen_error: "", restart_blocked: "" }), s0, "empty equals absent");
 });

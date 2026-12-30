@@ -651,6 +651,64 @@ test("Restart pressed on a terminal another page had taken over connects here; a
   assert.deepStrictEqual(plain(x.tab("a2").went), ["take a2", "on", "retry"]);
 });
 
+// The other page: it had a and its shells open, hears of the new numbers first and is on all three when this page's list comes.
+const S1 = again(AS1, "as7", { parent_id: "a2", attached: true }), S2 = again(AS2, "as8", { parent_id: "a2", attached: true });
+const THERE = [Object.assign({}, A2, { attached: true }), B, C, row("d"), S1, S2];
+
+test("another page is on the new sessions first: a poll leaves them there", () => {
+  const w = three();
+  w.poll(THERE);
+  assert.deepStrictEqual(["a2", "as7", "as8"].map((id) => plain(w.tab(id).went)), [["take a2", "gave way"], ["take as7", "gave way"], ["take as8", "gave way"]]);
+});
+
+test("Restart was pressed here: the agent and the shells that came back with it are this page's, whoever was faster", async () => {
+  for (const listFirst of [false, true]) {
+    const w = three();
+    await restarts(w)(A, A2, THERE, listFirst);
+    const went = ["a2", "as7", "as8"].map((id) => plain(w.tab(id).went));
+    assert.deepStrictEqual(went, [listFirst ? ["take a2", "gave way", "retry"] : ["take a2", "on"], ["take as7", "gave way", "retry"], ["take as8", "gave way", "retry"]]);
+    assert.ok(["a2", "as7", "as8"].every((id) => !w.tab(id).parked));
+  }
+});
+
+test("Restart was pressed here: a shell that another page had before stays there, and so does what else it is on", async () => {
+  const w = three();
+  w.tab("as1").parked = true;
+  await restarts(w)(A, A2, [THERE[0], Object.assign({}, B2, { attached: true }), C, row("d"), S1, of(AS2, "a2")]);
+  assert.deepStrictEqual(["as7", "b2", "as2"].map((id) => [plain(w.tab(id).went), !!w.tab(id).parked]), [[["take as7", "on"], true], [["take b2", "gave way"], true], [[], false]]);
+});
+
+test("Restart was pressed here: shells that kept running on the other page stay there, and so does a session it has started again since", async () => {
+  const w = three();
+  w.poll(THERE); // the other page started a again; the person works there
+  const A3 = again(A2, "a3"), kept = (s) => Object.assign({}, s, { parent_id: "a3" });
+  await restarts(w)(A2, A3, [A3, B, C, row("d"), kept(S1), kept(S2)]);
+  assert.deepStrictEqual(["a3", "as7", "as8"].map((id) => plain(w.tab(id).went).at(-1)), ["retry", "gave way", "gave way"]);
+  const x = three();
+  await restarts(x)(A, A2, [again(A2, "a3", { attached: true }), B, C, row("d"), of(AS1, "a3"), of(AS2, "a3")]);
+  assert.deepStrictEqual(plain(x.tab("a3").went), ["take a2", "on", "take a3", "gave way"]);
+});
+
+test("Resume was pressed here: its terminal is this page's, whoever was faster", async () => {
+  const list = [THERE[0], B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  for (const listFirst of [false, true]) {
+    const w = three();
+    w.run("var profiles = []; closePage = () => true; markHostNotHomeSeen = () => {}; cloneLevel = () => ''; toastDropsSuffix = () => ''; shortPath = (p) => p;");
+    w.run(fnSource("app.js", "spawnSession"));
+    w.p.ctx.api = async () => { if (listFirst) w.poll(list); return plain(A2); };
+    w.p.ctx.refreshSessions = async () => { w.poll(list); };
+    await w.run("spawnSession({ place: '/w', id: 'x' }, { resume: true, toast: false })");
+    assert.deepStrictEqual(plain(w.tab("a2").went), ["take a2", "gave way", "retry"], listFirst ? "list first" : "answer first");
+  }
+});
+
+test("Reopen all was pressed here: the sessions that were stopped then are this page's, and no other one", () => {
+  const w = three();
+  w.p.ctx.stoppedAskedHere = (s) => [A.seat, AS1.seat].includes(s.seat);
+  w.poll([THERE[0], Object.assign({}, B2, { attached: true }), C, row("d"), S1, S2]);
+  assert.deepStrictEqual(["a2", "as7", "as8", "b2"].map((id) => plain(w.tab(id).went)[1]), ["on", "on", "gave way", "gave way"]);
+});
+
 test("Restart from a row, with no terminal open, opens the new session", async () => {
   const w = boot(storage(), [A, B]);
   w.open("b");
