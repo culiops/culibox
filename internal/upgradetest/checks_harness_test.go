@@ -110,6 +110,19 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 			},
 		})
 	}
+	// The hold after a restart (#495): every start writes a new random mark, the same as the one in audit.db. The first start
+	// of a build that knows it makes the file, and every later one changes it.
+	rules = append(rules, Rule{
+		Pattern:  p("audit.mark"),
+		Why:      "hold after a restart: the mark of this start, beside audit.db",
+		AllowNew: true,
+		CheckNew: func(a *Entry) error {
+			if a.Type != "file" || a.Mode.Perm() != 0o600 {
+				return fmt.Errorf("audit.mark is %q mode %v, want a regular file with mode 0600", a.Type, a.Mode.Perm())
+			}
+			return nil
+		},
+	})
 	// Library slice 2 (B5): the first start of a build with the trimmed
 	// bundle records once which of the host's skills, MCP servers and plugins
 	// no longer come along (names only, host-only); the default account's
