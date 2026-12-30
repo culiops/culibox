@@ -1,19 +1,19 @@
 package hosthelper
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"syscall"
-
-	"golang.org/x/sys/unix"
 )
 
 // ExecWith is RunWith for a caller with nothing left to do: this process becomes
 // argv, so its signals, job control, terminal and exit status are the command's
 // own. A parent that stayed would take over a SIGHUP ignored by nohup, and would
 // forward a Ctrl-C that the terminal has already given the command.
+//
+// Of the signals ignored on entry only SIGHUP, SIGINT and the terminal-stop ones
+// (TSTP, TTIN, TTOU) stay ignored in the command. The Go runtime takes over the
+// others (TERM, QUIT, PIPE, USR1), so they are back to their default there.
 //
 // The command keeps this process's folder and open files: io's Dir and streams
 // are not used. exec is syscall.Exec; it, and so ExecWith, returns only when the
@@ -25,19 +25,11 @@ func ExecWith(prefix string, names []string, toks []Token, argv []string, io IO,
 		return 1
 	}
 	environ = lastOfEach(environ)
-	file, err := find(argv[0], environ, "")
-	if err == nil {
-		err = exec(file, argv, environ)
-		if errors.Is(err, syscall.ENOEXEC) { // a script with no #! line, as start runs it
-			err = exec("/bin/sh", append([]string{"/bin/sh", file}, argv[1:]...), environ)
-		}
-	}
+	err := startOnPath(argv, environ, "", func(file string, argv []string) error {
+		return exec(file, argv, environ)
+	})
 	if err == nil {
 		return 0 // a test's exec; the real one does not come back
-	}
-	var no syscall.Errno
-	if errors.As(err, &no) && unix.ErrnoName(no) != "" {
-		err = errors.New("spawn " + argv[0] + " " + unix.ErrnoName(no))
 	}
 	fmt.Fprintf(io.Stderr, "%scannot run %s (%s)\n", prefix, argv[0], err)
 	return 127

@@ -123,15 +123,15 @@ func envTimeout(environ []string) time.Duration {
 }
 
 // RunWith runs argv with the tokens added to environ, stdio passed through,
-// INT/TERM/HUP forwarded; it returns the child's code, 128+n for a signal, 127
-// when it cannot run, 1 when two tokens set one variable. Messages go to
+// INT/TERM/QUIT/HUP forwarded; it returns the child's code, 128+n for a signal,
+// 127 when it cannot run, 1 when two tokens set one variable. Messages go to
 // io.Stderr with prefix ("agentbox-env: ").
 func RunWith(prefix string, names []string, toks []Token, argv []string, io IO) int {
 	environ, ok := withTokens(prefix, names, toks, io)
 	if !ok {
 		return 1
 	}
-	code, err := run(argv, environ, io, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	code, err := run(argv, environ, io, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP)
 	if err != nil {
 		fmt.Fprintf(io.Stderr, "%scannot run %s (%s)\n", prefix, argv[0], err)
 	}

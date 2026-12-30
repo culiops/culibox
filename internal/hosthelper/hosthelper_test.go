@@ -1,6 +1,7 @@
 package hosthelper
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -10,8 +11,8 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // What the helpers do is tested in internal/broker/boxscripts_test.go, against
@@ -192,26 +193,6 @@ func TestCutReplyIsAnError(t *testing.T) {
 	}
 }
 
-// The session token goes to the broker, whatever proxy the shell is set up with.
-func TestNoProxy(t *testing.T) {
-	var proxied atomic.Bool
-	proxy, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxied.Store(true) })}
-	go srv.Serve(proxy)
-	t.Cleanup(func() { srv.Close() })
-	env := []string{"AGENTBOX_BROKER=http://broker.invalid:1", "AGENTBOX_BROKER_TOKEN=sess-tok"}
-	for k, v := range map[string]string{"HTTP_PROXY": "http://" + proxy.Addr().String(), "http_proxy": "http://" + proxy.Addr().String(), "NO_PROXY": "", "no_proxy": ""} {
-		t.Setenv(k, v)
-		env = append(env, k+"="+v)
-	}
-	if _, _, code := runMain("cred", "", nil, env, ""); code != 1 || proxied.Load() {
-		t.Fatalf("code=%d proxied=%v", code, proxied.Load())
-	}
-}
-
 func TestRunWith(t *testing.T) {
 	run := func(names []string, toks []Token, argv ...string) (string, string, int) {
 		var out, errb strings.Builder
@@ -277,8 +258,10 @@ func TestDir(t *testing.T) {
 	}
 	dir := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/o/r.git"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env, cmd.Dir = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir}, dir
 		if b, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, b)
 		}

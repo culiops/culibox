@@ -1,12 +1,16 @@
 package broker
 
 import (
+	"context"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/hosthelper"
 )
@@ -51,9 +55,7 @@ func eachHelper(t *testing.T, f func(t *testing.T, run helperRun)) {
 func (r helperRun) command(args []string, env ...string) *exec.Cmd {
 	r.t.Helper()
 	if !r.program {
-		cmd := exec.Command("node", args...)
-		cmd.Env = env
-		return cmd
+		return bounded(r.t, env, "node", args...)
 	}
 	kind, ok := map[string]string{"agentbox-env.js": "env", "agentbox-cred.js": "cred", "agentbox-gh.js": "gh"}[filepath.Base(args[0])]
 	if !ok {
@@ -63,10 +65,32 @@ func (r helperRun) command(args []string, env ...string) *exec.Cmd {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	cmd := exec.Command(exe, args[1:]...)
 	// Under -race every process sleeps a second as it ends, unless told not to.
-	cmd.Env = append(env[:len(env):len(env)], helperVar+"="+kind, "GORACE=atexit_sleep_ms=0")
+	env = append(env[:len(env):len(env)], helperVar+"="+kind, "GORACE=atexit_sleep_ms=0")
+	return bounded(r.t, env, exe, args[1:]...)
+}
+
+// bounded is a command with exactly env, in a process group of its own. The
+// group is killed when the command takes too long or the test ends first.
+func bounded(t *testing.T, env []string, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append([]string{}, env...) // nil would be this process's own
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
 	return cmd
+}
+
+// defaultSignals gives the children of this test the default actions for HUP and
+// INT, also when the tests run under nohup or in the background of a script.
+func defaultSignals(t *testing.T) {
+	t.Helper()
+	c := make(chan os.Signal, 8)
+	signal.Notify(c, syscall.SIGHUP, syscall.SIGINT)
+	t.Cleanup(func() { signal.Stop(c) })
 }
 
 // node runs the helper to its end with a minimal env plus extra (see
@@ -124,9 +148,7 @@ func runToEnd(t *testing.T, cmd *exec.Cmd, cwd, stdin string) (string, string, i
 func runNode(t *testing.T, cwd, stdin string, args []string, env ...string) (string, string, int) {
 	t.Helper()
 	needNode(t)
-	cmd := exec.Command("node", args...)
-	cmd.Env = scriptEnv(t, env...)
-	return runToEnd(t, cmd, cwd, stdin)
+	return runToEnd(t, bounded(t, scriptEnv(t, env...), "node", args...), cwd, stdin)
 }
 
 // What the child of a helper has in its env: the helper's own, the token, and
@@ -139,10 +161,18 @@ func TestHelperChildEnv(t *testing.T) {
 		out, stderr, code := runToEnd(t, run.command([]string{filepath.Join(envScriptDir(t), "agentbox-env.js"), "T", "--", "env"}, env...), "", "")
 		got := strings.Split(strings.TrimSpace(out), "\n")
 		want := append(env, "V=v")
-		slices.Sort(got)
-		slices.Sort(want)
-		if code != 0 || stderr != "" || !slices.Equal(got, want) {
-			t.Fatalf("code=%d stderr=%q\n got %q\nwant %q", code, stderr, got, want)
+		// Only names are printed: what is there by mistake is this machine's own env.
+		names := func(in, notIn []string) (out []string) {
+			for _, kv := range in {
+				if !slices.Contains(notIn, kv) {
+					k, _, _ := strings.Cut(kv, "=")
+					out = append(out, k)
+				}
+			}
+			return out
+		}
+		if extra, missing := names(got, want), names(want, got); code != 0 || stderr != "" || len(got) != len(want) || extra != nil || missing != nil {
+			t.Fatalf("code=%d stderr=%q, %d variables of %d; not expected: %q; missing or other value: %q", code, stderr, len(got), len(want), extra, missing)
 		}
 	})
 }

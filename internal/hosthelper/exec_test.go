@@ -85,3 +85,44 @@ func TestExecWithReturnsOnlyWithAReason(t *testing.T) {
 		t.Errorf("by sh: path %q argv %q env %q", got.path, got.argv, got.env)
 	}
 }
+
+// A file that does not start does not end the search: the next one on the PATH is
+// tried, as execvp does.
+func TestExecWithGoesOnToTheNextFile(t *testing.T) {
+	dir1, path1 := program(t)
+	dir2, path2 := program(t)
+	environ := []string{"PATH=" + dir1 + ":/nowhere:" + dir2}
+	for _, c := range []struct {
+		fails  []error
+		paths  []string
+		code   int
+		stderr string
+	}{
+		{[]error{syscall.ENOENT}, []string{path1, path2}, 0, ""},
+		{[]error{syscall.ENOTDIR}, []string{path1, path2}, 0, ""},
+		{[]error{syscall.EACCES}, []string{path1, path2}, 0, ""},
+		{[]error{syscall.ENOENT, syscall.ENOEXEC}, []string{path1, path2, "/bin/sh"}, 0, ""},
+		{[]error{syscall.ENOEXEC}, []string{path1, "/bin/sh"}, 0, ""},
+		{[]error{syscall.ENOENT, syscall.ENOENT}, []string{path1, path2}, 127, "ENOENT"},
+		{[]error{syscall.EACCES, syscall.ENOENT}, []string{path1, path2}, 127, "EACCES"},
+		{[]error{syscall.ENOTDIR, syscall.ENOENT}, []string{path1, path2}, 127, "ENOTDIR"},
+		{[]error{syscall.E2BIG}, []string{path1}, 127, "E2BIG"}, // no other file would do better
+	} {
+		if c.stderr != "" {
+			c.stderr = "culibox env: cannot run prog (spawn prog " + c.stderr + ")\n"
+		}
+		code, stderr, calls := execWith(environ, nil, nil, []string{"prog"}, c.fails...)
+		var paths []string
+		for _, call := range calls {
+			paths = append(paths, call.path)
+		}
+		if code != c.code || stderr != c.stderr || !slices.Equal(paths, c.paths) {
+			t.Errorf("%v: code %d, stderr %q, tried %q", c.fails, code, stderr, paths)
+		}
+	}
+	// A path is run as it is, or not at all.
+	code, stderr, calls := execWith(environ, nil, nil, []string{path1}, syscall.ENOENT)
+	if want := "culibox env: cannot run " + path1 + " (spawn " + path1 + " ENOENT)\n"; code != 127 || stderr != want || len(calls) != 1 {
+		t.Errorf("a path: code %d, stderr %q, %d calls", code, stderr, len(calls))
+	}
+}

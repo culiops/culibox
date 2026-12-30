@@ -7,9 +7,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -512,7 +515,7 @@ func TestGhWrapperOtherHostRunsUnminted(t *testing.T) {
 
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	c := exec.Command("git", args...)
+	c := bounded(t, bareEnv(t), "git", args...)
 	c.Dir = dir
 	if b, err := c.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v %s", args, err, b)
@@ -546,6 +549,19 @@ func TestGhWrapperOriginRemote(t *testing.T) {
 			if code != 0 || len(calls) != before+1 || calls[before]["owner"] != tc.owner || calls[before]["repo"] != tc.repo {
 				t.Fatalf("%s: code=%d out=%q stderr=%q calls=%v", tc.remote, code, out, stderr, calls)
 			}
+		}
+		// A git that cannot start does not hide the one after it on the PATH.
+		dir, stale := t.TempDir(), t.TempDir()
+		gitIn(t, dir, "init", "-q")
+		gitIn(t, dir, "remote", "add", "origin", "https://github.com/o8/r8.git")
+		if err := os.WriteFile(filepath.Join(stale, "git"), []byte("#!/nonexistent/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		before := len(f.calls())
+		env := append(brokerEnv(f), "AGENTBOX_GH_REAL="+real, "AGENTBOX_GH_OWNERS=culiops", "PATH="+stale+":"+os.Getenv("PATH"))
+		_, stderr, code := run.node(dir, "", []string{js, "pr", "list"}, env...)
+		if calls := f.calls(); code != 0 || len(calls) != before+1 || calls[before]["owner"] != "o8" {
+			t.Fatalf("a stale git first: code=%d stderr=%q calls=%v", code, stderr, calls)
 		}
 	})
 }
@@ -605,8 +621,12 @@ func TestGhWrapperWithoutRealGhMintsNothing(t *testing.T) {
 	})
 }
 
-// A signal reaches the child, and the wrapper exits 128+n.
+// A signal sent to the wrapper alone reaches the child, and the wrapper exits
+// 128+n. Ctrl-\ goes to the whole group, as from a terminal: the scripts do not
+// catch it and end by it, which a shell reports as the same 128+n. Neither way
+// is anything printed.
 func TestHelperForwardsSignals(t *testing.T) {
+	defaultSignals(t)
 	eachHelper(t, func(t *testing.T, run helperRun) {
 		f := newFakeTokenBroker(t)
 		f.static = map[string]staticReply{"grafana-cloud": grafanaReply()}
@@ -615,34 +635,88 @@ func TestHelperForwardsSignals(t *testing.T) {
 		if err := os.WriteFile(p, []byte("#!/bin/sh\necho ready\nexec sleep 30\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		ghArgs, envArgs := []string{gh, "pr", "list"}, []string{env, "grafana-cloud", "--", p}
 		for _, tc := range []struct {
-			args []string
-			sig  syscall.Signal
+			args  []string
+			sig   syscall.Signal
+			group bool
 		}{
-			{[]string{gh, "pr", "list"}, syscall.SIGINT},
-			{[]string{gh, "pr", "list"}, syscall.SIGTERM},
-			{[]string{env, "grafana-cloud", "--", p}, syscall.SIGINT},
-			{[]string{env, "grafana-cloud", "--", p}, syscall.SIGTERM},
-			{[]string{env, "grafana-cloud", "--", p}, syscall.SIGHUP},
+			{ghArgs, syscall.SIGINT, false},
+			{ghArgs, syscall.SIGTERM, false},
+			{ghArgs, syscall.SIGQUIT, true},
+			{envArgs, syscall.SIGINT, false},
+			{envArgs, syscall.SIGTERM, false},
+			{envArgs, syscall.SIGHUP, false},
+			{envArgs, syscall.SIGQUIT, true},
 		} {
-			name := filepath.Base(tc.args[0]) + " " + tc.sig.String()
-			cmd := run.command(tc.args, bareEnv(t, append(brokerEnv(f), "AGENTBOX_GH_REAL="+p, "AGENTBOX_GH_OWNERS=culiops")...)...)
-			pipe, _ := cmd.StdoutPipe()
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			buf := make([]byte, 6)
-			if _, err := io.ReadFull(pipe, buf); err != nil || string(buf) != "ready\n" {
-				t.Fatalf("%s: child never started: %q %v", name, buf, err)
-			}
-			_ = cmd.Process.Signal(tc.sig)
-			err := cmd.Wait()
-			ee, ok := err.(*exec.ExitError)
-			if want := 128 + int(tc.sig); !ok || ee.ExitCode() != want {
-				t.Fatalf("%s: wait: %v, want exit %d", name, err, want)
-			}
+			t.Run(strings.TrimSuffix(filepath.Base(tc.args[0]), ".js")+" "+tc.sig.String(), func(t *testing.T) {
+				run.t = t
+				cmd := run.command(tc.args, bareEnv(t, append(brokerEnv(f), "AGENTBOX_GH_REAL="+p, "AGENTBOX_GH_OWNERS=culiops")...)...)
+				cmd.Dir = t.TempDir() // SIGQUIT may leave a core file
+				var stderr strings.Builder
+				cmd.Stderr = &stderr
+				pipe, err := cmd.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := cmd.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+				buf := make([]byte, 6)
+				if _, err := io.ReadFull(pipe, buf); err != nil || string(buf) != "ready\n" {
+					t.Fatalf("child never started: %q %v", buf, err)
+				}
+				to := cmd.Process.Pid
+				if tc.group {
+					to = -to
+				}
+				if err := syscall.Kill(to, tc.sig); err != nil {
+					t.Fatal(err)
+				}
+				_ = cmd.Wait()
+				if cmd.ProcessState == nil {
+					t.Fatal("the wrapper did not end")
+				}
+				code := cmd.ProcessState.ExitCode()
+				if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() && tc.group && !run.program {
+					code = 128 + int(ws.Signal())
+				}
+				if want := 128 + int(tc.sig); code != want || stderr.Len() != 0 {
+					t.Fatalf("%v (code %d), want %d; %d lines on stderr: %.200q", cmd.ProcessState, code, want, strings.Count(stderr.String(), "\n"), stderr.String())
+				}
+			})
 		}
 	})
+}
+
+// The program only: a signal that was ignored when it started (nohup, a job in
+// the background of a script) stays ignored in the command. Under node it does
+// not: node sets every signal of a child back to its default.
+func TestHelperKeepsAnIgnoredSignal(t *testing.T) {
+	defaultSignals(t)
+	run := helperRun{t: t, program: true}
+	f := newFakeTokenBroker(t)
+	f.static = map[string]staticReply{"grafana-cloud": grafanaReply()}
+	gh, env := filepath.Join(ghScriptDir(t), "agentbox-gh.js"), filepath.Join(envScriptDir(t), "agentbox-env.js")
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT} {
+		n := strconv.Itoa(int(sig))
+		p := filepath.Join(t.TempDir(), "gh")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\nkill -"+n+" $$\necho survived\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{gh, "pr", "list"}, {env, "grafana-cloud", "--", p}} {
+			plain := run.command(args, bareEnv(t, append(brokerEnv(f), "AGENTBOX_GH_REAL="+p, "AGENTBOX_GH_OWNERS=culiops")...)...)
+			ignoring := bounded(t, plain.Env, "sh", append([]string{"-c", "trap '' " + n + `; exec "$0" "$@"`}, plain.Args...)...)
+			name := filepath.Base(args[0]) + " " + sig.String()
+			if out, stderr, code := runToEnd(t, ignoring, "", ""); code != 0 || out != "survived\n" || stderr != "" {
+				t.Errorf("%s ignored on entry: code=%d out=%q stderr=%q", name, code, out, stderr)
+			}
+			if out, stderr, code := runToEnd(t, plain, "", ""); code != 128+int(sig) || out != "" || stderr != "" {
+				t.Errorf("%s not ignored: code=%d out=%q stderr=%q", name, code, out, stderr)
+			}
+		}
+	}
 }
 
 // ---- agentbox-env ----
@@ -1368,9 +1442,8 @@ func TestAgentboxEnvFetchOverHostSocket(t *testing.T) {
 		}
 	}
 	// Through the shim, as the agent's shell would run it.
-	cmd := exec.Command(filepath.Join(dir, "bin", "agentbox-env"), "grafana-prod", "--", "sh", "-c",
-		`echo "$GRAFANA_SERVICE_ACCOUNT_TOKEN $GRAFANA_URL"`)
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), TokenEnv + "=" + tokA("h1")}, env...)
+	cmd := bounded(t, append(bareEnv(t, TokenEnv+"="+tokA("h1")), env...),
+		filepath.Join(dir, "bin", "agentbox-env"), "grafana-prod", "--", "sh", "-c", `echo "$GRAFANA_SERVICE_ACCOUNT_TOKEN $GRAFANA_URL"`)
 	var errb strings.Builder
 	cmd.Stderr = &errb
 	out, err := cmd.Output()
@@ -1388,9 +1461,8 @@ func TestAgentboxEnvFetchOverHostSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd = exec.Command(filepath.Join(dir2, "bin", "agentbox-env"), "grafana-prod", "--", "true")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), TokenEnv + "=" + tokA("h1"),
-		"AGENTBOX_BROKER=unix://" + dir2 + "/s", "AGENTBOX_DIR=" + dir2}
+	cmd = bounded(t, bareEnv(t, TokenEnv+"="+tokA("h1"), "AGENTBOX_BROKER=unix://"+dir2+"/s", "AGENTBOX_DIR="+dir2),
+		filepath.Join(dir2, "bin", "agentbox-env"), "grafana-prod", "--", "true")
 	if err := cmd.Run(); err == nil {
 		t.Fatal("h1's token was honoured on h2's socket")
 	}
@@ -1983,6 +2055,56 @@ func TestHelperBrokerReplies(t *testing.T) {
 	})
 }
 
+// The session token goes straight to the broker, whatever proxy the shell is set
+// up with. The broker is named by 0.0.0.0, which is this machine: a loopback
+// address is never proxied, and would prove nothing.
+func TestHelperUsesNoProxy(t *testing.T) {
+	eachHelper(t, func(t *testing.T, run helperRun) {
+		var mu sync.Mutex
+		var asked []string
+		var proxied int
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, r.RequestURI+" "+r.Header.Get("Authorization")) // a proxy is asked for a whole URL
+			_, _ = io.WriteString(w, `{"token":"t","value":"v","env":["V"],"now":"2026-12-04T14:44:00Z","connections":[]}`)
+		}))
+		t.Cleanup(broker.Close)
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			proxied++
+		}))
+		t.Cleanup(proxy.Close)
+		_, port, err := net.SplitHostPort(broker.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		aws := filepath.Join(t.TempDir(), "aws.json")
+		if err := os.WriteFile(aws, []byte(`[{"name":"p","write_capable":true}]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env := []string{"AGENTBOX_BROKER=http://0.0.0.0:" + port, "AGENTBOX_BROKER_TOKEN=sess-tok", "AGENTBOX_GH_REAL=" + fakeGh(t, "0"),
+			"AGENTBOX_ENV_AWS_FILE=" + aws, "NO_PROXY=", "no_proxy="}
+		for _, k := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+			env = append(env, k+"="+proxy.URL)
+		}
+		paths := map[string]string{"aws": "/v1/credentials", "git": "/v1/github/token", "gh": "/v1/github/token", "env": "/v1/static/token", "list": "/v1/aws/window"}
+		calls := append(helperCalls(t), helperCall{name: "list", args: []string{filepath.Join(envScriptDir(t), "agentbox-env.js"), "--list"}})
+		for _, c := range calls {
+			mu.Lock()
+			asked, proxied = nil, 0
+			mu.Unlock()
+			_, stderr, code := run.node(t.TempDir(), c.stdin, c.args, env...)
+			mu.Lock()
+			if want := []string{paths[c.name] + " Bearer sess-tok"}; code != 0 || proxied != 0 || !slices.Equal(asked, want) {
+				t.Errorf("%s: code=%d stderr=%q, %d requests to the proxy, the broker was asked %q, want %q", c.name, code, stderr, proxied, asked, want)
+			}
+			mu.Unlock()
+		}
+	})
+}
+
 // The cap on a reply counts characters, as a script's string does.
 func TestCredReplyAtTheCap(t *testing.T) {
 	eachHelper(t, func(t *testing.T, run helperRun) {
@@ -2045,16 +2167,33 @@ func TestAgentboxEnvChildGetsValueAndStdin(t *testing.T) {
 // with no #! line runs in sh.
 func TestAgentboxEnvFindsTheCommand(t *testing.T) {
 	eachHelper(t, func(t *testing.T, run helperRun) {
-		bin, cwd := t.TempDir(), t.TempDir()
-		for p, mode := range map[string]os.FileMode{
-			filepath.Join(bin, "abx-tool"): 0o755, filepath.Join(bin, "abx-plain"): 0o644, filepath.Join(cwd, "local"): 0o755,
+		// stale comes before bin on the PATH, and the kernel starts nothing in it: like
+		// a virtualenv whose python is gone.
+		stale, bin, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+		noexec := filepath.Join(bin, "abx-plain")
+		for _, w := range []struct {
+			path, text string
+			mode       os.FileMode
+		}{
+			{filepath.Join(bin, "abx-tool"), "echo ran $1\n", 0o755},
+			{noexec, "echo ran $1\n", 0o644},
+			{filepath.Join(cwd, "local"), "echo ran $1\n", 0o755},
+			{filepath.Join(stale, "abx-gone"), "#!/nonexistent/sh\n", 0o755}, // ENOENT
+			{filepath.Join(bin, "abx-gone"), "echo ran $1\n", 0o755},
+			{filepath.Join(stale, "abx-notdir"), "#!/dev/null/sh\n", 0o755}, // ENOTDIR
+			{filepath.Join(bin, "abx-notdir"), "echo ran $1\n", 0o755},
+			{filepath.Join(stale, "abx-denied"), "#!" + noexec + "\n", 0o755}, // EACCES
+			{filepath.Join(bin, "abx-denied"), "echo ran $1\n", 0o755},
+			{filepath.Join(stale, "abx-only"), "#!/nonexistent/sh\n", 0o755},
+			{filepath.Join(stale, "abx-both"), "#!/nonexistent/sh\n", 0o755},
+			{filepath.Join(bin, "abx-both"), "#!/nonexistent/sh\n", 0o644},
 		} {
-			if err := os.WriteFile(p, []byte("echo ran $1\n"), mode); err != nil {
+			if err := os.WriteFile(w.path, []byte(w.text), w.mode); err != nil {
 				t.Fatal(err)
 			}
 		}
 		f := newFakeTokenBroker(t)
-		f.static = map[string]staticReply{"T": {Value: "v", Env: []string{"V"}, ConfigEnv: map[string]string{"PATH": "/nonexistent:" + bin + ":" + os.Getenv("PATH")}}}
+		f.static = map[string]staticReply{"T": {Value: "v", Env: []string{"V"}, ConfigEnv: map[string]string{"PATH": "/nonexistent:" + stale + ":" + bin + ":" + os.Getenv("PATH")}}}
 		js := filepath.Join(envScriptDir(t), "agentbox-env.js")
 		for _, tc := range []struct {
 			cmd, out, stderr string
@@ -2067,6 +2206,12 @@ func TestAgentboxEnvFindsTheCommand(t *testing.T) {
 			{bin + "/abx-plain", "", "agentbox-env: cannot run " + bin + "/abx-plain (spawn " + bin + "/abx-plain EACCES)\n", 127},
 			{bin, "", "agentbox-env: cannot run " + bin + " (spawn " + bin + " EACCES)\n", 127},
 			{"/nonexistent/x", "", "agentbox-env: cannot run /nonexistent/x (spawn /nonexistent/x ENOENT)\n", 127},
+			{"abx-gone", "ran x\n", "", 0},
+			{"abx-notdir", "ran x\n", "", 0},
+			{"abx-denied", "ran x\n", "", 0},
+			{"abx-only", "", "agentbox-env: cannot run abx-only (spawn abx-only ENOENT)\n", 127},
+			{"abx-both", "", "agentbox-env: cannot run abx-both (spawn abx-both EACCES)\n", 127},
+			{stale + "/abx-gone", "", "agentbox-env: cannot run " + stale + "/abx-gone (spawn " + stale + "/abx-gone ENOENT)\n", 127},
 		} {
 			out, stderr, code := run.node(cwd, "", []string{js, "T", "--", tc.cmd, "x"}, brokerEnv(f)...)
 			if code != tc.code || out != tc.out || stderr != tc.stderr {

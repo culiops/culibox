@@ -42,7 +42,7 @@ func ghMain(args []string, std IO) int {
 		}
 		environ = append(environ[:len(environ):len(environ)], "GH_TOKEN="+token)
 	}
-	code, err := run(append([]string{real}, args...), environ, std, syscall.SIGINT, syscall.SIGTERM)
+	code, err := run(append([]string{real}, args...), environ, std, syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT)
 	if err != nil {
 		agentboxSay(std, "cannot run gh ("+err.Error()+")")
 	}
@@ -156,16 +156,16 @@ func repoFromArgs(args []string) *target {
 // repoFromOrigin is the current folder's origin remote, nil when there is none
 // on github.com.
 func repoFromOrigin(std IO) *target {
-	git, err := find("git", std.Environ, std.Dir)
-	if err != nil {
-		return nil
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, git, "remote", "get-url", "origin")
-	cmd.Env, cmd.Dir = childEnv(std.Environ), std.Dir
-	cmd.WaitDelay = time.Second // something git started may still hold the pipe
-	out, err := cmd.Output()
+	var out []byte
+	err := startOnPath([]string{"git", "remote", "get-url", "origin"}, std.Environ, std.Dir, func(file string, argv []string) (err error) {
+		cmd := exec.CommandContext(ctx, file)
+		cmd.Args, cmd.Env, cmd.Dir = argv, childEnv(std.Environ), std.Dir
+		cmd.WaitDelay = time.Second // something git started may still hold the pipe
+		out, err = cmd.Output()
+		return err
+	})
 	if err != nil {
 		return nil
 	}
