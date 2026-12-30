@@ -2,7 +2,7 @@ package main
 
 // `culibox env [-project <name>] <token>... -- <command>` runs a command with a
 // Host project's tokens in its environment, for a script started by hand or by a
-// schedule. Inside a session it uses that session's credentials, as agentbox-env
+// schedule. It does not stay as the command's parent: it replaces itself with it. Inside a session it uses that session's credentials, as agentbox-env
 // does; else it asks the running CuliBox on the command's socket, which picks the
 // project and audits each token. It moves no data root, writes no file and
 // prints no value.
@@ -38,6 +38,10 @@ type envArgs struct {
 	Command []string // everything after the first "--", untouched
 }
 
+// maxEnvTokens is the broker's limit for one request on the command's socket. It
+// is checked here, for a session too, so that the message says what is wrong.
+const maxEnvTokens = 16
+
 const envNeeds = "env needs [-project <name>] [-config <path>] <token> [<token>...] -- <command> [args...], with the flags before the first token"
 
 // parseEnvArgs reads argv after "env". It has its own flags, so that no other
@@ -62,6 +66,9 @@ func parseEnvArgs(argv []string) (cliArgs, error) {
 	names := fs.Args()
 	if len(names) == 0 {
 		return cliArgs{}, errors.New(envNeeds)
+	}
+	if len(names) > maxEnvTokens {
+		return cliArgs{}, fmt.Errorf("at most %d tokens at a time", maxEnvTokens)
 	}
 	for i, n := range names {
 		// A late flag ends here too, and so does a variable's name, which the
@@ -129,9 +136,15 @@ func envCommand(a cliArgs, std hosthelper.IO) int {
 	return runEnv(a, cfg, home, std)
 }
 
-// runEnv runs the command with the tokens asked for, and returns its exit code:
-// 1 when the tokens are refused and nothing runs, 127 when the command cannot
-// run.
+// envExec and envUID are variables for the tests.
+var (
+	envExec = syscall.Exec
+	envUID  = os.Getuid
+)
+
+// runEnv replaces this process with the command, which gets the tokens asked
+// for. It returns only when the command did not start: 1 when the tokens are
+// refused, 127 when the command cannot run.
 func runEnv(a cliArgs, cfg config.Config, home string, std hosthelper.IO) int {
 	ask := a.Env
 	var toks []hosthelper.Token
@@ -147,7 +160,7 @@ func runEnv(a cliArgs, cfg config.Config, home string, std hosthelper.IO) int {
 	if err != nil {
 		return envFail(std, "%v", err)
 	}
-	return hosthelper.RunWith(envPrefix, ask.Names, toks, ask.Command, std)
+	return hosthelper.ExecWith(envPrefix, ask.Names, toks, ask.Command, std, envExec)
 }
 
 // stateRootFor is the data dir as the broker spells it, for its sockets: on
@@ -170,6 +183,9 @@ var (
 
 const envNoAnswer = "CuliBox did not answer within 60 s; try again"
 
+// envRestart ends a message about an answer that makes no sense.
+const envRestart = "; restart CuliBox and try again"
+
 // maxEnvReply bounds what is read of a reply; 16 tokens are far below it.
 const maxEnvReply = 1 << 20
 
@@ -190,6 +206,14 @@ func fetchCommandTokens(cfg config.Config, home, dir string, ask *envArgs) ([]ho
 	body, err := json.Marshal(broker.CommandRequest{Project: ask.Project, Cwd: dir, Names: ask.Names})
 	if err != nil {
 		return nil, err
+	}
+	// A data_dir in a shared folder lets another user put a socket there, and
+	// that one would get the request and name the variables of the command. A
+	// socket that cannot be looked at is left to the connect, which says why.
+	if fi, err := os.Stat(sock); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != envUID() {
+			return nil, fmt.Errorf("%s does not belong to you, so culibox env does not use it", sock)
+		}
 	}
 	c := &http.Client{
 		Timeout: envReplyTimeout,
@@ -214,7 +238,7 @@ func fetchCommandTokens(cfg config.Config, home, dir string, ask *envArgs) ([]ho
 		if errors.As(err, &op) {
 			return fmt.Errorf("no answer from CuliBox on %s: %w", sock, op)
 		}
-		return fmt.Errorf("no answer from CuliBox on %s: the connection closed or the reply is not HTTP", sock)
+		return fmt.Errorf("no answer from CuliBox on %s: the connection closed or the reply is not HTTP%s", sock, envRestart)
 	}
 	resp, err := c.Post("http://culibox/v1/command/tokens", "application/json", bytes.NewReader(body))
 	if err != nil {
@@ -230,7 +254,7 @@ func fetchCommandTokens(cfg config.Config, home, dir string, ask *envArgs) ([]ho
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(text, &refused) != nil || refused.Error == "" {
-			return nil, fmt.Errorf("CuliBox answered HTTP %d", resp.StatusCode)
+			return nil, fmt.Errorf("CuliBox answered HTTP %d%s", resp.StatusCode, envRestart)
 		}
 		return nil, errors.New(refused.Error)
 	}
@@ -238,7 +262,7 @@ func fetchCommandTokens(cfg config.Config, home, dir string, ask *envArgs) ([]ho
 	var reply broker.CommandReply
 	incomplete := func(t hosthelper.Token) bool { return t.Value == "" || len(t.Env) == 0 }
 	if json.Unmarshal(text, &reply) != nil || len(reply.Tokens) != len(ask.Names) || slices.ContainsFunc(reply.Tokens, incomplete) {
-		return nil, errors.New("CuliBox's reply does not hold the tokens asked for")
+		return nil, errors.New("CuliBox's reply does not hold the tokens asked for" + envRestart)
 	}
 	return reply.Tokens, nil
 }

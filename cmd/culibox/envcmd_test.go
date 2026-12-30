@@ -1,17 +1,24 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,10 +34,11 @@ import (
 // built from nothing, so the AGENTBOX_* variables of a session that runs the
 // tests never get in.
 
-// sockRoot is a data root short enough for a unix socket on darwin.
+// sockRoot is a data root short enough for a unix socket on darwin, whose
+// TMPDIR is too long for one.
 func sockRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ab")
+	dir, err := os.MkdirTemp("/tmp", "ab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,6 +99,42 @@ func shell(script string, args ...string) []string {
 type envOut struct {
 	code        int
 	out, errOut string
+	ran         *execed // nil: nothing was run
+}
+
+// execed is what culibox env would have replaced itself with.
+type execed struct {
+	argv, env []string
+}
+
+// get is every value of key: the command must get one.
+func (e *execed) get(key string) (values []string) {
+	if e == nil {
+		return nil
+	}
+	for _, kv := range e.env {
+		if v, ok := strings.CutPrefix(kv, key+"="); ok {
+			values = append(values, v)
+		}
+	}
+	return values
+}
+
+// refuseExec is envExec for every test that did not ask for a fake.
+func refuseExec(string, []string, []string) error {
+	return errors.New("a test must not replace the test process")
+}
+
+// recordExec makes envExec record the command and not run it.
+func recordExec(run func() int) (code int, ran *execed) {
+	old := envExec
+	defer func() { envExec = old }()
+	envExec = func(_ string, argv, env []string) error {
+		ran = &execed{argv, env}
+		return nil
+	}
+	code = run()
+	return code, ran
 }
 
 func plainEnviron(home string) []string {
@@ -102,14 +146,18 @@ func runEnvAt(t *testing.T, root string, a cliArgs) envOut {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	home := sockRoot(t)
-	code := runEnv(a, config.Config{DataDir: root}, home, hosthelper.IO{Stdout: &out, Stderr: &errOut, Environ: plainEnviron(home)})
-	return envOut{code, out.String(), errOut.String()}
+	code, ran := recordExec(func() int {
+		return runEnv(a, config.Config{DataDir: root}, home, hosthelper.IO{Stdout: &out, Stderr: &errOut, Environ: plainEnviron(home)})
+	})
+	return envOut{code, out.String(), errOut.String(), ran}
 }
 
 func runEnvCommand(a cliArgs, environ []string) envOut {
 	var out, errOut bytes.Buffer
-	code := envCommand(a, hosthelper.IO{Stdout: &out, Stderr: &errOut, Environ: environ})
-	return envOut{code, out.String(), errOut.String()}
+	code, ran := recordExec(func() int {
+		return envCommand(a, hosthelper.IO{Stdout: &out, Stderr: &errOut, Environ: environ})
+	})
+	return envOut{code, out.String(), errOut.String(), ran}
 }
 
 func TestEnvCmdRunsTheCommandWithTheTokens(t *testing.T) {
@@ -117,12 +165,17 @@ func TestEnvCmdRunsTheCommandWithTheTokens(t *testing.T) {
 	openai := fakeToken("fake-openai", "OPENAI_API_KEY")
 	openai.ConfigEnv = map[string]string{"OPENAI_BASE_URL": "https://api.example.test"}
 	asked := fakeCommandSocket(t, root, 200, tokensReply(openai, fakeToken("fake-gh", "GH_TOKEN", "GITHUB_TOKEN")))
-	a := envAsk(shell(`printf '%s|%s|%s|%s|%s' "$OPENAI_API_KEY" "$GH_TOKEN" "$GITHUB_TOKEN" "$OPENAI_BASE_URL" "$1"`, "an arg"), "openai", "gh")
+	a := envAsk([]string{"true", "an arg"}, "openai", "gh")
 	a.Env.Project = "marketing"
 
 	got := runEnvAt(t, root, a)
-	if want := "fake-openai|fake-gh|fake-gh|https://api.example.test|an arg"; got.code != 0 || got.out != want || got.errOut != "" {
-		t.Fatalf("got %+v, want out %q", got, want)
+	if got.code != 0 || got.out != "" || got.errOut != "" || got.ran == nil || !reflect.DeepEqual(got.ran.argv, []string{"true", "an arg"}) {
+		t.Fatalf("got %+v", got)
+	}
+	for key, want := range map[string]string{"OPENAI_API_KEY": "fake-openai", "GH_TOKEN": "fake-gh", "GITHUB_TOKEN": "fake-gh", "OPENAI_BASE_URL": "https://api.example.test"} {
+		if v := got.ran.get(key); !reflect.DeepEqual(v, []string{want}) {
+			t.Errorf("%s = %q, want %q", key, v, want)
+		}
 	}
 	wd, err := os.Getwd()
 	if err != nil {
@@ -133,32 +186,12 @@ func TestEnvCmdRunsTheCommandWithTheTokens(t *testing.T) {
 	}
 }
 
-func TestEnvCmdEndsWithTheCommandsCode(t *testing.T) {
-	root := sockRoot(t)
-	fakeCommandSocket(t, root, 200, tokensReply(fakeToken("fake-openai", "OPENAI_API_KEY")))
-	for _, c := range []struct {
-		command []string
-		code    int
-		errOut  string
-	}{
-		{shell("exit 7"), 7, ""},
-		{shell("kill -TERM $$"), 143, ""},
-		{[]string{"culibox-no-such-command"}, 127, "culibox env: cannot run culibox-no-such-command (spawn culibox-no-such-command ENOENT)\n"},
-	} {
-		got := runEnvAt(t, root, envAsk(c.command, "openai"))
-		if got.code != c.code || got.errOut != c.errOut {
-			t.Errorf("%q: got %+v, want %d %q", c.command, got, c.code, c.errOut)
-		}
-	}
-}
-
-// refusedEnv runs a command that leaves a marker, and fails when it ran.
+// refusedEnv asks for a command that must not run.
 func refusedEnv(t *testing.T, root string, names ...string) envOut {
 	t.Helper()
-	marker := filepath.Join(sockRoot(t), "ran")
-	got := runEnvAt(t, root, envAsk(shell(`: > "$1"`, marker), names...))
-	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
-		t.Errorf("the command ran: %v", err)
+	got := runEnvAt(t, root, envAsk([]string{"true"}, names...))
+	if got.ran != nil {
+		t.Errorf("the command ran: %q", got.ran.argv)
 	}
 	return got
 }
@@ -170,7 +203,7 @@ func TestEnvCmdShowsARefusalAndRunsNothing(t *testing.T) {
 	}{
 		{403, `marketing has no token "nope"; it has openai`},
 		{503, "the store is locked; unlock it in CuliBox or run: culibox store unlock"},
-		{429, "more than 60 token fetches in a minute; slow down"},
+		{429, "this would be more than 60 tokens from marketing in a minute; wait a minute and try again"},
 	} {
 		root := sockRoot(t)
 		fakeCommandSocket(t, root, c.status, map[string]string{"error": c.msg})
@@ -194,9 +227,36 @@ func TestEnvCmdRefusesAReplyWithoutTheTokens(t *testing.T) {
 		root := sockRoot(t)
 		fakeCommandSocket(t, root, 200, reply)
 		got := refusedEnv(t, root, "openai", "gh")
-		if got.code != 1 || got.errOut != "culibox env: CuliBox's reply does not hold the tokens asked for\n" || got.out != "" {
+		if got.code != 1 || got.errOut != "culibox env: CuliBox's reply does not hold the tokens asked for; restart CuliBox and try again\n" || got.out != "" {
 			t.Errorf("%s: got %+v", name, got)
 		}
+	}
+}
+
+func TestEnvCmdARefusalWithoutAText(t *testing.T) {
+	root := sockRoot(t)
+	fakeCommandSocket(t, root, 500, nil)
+	got := refusedEnv(t, root, "openai")
+	if got.code != 1 || got.errOut != "culibox env: CuliBox answered HTTP 500; restart CuliBox and try again\n" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+// A data_dir in a shared folder lets another user put a socket there, and that
+// one would get the request and name the variables of the command.
+func TestEnvCmdRefusesAnotherUsersSocket(t *testing.T) {
+	root := sockRoot(t)
+	asked := fakeCommandSocket(t, root, 200, tokensReply(fakeToken("fake-openai", "OPENAI_API_KEY")))
+	old := envUID
+	t.Cleanup(func() { envUID = old })
+	envUID = func() int { return os.Getuid() + 1 } // a test cannot give the socket away
+	got := refusedEnv(t, root, "openai")
+	want := "culibox env: " + filepath.Join(stateRootFor(root, runtime.GOOS), broker.CommandSockRel) + " does not belong to you, so culibox env does not use it\n"
+	if got.code != 1 || got.errOut != want {
+		t.Errorf("got %+v, want %q", got, want)
+	}
+	if len(asked) != 0 {
+		t.Error("the socket was asked")
 	}
 }
 
@@ -223,7 +283,7 @@ func TestEnvCmdNeverQuotesABrokenReply(t *testing.T) {
 		io.WriteString(c, "fake-value-never-shown\r\n\r\n")
 	}()
 	got := refusedEnv(t, root, "openai")
-	want := "culibox env: no answer from CuliBox on " + filepath.Join(stateRootFor(root, runtime.GOOS), broker.CommandSockRel) + ": the connection closed or the reply is not HTTP\n"
+	want := "culibox env: no answer from CuliBox on " + filepath.Join(stateRootFor(root, runtime.GOOS), broker.CommandSockRel) + ": the connection closed or the reply is not HTTP; restart CuliBox and try again\n"
 	if got.code != 1 || got.errOut != want || got.out != "" {
 		t.Errorf("got %+v, want %q", got, want)
 	}
@@ -293,26 +353,191 @@ func TestEnvCmdNoAnswerInTime(t *testing.T) {
 	}
 }
 
-// A value arrives byte for byte, and a pipe on stdin is the command's.
-func TestEnvCmdPassesBytesAndStdin(t *testing.T) {
-	const value = "a \"b\" $HOME 'c'\n"
-	root := sockRoot(t)
-	fakeCommandSocket(t, root, 200, tokensReply(fakeToken(value, "V")))
-	r, w, err := os.Pipe()
+// processEnv is the env of a culibox env run as a process of its own, against
+// the data root root.
+func processEnv(t *testing.T, root string, more ...string) []string {
+	t.Helper()
+	return append(append(plainEnviron(sockRoot(t)), "CULIBOX_HOME="+root), more...)
+}
+
+// envProcess is culibox env as a process of its own, not yet started. The caller
+// sets its streams. It is killed, with its process group if it leads one, when the
+// test ends or takes too long.
+func envProcess(t *testing.T, env []string, name string, argv ...string) *exec.Cmd {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
+	cmd := exec.CommandContext(ctx, name, argv...)
+	cmd.Env = append([]string{mainVar + "=1", "GORACE=atexit_sleep_ms=0"}, env...)
+	cmd.Dir = t.TempDir()
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func testBinary(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	if _, err := w.WriteString("from the pipe\n"); err != nil {
+	return exe
+}
+
+// defaultSignals gives the children of this test the signals' default actions,
+// also when the tests run under nohup or in the background of a script.
+func defaultSignals(t *testing.T) {
+	c := make(chan os.Signal, 8)
+	signal.Notify(c, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	t.Cleanup(func() { signal.Stop(c) })
+}
+
+func openaiSocket(t *testing.T, value string) (root string) {
+	t.Helper()
+	root = sockRoot(t)
+	fakeCommandSocket(t, root, 200, tokensReply(fakeToken(value, "OPENAI_API_KEY")))
+	return root
+}
+
+// signalled is the signal that ended the process, 0 when none did.
+func signalled(cmd *exec.Cmd) syscall.Signal {
+	if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return ws.Signal()
+	}
+	return 0
+}
+
+// culibox env does not stay as a parent: the exit status is the command's own, and
+// a signal that ends it is what the caller sees.
+func TestEnvProcessEndsAsTheCommandDoes(t *testing.T) {
+	defaultSignals(t)
+	for _, c := range []struct {
+		command []string
+		code    int
+		signal  syscall.Signal
+		stderr  string
+	}{
+		{shell("exit 7"), 7, 0, ""},
+		{shell("kill -TERM $$"), -1, syscall.SIGTERM, ""},
+		{[]string{"culibox-no-such-command"}, 127, 0, "culibox env: cannot run culibox-no-such-command (spawn culibox-no-such-command ENOENT)\n"},
+	} {
+		root := openaiSocket(t, "fake-openai")
+		cmd := envProcess(t, processEnv(t, root), testBinary(t), append([]string{"env", "openai", "--"}, c.command...)...)
+		var errOut bytes.Buffer
+		cmd.Stderr = &errOut
+		cmd.Run()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != c.code || signalled(cmd) != c.signal || errOut.String() != c.stderr {
+			t.Errorf("%q: state %v, stderr %q", c.command, cmd.ProcessState, errOut.String())
+		}
+	}
+}
+
+// nohup culibox env ... & must outlive the terminal.
+func TestEnvProcessKeepsAnIgnoredHangup(t *testing.T) {
+	defaultSignals(t)
+	root := openaiSocket(t, "fake-openai")
+	argv := []string{"env", "openai", "--", "sh", "-c", "kill -HUP $$; echo survived"}
+	nohup := envProcess(t, processEnv(t, root), "sh", append([]string{"-c", `trap "" HUP; exec "$0" "$@"`, testBinary(t)}, argv...)...)
+	out, err := nohup.Output()
+	if string(out) != "survived\n" || err != nil {
+		t.Errorf("ignored on entry: out %q, %v", out, err)
+	}
+	plain := envProcess(t, processEnv(t, root), testBinary(t), argv...)
+	out, err = plain.Output()
+	if len(out) != 0 || plain.ProcessState == nil || signalled(plain) != syscall.SIGHUP {
+		t.Errorf("not ignored: out %q, %v", out, err)
+	}
+}
+
+// Ctrl-C goes to the whole group. The command must get it once: a second one
+// makes a tool like terraform give up without tidying.
+func TestEnvProcessInterruptArrivesOnce(t *testing.T) {
+	defaultSignals(t)
+	root := openaiSocket(t, "fake-openai")
+	stop := filepath.Join(sockRoot(t), "stop")
+	// A loop of builtins: the trap runs at once, so a second signal is counted.
+	// It ends with its parent: in a group of its own it would else spin for good
+	// after a run of the tests that was killed.
+	script := `trap 'echo int' INT; echo "ready $$"; while [ ! -e "$1" ] && kill -0 $PPID 2>/dev/null; do :; done; echo done`
+	cmd := envProcess(t, processEnv(t, root), testBinary(t), append([]string{"env", "openai", "--"}, shell(script, stop)...)...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	w.Close()
-	var out, errOut bytes.Buffer
-	home := sockRoot(t)
-	code := runEnv(envAsk(shell(`printf %s "$V" | od -An -tx1 | tr -d ' \n'; echo; cat`), "v"), config.Config{DataDir: root}, home,
-		hosthelper.IO{Stdin: r, Stdout: &out, Stderr: &errOut, Environ: plainEnviron(home)})
-	if want := "61202262222024484f4d45202763270a\nfrom the pipe\n"; code != 0 || out.String() != want {
-		t.Fatalf("code %d, out %q, err %q; want %q", code, out.String(), errOut.String(), want)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	out := bufio.NewReader(pipe)
+	ready, err := out.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("ready %d\n", cmd.Process.Pid); ready != want {
+		t.Errorf("the command is not the process that was started: %q, want %q", ready, want)
+	}
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond) // a forwarded second one would be here by now
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil || string(rest) != "int\ndone\n" {
+		t.Errorf("after one interrupt: %q, %v", rest, err)
+	}
+}
+
+// A value arrives byte for byte, and a pipe on stdin is the command's.
+func TestEnvProcessPassesBytesAndStdin(t *testing.T) {
+	root := openaiSocket(t, "a \"b\" $HOME 'c'\n")
+	cmd := envProcess(t, processEnv(t, root), testBinary(t),
+		append([]string{"env", "openai", "--"}, shell(`printf %s "$OPENAI_API_KEY" | od -An -tx1 | tr -d ' \n'; echo; cat`)...)...)
+	cmd.Stdin = strings.NewReader("from the pipe\n")
+	out, err := cmd.Output()
+	if want := "61202262222024484f4d45202763270a\nfrom the pipe\n"; string(out) != want || err != nil {
+		t.Fatalf("out %q, %v; want %q", out, err, want)
+	}
+}
+
+// An old copy of the key, from a shell file, must not be the one that counts.
+func TestEnvProcessReplacesAnOldValue(t *testing.T) {
+	root := openaiSocket(t, "fake-new")
+	cmd := envProcess(t, processEnv(t, root, "OPENAI_API_KEY=fake-old"), testBinary(t), "env", "openai", "--", "env")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "OPENAI_API_KEY=") {
+			lines = append(lines, line)
+		}
+	}
+	if !reflect.DeepEqual(lines, []string{"OPENAI_API_KEY=fake-new"}) {
+		t.Errorf("the command got %q", lines)
+	}
+}
+
+// Refused before anything is sent.
+func TestEnvProcessTooManyTokens(t *testing.T) {
+	root := sockRoot(t)
+	asked := fakeCommandSocket(t, root, 200, tokensReply())
+	argv := []string{"env"}
+	for i := range 17 {
+		argv = append(argv, fmt.Sprintf("t%d", i))
+	}
+	cmd := envProcess(t, processEnv(t, root), testBinary(t), append(argv, "--", "true")...)
+	var errOut bytes.Buffer
+	cmd.Stderr = &errOut
+	cmd.Run()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !strings.HasPrefix(errOut.String(), "culibox: at most 16 tokens at a time\n") || len(asked) != 0 {
+		t.Errorf("state %v, %d requests, stderr %.80q", cmd.ProcessState, len(asked), errOut.String())
 	}
 }
 
@@ -321,8 +546,8 @@ func TestEnvCmdPassesBytesAndStdin(t *testing.T) {
 func TestEnvCmdWithOnlyPathAndHome(t *testing.T) {
 	home := sockRoot(t)
 	fakeCommandSocket(t, filepath.Join(home, ".local", "share", "culibox"), 200, tokensReply(fakeToken("fake-openai", "OPENAI_API_KEY")))
-	got := runEnvCommand(envAsk(shell(`printf %s "$OPENAI_API_KEY"`), "openai"), plainEnviron(home))
-	if got.code != 0 || got.out != "fake-openai" || got.errOut != "" {
+	got := runEnvCommand(envAsk([]string{"true"}, "openai"), plainEnviron(home))
+	if got.code != 0 || !reflect.DeepEqual(got.ran.get("OPENAI_API_KEY"), []string{"fake-openai"}) || got.errOut != "" {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -335,14 +560,14 @@ func TestEnvCmdFindsTheDataRootTheConfigNames(t *testing.T) {
 	if err := os.WriteFile(file, text, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	a := envAsk(shell(`printf %s "$OPENAI_API_KEY"`), "openai")
+	a := envAsk([]string{"true"}, "openai")
 	a.ConfigPath, a.ConfigSet = file, true
-	if got := runEnvCommand(a, plainEnviron(sockRoot(t))); got.code != 0 || got.out != "fake-openai" {
+	if got := runEnvCommand(a, plainEnviron(sockRoot(t))); got.code != 0 || !reflect.DeepEqual(got.ran.get("OPENAI_API_KEY"), []string{"fake-openai"}) {
 		t.Errorf("-config: got %+v", got)
 	}
 	// And $CULIBOX_HOME is the root.
-	b := envAsk(shell(`printf %s "$OPENAI_API_KEY"`), "openai")
-	if got := runEnvCommand(b, append(plainEnviron(sockRoot(t)), "CULIBOX_HOME="+root)); got.code != 0 || got.out != "fake-openai" {
+	b := envAsk([]string{"true"}, "openai")
+	if got := runEnvCommand(b, append(plainEnviron(sockRoot(t)), "CULIBOX_HOME="+root)); got.code != 0 || !reflect.DeepEqual(got.ran.get("OPENAI_API_KEY"), []string{"fake-openai"}) {
 		t.Errorf("CULIBOX_HOME: got %+v", got)
 	}
 }
@@ -410,10 +635,10 @@ func TestEnvCmdInASession(t *testing.T) {
 		t.Fatal(err)
 	}
 	environ := append(plainEnviron(home), "AGENTBOX_BROKER=unix://"+sock, "AGENTBOX_BROKER_TOKEN=fake-session-token", "CULIBOX_HOME=rel")
-	a := envAsk(shell(`printf %s "$OPENAI_API_KEY"`), "openai")
+	a := envAsk([]string{"true"}, "openai")
 	a.ConfigPath, a.ConfigSet = broken, true
 
-	if got := runEnvCommand(a, environ); got.code != 0 || got.out != "fake-session-value" || got.errOut != "" {
+	if got := runEnvCommand(a, environ); got.code != 0 || !reflect.DeepEqual(got.ran.get("OPENAI_API_KEY"), []string{"fake-session-value"}) || got.errOut != "" {
 		t.Errorf("got %+v", got)
 	}
 
@@ -449,11 +674,24 @@ func TestEnvCmdAsksTheRealBroker(t *testing.T) {
 	lnch.SetStaticTokens([]config.StaticToken{{Name: "openai", Value: config.KeyRef{Type: "env", Var: "CMD_WIRE_FAKE"}, Env: []string{"OPENAI_API_KEY"}}})
 	svc.Hooks.B.SetCommandSource(lnch.CommandProject)
 
-	var out, errOut bytes.Buffer
-	code := runEnv(envAsk(shell(`printf %s "$OPENAI_API_KEY"`), "openai"), config.Config{DataDir: dataDir}, project,
-		hosthelper.IO{Stdout: &out, Stderr: &errOut, Environ: plainEnviron(project), Dir: project})
-	if code != 0 || out.String() != "fake-value-1" {
-		t.Fatalf("code %d, out %q, err %q", code, out.String(), errOut.String())
+	run := func(names ...string) (int, string, *execed) {
+		var errOut bytes.Buffer
+		code, ran := recordExec(func() int {
+			return runEnv(envAsk([]string{"true"}, names...), config.Config{DataDir: dataDir}, project,
+				hosthelper.IO{Stderr: &errOut, Environ: plainEnviron(project), Dir: project})
+		})
+		return code, errOut.String(), ran
+	}
+	if code, errOut, ran := run("openai"); code != 0 || !reflect.DeepEqual(ran.get("OPENAI_API_KEY"), []string{"fake-value-1"}) {
+		t.Fatalf("code %d, err %q", code, errOut)
+	}
+	// As many names as the client allows are still a request the broker reads.
+	names := []string{"openai"}
+	for i := 1; i < maxEnvTokens; i++ {
+		names = append(names, fmt.Sprintf("t%d", i))
+	}
+	if code, errOut, _ := run(names...); code != 1 || !strings.Contains(errOut, `marketing has no token "t1"`) {
+		t.Errorf("%d names: code %d, err %q", len(names), code, errOut)
 	}
 }
 

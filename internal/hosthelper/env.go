@@ -127,6 +127,20 @@ func envTimeout(environ []string) time.Duration {
 // when it cannot run, 1 when two tokens set one variable. Messages go to
 // io.Stderr with prefix ("agentbox-env: ").
 func RunWith(prefix string, names []string, toks []Token, argv []string, io IO) int {
+	environ, ok := withTokens(prefix, names, toks, io)
+	if !ok {
+		return 1
+	}
+	code, err := run(argv, environ, io, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	if err != nil {
+		fmt.Fprintf(io.Stderr, "%scannot run %s (%s)\n", prefix, argv[0], err)
+	}
+	return code
+}
+
+// withTokens is io.Environ with the tokens' variables added after it; false, with
+// the message written, when two tokens set one variable.
+func withTokens(prefix string, names []string, toks []Token, io IO) ([]string, bool) {
 	owner := map[string]string{}
 	environ := childEnv(io.Environ)
 	for i, tok := range toks {
@@ -134,7 +148,7 @@ func RunWith(prefix string, names []string, toks []Token, argv []string, io IO) 
 		for _, k := range slices.Concat(tok.Env, config) {
 			if first, taken := owner[k]; taken {
 				fmt.Fprintf(io.Stderr, "%s%s and %s both set %s; name one\n", prefix, first, names[i], k)
-				return 1
+				return nil, false
 			}
 			owner[k] = names[i]
 		}
@@ -145,9 +159,5 @@ func RunWith(prefix string, names []string, toks []Token, argv []string, io IO) 
 			environ = append(environ, k+"="+tok.Value)
 		}
 	}
-	code, err := run(argv, environ, io, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
-	if err != nil {
-		fmt.Fprintf(io.Stderr, "%scannot run %s (%s)\n", prefix, argv[0], err)
-	}
-	return code
+	return environ, true
 }

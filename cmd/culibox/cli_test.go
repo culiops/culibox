@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -159,6 +160,19 @@ func TestParseArgsEnv(t *testing.T) {
 		if got, err := parseArgs(bad); err == nil {
 			t.Errorf("parseArgs(%q) = %+v: want error", bad, got)
 		}
+	}
+}
+
+func TestParseArgsEnvTokenLimit(t *testing.T) {
+	argv := []string{"env"}
+	for i := range 16 {
+		argv = append(argv, "t"+strconv.Itoa(i))
+	}
+	if got, err := parseArgs(append(argv, "--", "true")); err != nil || len(got.Env.Names) != 16 {
+		t.Errorf("16 tokens: %v", err)
+	}
+	if _, err := parseArgs(append(argv, "t16", "--", "true")); err == nil || err.Error() != "at most 16 tokens at a time" {
+		t.Errorf("17 tokens: %v", err)
 	}
 }
 
