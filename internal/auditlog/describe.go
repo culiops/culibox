@@ -948,11 +948,11 @@ func sessionIDAndRest(detail string) (id, rest string, ok bool) {
 }
 
 // hostAckParts: "Started <id> on Host with its AWS and GitHub bindings as
-// defaults; dropped context paths (saved as Host)", from "<id> · saved as Host ·
-// keeps: AWS,GitHub · drops: context paths". The source is "saved as Host" or
-// "picked at start"; a row written before it was kept has none and reads without.
-// It words the acknowledgement of a start, not a click: a Restart of a Host
-// session writes it too.
+// defaults; dropped context paths (picked at start)", from "<id> · picked at
+// start · keeps: AWS,GitHub · drops: context paths". The source is "saved as
+// Host" or "picked at start"; a row written before it was kept has none and reads
+// without. It words the acknowledgement of a start, not a click: a Restart of a
+// Host session writes it too.
 func hostAckParts(r rawRow) []Part {
 	id, rest, ok := sessionIDAndRest(r.e)
 	if !ok {

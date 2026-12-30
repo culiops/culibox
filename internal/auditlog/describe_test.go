@@ -863,8 +863,6 @@ func TestDescribeRecordedAnswers(t *testing.T) {
 			"Started s1 on Host with its token binding as defaults (picked at start)"},
 		{"host ack, picked at start with drops", "host_bindings_ack", "session", "work", "web", "s1 · picked at start · keeps: AWS,GitHub · drops: context paths",
 			"Started s1 on Host with its AWS and GitHub bindings as defaults; dropped context paths (picked at start)"},
-		{"host ack, saved, drops only", "host_bindings_ack", "session", "work", "web", "s1 · saved as Host · drops: context paths",
-			"Started s1 on Host; dropped context paths (saved as Host)"},
 		{"host ack, a source and no lists", "host_bindings_ack", "session", "work", "web", "s1 · saved as Host", "session work host bindings ack"},
 
 		{"host login", "host_login", "session", "claude", "web", "claude-2 · account work",

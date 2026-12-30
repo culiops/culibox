@@ -712,17 +712,17 @@ func (l *AgentLauncher) EgressFor(agent string) ([]string, bool) {
 // LiveEgressFor is EgressFor for a session already running (#95): ok is false
 // when the profile no longer exists, and the session then fails closed. A
 // profile saved as Host is not removed: a Box session of it has the empty
-// websites list the project has. It is answered closed, whatever a hand-edited
-// profiles.json holds: websites are a Box project's alone. A profile that names
-// no tier on an instance whose default is host answers its own (its sessions
-// were boxed per spawn): egress_allow and egress_open need an explicit
-// runtime: box, so its policy is empty too.
+// websites list the project has. Any stored tier but box is answered closed,
+// Host or a word a hand-edited profiles.json holds: websites are a Box project's
+// alone. A profile that names no tier on an instance whose default is host
+// answers its own (its sessions were boxed per spawn): egress_allow and
+// egress_open need an explicit runtime: box, so its policy is empty too.
 func (l *AgentLauncher) LiveEgressFor(agent string) (allow []string, open, ok bool) {
 	cfg, found := l.agent(agent)
 	if !found {
 		return nil, false, false
 	}
-	if cfg.Runtime == config.RuntimeHost {
+	if cfg.Runtime != "" && cfg.Runtime != config.RuntimeBox {
 		return nil, false, true
 	}
 	return slices.Clone(cfg.EgressAllow), cfg.EgressOpen, true

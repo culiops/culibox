@@ -81,6 +81,7 @@ func TestLauncherLiveEgressFor(t *testing.T) {
 		{Name: "h", Bin: "claude", Runtime: config.RuntimeHost},
 		// Only a hand-edited profiles.json holds this: websites are refused on a save as Host.
 		{Name: "edited", Bin: "claude", Runtime: config.RuntimeHost, EgressAllow: []string{"pkg.example"}, EgressOpen: true},
+		{Name: "odd", Bin: "claude", Runtime: "vm", EgressAllow: []string{"pkg.example"}, EgressOpen: true},
 	}, fakeResolver{}, nil)
 	allow, open, ok := l.LiveEgressFor("c")
 	if !ok || !reflect.DeepEqual(allow, []string{"pkg.example"}) || !open {
@@ -93,7 +94,7 @@ func TestLauncherLiveEgressFor(t *testing.T) {
 	if a, o, ok := l.LiveEgressFor("dflt"); !ok || a != nil || o {
 		t.Fatalf("a box profile with no policy: %v %v %v", a, o, ok)
 	}
-	for _, name := range []string{"h", "edited"} {
+	for _, name := range []string{"h", "edited", "odd"} {
 		if a, o, ok := l.LiveEgressFor(name); !ok || a != nil || o {
 			t.Fatalf("%s: %v %v %v, want an empty policy of its own", name, a, o, ok)
 		}
