@@ -434,6 +434,23 @@ func (m *Manager) savedAsHost(agent string) bool {
 	return ok && sr.SavedOnHost(agent)
 }
 
+// UnreadProfilesResolver is implemented by launchers that say which
+// profiles.json could not be read ("" when it was). SavedOnHost is false for
+// every project then, and a refusal must not claim that one was saved as Box.
+type UnreadProfilesResolver interface {
+	ProfilesUnread() string
+}
+
+// unknownSaved is why agent's project is not taken as saved as Host when it is
+// not known what it is saved as; "" when the projects were read.
+func (m *Manager) unknownSaved(agent string) string {
+	ur, ok := m.launcher.(UnreadProfilesResolver)
+	if !ok || ur.ProfilesUnread() == "" {
+		return ""
+	}
+	return "CuliBox could not read " + ur.ProfilesUnread() + ", so it cannot tell whether " + agent + " is still saved as Host"
+}
+
 // BoxOnlyOptionResolver is implemented by launchers that know which box-only
 // option the spawn's merged options turn on (config.BoxOnlyOptionReason): ""
 // when none, else one reason clause. Optional, like HostBlockResolver: a host

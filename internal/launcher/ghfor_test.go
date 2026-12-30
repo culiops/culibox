@@ -1,10 +1,13 @@
 package launcher
 
 import (
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/datacompat"
 )
 
 func TestLauncherGitHubForClones(t *testing.T) {
@@ -126,6 +129,30 @@ func TestLauncherSavedOnHost(t *testing.T) {
 	for name, want := range map[string]bool{"h": true, "b": false, "dflt": false, "missing": false} {
 		if got := l.SavedOnHost(name); got != want {
 			t.Errorf("SavedOnHost(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// While profiles.json cannot be read, for any reason, the launcher holds
+// config.json's projects as they were before the user changed them: none of them
+// counts as saved as Host, since the user may have set it to Box since.
+func TestLauncherSavedOnHostWhileTheProjectsAreUnread(t *testing.T) {
+	for name, parseErr := range map[string]error{
+		"a file that reads": nil,
+		"a damaged file":    errors.New("invalid character"),
+		"a newer file":      fmt.Errorf("%w: profiles.json", datacompat.ErrNewer),
+	} {
+		l := New([]config.AgentConfig{{Name: "h", Bin: "claude", Runtime: config.RuntimeHost}}, fakeResolver{}, nil)
+		l.SetProfilesUnread("/data/profiles.json", parseErr)
+		path := ""
+		if parseErr != nil {
+			path = "/data/profiles.json"
+		}
+		if got := l.SavedOnHost("h"); got != (parseErr == nil) {
+			t.Errorf("%s: SavedOnHost = %v", name, got)
+		}
+		if got := l.ProfilesUnread(); got != path {
+			t.Errorf("%s: ProfilesUnread = %q, want %q", name, got, path)
 		}
 	}
 }

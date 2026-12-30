@@ -1109,6 +1109,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// A newer profiles.json may hold overrides of the config seeds; with it
 	// unreadable, no spawn can be trusted to match what the user saved (#291).
 	lnch.SetProfilesGate(launcher.ProfilesNewerGate(parseErr))
+	// A file this build cannot parse at all leaves config.json's projects as
+	// they were before the user changed them: none counts as saved as Host, so a
+	// Host start with credentials takes the person's pick.
+	lnch.SetProfilesUnread(profilesPath, parseErr)
 	// applyProfiles also re-reads running sessions' egress policy (#95); the
 	// first call, here, follows the restore above.
 	pm := web.NewProfileManager(agents, cfg.Options, cfg.DefaultRuntime, protected, st, applyProfiles(lnch, mgr))

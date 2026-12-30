@@ -323,6 +323,9 @@ func (l *pastLook) ask(it *pastItem) string {
 		}
 	}
 	if e.HostAckSaved && e.Runtime != config.RuntimeBox && !l.m.savedAsHost(e.Project) {
+		if why := l.m.unknownSaved(e.Project); why != "" {
+			return why
+		}
 		return e.Project + " is no longer saved as Host"
 	}
 	if dr, ok := l.m.launcher.(HostDropsResolver); ok && !e.HostAckSaved && e.HostAckKinds != nil && e.Runtime != config.RuntimeBox {

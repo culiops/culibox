@@ -237,6 +237,9 @@ func (m *Manager) restartConsent(s *Session) error {
 		}
 		return nil
 	case !saved:
+		if why := m.unknownSaved(s.Agent); why != "" {
+			return refusal(why + ". Fix the file and restart CuliBox, or start it from New session and pick Host.")
+		}
 		return refusal(s.Agent + " is no longer saved as Host, so it does not start there with its credentials by itself. Start it from New session.")
 	}
 	drops, err := dr.HostDropsFor(s.Agent)

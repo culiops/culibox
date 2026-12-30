@@ -200,7 +200,7 @@ func TestServeGivesCommandsTheirProjectsAfterTheyAreLoaded(t *testing.T) {
 		t.Fatal(err)
 	}
 	src, at := string(b), 0
-	for _, line := range []string{"startBrokerWithStore(", "lnch.SetProfilesGate(", "pm := web.NewProfileManager(", "SetCommandSource(commandSource(lnch, profilesPath, parseErr))", "httpSrv.Serve(ln)"} {
+	for _, line := range []string{"startBrokerWithStore(", "lnch.SetProfilesGate(", "lnch.SetProfilesUnread(profilesPath, parseErr)", "pm := web.NewProfileManager(", "SetCommandSource(commandSource(lnch, profilesPath, parseErr))", "httpSrv.Serve(ln)"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {
 			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)

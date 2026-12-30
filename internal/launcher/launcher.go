@@ -303,6 +303,9 @@ type AgentLauncher struct {
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
 	profilesGate func() error
+	// profilesUnread is the profiles.json that could not be read, "" when it
+	// was (SetProfilesUnread).
+	profilesUnread string
 	// login caches DefaultHostLogin's answer.
 	login loginCache
 	// recent is the spawns' last login checks.
@@ -767,6 +770,26 @@ func (l *AgentLauncher) SetProfilesGate(gate func() error) {
 	l.mu.Unlock()
 }
 
+// SetProfilesUnread records that the profiles.json at path could not be read,
+// for any reason (parseErr; nil records nothing). The launcher then holds
+// config.json's projects as they were before the user changed them, so none of
+// them counts as saved as Host (SavedOnHost). Call once at boot.
+func (l *AgentLauncher) SetProfilesUnread(path string, parseErr error) {
+	if parseErr == nil {
+		return
+	}
+	l.mu.Lock()
+	l.profilesUnread = path
+	l.mu.Unlock()
+}
+
+// ProfilesUnread is the profiles.json that could not be read, "" when it was.
+func (l *AgentLauncher) ProfilesUnread() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.profilesUnread
+}
+
 // SpawnRefusal is why no spawn can start now, or nil. The session manager asks
 // it first, before it prepares a clone or a box; Build asks again.
 func (l *AgentLauncher) SpawnRefusal() error {
@@ -955,10 +978,12 @@ func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 // SavedOnHost reports whether the profile is saved with runtime: host, which is
 // the acknowledgement for the credentials a Host run of it keeps. The stored
 // word only, never the instance default: a profile that names no tier was never
-// saved as Host. False for an unknown profile.
+// saved as Host. False for an unknown profile, and for all of them while the
+// projects could not be read (SetProfilesUnread): a start then takes the
+// person's pick.
 func (l *AgentLauncher) SavedOnHost(agent string) bool {
 	cfg, ok := l.agent(agent)
-	return ok && cfg.Runtime == config.RuntimeHost
+	return ok && cfg.Runtime == config.RuntimeHost && l.ProfilesUnread() == ""
 }
 
 // HostGuardrailFor returns config.HostGuardrail for the profile: the bindings a
