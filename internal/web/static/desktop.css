@@ -4267,7 +4267,6 @@
   #page-host > #settings-modal.as-page #pfv .pfv-tnote { margin-top: 12px; font-size: var(--t-sm); color: var(--muted); }
   /* Open on Box instead, under the line about a Host project's credentials (the same .pfv-tnote): it belongs to that line, so 8px, not 12. */
   #page-host > #settings-modal.as-page #pfv .pfv-onbox:not([hidden]) { display: flex; width: fit-content; margin-top: 8px; }
-  #page-host > #settings-modal.as-page #pfv .pfv-onbox:not([hidden]) + .pfv-check { margin-top: 12px; }
   /* Where a Host project's keys are also set (pfv-leftover.js): quiet lines under the token names. In edit they are a row of their own
      after the token rows, so they start where the names do: past the kind column and its 16px gap. */
   #page-host > #settings-modal.as-page #pfv .pfv-leftover { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }

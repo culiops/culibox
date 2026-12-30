@@ -72,6 +72,7 @@ function page(over) {
       if (box.fail[op]) throw box.fail[op];
       return { rev: "rev-after", app: {} };
     },
+    AbortController, clearTimeout: (id) => { box.timers.delete(id); }, setTimeout: (fn, ms) => { box.timers.set(++box.timerSeq, { fn, ms }); return box.timerSeq; }, timers: new Map(), timerSeq: 0,
     pfappRegisterHook: (name, fn) => { box.hooks[name] = fn; },
     pfappAgain: (name) => { box.reloads.push(name); },
     pfappProjectMoved: (name) => { box.moved.push(name); },
@@ -81,7 +82,7 @@ function page(over) {
   }, over);
   box.globalThis = box;
   const ctx = vm.createContext(box);
-  for (const f of ["appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+  for (const f of ["deadline.js", "appsmodel.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-appsenable.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
   return { box, els, dlg, dom, run: (code) => new vm.Script(code).runInContext(ctx) };
 }
 
@@ -376,6 +377,26 @@ test("a project that could not be read again after a press: the preview is read 
   await answer(t, reply());
   assert.deepStrictEqual(texts(body(t), "appgh-need-t"), []);
   assert.deepStrictEqual(texts(body(t), "dlg-err"), [], "the press itself was done");
+});
+
+test("a server that never answers that read holds the dialog for a few seconds, then the preview is read all the same", async () => {
+  const t = await turnOn(reply({ unmet: [HOST] }), { pfappProjectMoved: () => new Promise(() => {}) });
+  await press(t, "Allow it");
+  assert.strictEqual(t.run("pfappenOut()"), true);
+  assert.strictEqual(t.box.previews.length, 1);
+  const waits = [...t.box.timers.values()];
+  assert.deepStrictEqual(waits.map((w) => w.ms), [5000]);
+  waits[0].fn();
+  await tick();
+  assert.strictEqual(t.run("pfappenOut()"), false, "it can be closed again");
+  assert.strictEqual(t.box.previews.length, 2);
+  await answer(t, reply());
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), [], "the press itself was done");
+  // An answer in time leaves no timer behind.
+  const quick = await turnOn(reply({ unmet: [HOST] }));
+  await press(quick, "Allow it");
+  assert.strictEqual(quick.box.previews.length, 2);
+  assert.strictEqual(quick.box.timers.size, 0);
 });
 
 // ---- the repositories of other projects -------------------------------------------------------------------------------------------------

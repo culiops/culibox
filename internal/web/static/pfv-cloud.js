@@ -997,7 +997,8 @@ async function pfcOpenOnBox(btn) {
 }
 
 // pfcAccessDraw: the Access block in edit: every grant as a row (cloud, then folders and domains, then what is being added), the
-// token note, what Host means for the credentials (pfcHostCredsNodes), the Network switch, then "+ Add access" with its picker.
+// token note, the Network switch, what Host means for the credentials (pfcHostCredsNodes), then "+ Add access" with its picker. That
+// part comes and goes with what is typed and ticked, so it is under all of it: nothing moves away from the pointer.
 function pfcAccessDraw(rec, c) {
   const v = rec.values;
   const list = pfvMk("div", "pfv-rows");
@@ -1008,7 +1009,7 @@ function pfcAccessDraw(rec, c) {
   // The note comes once, after the rows, while any token is still bound.
   if (pfcLive(v.tokens).length) extra.push(pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
   rec.hostCreds = [];
-  extra.push(...pfcHostCredsNodes(c, rec), ...pfvNetworkForm(rec, c));
+  extra.push(...pfvNetworkForm(rec, c), ...pfcHostCredsNodes(c, rec));
   out.splice(out.length - 1, 0, ...extra);
   return out;
 }

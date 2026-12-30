@@ -14,7 +14,7 @@
 // pfv-apps.js says appsGhWaits after a save of the project. An app that reads no GitHub has nothing of it.
 // Classic script: every top-level name starts with appsGh/APPS_GH_. No require in the page: appsmodel.js's names are read bare, and at call time
 // pfv-appsenable.js's pfappen*, pfv-apps.js's pfapp*, copydialog.js's cdSendProfile, profileform.js's withRev, withSchema, staleSave, pfAutoBox,
-// pfBoxReasons, pfMovedLine and pfHostLock, and app.js's api, profiles and pfSchema.
+// pfBoxReasons, pfMovedLine and pfHostLock, deadline.js's withDeadline, and app.js's api, profiles and pfSchema.
 
 const APPS_GH_CHANGED = "This project was changed meanwhile, so nothing was saved. This is how it is now.";
 const APPS_GH_NOT_ASKED = "GitHub could not be asked now.";
@@ -29,6 +29,8 @@ const APPS_GH_SESSIONS = new Map([
   ["issues", "Sessions of this project can then read them too, and write to their issues and pull requests."],
 ]);
 const APPS_GH_SESSIONS_ANY = "Sessions of this project get them too.";
+// How long a press waits for the project to be read again before the preview is read anyway: the dialog cannot be closed meanwhile.
+const APPS_GH_MOVED_MS = 5000;
 // A confirm names this many repositories in its sentence; more stand behind See.
 const APPS_GH_NAMED = 3;
 
@@ -296,9 +298,9 @@ function appsGhRefusal(e) {
 }
 
 // appsGhPress: one press that changes the project (go), then the project's row and page (pfappProjectMoved), then the preview again, whatever
-// came of it: in that order, as what the preview is drawn with (appsGhOnHost) reads the row. The press is out until the row is read, so
-// nothing else is pressed on the answer that is about to go. A dialog that is gone by then gets no preview, and a refusal goes to the
-// app's card.
+// came of it: in that order, as what the preview is drawn with (appsGhOnHost) reads the row. The press is out until the row is read, or
+// APPS_GH_MOVED_MS, so nothing else is pressed on the answer that is about to go. A dialog that is gone by then gets no preview, and a
+// refusal goes to the app's card.
 async function appsGhPress(st, id, go) {
   if (appsGhOut(st)) return;
   st.gh.busy = id;
@@ -316,7 +318,7 @@ async function appsGhPress(st, id, go) {
     if (err.code === "project_read_only") st.gh.locked = true;
   }
   if ((!err || appsGhMoved(err)) && typeof pfappProjectMoved === "function") {
-    try { await pfappProjectMoved(st.project); } catch (_) { /* the press is done; the preview says what the project allows now */ }
+    try { await withDeadline(APPS_GH_MOVED_MS, () => pfappProjectMoved(st.project)); } catch (_) { /* the press is done; the preview says what the project allows now */ }
   }
   st.gh.busy = "";
   if (pfappenSt !== st) {

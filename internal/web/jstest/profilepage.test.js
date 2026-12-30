@@ -9512,7 +9512,7 @@ test("a connection, a GitHub binding or an old-style AWS setting brings the line
   }
 });
 
-test("Access in edit has the line and the button after the rows; the button is off while any block is open, changed or not, and says so", async () => {
+test("Access in edit has the line and the button after the rows and the website switch, as the read view does; the button is off while any block is open, changed or not, and says so", async () => {
   const t = withToken();
   await t.box.pfvShow("infra-terraform");
   edit(t, "access");
@@ -9520,8 +9520,10 @@ test("Access in edit has the line and the button after the rows; the button is o
   assert.ok(line);
   const kids = line.parent.children;
   assert.ok(kids.indexOf(line) > kids.findIndex(hasCls("pfv-rows")), "after the rows");
-  assert.ok(kids.indexOf(line) < kids.findIndex(hasCls("pfv-check")), "and before the website switch");
+  // They come and go with what is typed and ticked above them, so nothing the pointer is on may be under them.
+  assert.strictEqual(kids.indexOf(line), kids.findIndex(hasCls("pfv-check")) + 1, "and after the website switch");
   assert.strictEqual(kids[kids.indexOf(line) + 1], boxBtn(t));
+  assert.ok(hasCls("pfv-addwrap")(kids[kids.indexOf(line) + 2]), "then + Add access");
   assert.strictEqual(boxBtn(t).disabled, true);
   assert.strictEqual(boxBtn(t).title, "Save or discard the open block first");
   clickBtn(blockOf(t, "access"), "Cancel");
