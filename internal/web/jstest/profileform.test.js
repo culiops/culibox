@@ -5,7 +5,7 @@
 // is the whole point of the control.
 const test = require("node:test");
 const assert = require("node:assert");
-const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
+const { editorState, saveTarget, duplicateDraft, saveLabel, duplicateName, containmentConfirm, pfCredsPhrase, pfHostKeeps, segValue, setSegValue, awsFieldsState, segFromRuntime, runtimeToSend, profileNeedsBox, replyableToSend, contextPathsFromText, contextPathsToText, contextWarningsText, autoReturnToSend, mergeHomeToSend, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels, deletePath, withSavedRev } =
   require("../static/profileform.js");
 
 test("a new profile can be saved but not deleted or duplicated", () => {
@@ -78,6 +78,42 @@ test("box needs no confirm; host names what it gives away", () => {
   assert.strictEqual(c.mustMatch, undefined);
 });
 
+test("the host question of a project with credentials says they come along", () => {
+  const creds = pfCredsPhrase({ tokens: ["openai", "telegram"], github: { owners: [{ owner: "culiops" }] } });
+  assert.strictEqual(containmentConfirm("host", "example-marketing", creds).body,
+    'Sessions from "example-marketing" will run with no container, as your user, with everything you can reach: your whole home ' +
+    "directory, your SSH keys, your Docker socket. Its credentials (tokens openai, telegram; GitHub culiops) come along as the " +
+    "default, not a limit: any program running as you can get them. Save it that way?");
+  // With none the question is the one it always was.
+  assert.strictEqual(containmentConfirm("host", "p", "").body, containmentConfirm("host", "p").body);
+  assert.ok(!containmentConfirm("host", "p").body.includes("credentials"));
+  assert.strictEqual(containmentConfirm("box", "p", creds), null);
+});
+
+test("pfCredsPhrase names the tokens, then GitHub, then AWS", () => {
+  assert.strictEqual(pfCredsPhrase({ tokens: ["openai", "telegram"], github: { owners: [{ owner: "culiops" }] } }), "tokens openai, telegram; GitHub culiops");
+  assert.strictEqual(pfCredsPhrase({ tokens: ["openai"] }), "token openai");
+  assert.strictEqual(pfCredsPhrase({ aws_connections: ["acme-prod"], github: { owners: [{ owner: "a" }, { owner: "b" }] }, tokens: ["t"] }),
+    "token t; GitHub a, b; AWS acme-prod");
+  assert.strictEqual(pfCredsPhrase({ aws: { source_profile: "s", label: "old-aws" } }), "AWS old-aws");
+  assert.strictEqual(pfCredsPhrase({ aws: { source_profile: "s" } }), "AWS");
+  // An object counts as held whether or not it has anything in it (profileNeedsBox).
+  assert.strictEqual(pfCredsPhrase({ github: { owners: [] } }), "GitHub");
+  assert.strictEqual(pfCredsPhrase({ tokens: [], aws_connections: [], context_paths: ["/a"], egress_allow: ["a.example.com"] }), "");
+  assert.strictEqual(pfCredsPhrase({}), "");
+  assert.strictEqual(pfCredsPhrase(null), "");
+});
+
+test("pfHostKeeps: only a Host save of a project stored as Host, or one whose question was answered", () => {
+  assert.strictEqual(pfHostKeeps("host", "host", false), true);
+  assert.strictEqual(pfHostKeeps("host", "box", true), true);
+  assert.strictEqual(pfHostKeeps("host", "", true), true);
+  assert.strictEqual(pfHostKeeps("host", "", false), false);
+  assert.strictEqual(pfHostKeeps("host", "box", false), false);
+  assert.strictEqual(pfHostKeeps("box", "host", true), false);
+  assert.strictEqual(pfHostKeeps("", "host", true), false);
+});
+
 test("a segmented control's value round-trips through its container", () => {
   const el = { dataset: {}, querySelectorAll: () => [] };
   setSegValue(el, "host");
@@ -86,7 +122,7 @@ test("a segmented control's value round-trips through its container", () => {
   assert.strictEqual(segValue({ dataset: {} }), "");
 });
 
-test("the credential blocks are off on a locked profile only: a Host project takes them, and the save moves it to Box (#414 D2)", () => {
+test("the credential blocks are off on a locked profile only: a Host project takes them too", () => {
   assert.deepStrictEqual(awsFieldsState(false), { disabled: false });
   assert.deepStrictEqual(awsFieldsState(true), { disabled: true });
   // The tier no longer closes them (the phone editor passed it as a second argument): a Host project is offered every block.
@@ -130,7 +166,7 @@ test("with no box layer, an unset tier lit as box stays unset", () => {
   assert.strictEqual(runtimeToSend("box", "", true), "box");
 });
 
-// What needs a box: the credentials and egress are refused without an explicit
+// What names box on an unset project with no box layer: credentials are refused without an explicit tier, egress without
 // runtime: box, and a readable folder or a private copy only works in a box.
 test("a profile needs a box when it holds anything that needs one", () => {
   assert.strictEqual(profileNeedsBox({ name: "p", bin: "claude", runtime: "", default_cwd: "/w" }), false);
@@ -744,6 +780,21 @@ test("pfAutoBox: every kind of box-only item moves a Host project, and the rest 
   }
 });
 
+test("pfAutoBox with hostKeeps: credentials stay on Host; everything else still needs a box", () => {
+  assert.deepStrictEqual(pfAutoBox({ runtime: "host", tokens: ["openai"] }, true), { doc: { runtime: "host", tokens: ["openai"] }, moved: false });
+  for (const extra of [{ aws: { source_profile: "s" } }, { aws_connections: ["c"] }, { github: { owners: [] } }]) {
+    assert.deepStrictEqual(pfBoxReasons(extra, true), [], Object.keys(extra)[0]);
+    assert.strictEqual(pfAutoBox(Object.assign({ runtime: "host" }, extra), true).moved, false, Object.keys(extra)[0]);
+  }
+  // A project that stores no tier on an instance whose default is Host: the caller says the credentials may not stay.
+  assert.strictEqual(pfAutoBox({ runtime: "host", tokens: ["openai"] }, false).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ tokens: ["openai"] }).doc.runtime, "box");
+  assert.strictEqual(pfAutoBox({ runtime: "host", tokens: ["openai"], egress_allow: ["a.example.com"] }, true).doc.runtime, "box");
+  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"], egress_allow: ["a.example.com"], box_only: true }, true), ["websites", "box-only options"]);
+  // Only true keeps them: an index or a string handed over by accident does not.
+  assert.deepStrictEqual(pfBoxReasons({ tokens: ["t"] }, 1), ["credentials"]);
+});
+
 test("pfMovedLine names the actual reason", () => {
   assert.strictEqual(pfMovedLine(["credentials"]), "New session now opens on Box, because this project holds credentials. Host is still one click away.");
   assert.strictEqual(pfMovedLine(["websites"]), "New session now opens on Box, because this project has websites. Host is still one click away.");
@@ -776,7 +827,7 @@ test("pfHostLock covers every case tierPreselect would pick Box, and the line", 
       assert.ok(pfHostLock(v).length > 0, v.name);
     }
   }
-  assert.ok(boxed >= 7, "the table has real cases (" + boxed + ")");
+  assert.ok(boxed >= 6, "the table has real cases (" + boxed + ")");
   assert.deepStrictEqual(pfHostLock({ name: "plain" }), []);
   assert.deepStrictEqual(pfHostLock(null), []);
   assert.strictEqual(pfHostLockLine(["credentials", "websites"]), "Box, because this project has credentials and websites. Host is one click away in New session.");
@@ -785,7 +836,8 @@ test("pfHostLock covers every case tierPreselect would pick Box, and the line", 
 });
 
 test("pfHostLock: the words, in the fixed order, from the view's own fields", () => {
-  assert.deepStrictEqual(pfHostLock({ host_guardrail: ["AWS binding"] }), ["credentials"]);
+  // Credentials never keep a project off Host: there they are its default.
+  assert.deepStrictEqual(pfHostLock({ host_guardrail: ["token binding"] }), []);
   assert.deepStrictEqual(pfHostLock({ context_paths: ["/a"] }), ["folders it can read"]);
   assert.deepStrictEqual(pfHostLock({ egress_allow: ["a.example.com"] }), ["websites"]);
   assert.deepStrictEqual(pfHostLock({ egress_open: true }), ["websites"]);
@@ -795,5 +847,5 @@ test("pfHostLock: the words, in the fixed order, from the view's own fields", ()
   assert.deepStrictEqual(pfHostLock({ host_drops: ["context paths"] }), ["folders it can read"], "a drop of context paths is the folders word, not box-only options");
   assert.deepStrictEqual(
     pfHostLock({ box_only: true, clone_of: "/r", egress_open: true, context_paths: ["/a"], host_guardrail: ["AWS binding"] }),
-    ["credentials", "folders it can read", "websites", "a private copy", "box-only options"]);
+    ["folders it can read", "websites", "a private copy", "box-only options"]);
 });

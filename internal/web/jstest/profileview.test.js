@@ -803,8 +803,9 @@ test("the Folder block's second line is what New session opens on, whatever else
   assert.strictEqual(opens(pfvReadView(awsIn({ view: { ...awsOpsView, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
   assert.strictEqual(opens(pfvReadView(awsIn({ doc: { ...awsOpsDoc, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
   assert.strictEqual(opens(pfvReadView(hostIn())), "New session opens on: Host");
-  // A Host project the rule keeps on Box (credentials) says Box, as New session does.
-  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_guardrail: ["token t"] } }))), "New session opens on: Box · in place (automatic)");
+  // Credentials do not move a Host project; a Host run that drops something does. The line says what New session does.
+  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_guardrail: ["token t"] } }))), "New session opens on: Host");
+  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_drops: ["context paths"] } }))), "New session opens on: Box · in place (automatic)");
   const daemon = byId(pfvReadView(awsIn({ boxDaemonReason: "Docker is not running" })), "folder");
   assert.strictEqual(daemon.tone, "error");
   assert.strictEqual(daemon.toneAt, 2);

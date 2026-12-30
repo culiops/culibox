@@ -71,7 +71,7 @@ const NEW_GLOBALS = {
   "keephosts.js": { pfBound: "function", keepTrigger: "function", keepFetch: "function", keepModel: "function", keepTicked: "function", keepMerge: "function", keepSaveLabel: "function", keepPanel: "function",
     KEEP_TITLE: "string", KEEP_BODY: "string", KEEP_RISK: "string", KEEP_NONE: "string", KEEP_WITHOUT: "string" },
   // profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
-  "profileform.js": { pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
+  "profileform.js": { pfHostKeeps: "function", pfCredsPhrase: "function", pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
   // profilepage.js, pfv-cloud.js and pfv-new.js call these bare.
   "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   // camehomepage.js draws with camehome.js's rows and keptview.js's section; app.js's phone editor calls the two that bring work home.
@@ -202,7 +202,7 @@ test("spawnRuntimeDefault and tierOpensOn work as page globals once tier.js and 
   for (const f of ["tier.js", "tierpick.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   assert.strictEqual(vm.runInContext("typeof module + typeof require", ctx), "undefinedundefined");
   assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host' }, 'runc')", ctx), "host");
-  assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host', host_guardrail: ['AWS binding'] }, 'runc')", ctx), "box");
+  assert.strictEqual(vm.runInContext("spawnRuntimeDefault({ runtime: 'host', host_guardrail: ['AWS binding'] }, 'runc')", ctx), "host");
   assert.strictEqual(vm.runInContext("tierOpensOn({ profile: { name: 'p' }, cwd: '/h/x', home: '/h', git: { repo: '/h/x' } })", ctx), "clone");
   assert.strictEqual(vm.runInContext("tierOpensOnText('clone')", ctx), "Box · clone (automatic)");
 });
@@ -245,7 +245,9 @@ test("pfMovedLine and pfHostLockLine work as page globals once tier.js and profi
   assert.strictEqual(vm.runInContext("pfMovedLine(['credentials', 'websites'])", ctx), "New session now opens on Box, because this project holds credentials and websites. Host is still one click away.");
   assert.strictEqual(vm.runInContext("pfHostLockLine(['credentials', 'websites'])", ctx), "Box, because this project has credentials and websites. Host is one click away in New session.");
   assert.strictEqual(vm.runInContext("pfAutoBox({ runtime: 'host', tokens: ['t'] }).doc.runtime", ctx), "box");
-  assert.strictEqual(vm.runInContext("pfHostLock({ host_guardrail: ['AWS binding'] }).join()", ctx), "credentials");
+  assert.strictEqual(vm.runInContext("pfHostLock({ host_guardrail: ['AWS binding'] }).join()", ctx), "");
+  assert.strictEqual(vm.runInContext("pfAutoBox({ runtime: 'host', tokens: ['t'] }, pfHostKeeps('host', 'host')).doc.runtime", ctx), "host");
+  assert.strictEqual(vm.runInContext("pfCredsPhrase({ tokens: ['t'] })", ctx), "token t");
 });
 
 // The read view's new words, called bare as the page calls them (tierpick.js's tierOpensOn is read at run time).

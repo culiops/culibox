@@ -52,14 +52,15 @@ function duplicateName(name, existing) {
 // The confirm answers the question the reader actually has — what do I give up
 // — rather than asking them to retype the name. There is no type-to-confirm
 // anywhere in this dialog: it reads as ceremony and buys nothing that stating
-// the consequence does not.
-function containmentConfirm(tier, name) {
+// the consequence does not. creds is pfCredsPhrase's words for what a Host project brings with it ("" with none).
+function containmentConfirm(tier, name, creds) {
   if (tier !== "host") return null;
+  const along = creds ? "Its credentials (" + creds + ") come along as the default, not a limit: any program running as you can get them. " : "";
   return {
     title: "Save as host",
     body: 'Sessions from "' + name + '" will run with no container, as your user, ' +
           "with everything you can reach: your whole home directory, your SSH keys, " +
-          "your Docker socket. Save it that way?",
+          "your Docker socket. " + along + "Save it that way?",
     confirmLabel: "Save as host",
     danger: true,
   };
@@ -94,9 +95,9 @@ function setSegValue(el, value) {
   }
 }
 
-// The credential blocks' state (AWS, GitHub, Tokens): off on a locked profile only. A Host project is offered them too: the save that
-// adds one sends runtime "box" with it (pfAutoBox, #414 D2), so the tier no longer closes them. syncEditorActions re-enables every
-// field of an unlocked profile, and this is the one rule its credential pass applies after that.
+// The credential blocks' state (AWS, GitHub, Tokens): off on a locked profile only. A Host project is offered them too: it may keep
+// them (pfHostKeeps), and the save that may not sends runtime "box" with them (pfAutoBox), so the tier no longer closes them.
+// syncEditorActions re-enables every field of an unlocked profile, and this is the one rule its credential pass applies after that.
 function awsFieldsState(locked) {
   return { disabled: !!locked };
 }
@@ -116,8 +117,8 @@ function segFromRuntime(stored, resolved) {
 // egress, a readable host folder, a private copy. p is the profile as it will be
 // sent. An empty list holds nothing; an object counts as held whether or not it has
 // anything in it ("aws": {} and "github": {}), because the server checks only that it
-// is set. The credentials and the egress are refused by the server without an explicit
-// runtime: box; a readable folder or a private copy is only honoured in a box, though
+// is set. The server refuses the credentials without an explicit runtime (box or host) and
+// the egress without runtime: box; a readable folder or a private copy is only honoured in a box, though
 // the server saves it with a blank tier when the instance default resolves to box.
 function profileNeedsBox(p) {
   const x = p && typeof p === "object" ? p : {};
@@ -139,8 +140,8 @@ function profileNeedsBox(p) {
 //    profile that could still run on this machine unable to start, and a blank
 //    goes back to box once containment exists.
 //  - something that needs a box (profileNeedsBox): "box" is sent. The server
-//    refuses a token, a connection, a GitHub binding or egress without it, and a
-//    readable folder or a private copy only works in a box, so naming box makes
+//    refuses a token, a connection or a GitHub binding with no tier named, and
+//    egress without box, and a readable folder or a private copy only works in a box, so naming box makes
 //    the profile wait for one instead of starting on this machine without them.
 // The seg still offers host.
 function runtimeToSend(seg, stored, boxAvailable, profile) {
@@ -150,8 +151,9 @@ function runtimeToSend(seg, stored, boxAvailable, profile) {
 }
 
 // --- #414: a box-only item moves a Host or unset project to Box in the same save ---------------------------------
-// The words for what a box holds that the host tier does not: pfBoxReasons gives them for a stored profile (the raw AgentConfig as
-// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order.
+// The words for what keeps a project off Host: pfBoxReasons gives them for a stored profile (the raw AgentConfig as
+// it will be sent), pfHostLock for the profile's list row (ProfileView). Both give the same words in the same fixed order; only
+// pfBoxReasons says credentials, for a save that may not leave them on Host.
 // Library picks have no word (#485): they never move a project to Box. Skills load on Host, the other kinds wait for a box session.
 const PF_REASON_CREDENTIALS = "credentials";
 const PF_REASON_FOLDERS = "folders it can read";
@@ -159,15 +161,43 @@ const PF_REASON_WEBSITES = "websites";
 const PF_REASON_COPY = "a private copy";
 const PF_REASON_OPTIONS = "box-only options";
 
+// pfHostKeeps: the credentials may stay on Host in this save: the project is stored as Host, or the user picked Host and answered
+// the question in this save. tier is what is about to be sent and stored is what the project names now, "" for none: a page writes the
+// instance's default into the draft, so on a host-default instance the draft alone would put credentials on Host with nobody asked.
+function pfHostKeeps(tier, stored, asked) {
+  return tier === "host" && (stored === "host" || asked === true);
+}
+
+// pfCredsPhrase: the credentials the profile holds, as the host question names them: tokens, GitHub, AWS. "" with none. Names only.
+function pfCredsPhrase(doc) {
+  const x = doc && typeof doc === "object" ? doc : {};
+  const names = (l) => (Array.isArray(l) ? l.filter((n) => typeof n === "string" && n !== "") : []);
+  const held = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const out = [];
+  const tokens = names(x.tokens);
+  if (tokens.length) out.push((tokens.length === 1 ? "token " : "tokens ") + tokens.join(", "));
+  if (held(x.github)) {
+    const owners = names((Array.isArray(x.github.owners) ? x.github.owners : []).map((o) => o && o.owner));
+    out.push(["GitHub", owners.join(", ")].filter(Boolean).join(" "));
+  }
+  const conns = names(x.aws_connections);
+  if (conns.length || held(x.aws)) {
+    const all = held(x.aws) ? conns.concat(names([x.aws.label])) : conns;
+    out.push(["AWS", all.join(", ")].filter(Boolean).join(" "));
+  }
+  return out.join("; ");
+}
+
 // pfBoxReasons: why the profile as it will be sent needs a box, one word per kind: credentials (an AWS binding or connection, GitHub,
 // tokens), folders it can read, websites (egress_allow or egress_open), a private copy, box-only options (the lock).
 // [] when it holds none. An empty list, a false switch and a blank string hold nothing; an object counts as held (profileNeedsBox).
-function pfBoxReasons(doc) {
+// hostKeeps true (pfHostKeeps) takes credentials off the list: a Host project holds them.
+function pfBoxReasons(doc, hostKeeps) {
   const x = doc && typeof doc === "object" ? doc : {};
   const listed = (k) => Array.isArray(x[k]) && x[k].length > 0;
   const held = (k) => x[k] !== null && typeof x[k] === "object" && !Array.isArray(x[k]);
   const out = [];
-  if (held("aws") || held("github") || listed("aws_connections") || listed("tokens")) out.push(PF_REASON_CREDENTIALS);
+  if (hostKeeps !== true && (held("aws") || held("github") || listed("aws_connections") || listed("tokens"))) out.push(PF_REASON_CREDENTIALS);
   if (listed("context_paths")) out.push(PF_REASON_FOLDERS);
   if (listed("egress_allow") || x.egress_open === true) out.push(PF_REASON_WEBSITES);
   if (typeof x.clone_of === "string" && x.clone_of.trim() !== "") out.push(PF_REASON_COPY);
@@ -175,13 +205,14 @@ function pfBoxReasons(doc) {
   return out;
 }
 
-// pfAutoBox: the draft a save is about to send, with runtime "box" when it holds a box-only item and does not name box already. A Host
-// or tier-less project that is given credentials, folders, websites or a private copy then saves in one step: the server refuses
-// those without an explicit box, and asking the user to switch first was a loop. moved is true only when the tier changes
-// (non-box to box): a project already on box, or one that holds nothing box-only, gets no note. The draft is not mutated.
-function pfAutoBox(draft) {
+// pfAutoBox: the draft a save is about to send, with runtime "box" when it holds something that needs one and does not name box
+// already. A Host or tier-less project that is given folders, websites, a private copy or, unless hostKeeps (pfHostKeeps), credentials
+// then saves in one step: the server refuses those as they are, and asking the user to switch first was a loop. moved is true only
+// when the tier changes (non-box to box): a project already on box, or one that holds no such thing, gets no note. The draft is not
+// mutated.
+function pfAutoBox(draft, hostKeeps) {
   const doc = Object.assign({}, draft && typeof draft === "object" ? draft : {});
-  if (doc.runtime === "box" || pfBoxReasons(doc).length === 0) return { doc, moved: false };
+  if (doc.runtime === "box" || pfBoxReasons(doc, hostKeeps).length === 0) return { doc, moved: false };
   doc.runtime = "box";
   return { doc, moved: true };
 }
@@ -197,16 +228,15 @@ function pfMovedLine(reasons) {
   return "New session now opens on Box, because this project " + (l[0] === PF_REASON_CREDENTIALS ? "holds " : "has ") + pfJoin(l) + ". Host is still one click away.";
 }
 
-// pfHostLock: why New session opens on Box for the project (ProfileView), in pfBoxReasons' words and order: credentials (the
-// host_guardrail bindings), folders (context_paths, or a host drop of "context paths"), websites, a private copy, box-only options (the
-// lock, or any other host drop: a box-only env or option). [] when nothing keeps it off Host. It covers every case tierPreselect
-// picks Box for on a profile saved as Host.
+// pfHostLock: why New session opens on Box for the project (ProfileView), in pfBoxReasons' words and order: folders (context_paths,
+// or a host drop of "context paths"), websites, a private copy, box-only options (the lock, or any other host drop: a box-only env or
+// option). Never credentials: a Host project keeps them. [] when nothing keeps it off Host. It covers every case tierPreselect picks
+// Box for on a profile saved as Host.
 function pfHostLock(view) {
   const v = view && typeof view === "object" ? view : {};
   const listed = (k) => Array.isArray(v[k]) && v[k].length > 0;
   const drops = Array.isArray(v.host_drops) ? v.host_drops.filter((x) => typeof x === "string" && x !== "") : [];
   const out = [];
-  if (listed("host_guardrail")) out.push(PF_REASON_CREDENTIALS);
   if (listed("context_paths") || drops.includes("context paths")) out.push(PF_REASON_FOLDERS);
   if (listed("egress_allow") || v.egress_open === true) out.push(PF_REASON_WEBSITES);
   if (typeof v.clone_of === "string" && v.clone_of.trim() !== "") out.push(PF_REASON_COPY);
@@ -674,5 +704,5 @@ function ghInstallURLOK(u) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine, contextPathsFromText, contextPathsToText, contextWarningsText, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
+  module.exports = { autoReturnToSend, mergeHomeToSend, saveTarget, duplicateDraft, ticksAfterRefresh, awscPickerRows, awscExclusiveState, awscToSend, stGroups, stEntryLine, stTokensToSend, editorState, saveLabel, duplicateName, containmentConfirm, deleteProfileAsk, pfHostKeeps, pfCredsPhrase, segValue, setSegValue, awsFieldsState, segFromRuntime, profileNeedsBox, runtimeToSend, pfBoxReasons, pfAutoBox, pfMovedLine, pfHostLock, pfHostLockLine, contextPathsFromText, contextPathsToText, contextWarningsText, replyableToSend, GH_PERMS, GH_DEFAULT_PERMS, GH_WRITABLE, ghRepoChoices, ghReposToggle, ghReposShown, ghInstallURLOK, ghPermLevels, ghBindingFromForm, ghFormError, ghWriteWarning, ghRouteOf, ghUsableTokens, inlineAWSSummary, awsInlineToSend, convertConnName, convertAWSConfirm, convertAWSErrText, egressAllowFromText, egressAllowToText, egressToSend, withRev, withSavedRev, deletePath, withSchema, schemaPin, staleSave, profileSourceLabel, profileListLabels };
 }

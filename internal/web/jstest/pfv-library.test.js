@@ -758,9 +758,9 @@ test("switching to Host: no pick is listed as removed, and Box to Host and back 
   const picks = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }, { kind: "plugin", name: "deploy-tools" },
     { kind: "folder", name: "scripts" }, { kind: "tool", name: "jq" }];
   const d = doc({ tokens: ["grafana"], library: plain(picks) });
-  assert.deepStrictEqual(pfvHostRemovals(d), [{ kind: "Tokens", names: ["grafana"] }]);
+  assert.deepStrictEqual(pfvHostRemovals(d), []);
   const host = pfvToHost(d);
-  assert.deepStrictEqual([host.runtime, host.tokens, host.library], ["host", undefined, picks]);
+  assert.deepStrictEqual([host.runtime, host.tokens, host.library], ["host", ["grafana"], picks]);
   const back = pfvMergeBlock(host, "runs", { tier: "box", boxAvailable: true });
   assert.deepStrictEqual([back.runtime, back.library], ["box", picks]);
   assert.deepStrictEqual(pfvDuplicateDoc(host, "copy", { tier: "host" }).library, picks);
