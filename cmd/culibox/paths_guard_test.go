@@ -177,6 +177,9 @@ var pathEscapes = map[string]int{
 	// box home. CuliBox itself never opens either folder.
 	"internal/toolstore/importtree.go literal .config": 1,
 	"internal/toolstore/importtree.go literal .cache":  1,
+	// The leftover-key finder reads fish's and environment.d's files of the
+	// person, to name the line that still sets a project's key. It writes nothing.
+	"internal/leftover/leftover.go literal .config": 2,
 }
 
 func TestOutOfRootLocationsAreAllowlisted(t *testing.T) {

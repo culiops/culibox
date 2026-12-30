@@ -82,6 +82,10 @@ func (s *Server) handleProfile(w http.ResponseWriter, r *http.Request) {
 		s.handleKeepHosts(w, r, base)
 		return
 	}
+	if base, ok := leftoversRoute(name); ok {
+		s.handleLeftovers(w, r, base)
+		return
+	}
 	if base, ok := mcpLeftOutRoute(name); ok {
 		s.handleMCPLeftOut(w, r, base)
 		return

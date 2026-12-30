@@ -397,6 +397,10 @@ type Server struct {
 	// AuditRetentionDays above.
 	KeepHosts KeepHostsSource
 
+	// Leftovers is what GET /api/profiles/{name}/leftovers asks to find old
+	// copies of a Host project's keys. Nil → the route answers 404.
+	Leftovers *LeftoverSource
+
 	// OwnLogins lists the credential kinds this machine already has its own
 	// login for ("github", "aws"), for /api/meta's own_logins. Nil means none.
 	OwnLogins func() []string

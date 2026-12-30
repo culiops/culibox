@@ -1268,6 +1268,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Servers:          servers.NewService(dataDir, web.ServersAudit(storeAudit), time.Now),
 		Password:         login.Secret,
 		Profiles:         pm,
+		Leftovers:        &web.LeftoverSource{TokensFor: lnch.TokensFor, Getenv: os.Getenv},
 		Home:             home,
 		DataDir:          dataDir,
 		Roots:            wsRoots,
