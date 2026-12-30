@@ -132,6 +132,11 @@ test("Access rows and Websites wording", () => withHome(() => {
   for (const [v, d] of [[{ runtime: "host" }, {}], [{ runtime: "host" }, { runtime: "" }], [{ runtime: "box" }, { runtime: "box" }], [{ runtime: "host", host_drops: ["X (box only)"] }, { runtime: "host" }], [null, null]]) {
     assert.strictEqual(pfvStaysHost(v, d), false, JSON.stringify([v, d]));
   }
+  // There a token's hosts are what it is for: nothing on Host holds it to them. Kept on Box by something else, they limit it again.
+  const tokenScope = (over) => byId(pfvReadView(hostIn({ view: { ...hostView, tokens: ["sentry-staging"], ...over }, doc: { ...hostDoc, tokens: ["sentry-staging"] } })), "access")
+    .rows.find((r) => r.kind === "Tokens").items[0].scope;
+  assert.strictEqual(tokenScope(), "for sentry.io");
+  assert.strictEqual(tokenScope({ host_drops: ["DOCKER_HOST (box only)"] }), "reaches sentry.io");
   const access = byId(pfvReadView(WORK_INPUTS), "access");
   assert.deepStrictEqual(access.rows.map((r) => r.kind), ["Cloud", "Tokens", "Websites", "Folders it can read"]);
   assert.deepStrictEqual(access.rows.map((r) => (r.line !== undefined ? [r.line] : r.items.map((it) => [it.text, it.tag, it.scope].filter(Boolean).join(" | ")))), [

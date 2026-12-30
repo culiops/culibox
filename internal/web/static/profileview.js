@@ -574,12 +574,13 @@ function pfvDetailView(o) {
     pfvAgentBlock(view, doc, a, edit, x.defs, host, x.accounts, x.boxLogin),
   ];
 
-  // Cloud, Also reachable and Network describe what a Box session of this profile gets, whatever tier it is stored with.
+  // Cloud, Also reachable and Network describe what a Box session of this profile gets, whatever tier it is stored with. Only a token's
+  // hosts are said otherwise on a project that stays on Host (staysHost): nothing holds the token to them there.
   const short = pfvDep("shortPath", "./fsops.js");
   const profile = Object.assign({}, view, { network: pfvPosture(view, doc, "box") });
   const m = pfvDep("reachModel", "./spawnpreview.js")({
     profile, tier: "box", cwd: short(pfvText(pfvField(view, doc, "default_cwd"))), meta: x.meta, creds: x.creds, bundleImports: x.bundleImports,
-    githubLogins: x.githubLogins || pfvGithubLogins(doc),
+    githubLogins: x.githubLogins || pfvGithubLogins(doc), staysHost: pfvStaysHost(view, doc),
   });
   const item = (it) => {
     const r = pfvRow(it.kind, it.name, { sub: it.sub, scope: it.scope, tag: it.tag, missing: it.missing === true, kindId: it.kindId });

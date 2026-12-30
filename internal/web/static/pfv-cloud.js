@@ -939,12 +939,13 @@ function pfcAccessPick(rec, c) {
 const pfcTierFixed = (v) => v.editable === false || v.source === "config" || (v.source === "builtin" && v.desk !== true) ||
   (v.desk === true && typeof dkBlockLocked === "function" && dkBlockLocked(v, "runs"));
 
-// pfcHostCredsNodes: what Access says after its rows, in the read view and in edit alike, on a project that holds credentials and opens on
-// Host: PFC_HOST_CREDS_LINE and the button to Box. [] for any other: a Host project something keeps off Host (pfHostLock) opens on Box.
-// It reads the stored project, not the open form. No button where the tier is not this page's to change or there is no box; off while a
-// block is open, as the page redraws after the save and what was typed there would be lost. c: pfvEditCtx.
-function pfcHostCredsNodes(c) {
-  if (c.tier !== "host" || pfCredsPhrase(c.doc) === "" || pfHostLock(c.view).length > 0) return [];
+// pfcHostCredsNodes: what Access says after its rows, in the read view and in edit alike, on a project that holds credentials and stays on
+// Host (pfvStaysHost: saved as Host, and nothing else opens it on Box): PFC_HOST_CREDS_LINE and the button to Box. [] for any other.
+// c: pfvEditCtx. draft: in edit, the project with the open form in it, so the line is there with the first credential, before Save.
+// No button where the tier is not this page's to change or there is no box; off while a block is open, as the page redraws after the
+// save and what was typed there would be lost.
+function pfcHostCredsNodes(c, draft) {
+  if (!pfvStaysHost(c.view, c.doc) || pfCredsPhrase(draft || c.doc) === "") return [];
   const out = [pfvMk("p", "pfv-tnote", PFC_HOST_CREDS_LINE)];
   if (c.boxAvailable && !pfcTierFixed(c.view)) {
     const b = pfvKitBtn(PFC_OPEN_ON_BOX, "btn-sm pfv-onbox", () => pfcOpenOnBox(b));
@@ -988,7 +989,7 @@ function pfcAccessDraw(rec, c) {
   const extra = [];
   // The note comes once, after the rows, while any token is still bound.
   if (pfcLive(v.tokens).length) extra.push(pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
-  extra.push(...pfcHostCredsNodes(c), ...pfvNetworkForm(rec));
+  extra.push(...pfcHostCredsNodes(c, pfvDraftDoc([rec.id], c).doc), ...pfvNetworkForm(rec, c));
   out.splice(out.length - 1, 0, ...extra);
   return out;
 }

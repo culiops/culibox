@@ -563,7 +563,7 @@ test("a draft (New, Duplicate) on Host with a credential is asked about by name 
 });
 
 // The line the project page's Access block shows, under the credential blocks. The seg is on screen, so there is no button here.
-test("#pf-host-creds: the project page's own line, shown while the seg is on Host and the form holds a credential, following every edit", async () => {
+test("#pf-host-creds: the project page's own line, shown while the save would leave a credential on Host, following every edit", async () => {
   const line = /const PFC_HOST_CREDS_LINE = ("[^"]*");/.exec(fs.readFileSync(path.join(STATIC, "pfv-cloud.js"), "utf8"));
   assert.ok(line, "pfv-cloud.js has the line");
   const pg = hostPage({ hosts: [], history: true });
@@ -588,10 +588,35 @@ test("#pf-host-creds: the project page's own line, shown while the seg is on Hos
   cb.dispatchEvent({ type: "change" });
   pg.run("paintPfKeep()"); // what the .ped listener runs on that edit
   assert.strictEqual(el.hidden, true);
-  // A load of another project starts from that project.
+  // A website makes this very save a Box one, though the seg still shows Host: the line would be false.
   pg.tick("sandbox");
+  assert.strictEqual(el.hidden, false);
+  pg.$("pf-egress-allow").value = "pypi.org";
+  pg.run("paintPfKeep()");
+  assert.deepStrictEqual([pg.run('segValue($("pf-runtime"))'), pg.run("readForm()").runtime, el.hidden], ["host", "box", true]);
+  pg.$("pf-egress-allow").value = "";
+  pg.run("paintPfKeep()");
+  assert.strictEqual(el.hidden, false);
+  // A load of another project starts from that project.
   pg.open("ops");
   assert.strictEqual(el.hidden, true);
+  // One that names no tier only reads Host: its first credential moves it.
+  const bare = barePage({ hosts: [], history: true });
+  bare.open("ops");
+  bare.tick("sandbox");
+  assert.deepStrictEqual([bare.run('segValue($("pf-runtime"))'), bare.$("pf-host-creds").hidden], ["host", true]);
+});
+
+// The form shows such a project on Box and saves it there, so its first credential is asked about like any other Box project's.
+test("a project saved as Host that something else keeps on Box: the first credential asks which websites to keep, and the PUT names Box", async () => {
+  const pg = hostPage({ hosts: [{ host: "pypi.org", count: 520 }], history: true }, { profiles: [Object.assign({}, HOSTP_ROW, { host_drops: ["DOCKER_HOST (box only)"] })] });
+  pg.open("ops");
+  pg.tick("sandbox");
+  await pg.flush();
+  assert.strictEqual(asks(pg).length, 1);
+  assert.strictEqual(pg.$("pf-host-creds").hidden, true);
+  await pg.run('saveProfile(["pypi.org"])');
+  assert.deepStrictEqual([puts(pg)[0][2].runtime, puts(pg)[0][2].egress_allow], ["box", ["pypi.org"]]);
 });
 
 test("the first credential with a box history: #pf-keep shows the question and #pf-save is hidden; Save with 1 website sends the host and runtime box in one PUT", async () => {

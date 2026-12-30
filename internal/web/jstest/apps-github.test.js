@@ -51,9 +51,10 @@ function page(over) {
   const box = Object.assign({
     document: dom, Promise, JSON, Date, Math, Array, Object, Set, Map, String, Number, URL, isFinite, encodeURIComponent, console,
     hooks: {}, previews: [], shown: [], posts: [], fail: {}, hold: {}, checks: [], check: OK, moved: [], late: [], reloads: [], saves: [],
-    profiles: [{ name: "shop", editable: true, source: "runtime" }], doc: { name: "shop", bin: "claude", egress_allow: ["a.example.com"], rev: "rev-of-the-preview" },
+    profiles: [{ name: "shop", editable: true, source: "runtime" }], doc: { name: "shop", bin: "claude", runtime: "box", egress_allow: ["a.example.com"], rev: "rev-of-the-preview" },
     awscEntries: [], pfappCatalog: null,
-    withRev: FORM.withRev, withSchema: FORM.withSchema, staleSave: FORM.staleSave, pfSchema: { get: () => "s1" },
+    withRev: FORM.withRev, withSchema: FORM.withSchema, staleSave: FORM.staleSave,
+    pfAutoBox: FORM.pfAutoBox, pfBoxReasons: FORM.pfBoxReasons, pfMovedLine: FORM.pfMovedLine, pfHostLock: FORM.pfHostLock, pfSchema: { get: () => "s1" },
     cdSendProfile: async (p, method, body) => { box.saves.push([method, p, plain(body)]); if (box.fail.save) throw box.fail.save; return { rev: "r2" }; },
     api: async (p, opt) => {
       if (/\/preview$/.test(p)) return new Promise((res, rej) => box.previews.push({ path: p, res, rej }));
@@ -269,7 +270,7 @@ test("a website the project does not allow: what allowing it means, one save of 
   assert.deepStrictEqual(texts(body(t), "appgh-need-note"), ["Its sessions can then reach it too."]);
   assert.strictEqual(go(t).disabled, false, "a website is no reason against turning on");
   await press(t, "Allow it");
-  assert.deepStrictEqual(t.box.saves, [["PUT", "/api/profiles/shop", { name: "shop", bin: "claude", egress_allow: ["a.example.com", "www.cisa.gov"], rev: "rev-of-the-preview", schema: "s1" }]]);
+  assert.deepStrictEqual(t.box.saves, [["PUT", "/api/profiles/shop", { name: "shop", bin: "claude", runtime: "box", egress_allow: ["a.example.com", "www.cisa.gov"], rev: "rev-of-the-preview", schema: "s1" }]]);
   assert.deepStrictEqual(t.box.moved, ["shop"]);
   await answer(t, reply());
   assert.deepStrictEqual(texts(body(t), "appgh-need-t"), []);
@@ -286,6 +287,66 @@ test("the website is added only to the project as it was shown", async () => {
   await press(t, "Allow it");
   await answer(t, reply({ unmet: [HOST], rev: "another" }));
   assert.deepStrictEqual(texts(body(t), "dlg-err"), ["This project was changed meanwhile, so nothing was saved. This is how it is now."]);
+});
+
+// A project saved as Host may hold a GitHub connection but no website (internal/config: "egress_allow and egress_open need runtime: box").
+const HOST_NOTE = "This project opens on Host, which keeps no website list. Allowing it makes New session open on Box.";
+const MOVED = "New session now opens on Box, because this project has websites. Host is still one click away.";
+const HOST_SHOP = { name: "shop", editable: true, source: "runtime", runtime: "host" };
+const HOST_SHOP_DOC = { name: "shop", bin: "claude", runtime: "host", github: { owners: [{ owner: "acme", app: "main" }] }, rev: "rev-of-the-preview" };
+// The server's own rule, so a body it refuses fails here too.
+function strict(t) {
+  const send = t.box.cdSendProfile;
+  t.box.cdSendProfile = async (p, method, b) => {
+    if (b.runtime !== "box" && (b.egress_allow || []).length) throw apiErr("egress_allow and egress_open need runtime: box (set it explicitly)", 400);
+    return send(p, method, b);
+  };
+  return t;
+}
+
+test("Allow it on a project saved as Host: it says first that the project moves to Box, sends Box with the website, and says that it moved", async () => {
+  const t = strict(await turnOn(reply({ unmet: [HOST] }), { profiles: [HOST_SHOP], doc: HOST_SHOP_DOC }));
+  assert.deepStrictEqual(texts(body(t), "appgh-need-note"), [HOST_NOTE]);
+  assert.deepStrictEqual(texts(body(t), "appen-said"), []);
+  await press(t, "Allow it");
+  assert.deepStrictEqual(t.box.saves, [["PUT", "/api/profiles/shop", Object.assign({}, HOST_SHOP_DOC, { runtime: "box", egress_allow: ["www.cisa.gov"], schema: "s1" })]]);
+  t.box.profiles = [Object.assign({}, HOST_SHOP, { runtime: "box" })];
+  await answer(t, reply());
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), []);
+  assert.deepStrictEqual(texts(body(t), "appgh-need-t"), [], "the need is gone");
+  assert.deepStrictEqual(texts(body(t), "appen-said"), [MOVED]);
+  assert.strictEqual(byCls(body(t), "appen-said")[0].getAttribute("role"), "status");
+});
+
+test("Allow it that was refused, or a later press, leaves no word of a move", async () => {
+  const t = await turnOn(reply({ unmet: [HOST, PERMISSION] }), { profiles: [HOST_SHOP], doc: HOST_SHOP_DOC });
+  t.box.fail.save = apiErr("The disk is full", 500);
+  await press(t, "Allow it");
+  await answer(t, reply({ unmet: [HOST, PERMISSION] }));
+  assert.deepStrictEqual(texts(body(t), "appen-said"), []);
+  assert.deepStrictEqual(texts(body(t), "dlg-err"), ["The disk is full"]);
+  t.box.fail.save = null;
+  await press(t, "Allow it");
+  await answer(t, reply({ unmet: [PERMISSION] }));
+  assert.deepStrictEqual(texts(body(t), "appen-said"), [MOVED]);
+  await press(t, "Allow for apps");
+  await answer(t, reply());
+  assert.deepStrictEqual(texts(body(t), "appen-said"), [], "it was about the press before");
+});
+
+test("Allow it where New session opens on Box already says nothing of a move: a Box project, and a Host one something else keeps there", async () => {
+  const cases = [
+    [Object.assign({}, HOST_SHOP, { runtime: "box" }), Object.assign({}, HOST_SHOP_DOC, { runtime: "box" })],
+    [Object.assign({}, HOST_SHOP, { host_drops: ["DOCKER_HOST (box only)"] }), HOST_SHOP_DOC],
+  ];
+  for (const [row, doc] of cases) {
+    const t = strict(await turnOn(reply({ unmet: [HOST] }), { profiles: [row], doc }));
+    assert.deepStrictEqual(texts(body(t), "appgh-need-note"), ["Its sessions can then reach it too."]);
+    await press(t, "Allow it");
+    assert.deepStrictEqual([t.box.saves[0][2].runtime, t.box.saves[0][2].egress_allow], ["box", ["www.cisa.gov"]]);
+    await answer(t, reply());
+    assert.deepStrictEqual(texts(body(t), "appen-said"), []);
+  }
 });
 
 // ---- the repositories of other projects -------------------------------------------------------------------------------------------------

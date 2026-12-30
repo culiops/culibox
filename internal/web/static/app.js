@@ -6812,8 +6812,7 @@ function readForm() {
   if (pfLoaded && pfLoaded.box_only === true) p.box_only = true;
   // The tier is always sent as shown (see runtimeToSend): a blank would let the
   // instance default decide, and on a host-default instance that turns a profile
-  // the editor lit as "box" into a host one. The server's own message answers an
-  // AWS binding saved on the host tier. It is read last, from the whole profile:
+  // the editor lit as "box" into a host one. It is read last, from the whole profile:
   // with no box layer, whether a blank is kept depends on whether p holds a token,
   // egress, a readable folder or a private copy, and those keys are set above.
   const rt = runtimeToSend(segValue($("pf-runtime")), pfStoredRuntime, !metaLoaded || !!boxRuntime, p);
@@ -6859,13 +6858,13 @@ function pfKeepAsk(draft) {
 // "Save with N websites" and "Save without them" are the save then), off while it is asked (bounded, keepFetch). With no box history
 // it is the title and one line, and Save stays; a failed ask is one muted line, and Save stays. Save's caption follows what it writes
 // (readForm): a Host project given a website is saved as Box and asks nothing (#414 D2), so it reads "Save", not "Save…". It also shows
-// #pf-host-creds, the project page's line (pfv-cloud.js PFC_HOST_CREDS_LINE), while the seg is on Host and the form holds a credential. The
-// last step of syncEditorActions, which has set Save's own state by then, and the per-edit pass (the .ped input and change listener).
+// #pf-host-creds, the project page's line (pfv-cloud.js PFC_HOST_CREDS_LINE), while what it writes leaves a credential on Host. The last
+// step of syncEditorActions, which has set Save's own state by then, and the per-edit pass (the .ped input and change listener).
 function paintPfKeep() {
   const slot = $("pf-keep");
   if (!slot) return;
   const draft = readForm();
-  $("pf-host-creds").hidden = segValue($("pf-runtime")) !== "host" || pfCredsPhrase(draft) === "";
+  $("pf-host-creds").hidden = draft.runtime !== "host" || pfCredsPhrase(draft) === "";
   // Not while a save is running: withPending owns the label then.
   if ($("pf-save").getAttribute("aria-busy") !== "true") $("pf-save").textContent = saveLabel(draft.runtime === "host" ? "host" : "box");
   const k = pfKeepAsk(draft);

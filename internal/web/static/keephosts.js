@@ -7,8 +7,8 @@
 // used. This file is the model and the panel; the editors that show it (the project page's Access block, the Credentials "Use in
 // project…" drawer, the phone editor) own when to ask and what to send.
 //
-// Classic script: its globals are read by profilepage.js and credentials.js. accSharedHost / accAllowText come from accessmodel.js
-// (loaded before this file), so the tests run both scripts in one vm context.
+// Classic script: its globals are read by profilepage.js and credentials.js. accSharedHost / accAllowText come from accessmodel.js and
+// pfHostLock from profileform.js (read at call time), so the tests run the three scripts in one vm context.
 
 const KEEP_TITLE = "Keep these websites reachable?";
 const KEEP_BODY = "Once this project holds credentials, its box reaches only the built-in list and the websites you keep. Its box sessions reached these in the last 30 days:";
@@ -33,9 +33,11 @@ function pfBound(doc) {
 
 // keepTrigger: the save would take the project from no binding to a binding, and the network is cut by it: egress_open leaves it open,
 // and a Host project has no list to be cut by. draft is the document as it will be sent, with its tier settled (pfAutoBox), so a
-// project the save moves to Box is asked.
-function keepTrigger(saved, draft) {
-  return !pfBound(saved) && pfBound(draft) && !!draft && draft.egress_open !== true && draft.runtime !== "host";
+// project the save moves to Box is asked. view: the project's list row, where the caller has one: a project saved as Host that something
+// else opens on Box anyway (profileform.js pfHostLock) gets the list there, so it is asked too.
+function keepTrigger(saved, draft, view) {
+  if (pfBound(saved) || !pfBound(draft) || draft.egress_open === true) return false;
+  return draft.runtime !== "host" || pfHostLock(view).length > 0;
 }
 
 // keepFetch: what the project's box sessions reached, for the draft (8 s at most: Save waits for it). Rejects on any failure: the caller saves without a panel then.

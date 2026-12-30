@@ -4206,6 +4206,23 @@ test("Use in project: a Host project New session opens on Box anyway is not said
   assert.ok(!/opens on Host/.test(usePanel(p).textContent));
 });
 
+test("Use in project: a Host project something keeps on Box is asked which websites to keep, and the ones kept are saved with Box", async () => {
+  const drops = USE_PROFILES.map((x) => (x.name === "p-host" ? Object.assign({}, x, { host_drops: ["DOCKER_HOST (box only)"] }) : x));
+  const keep = { hosts: [{ host: "pypi.org", count: 3 }], history: true, truncated: false };
+  const p = await useAdd(HOST_DOC, keep, drops);
+  assert.strictEqual(p.keepAsks, 1, "its box gets a list with this credential");
+  assert.strictEqual(usePuts(p).length, 0);
+  panelBtn(p, "Save with 1 website").onclick();
+  await settle();
+  assert.strictEqual(usePuts(p).length, 1);
+  assert.deepStrictEqual([usePuts(p)[0].body.runtime, usePuts(p)[0].body.egress_allow], ["box", ["pypi.org"]]);
+  assert.ok(usePanel(p).textContent.includes("New session now opens on Box, because this project has websites."), usePanel(p).textContent);
+  const w = await useAdd(HOST_DOC, keep, drops);
+  panelBtn(w, "Save without them").onclick();
+  await settle();
+  assert.deepStrictEqual([usePuts(w)[0].body.runtime, usePuts(w)[0].body.egress_allow], ["host", undefined]);
+});
+
 test("Use in project: a project that names no tier (its row reads Host) is saved with runtime box in that one PUT, and the line says why it moved", async () => {
   const bare = Object.assign({}, HOST_DOC);
   delete bare.runtime;

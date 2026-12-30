@@ -333,6 +333,8 @@ function spawnTokenHosts(hosts) {
 // and the profile read view both draw from it, so neither invents wording.
 //   o.profile       the ProfileView
 //   o.tier          "box" | "host" as the form currently has it
+//   o.staysHost     true from the project page, which asks for the box's view of any project (tier "box"), when this one stays on Host:
+//                   its token rows then say what a token is for, as with tier "host"
 //   o.cwd           the workspace as it is to be shown
 //   o.meta          /api/meta: aws_connections [{name, prod, write_capable, mode,
 //                   account_id, region}], static_tokens [{name, prod, description,
@@ -422,10 +424,11 @@ function reachModel(o) {
       cloud.push(spawnItem("Token", name, { kindId: "token", missing: tokensKnown }));
       continue;
     }
+    // A box's proxy holds a token's traffic to its hosts; on Host nothing does, so there they are only what the token is for.
     const hosts = spawnTokenHosts(t.hosts);
     cloud.push(spawnItem("Token", name, {
       kindId: "token", sub: spawnJoin([t.description].concat(Array.isArray(t.env) ? t.env : [])),
-      scope: hosts.length ? "Reaches " + hosts.join(", ") : "",
+      scope: hosts.length ? (host || x.staysHost === true ? "For " : "Reaches ") + hosts.join(", ") : "",
       tag: t.prod === true ? "production" : "",
     }));
   }

@@ -1872,7 +1872,7 @@ function pfvSettle(doc, asked) {
 }
 
 // pfvKeepSync: the keep-hosts state of block `rec` when its draft takes the project from no binding to one (keepTrigger), else null.
-// It looks at the document as it would be sent: one that stays on Host has no list to cut, so nothing is asked. The first time it does,
+// It looks at the document as it would be sent: one that opens on Host has no list to cut, so nothing is asked. The first time it does,
 // the ask goes out, once per edit session: the answer is reused until the block closes, and removing the binding and adding it again
 // does not ask again. A failed ask is a state, not an error: the save is never held for it.
 function pfvKeepSync(rec, c) {
@@ -1883,7 +1883,7 @@ function pfvKeepSync(rec, c) {
     const d = pfvTieredDraft(ids, c);
     draft = pfvSettle(d.toHost ? pfvToHost(d.doc) : d.doc, d.toHost).doc;
   } catch (e) { return null; }
-  if (!keepTrigger(c.doc, draft)) return null;
+  if (!keepTrigger(c.doc, draft, c.view)) return null;
   if (rec.keepHosts) return rec.keepHosts;
   const k = { state: "loading", model: null, ticked: null };
   rec.keepHosts = k;
@@ -2534,9 +2534,15 @@ function pfvNetworkValues(c) {
   return { egress_open: c.doc.egress_open === true };
 }
 
-// pfvNetworkForm: the Network switch of the Access block (pfv-cloud.js draws it under the rows).
-function pfvNetworkForm(rec) {
+// What the switch says on a project that stays on Host: there is no list to lift there, so all a tick does is move the project to Box.
+const PFV_NET_HOST = "Host limits no website. Ticking this makes New session open on Box.";
+const PFV_NET_HOST_ON = "Host limits no website. Saving this makes New session open on Box.";
+
+// pfvNetworkForm: the Network switch of the Access block (pfv-cloud.js draws it under the rows). On a project that stays on Host
+// (pfvStaysHost) one line says that Host limits none, in the place of what a box keeps blocked and what lifting its list costs.
+function pfvNetworkForm(rec, c) {
   const v = rec.values;
+  const host = pfvStaysHost(c.view, c.doc);
   const lab = pfvMk("label", "pfv-check");
   const cb = pfvMk("input");
   cb.type = "checkbox";
@@ -2544,7 +2550,7 @@ function pfvNetworkForm(rec) {
   cb.onchange = () => { v.egress_open = cb.checked; pfvChanged(rec, "egress_open"); };
   pfvReg(rec, "egress_open", cb);
   const t = pfvMk("span", "pfv-check-t", "Allow any public website");
-  t.append(pfvMk("span", "pfv-check-d", "Private, tailnet and host addresses stay blocked either way."));
+  t.append(pfvMk("span", "pfv-check-d", !host ? "Private, tailnet and host addresses stay blocked either way." : v.egress_open ? PFV_NET_HOST_ON : PFV_NET_HOST));
   lab.append(cb, t);
   const out = [lab];
   const err = pfvFerr(rec, "egress_open");
@@ -2553,7 +2559,7 @@ function pfvNetworkForm(rec) {
     pfvBad(rec, cb, words);
     out.push(words);
   }
-  if (v.egress_open) out.push(pfvMk("p", "pfv-consq", "The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity."));
+  if (v.egress_open && !host) out.push(pfvMk("p", "pfv-consq", "The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity."));
   return out;
 }
 

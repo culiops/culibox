@@ -7191,6 +7191,8 @@ test("a copy that runs on this machine lists its credentials, asks with their na
   pickTier(t, "host");
   assert.deepStrictEqual(texts(rootOf(t), "pfv-label"), ["Cloud and tokens", "Agent", "Advanced"], "the list is what the copy will have: no folders, no websites");
   assert.deepStrictEqual(cloudNames(t), inBox, "the same credentials as in a box");
+  assert.match(rootOf(t).textContent, /For grafana\.acme\.example\.com/);
+  assert.doesNotMatch(rootOf(t).textContent, /Reaches/, "nothing on Host holds a token to its hosts");
   typeName(t, "aws-host");
   const asked = recordAsks(t, false);
   await btn(t, "Create copy").click();
@@ -9605,6 +9607,87 @@ test("no button where the tier is not the user's to change here, or there is no 
   await none.box.pfvShow("infra-terraform");
   assert.ok(lineNode(none));
   assert.strictEqual(boxBtn(none), undefined, "there is no Box to open it on");
+});
+
+// The switch under the rows says what a box's list does; a project that stays on Host has no list and no box, so it says that instead.
+const NET_BOX = "Private, tailnet and host addresses stay blocked either way.";
+const NET_BOX_ON = "The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity.";
+const NET_HOST = "Host limits no website. Ticking this makes New session open on Box.";
+const NET_HOST_ON = "Host limits no website. Saving this makes New session open on Box.";
+const netLines = (t) => texts(blockOf(t, "access"), "pfv-check-d").concat(texts(blockOf(t, "access"), "pfv-consq"));
+const withDrops = (t) => {
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_drops: ["DOCKER_HOST (box only)"] }) : p));
+  return t;
+};
+
+test("Allow any public website on a project that stays on Host: one line says Host limits none and what the tick does, and the save does it", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.deepStrictEqual(netLines(t), [NET_HOST]);
+  tick(t, "egress_open", true);
+  assert.deepStrictEqual(netLines(t), [NET_HOST_ON], "no claim that a tick opens what is open already");
+  await saveBlock(t, "access");
+  assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].egress_open], ["box", true], "what the line said");
+  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
+  // Without a credential it is the same: Host limits none.
+  const bare = hostInfra();
+  await bare.box.pfvShow("infra-terraform");
+  edit(bare, "access");
+  assert.deepStrictEqual(netLines(bare), [NET_HOST]);
+});
+
+test("Allow any public website keeps a box's words where a box is what New session opens: a Box project, and one something keeps off Host", async () => {
+  for (const [t, name] of [[cloudPage(), "aws-ops"], [withDrops(withToken()), "infra-terraform"]]) {
+    await t.box.pfvShow(name);
+    edit(t, "access");
+    tick(t, "egress_open", true);
+    assert.deepStrictEqual(netLines(t), [NET_BOX, NET_BOX_ON], name);
+  }
+});
+
+test("Access in edit follows the credentials in the form: the line comes with the first one, before Save, and goes with the last", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.strictEqual(lineNode(t), undefined, "none yet");
+  clickBtn(blockOf(t, "access"), "Cancel");
+  await addToken(t);
+  assert.ok(lineNode(t), "said before Save");
+  assert.match(rowFor(t, "access", "Token", "grafana-prod").textContent, /For grafana\.acme\.example\.com/, "in the row's words too");
+  assert.strictEqual(boxBtn(t).disabled, true, "the button waits for the form");
+  assert.strictEqual(t.box.puts.length, 0);
+  byText(rowFor(t, "access", "Token", "grafana-prod"), "button", "Remove")[0].click();
+  assert.strictEqual(lineNode(t), undefined, "the form holds none again");
+  // One that holds a credential, with its removal pending.
+  const held = withToken();
+  await held.box.pfvShow("infra-terraform");
+  edit(held, "access");
+  assert.ok(lineNode(held));
+  byText(rowFor(held, "access", "Token", "grafana-prod"), "button", "Remove")[0].click();
+  assert.strictEqual(lineNode(held), undefined);
+  // The first credential of a project that names no tier moves it to Box: "opens on Host" would be false.
+  const bare = bareInfra();
+  await addToken(bare);
+  assert.strictEqual(lineNode(bare), undefined);
+  assert.strictEqual(boxBtn(bare), undefined);
+});
+
+test("a project saved as Host that something else keeps on Box is asked with its first credential: its box gets a list", async () => {
+  const t = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
+  await addSandbox(t);
+  assert.strictEqual(t.box.keepPosts.length, 1);
+  assert.ok(keepPanelOf(t));
+  await keepClick(t, "Save with 2 websites");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].egress_allow], ["box", ["pypi.org", "files.pythonhosted.org"]], "websites need Box named");
+  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
+  // Without them nothing needs the tier changed.
+  const w = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
+  await addSandbox(w);
+  await keepClick(w, "Save without them");
+  assert.deepStrictEqual([w.box.puts[0].runtime, w.box.puts[0].egress_allow, w.box.puts[0].aws_connections], ["host", undefined, ["sandbox"]]);
+  assert.deepStrictEqual(movedLines(w), []);
 });
 
 test("Websites of a Host project claims no list: the same words with credentials and without", async () => {

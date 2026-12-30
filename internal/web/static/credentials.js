@@ -3867,7 +3867,7 @@ function credUseKeepBound(p) {
 
 // credUseKeepStart: the pick was made. When the project holds no credential yet, read it and ask which websites its box reached
 // (keephosts.js): adding the connection would cut its network to the built-in list. st.keep is the question's state (loading,
-// ready, failed, skip); a pick of a project that is bound already, an egress_open one, or one that stays on Host has none. A failed
+// ready, failed, skip); a pick of a project that is bound already, an egress_open one, or one that opens on Host has none. A failed
 // ask never blocks the add. Draws the panel in place when the answer is in.
 function credUseKeepStart(st) {
   st.keep = null;
@@ -3880,7 +3880,7 @@ function credUseKeepStart(st) {
     try {
       const doc = await api("/api/profiles/" + encodeURIComponent(name));
       const body = credBindBody(doc, st.conn);
-      if (!body || !keepTrigger(doc, body)) { k.state = "skip"; return; }
+      if (!body || !keepTrigger(doc, body, row)) { k.state = "skip"; return; }
       delete body.rev;
       delete body.schema;
       const model = keepModel(await keepFetch(name, body));
@@ -3909,9 +3909,13 @@ async function credUseAdd(st, hosts) {
   let then = "";
   try {
     const doc = await api(path);
+    const row = (st.profiles || []).find((p) => p.name === profile);
     let body = credBindBody(doc, st.conn);
-    // The websites are for the list a box gets: a project that is on Host by now has none.
-    if (body && body.runtime === "box" && Array.isArray(hosts) && hosts.length) body = keepMerge(body, hosts);
+    // The websites are for the list a box gets: a project that opens on Host by now has none. One saved as Host that something else opens
+    // on Box (pfHostLock) gets them, and is saved as Box with them: the server takes websites on no other tier.
+    if (body && (body.runtime === "box" || pfHostLock(row).length > 0) && Array.isArray(hosts) && hosts.length) {
+      body = credAutoBox(keepMerge(body, hosts), credHostKeeps(doc));
+    }
     if (!body) {
       st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
     } else if ((doc.aws_connections || []).includes(st.conn)) {
@@ -3919,7 +3923,6 @@ async function credUseAdd(st, hosts) {
     } else {
       await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
       saved = true;
-      const row = (st.profiles || []).find((p) => p.name === profile);
       if (body.runtime === "host") {
         // It stays on Host: say what that means for the connection, unless something else opens it on Box anyway (pfHostLock).
         if (pfHostLock(row).length === 0) then = profile + " opens on Host, where credentials are the default, not a limit.";
