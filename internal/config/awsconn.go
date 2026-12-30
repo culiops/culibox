@@ -13,7 +13,7 @@ import (
 )
 
 // AWSConnection is a host-owned, named AWS binding. The host says which source
-// profile and role it is; a boxed profile only chooses connections by name, and
+// profile and role it is; a profile only chooses connections by name, and
 // one session may bind several. The binding is embedded so config.json stays flat:
 // {"name":"a","source_profile":"p","role_arn":"…","region":"…"}.
 type AWSConnection struct {

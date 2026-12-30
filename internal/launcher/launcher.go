@@ -373,13 +373,13 @@ type storedOutside interface {
 }
 
 // unresolvedSecret is the refusal for a declared secret that resolved to
-// nothing: ErrSecretUnresolved, with the store's case spelled out. A service
-// token binds only a profile whose runtime is set to box (config
-// validateTokens), so any other profile is told to set it.
-func (l *AgentLauncher) unresolvedSecret(name string, boxProfile bool) error {
+// nothing: ErrSecretUnresolved, with the store's case spelled out. tierStored
+// says the profile's stored runtime is box or host: a service token binds only
+// then (config validateTokens), so a profile with none is told to set one.
+func (l *AgentLauncher) unresolvedSecret(name string, tierStored bool) error {
 	token := "or give the profile a service token instead"
-	if !boxProfile {
-		token = "or set the profile to run in a Box and give it a service token instead"
+	if !tierStored {
+		token = "or set the profile to run in a Box or on Host and give it a service token instead"
 	}
 	if so, ok := l.secrets.(storedOutside); ok && so.StoredOutsideSources(name) {
 		return fmt.Errorf(`%w: %q is a Stored value, but the credential store is not one of the configured secret_sources. Add {"type": "store"} to secret_sources in config.json and restart CuliBox, %s`, ErrSecretUnresolved, name, token)
@@ -1165,7 +1165,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 			return nil, nil, fmt.Errorf("launcher: resolving secret %q for agent %q: %w", name, cfg.Name, err)
 		}
 		if !ok {
-			return nil, nil, l.unresolvedSecret(name, cfg.Runtime == config.RuntimeBox)
+			return nil, nil, l.unresolvedSecret(name, cfg.Runtime == config.RuntimeBox || cfg.Runtime == config.RuntimeHost)
 		}
 		env[name] = v
 		names.Secrets = append(names.Secrets, name)

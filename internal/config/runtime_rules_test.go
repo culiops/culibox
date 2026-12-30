@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// assertRuntimeBoxText pins the wording of a refusal that asks for runtime: box: the sentence ends at "(set it explicitly)" and
-// no longer carries the old "host tier cannot contain credentials" tail (#414: wording only, no rule change).
+// assertRuntimeBoxText pins the wording of a refusal that asks for a stored tier: "runtime: box or host" for the bindings, since a
+// project saved as Host may hold credentials (changes #414), and "runtime: box" for websites. The sentence ends at "(set it
+// explicitly)" and no longer carries the old "host tier cannot contain credentials" tail.
 func assertRuntimeBoxText(t *testing.T, err error, want string) {
 	t.Helper()
 	if !strings.Contains(err.Error(), want) {
