@@ -729,6 +729,8 @@ function pfcCloudRows(rec, c, list) {
     }));
   }
   named("Token", "token", "tokens", v.tokens, stTokensToSend(pfcLive(v.tokens).map((e) => e.name)) || []);
+  // Where the stored tokens' variables are also set, on a Host project (pfv-leftover.js).
+  list.append(...loNodes(pfvState.name, c.doc));
 }
 
 // pfcAwsSub: the line under a connection in the picker: where it is, then what it can do.

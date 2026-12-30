@@ -601,7 +601,8 @@ const pfvHasCls = (n, cls) => !!n && typeof n.className === "string" && n.classN
 
 // pfvDrawAccess: the Access block's body (spec §8): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
 // each grant one line: its name, its tag, then what it can do, or "Not found in Credentials" in red with Remove (the server refuses
-// every save until it goes), and the old-style AWS setting's "Move to a saved connection". Then, on a Host project with credentials,
+// every save until it goes), and the old-style AWS setting's "Move to a saved connection". Under the tokens of a Host project, where
+// their variables are also set (pfv-leftover.js). Then, on a Host project with credentials,
 // what Host means for them and the way to Box (pfv-cloud.js pfcHostCredsNodes), and "+ Add access".
 function pfvDrawAccess(b, known) {
   const body = pfvMk("div", "pfv-body");
@@ -643,6 +644,7 @@ function pfvDrawAccess(b, known) {
       }
       vals.append(p);
     }
+    if (r.kind === "Tokens") vals.append(...loNodes(pfvState.name, pfvState.doc));
     row.append(vals);
     rows.append(row);
   }
@@ -929,6 +931,7 @@ async function pfvShow(name) {
   }
   if (seq !== pfvSeq) return;
   if (same && pfvState.openBlock) return; // a block was opened while this was out
+  loShown(pick, doc); // before any draw: a show that redraws nothing asks too
   // The edit a forced close kept of this profile comes back, drawn from what was typed (the read above showed the profile is there).
   if (pfvKept && pfvKept.name === pick) {
     // Unless the window crossed to a phone again while it was read: the page is gone, and a form drawn on it (a folder picker puts

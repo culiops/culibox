@@ -4268,6 +4268,12 @@
   /* Open on Box instead, under the line about a Host project's credentials (the same .pfv-tnote): it belongs to that line, so 8px, not 12. */
   #page-host > #settings-modal.as-page #pfv .pfv-onbox { display: flex; width: fit-content; margin-top: 8px; }
   #page-host > #settings-modal.as-page #pfv .pfv-onbox + .pfv-check { margin-top: 12px; }
+  /* Where a Host project's keys are also set (pfv-leftover.js): quiet lines under the token names. In edit they are a row of their own
+     after the token rows, so they start where the names do: past the kind column and its 16px gap. */
+  #page-host > #settings-modal.as-page #pfv .pfv-leftover { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+  #page-host > #settings-modal.as-page #pfv .pfv-leftover:empty { display: none; }
+  #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-leftover { padding-left: 88px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-leftover .pfv-link { margin-left: 4px; font-size: var(--t-sm); line-height: var(--lh-sm); }
   /* + Add access / + Add folder or domain is the kit's .link-add.t-sm (§C2): 400 12/18, no padding, no radius (the .pfv-link look above is the
      accent button it is not). Under the helper line of an empty block it is 10px down: `.m2-bc` gap 2 + `.m2-add` margin-top 8 (§B2). */
   #page-host > #settings-modal.as-page #pfv .pfv-add { display: block; width: fit-content; margin-top: 12px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }
@@ -4751,6 +4757,7 @@
      never sit on an input. A variable's value goes under its name, a definition under its term. */
   @container (max-width: 440px) {
     #page-host > #settings-modal.as-page #pfv .pfv-row { grid-template-columns: 52px minmax(0, 1fr); }
+    #page-host > #settings-modal.as-page #pfv .pfv-rows > .pfv-leftover { padding-left: 0; }
     /* The 52px column here has no room for a glyph or an indent: the words stay, the glyph steps aside. */
     #page-host > #settings-modal.as-page #pfv .pfv-k .ui-icon { display: none; }
     #page-host > #settings-modal.as-page #pfv .pfv-k:not(.has-ic) { padding-left: 0; }

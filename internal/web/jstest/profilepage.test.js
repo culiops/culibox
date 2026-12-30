@@ -146,7 +146,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, vmChecks: [], countGets: 0, repos: [], currentPage: () => "settings-modal", openedHome: [], choices: [], toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
+    withPending: PENDING.withPending, vmChecks: [], countGets: 0, repos: [], currentPage: () => "settings-modal", openedHome: [], choices: [], toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [], loGets: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -159,6 +159,11 @@ function page(over) {
       const method = (opt && opt.method) || "GET";
       // What boxes keep for the profile (keptview.js): nothing here, and not a call these tests count.
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
+      // Where a Host project's keys are also set (pfv-leftover.js): the test's own answer (nothing by default), and not a call these tests count.
+      if (method === "GET" && /^\/api\/profiles\/[^/]+\/leftovers$/.test(p)) {
+        box.loGets.push(p);
+        return box.leftovers ? box.leftovers(p) : { found: [], server: [], unread: [], capped: false };
+      }
       // How many branches came home (camehomepage.js): the test's own answer, and not a call these tests count.
       if (method === "GET" && p === "/api/came-home") { box.countGets++; return { repos: box.repos }; }
       // The folder check (the Folder block's "· git repo"): the test's own answer, null unless it gives one, and not a call these tests count.
@@ -227,7 +232,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js", "appsmodel.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-leftover.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js", "appsmodel.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   // The Came home page itself has its own tests (camehomepage.test.js); here a link to it records where it goes.
   box.openCameHome = (name, o) => { box.openedHome.push([name, (o && o.at) || ""]); return true; };
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -9607,6 +9612,98 @@ test("no button where the tier is not the user's to change here, or there is no 
   await none.box.pfvShow("infra-terraform");
   assert.ok(lineNode(none));
   assert.strictEqual(boxBtn(none), undefined, "there is no Box to open it on");
+});
+
+// --- leftover keys beside the token (design 2026-12-30, Part 3; pfv-leftover.js has the words and when it asks) ----------------------
+const LEFT = { found: [{ name: "GRAFANA_TOKEN", file: "~/.zshrc", path: "/home/you/.zshrc", line: 12 }], server: [], unread: [], capped: false };
+const LEFT_TEXT = "GRAFANA_TOKEN is also set in ~/.zshrc:12. Delete that line to use only this one.";
+const leftNodes = (t) => byCls(t.els["pfv-in"], "pfv-leftover").filter((n) => n.children.length > 0);
+const leftText = (t) => texts(t.els["pfv-in"], "pfv-leftover").join("");
+const withLeftover = (over, doc) => {
+  const t = withToken(Object.assign({ copyPath: (p) => { t.box.copied.push(p); } }, over), doc);
+  t.box.leftovers = () => LEFT;
+  return t;
+};
+
+test("Access of a Host project names the file that still sets its key, under the token and before the Host line", async () => {
+  const t = withLeftover({}, { tokens: ["grafana-prod", "k8s-ro"] });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.deepStrictEqual(t.box.loGets, ["/api/profiles/infra-terraform/leftovers"]);
+  assert.strictEqual(leftNodes(t).length, 1);
+  const node = leftNodes(t)[0];
+  // In the Tokens row, after its names; the rows come before the Host line.
+  const row = node.parent.parent;
+  assert.strictEqual(texts(row, "pfv-ak")[0], "Tokens");
+  assert.strictEqual(node.parent.children[node.parent.children.length - 1], node);
+  assert.strictEqual(node.parent.children.length, 3);
+  const kids = lineNode(t).parent.children;
+  assert.ok(kids.indexOf(row.parent) >= 0 && kids.indexOf(row.parent) < kids.indexOf(lineNode(t)));
+  assert.strictEqual(texts(node, "pfv-hint")[0], LEFT_TEXT + "Copy");
+  clickBtn(node, "Copy");
+  assert.deepStrictEqual(t.box.copied, ["/home/you/.zshrc:12"]);
+});
+
+test("Access in edit has the lines right after the last token row, before the folders and the Host line", async () => {
+  const t = withLeftover({}, { tokens: ["grafana-prod", "k8s-ro"] });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  edit(t, "access");
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "folder" }) !== false, true);
+  assert.strictEqual(leftNodes(t).length, 1);
+  const list = byCls(blockOf(t, "access"), "pfv-rows")[0].children;
+  const at = list.indexOf(leftNodes(t)[0]);
+  assert.deepStrictEqual(list.map((n) => (hasCls("pfv-leftover")(n) ? "leftover" : texts(n, "pfv-k")[0])), ["Token", "Token", "leftover", "Folder"]);
+  assert.strictEqual(at, 2);
+  const kids = byCls(blockOf(t, "access"), "pfv-rows")[0].parent.children;
+  assert.ok(kids.indexOf(byCls(blockOf(t, "access"), "pfv-rows")[0]) < kids.indexOf(lineNode(t)));
+  assert.strictEqual(t.box.loGets.length, 1, "neither opening the block nor a repaint of it asks again");
+});
+
+test("it asks once while the project stays on screen and again when it is shown anew; a Box project is never asked about", async () => {
+  const t = withLeftover();
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  t.box.pfvRender();
+  t.box.pfvRender();
+  assert.strictEqual(t.box.loGets.length, 1);
+  assert.match(leftText(t), /also set in/);
+  // Shown again with nothing changed, so nothing is redrawn: the key is gone, and so is its line.
+  t.box.leftovers = () => ({ found: [], server: [], unread: [], capped: false });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 2);
+  assert.strictEqual(leftNodes(t).length, 0);
+  await t.box.pfvShow("aws-ops");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 2, "a Box project with tokens");
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 3);
+});
+
+test("a leftover answer for the project the user left is not drawn on the one now on screen", async () => {
+  const t = withLeftover();
+  let release;
+  t.box.leftovers = () => new Promise((r) => { release = () => r(LEFT); });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  await t.box.pfvShow("aws-ops");
+  release();
+  await settleN();
+  assert.strictEqual(leftNodes(t).length, 0);
+  assert.doesNotMatch(t.els["pfv-in"].textContent, /also set in/);
+});
+
+test("Open on Box instead takes the leftover lines away with the Host line", async () => {
+  const t = withLeftover();
+  t.box.rowFor = (d) => Object.assign({}, PROFILES[2], { name: d.name, runtime: d.runtime, tokens: d.tokens, network: "allowlist" });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(leftNodes(t).length, 1);
+  assert.strictEqual(await boxBtn(t).click(), true);
+  assert.strictEqual(leftNodes(t).length, 0);
+  assert.strictEqual(t.box.loGets.length, 1);
 });
 
 // The switch under the rows says what a box's list does; a project that stays on Host has no list and no box, so it says that instead.

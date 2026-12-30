@@ -78,6 +78,8 @@ const NEW_GLOBALS = {
   "camehome.js": { cameHomeModel: "function", cameHomeRow: "function", cameHomeMenuItems: "function", cameHomeNotHome: "function", cameHomeRead: "function",
     cameHomeNewest: "function", cameHomeReload: "function", cameHomeIsClone: "function", cameHomeBringHome: "function", cameHomeOverride: "function" },
   "keptview.js": { keptHost: "function", keptReload: "function" },
+  // profilepage.js and pfv-cloud.js call these bare.
+  "pfv-leftover.js": { loLines: "function", loNodes: "function", loShown: "function", loLoad: "function" },
   // app.js (chStart, chOnSessions, chProfiles), camehome.js (chShows, chPaint, chCountRead), profilepage.js (chProjectLine), safetyhome.js, palette.js.
   "camehomepage.js": { openCameHome: "function", chShows: "function", chPaint: "function", chCountRead: "function", chStart: "function", chOnSessions: "function",
     chProfiles: "function", chProjectLine: "function" },
