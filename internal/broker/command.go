@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/culiops/culibox/internal/config"
@@ -45,6 +46,12 @@ const maxCommandNames = 16
 // maxCommandBody bounds the request's body: a folder's path (4096 bytes on Linux,
 // and JSON may write one as six) and the names.
 const maxCommandBody = 32 << 10
+
+// commandReplyTime is how long the reply may take once a value is read. The
+// server's own write limit runs from the request on, and a value can take longer
+// than that: the Mac's Keychain waits for a click. The reply would then be lost
+// after the row said that the token was given.
+const commandReplyTime = 30 * time.Second
 
 // commandLockedMsg is what a command reads when the store is locked. Not
 // storeLockedMsg: the one who runs a command is the operator.
@@ -173,6 +180,9 @@ func (b *Broker) serveCommand(w http.ResponseWriter, r *http.Request) {
 	reply := CommandReply{Project: project, Tokens: make([]hosthelper.Token, len(entries))}
 	for i, e := range entries {
 		value, err := b.resolve.Resolve(e.Value)
+		// After each read, so that a refusal arrives too. A writer without a
+		// deadline to set goes on with what it has.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(commandReplyTime))
 		if errors.Is(err, credref.ErrLocked) {
 			denied := rows[i]
 			denied.Outcome, denied.Error = OutcomeStoreLocked, commandLockedMsg

@@ -394,6 +394,53 @@ func TestCommandClientThatLeft(t *testing.T) {
 	}
 }
 
+// A value can take longer to read than the server gives a reply: the Mac's
+// Keychain waits for a click. The reply still arrives, whatever the user clicked:
+// the tokens, which the record says were given, or the reason there are none.
+func TestCommandSlowValueKeepsItsReply(t *testing.T) {
+	r := startCommand(t, inProject("marketing", cmdTokens()...))
+	l := listenCommand(shortDir(t), "linux")
+	if l == nil {
+		t.Fatal("no listener")
+	}
+	sock := l.Addr().String()
+	const limit = 50 * time.Millisecond
+	srv := &http.Server{Handler: r.b.Handler(), BaseContext: BaseContext, WriteTimeout: limit}
+	r.b.SetResolver(resolverFunc(func(ref config.KeyRef) ([]byte, error) {
+		time.Sleep(4 * limit)
+		return r.Resolve(ref)
+	}))
+	go srv.Serve(l)
+	t.Cleanup(func() { srv.Close() })
+	const body = `{"cwd":"/srv/app","names":["openai","telegram"]}`
+
+	code, _, text := sendTo(t, sock, http.MethodPost, "/v1/command/tokens", "", body)
+	var got CommandReply
+	if err := json.Unmarshal([]byte(text), &got); err != nil || code != http.StatusOK || len(got.Tokens) != 2 || got.Tokens[1].Value != cmdValues["CMD_TG"] {
+		t.Fatalf("status %d, %d tokens, %v", code, len(got.Tokens), err)
+	}
+	if rows := r.rec.snapshot(); len(rows) != 2 {
+		t.Fatalf("rows %+v", rows)
+	}
+
+	r.mu.Lock()
+	r.fails["CMD_TG"] = &secretstore.UnavailableError{Kind: secretstore.KindAccess, Reason: "denied"}
+	r.mu.Unlock()
+	code, _, text = sendTo(t, sock, http.MethodPost, "/v1/command/tokens", "", body)
+	r.wantRefused(t, code, text, http.StatusServiceUnavailable, commandUnavailableMsg(secretstore.KindAccess))
+}
+
+// A writer that has no deadline to set still gets the tokens.
+func TestCommandReplyWithoutAWriteDeadline(t *testing.T) {
+	r := startCommand(t, inProject("marketing", cmdTokens()...))
+	req := httptest.NewRequest(http.MethodPost, "/v1/command/tokens", strings.NewReader(`{"cwd":"/srv/app","names":["openai"]}`))
+	w := httptest.NewRecorder()
+	r.b.Handler().ServeHTTP(w, req.WithContext(BaseContext(&commandListener{})))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), cmdValues["CMD_OA"]) {
+		t.Fatalf("status %d", w.Code)
+	}
+}
+
 // The reader is the user at a terminal, not a program in a box: the words say
 // what the user does. The row keeps the whole reason, as for a session.
 func TestCommandUnavailableStore(t *testing.T) {

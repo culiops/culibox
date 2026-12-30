@@ -181,7 +181,7 @@ func TestCommandProjectRefusedWhileProfilesAreNewer(t *testing.T) {
 // A ticked name that no token has is a refusal, as it is for a session: never
 // the rest of the list as if it were all.
 func TestCommandProjectWithATokenNobodyDefines(t *testing.T) {
-	const want = `app uses the token "gone", which is not in Credentials any more; add it there again, or remove it from the project's Access`
+	const want = `app uses the token "gone", which CuliBox does not find in Credentials; open Credentials to see why before you add it again or remove it from the project's Access`
 	root := cmdRoot(t)
 	app := config.AgentConfig{Name: "app", Bin: "claude", Runtime: config.RuntimeHost, DefaultCwd: root, Tokens: []string{"openai"}}
 	ticked, forGitHub := app, app

@@ -55,7 +55,7 @@ func (l *AgentLauncher) CommandProject(name, cwd string) (project string, tokens
 	tokens, _, err = l.tokensOf(cfg)
 	var gone tokenGoneError
 	if errors.As(err, &gone) {
-		err = fmt.Errorf("%s uses the token %q, which is not in Credentials any more; add it there again, or remove it from the project's Access", cfg.Name, gone.token)
+		err = fmt.Errorf("%s uses the token %q, which CuliBox does not find in Credentials; open Credentials to see why before you add it again or remove it from the project's Access", cfg.Name, gone.token)
 	}
 	if err != nil {
 		return cfg.Name, nil, err
