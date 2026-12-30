@@ -224,6 +224,11 @@ func (m *Manager) restartConsent(s *Session) error {
 	if !ok || s.Runtime != config.RuntimeHost || (!s.hostAckSaved && s.hostAckKinds == nil) {
 		return nil
 	}
+	// Where no start at all can go ahead, that is the answer: what follows would
+	// send the person to fix a file or to New session, and neither helps (#291).
+	if err := m.spawnRefusal(); err != nil {
+		return err
+	}
 	guard, err := dr.HostGuardrailFor(s.Agent)
 	if err != nil {
 		return err
@@ -238,7 +243,7 @@ func (m *Manager) restartConsent(s *Session) error {
 		return nil
 	case !saved:
 		if why := m.unknownSaved(s.Agent); why != "" {
-			return refusal(why + ". Fix the file and restart CuliBox, or start it from New session and pick Host.")
+			return m.unknownSavedRefusal(why)
 		}
 		return refusal(s.Agent + " is no longer saved as Host, so it does not start there with its credentials by itself. Start it from New session.")
 	}

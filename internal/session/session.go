@@ -434,21 +434,36 @@ func (m *Manager) savedAsHost(agent string) bool {
 	return ok && sr.SavedOnHost(agent)
 }
 
-// UnreadProfilesResolver is implemented by launchers that say which
-// profiles.json could not be read ("" when it was). SavedOnHost is false for
-// every project then, and a refusal must not claim that one was saved as Box.
+// UnreadProfilesResolver is implemented by launchers that know that
+// profiles.json could not be read. SavedOnHost is false for every project then,
+// and a refusal must not claim that one was saved as Box. SavedTierUnknown is
+// true for a project that config.json has on Host.
 type UnreadProfilesResolver interface {
-	ProfilesUnread() string
+	ProfilesUnread() bool
+	SavedTierUnknown(agent string) bool
 }
 
 // unknownSaved is why agent's project is not taken as saved as Host when it is
-// not known what it is saved as; "" when the projects were read.
+// not known what it is saved as; "" when the projects were read. It names the
+// file only: the browser gets it, and CuliBox's log has the path.
 func (m *Manager) unknownSaved(agent string) string {
-	ur, ok := m.launcher.(UnreadProfilesResolver)
-	if !ok || ur.ProfilesUnread() == "" {
+	if ur, ok := m.launcher.(UnreadProfilesResolver); !ok || !ur.ProfilesUnread() {
 		return ""
 	}
-	return "CuliBox could not read " + ur.ProfilesUnread() + ", so it cannot tell whether " + agent + " is still saved as Host"
+	return "CuliBox could not read profiles.json, so it cannot tell whether " + agent + " is still saved as Host"
+}
+
+// unknownSavedRefusal refuses a start or a Restart for why (unknownSaved), with
+// what there is to do about it. Without boxes New session has no card to pick
+// Host on.
+func (m *Manager) unknownSavedRefusal(why string) error {
+	m.mu.Lock()
+	boxes := m.boxes
+	m.mu.Unlock()
+	if boxes == nil {
+		return refusal(why + ". Fix the file and restart CuliBox.")
+	}
+	return refusal(why + ". Fix the file and restart CuliBox, or start it from New session and pick Host.")
 }
 
 // BoxOnlyOptionResolver is implemented by launchers that know which box-only
@@ -2763,16 +2778,23 @@ func (m *Manager) spawnResume(spec launcher.SpawnSpec, plan resumePlan) (*Sessio
 	return s, err
 }
 
+// spawnRefusal is why the launcher refuses every start now, nil when it does
+// not or cannot say.
+func (m *Manager) spawnRefusal() error {
+	if r, ok := m.launcher.(interface{ SpawnRefusal() error }); ok {
+		return r.SpawnRefusal()
+	}
+	return nil
+}
+
 // spawn is Spawn's body; st times the phases it runs and learns the session id
 // and the tier once they are known. plan is what it demands of spec.Resume.
 func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
-	if r, ok := m.launcher.(interface{ SpawnRefusal() error }); ok {
-		if err := r.SpawnRefusal(); err != nil {
-			return nil, err
-		}
+	if err := m.spawnRefusal(); err != nil {
+		return nil, err
 	}
 	if spec.ParentID != "" { // the seat too, when only the id was given: the parent can be replaced before the end of this
 		m.mu.Lock()
@@ -2857,6 +2879,11 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			// pair an earlier "saved as Host" with credentials a Box save added.
 			saved := m.savedAsHost(spec.Agent)
 			if (len(drops) > 0 || (len(guard) > 0 && !saved)) && !spec.HostDropsAck {
+				// Not known, the project is not said to be saved as anything, and the
+				// refusal names the file.
+				if ur, ok := m.launcher.(UnreadProfilesResolver); ok && ur.SavedTierUnknown(spec.Agent) {
+					return nil, m.unknownSavedRefusal(m.unknownSaved(spec.Agent))
+				}
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
 			if !saved && addsKinds(guard, plan.Acked) {

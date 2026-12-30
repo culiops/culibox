@@ -135,24 +135,30 @@ func TestLauncherSavedOnHost(t *testing.T) {
 
 // While profiles.json cannot be read, for any reason, the launcher holds
 // config.json's projects as they were before the user changed them: none of them
-// counts as saved as Host, since the user may have set it to Box since.
+// counts as saved as Host, since the user may have set it to Box since. The ones
+// config.json has on Host are those whose saved tier is not known.
 func TestLauncherSavedOnHostWhileTheProjectsAreUnread(t *testing.T) {
 	for name, parseErr := range map[string]error{
 		"a file that reads": nil,
 		"a damaged file":    errors.New("invalid character"),
 		"a newer file":      fmt.Errorf("%w: profiles.json", datacompat.ErrNewer),
 	} {
-		l := New([]config.AgentConfig{{Name: "h", Bin: "claude", Runtime: config.RuntimeHost}}, fakeResolver{}, nil)
-		l.SetProfilesUnread("/data/profiles.json", parseErr)
-		path := ""
-		if parseErr != nil {
-			path = "/data/profiles.json"
-		}
-		if got := l.SavedOnHost("h"); got != (parseErr == nil) {
+		l := New([]config.AgentConfig{
+			{Name: "h", Bin: "claude", Runtime: config.RuntimeHost},
+			{Name: "b", Bin: "claude", Runtime: config.RuntimeBox},
+		}, fakeResolver{}, nil)
+		l.SetProfilesUnread(parseErr)
+		unread := parseErr != nil
+		if got := l.SavedOnHost("h"); got == unread {
 			t.Errorf("%s: SavedOnHost = %v", name, got)
 		}
-		if got := l.ProfilesUnread(); got != path {
-			t.Errorf("%s: ProfilesUnread = %q, want %q", name, got, path)
+		if got := l.ProfilesUnread(); got != unread {
+			t.Errorf("%s: ProfilesUnread = %v", name, got)
+		}
+		for agent, want := range map[string]bool{"h": unread, "b": false, "missing": false} {
+			if got := l.SavedTierUnknown(agent); got != want {
+				t.Errorf("%s: SavedTierUnknown(%q) = %v, want %v", name, agent, got, want)
+			}
 		}
 	}
 }

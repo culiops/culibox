@@ -11,6 +11,7 @@ import (
 
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
+	"github.com/culiops/culibox/internal/datacompat"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/pastsessions"
 )
@@ -32,7 +33,8 @@ type savedProject struct {
 	whileResolve func() // runs once, as a start resolves the bindings
 	atGate       func() // runs once, as a start reaches its Host gate
 	deleted      bool
-	unread       string // the profiles.json that could not be read
+	unread       bool  // profiles.json could not be read: saved is what config.json says
+	refusal      error // the launcher's SpawnRefusal
 }
 
 func unknownProject(name string) error {
@@ -72,13 +74,25 @@ func (p *savedProject) save(saved bool, guard, drops []string) {
 func (p *savedProject) SavedOnHost(string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.saved && p.unread == ""
+	return p.saved && !p.unread
 }
 
-func (p *savedProject) ProfilesUnread() string {
+func (p *savedProject) ProfilesUnread() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.unread
+}
+
+func (p *savedProject) SavedTierUnknown(string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.saved && p.unread
+}
+
+func (p *savedProject) SpawnRefusal() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refusal
 }
 
 func (p *savedProject) HostGuardrailFor(name string) ([]string, error) {
@@ -176,24 +190,70 @@ func TestRestartOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 }
 
 // After a start of CuliBox that could not read profiles.json, a session that
-// relied on the saved tier is not restarted, and the refusal does not claim that
-// the project was saved as Box. A new start takes the person's pick.
+// relied on the saved tier is not restarted, and neither refusal claims that the
+// project was saved as Box or asks for more than the person can do. A new start
+// takes the person's pick. Without boxes there is no New session pick to send.
 func TestHostStartsWhileTheProjectsAreUnread(t *testing.T) {
+	const why = "CuliBox could not read profiles.json, so it cannot tell whether p is still saved as Host. Fix the file and restart CuliBox"
+	for name, tc := range map[string]struct {
+		noBoxes bool
+		want    string
+	}{
+		"with boxes":    {false, why + ", or start it from New session and pick Host."},
+		"without boxes": {true, why + "."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSavedProject(true, tokenGuard, nil)
+			h := ownLoginHarness(t, p)
+			if tc.noBoxes {
+				h.m.SetBoxes(nil)
+			}
+			old := exitedSession(t, h.m, hostSpec(t))
+			p.unread = true
+			_, err := h.m.Restart(old.ID, "")
+			refusedStart(t, h.m, old, err, tc.want)
+
+			_, err = h.m.Spawn(hostSpec(t))
+			if err == nil || err.Error() != tc.want || !errors.Is(err, box.ErrUnboxableWorkspace) {
+				t.Fatalf("a start without the pick: %v\nwant  %q", err, tc.want)
+			}
+			spec := hostSpec(t)
+			spec.HostDropsAck = true
+			exitedSession(t, h.m, spec)
+			if got := savedFlags(auditOf(h)); !slices.Equal(got, []bool{true, false}) {
+				t.Fatalf("rows saved = %v, want the first start by the save, the last picked at start", got)
+			}
+		})
+	}
+}
+
+// A project that config.json does not have on Host was not taken as saved as Host
+// before either: its start says what it always did.
+func TestHostStartOfABoxProjectWhileTheProjectsAreUnread(t *testing.T) {
+	p := newSavedProject(false, tokenGuard, nil)
+	h := ownLoginHarness(t, p)
+	p.unread = true
+	_, err := h.m.Spawn(hostSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "host_drops_bindings") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A profiles.json of a newer CuliBox refuses every start, and a Restart says that
+// first: there is nothing to fix in the file, and New session is refused too.
+func TestRestartWhileProfilesAreFromANewerCuliBox(t *testing.T) {
 	p := newSavedProject(true, tokenGuard, nil)
 	h := ownLoginHarness(t, p)
 	old := exitedSession(t, h.m, hostSpec(t))
-	p.unread = "/data/profiles.json"
+	newer := launcher.ProfilesNewerGate(fmt.Errorf("%w: /data/profiles.json", datacompat.ErrNewer))()
+	p.unread, p.refusal = true, newer
 	_, err := h.m.Restart(old.ID, "")
-	refusedStart(t, h.m, old, err, "CuliBox could not read /data/profiles.json, so it cannot tell whether p is still saved as Host. Fix the file and restart CuliBox, or start it from New session and pick Host.")
-
-	if _, err := h.m.Spawn(hostSpec(t)); err == nil || !strings.Contains(err.Error(), "host_drops_bindings") {
-		t.Fatalf("a start without the pick: %v", err)
+	if !errors.Is(err, launcher.ErrProfilesNewer) || err.Error() != newer.Error() {
+		t.Fatalf("err = %v\nwant  %v", err, newer)
 	}
-	spec := hostSpec(t)
-	spec.HostDropsAck = true
-	exitedSession(t, h.m, spec)
-	if got := savedFlags(auditOf(h)); !slices.Equal(got, []bool{true, false}) {
-		t.Fatalf("rows saved = %v, want the first start by the save, the last picked at start", got)
+	untouchedRow(t, h.m, old)
+	if got := auditOf(h).ackRecords(); len(got) != 1 {
+		t.Fatalf("a refused Restart wrote a row: %+v", got)
 	}
 }
 
@@ -613,12 +673,13 @@ type savedList struct {
 	*listLauncher
 	saved bool
 	drops []string
-	// unread is the profiles.json that could not be read.
-	unread string
+	// unread: profiles.json could not be read.
+	unread bool
 }
 
-func (l *savedList) SavedOnHost(string) bool                   { return l.saved && l.unread == "" }
-func (l *savedList) ProfilesUnread() string                    { return l.unread }
+func (l *savedList) SavedOnHost(string) bool                   { return l.saved && !l.unread }
+func (l *savedList) ProfilesUnread() bool                      { return l.unread }
+func (l *savedList) SavedTierUnknown(string) bool              { return l.saved && l.unread }
 func (l *savedList) HostGuardrailFor(string) ([]string, error) { return tokenGuard, nil }
 func (l *savedList) HostDropsFor(string) ([]string, error)     { return l.drops, nil }
 
@@ -661,8 +722,8 @@ func TestOneClickOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 	t.Run("the projects cannot be read since", func(t *testing.T) {
 		r, l := newSavedListRig(t)
 		p, id := r.ran(t, "auto")
-		l.unread = "/data/profiles.json"
-		why := "CuliBox could not read /data/profiles.json, so it cannot tell whether claude is still saved as Host"
+		l.unread = true
+		why := "CuliBox could not read profiles.json, so it cannot tell whether claude is still saved as Host"
 		r.wantState(t, id, PastForm, why)
 		_, err := r.again(t, p, id, nil)
 		wantForm(t, err, why)

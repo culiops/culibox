@@ -303,9 +303,8 @@ type AgentLauncher struct {
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
 	profilesGate func() error
-	// profilesUnread is the profiles.json that could not be read, "" when it
-	// was (SetProfilesUnread).
-	profilesUnread string
+	// profilesUnread: profiles.json could not be read (SetProfilesUnread).
+	profilesUnread bool
 	// login caches DefaultHostLogin's answer.
 	login loginCache
 	// recent is the spawns' last login checks.
@@ -770,24 +769,31 @@ func (l *AgentLauncher) SetProfilesGate(gate func() error) {
 	l.mu.Unlock()
 }
 
-// SetProfilesUnread records that the profiles.json at path could not be read,
-// for any reason (parseErr; nil records nothing). The launcher then holds
-// config.json's projects as they were before the user changed them, so none of
-// them counts as saved as Host (SavedOnHost). Call once at boot.
-func (l *AgentLauncher) SetProfilesUnread(path string, parseErr error) {
+// SetProfilesUnread records that profiles.json could not be read, for any
+// reason (parseErr; nil records nothing). The launcher then holds config.json's
+// projects as they were before the user changed them, so none of them counts as
+// saved as Host (SavedOnHost). Call once at boot.
+func (l *AgentLauncher) SetProfilesUnread(parseErr error) {
 	if parseErr == nil {
 		return
 	}
 	l.mu.Lock()
-	l.profilesUnread = path
+	l.profilesUnread = true
 	l.mu.Unlock()
 }
 
-// ProfilesUnread is the profiles.json that could not be read, "" when it was.
-func (l *AgentLauncher) ProfilesUnread() string {
+// ProfilesUnread reports whether profiles.json could not be read.
+func (l *AgentLauncher) ProfilesUnread() bool {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.profilesUnread
+}
+
+// SavedTierUnknown reports whether config.json has the profile on Host while
+// profiles.json could not be read: what it is saved as is then not known.
+func (l *AgentLauncher) SavedTierUnknown(agent string) bool {
+	cfg, ok := l.agent(agent)
+	return ok && cfg.Runtime == config.RuntimeHost && l.ProfilesUnread()
 }
 
 // SpawnRefusal is why no spawn can start now, or nil. The session manager asks
@@ -979,11 +985,12 @@ func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 // the acknowledgement for the credentials a Host run of it keeps. The stored
 // word only, never the instance default: a profile that names no tier was never
 // saved as Host. False for an unknown profile, and for all of them while the
-// projects could not be read (SetProfilesUnread): a start then takes the
-// person's pick.
+// projects could not be read (SetProfilesUnread): a start with credentials then
+// takes the person's pick, and without boxes, where New session has no card to
+// pick on, it is refused until the file is fixed.
 func (l *AgentLauncher) SavedOnHost(agent string) bool {
 	cfg, ok := l.agent(agent)
-	return ok && cfg.Runtime == config.RuntimeHost && l.ProfilesUnread() == ""
+	return ok && cfg.Runtime == config.RuntimeHost && !l.ProfilesUnread()
 }
 
 // HostGuardrailFor returns config.HostGuardrail for the profile: the bindings a
