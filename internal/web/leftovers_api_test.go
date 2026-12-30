@@ -138,6 +138,47 @@ func TestLeftoversOfAHostProject(t *testing.T) {
 	}
 }
 
+// A token that reads its value from the variable it sets has its source there:
+// removing that "copy" would take the key away.
+func TestLeftoversLeaveOutATokensOwnSource(t *testing.T) {
+	g := newLeftoverRig(t)
+	env := func(v string) config.KeyRef { return config.KeyRef{Type: "env", Var: v} }
+	stored := config.KeyRef{Type: "store"}
+	g.s.Leftovers.TokensFor = func(string) (tokens, pats []config.StaticToken, err error) {
+		return []config.StaticToken{
+			{Name: "own", Value: env("OWN_KEY"), Env: []string{"OWN_KEY", "ALIAS_KEY"}},
+			{Name: "renamed", Value: env("SOURCE_KEY"), Env: []string{"RENAMED_KEY"}},
+			// The same variable from two tokens, in both orders.
+			{Name: "a-env", Value: env("A_KEY"), Env: []string{"A_KEY"}},
+			{Name: "a-stored", Value: stored, Env: []string{"A_KEY"}},
+			{Name: "b-stored", Value: stored, Env: []string{"B_KEY"}},
+			{Name: "b-env", Value: env("B_KEY"), Env: []string{"B_KEY"}},
+		}, nil, nil
+	}
+	g.s.Leftovers.Getenv = func(string) string { return leftoverValue }
+	var rc strings.Builder
+	for _, n := range []string{"OWN_KEY", "ALIAS_KEY", "RENAMED_KEY", "A_KEY", "B_KEY"} {
+		rc.WriteString(n + "=" + leftoverValue + "\n")
+	}
+	g.write(t, filepath.Join(g.home, ".zshrc"), rc.String())
+	w := g.send("GET", "hosty", nil)
+	var got struct {
+		Found  []struct{ Name string }
+		Server []string
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	found := []string{}
+	for _, f := range got.Found {
+		found = append(found, f.Name)
+	}
+	want := []string{"ALIAS_KEY", "RENAMED_KEY", "A_KEY", "B_KEY"}
+	if !reflect.DeepEqual(found, want) || !reflect.DeepEqual(got.Server, want) {
+		t.Errorf("found %q, server %q, want both %q", found, got.Server, want)
+	}
+}
+
 // A pipe in the folder and in home is named for the Host project, and for no
 // other one is anything opened.
 func TestLeftoversLookOnlyForAHostProjectWithTokens(t *testing.T) {

@@ -60,6 +60,7 @@ const (
 	fishSyntax
 	fishVars // fish's file of universal variables
 	envdSyntax
+	dotenvSyntax // the project's .env: a shell line, with spaces allowed round "="
 )
 
 // file is one file to read. base is the folder a relative load starts from: the
@@ -81,6 +82,19 @@ type finder struct {
 
 // Find reports where each of names is given a value. With no names it opens
 // nothing.
+//
+// "Not found" does not promise that no copy is left. Not seen are:
+//   - an assignment or a load that follows, on the same line, a "{", a "(", a
+//     case pattern, a single | or &, or fish's "and" or "or";
+//   - an assignment made by env, readonly, or declare without -x;
+//   - "NAME: value" in a .env;
+//   - a file loaded by a path with a variable other than HOME, or by direnv's
+//     own dotenv and source_env;
+//   - fish and environment.d files under an XDG_CONFIG_HOME other than
+//     ~/.config.
+//
+// The names are the caller's: the web route passes the variables of a project's
+// ticked tokens, not those of a GitHub owner's token.
 func Find(names []string, o Options) Result {
 	f := &finder{o: o, names: map[string]bool{}, loads: map[string]bool{}, res: Result{Found: []Finding{}, Server: []string{}, Unread: []string{}}}
 	for _, n := range names {
@@ -133,9 +147,10 @@ func (f *finder) startupFiles() {
 		}
 	}
 	if dir := f.o.Project; filepath.IsAbs(dir) {
-		for _, n := range []string{".env", ".env.local", ".envrc"} {
-			f.read(file{filepath.Join(dir, n), dir, shSyntax})
+		for _, n := range []string{".env", ".env.local"} {
+			f.read(file{filepath.Join(dir, n), dir, dotenvSyntax})
 		}
+		f.read(file{filepath.Join(dir, ".envrc"), dir, shSyntax})
 	}
 }
 
@@ -239,6 +254,8 @@ func (f *finder) scan(l file, text string) {
 			}
 		case l.syntax == envdSyntax && strings.HasPrefix(strings.TrimSpace(line), ";"):
 			// A comment in environment.d, not the end of a command.
+		case l.syntax == dotenvSyntax:
+			f.line(l, n, joinAssignment(line))
 		default:
 			f.line(l, n, line)
 		}
@@ -265,6 +282,22 @@ func universal(line string) (name string, ok bool) {
 	name, value, cut := strings.Cut(rest, ":")
 	value = strings.TrimRight(value, "\r")
 	return name, ok && cut && value != "" && value != `\x1d`
+}
+
+var spacedAssignment = regexp.MustCompile(`^([ \t]*(?:export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*)[ \t]*=([ \t]*)`)
+
+// joinAssignment takes away the spaces round the "=" of a .env line, which what
+// reads such a file accepts, so that it reads as a shell assignment.
+func joinAssignment(line string) string {
+	m := spacedAssignment.FindStringSubmatch(line)
+	if m == nil {
+		return line
+	}
+	rest := line[len(m[0]):]
+	if m[2] != "" && strings.HasPrefix(rest, "#") {
+		rest = " " + rest // a comment after an empty value, not the value
+	}
+	return m[1] + "=" + rest
 }
 
 // word is one word of a line, or an operator.
@@ -351,7 +384,7 @@ func (f *finder) line(l file, n int, line string) {
 		case !start || w.stop:
 			start = false
 			continue
-		case w.raw == "then" || w.raw == "do":
+		case w.raw == "then" || w.raw == "do" || w.raw == "else":
 			continue
 		case assignment.MatchString(w.raw):
 			f.assign(l, n, w)

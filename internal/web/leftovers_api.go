@@ -65,7 +65,14 @@ func (s *Server) handleLeftovers(w http.ResponseWriter, r *http.Request, profile
 			return
 		}
 		for _, t := range tokens {
-			names = append(names, t.Env...)
+			for _, n := range t.Env {
+				// A token that reads its value from the variable it sets has its
+				// source there, not a copy to remove. Another token's stored
+				// value for the same variable is still looked for.
+				if t.Value.Type != "env" || t.Value.Var != n {
+					names = append(names, n)
+				}
+			}
 		}
 	}
 	// The project's folder as a start takes it (API.ProfileCwd, then Spawn).

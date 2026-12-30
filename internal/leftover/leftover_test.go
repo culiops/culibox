@@ -115,6 +115,10 @@ func TestFindLineForms(t *testing.T) {
 		{"after then", sh, "if true; then export API_KEY=" + v + "; fi", true},
 		{"after do", sh, "for x in a; do API_KEY=" + v + "; done", true},
 		{"then on its own line", sh, "then API_KEY=" + v, true},
+		{"after else", sh, "if false; then :; else export API_KEY=" + v + "; fi", true},
+		{"else on its own line", sh, "else API_KEY=" + v, true},
+		{"else as an argument", sh, "echo else API_KEY=" + v, false},
+		{"spaces round = in a sh file", sh, "API_KEY = " + v, false},
 		{"trailing comment", sh, "API_KEY=" + v + " # the old one", true},
 		{"hash inside a word", sh, "A=x#y; API_KEY=" + v, true},
 		{"quoted hash before", sh, `A="#"; API_KEY=` + v, true},
@@ -193,6 +197,52 @@ func TestFindLineForms(t *testing.T) {
 	}
 }
 
+// What reads a .env takes spaces round "="; a shell does not.
+func TestFindTakesSpacesRoundTheSignInDotenvFiles(t *testing.T) {
+	v := fake
+	for _, c := range []struct {
+		line  string
+		found bool
+	}{
+		{"API_KEY = " + v, true},
+		{"API_KEY =" + v, true},
+		{"API_KEY= " + v, true},
+		{"\tAPI_KEY\t=\t'" + v + "'", true},
+		{"export API_KEY = " + v, true},
+		{`API_KEY = "` + v + `" # old`, true},
+		{"API_KEY = ", false},
+		{`API_KEY = ""`, false},
+		{"API_KEY = # " + v, false},
+		{"API_KEY= # " + v, false},
+		{"API_KEY = $API_KEY", false},
+		{"# API_KEY = " + v, false},
+		{"OTHER = API_KEY=" + v, false},
+		{"echo API_KEY = " + v, false},
+	} {
+		for _, name := range []string{".env", ".env.local"} {
+			g := newRig(t)
+			p := g.write(g.inProject(name), c.line+"\n")
+			var want []string
+			if c.found {
+				want = []string{"API_KEY " + p + ":1"}
+			}
+			same(t, name+": "+c.line, at(g.find("API_KEY")), want)
+		}
+	}
+}
+
+func TestFindTakesSpacesRoundTheSignNowhereElse(t *testing.T) {
+	g := newRig(t)
+	line := "API_KEY = " + fake + "\n"
+	for _, rel := range []string{".profile", ".zshrc", ".env", ".config/environment.d/k.conf", "loaded"} {
+		g.write(rel, line) // .env in home is not the project's
+	}
+	g.write(g.inProject(".envrc"), line)
+	g.write(g.inProject("more"), line)
+	g.write(g.inProject(".env"), ". ./more\n. ~/loaded\n. ~/.env\n")
+	same(t, "found", at(g.find("API_KEY")), nil)
+}
+
 func TestFindTheNamedFilesInOrder(t *testing.T) {
 	g := newRig(t)
 	zdot := filepath.Join(g.home, "zdot")
@@ -260,6 +310,7 @@ func TestFindFollowsPlainLoads(t *testing.T) {
 		{"after ||", "false || . ~/keys", true},
 		{"after a semicolon", "true; . ~/keys", true},
 		{"after then", "if [ -f ~/keys ]; then . ~/keys; fi", true},
+		{"after else", "if false; then :; else . ~/keys; fi", true},
 		{"after do", "for x in a; do . ~/keys; done", true},
 		{"with a redirect", ". ~/keys 2>/dev/null", true},
 		{"comment", "# . ~/keys", false},
