@@ -100,7 +100,21 @@ func (h Hooks) WriteAWSListing(bs config.Bindings, base map[string]awsprobe.Resu
 	if len(names) == 0 {
 		return WriteAWSListing(h.StateRoot, bs, base)
 	}
-	return writeAWSListingHosts(h.StateRoot, bs, base, names)
+	return writeAWSListingHosts(h.StateRoot, bs, h.listedConns(bs.AWSConns), base, names)
+}
+
+// listedConns is conns as a Host session's listing shows them. Without a box
+// layer no write window opens, so none is shown as write capable: an agent would
+// ask the user for what the page does not offer.
+func (h Hooks) listedConns(conns []config.AWSConnection) []config.AWSConnection {
+	if !h.EP.NoWindows {
+		return conns
+	}
+	shown := slices.Clone(conns)
+	for i := range shown {
+		shown[i].Elevate = nil
+	}
+	return shown
 }
 
 // WriteSessionMCP writes a session's MCP config file into its binding dir and

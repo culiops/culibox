@@ -658,7 +658,14 @@ func (s *Server) Handler() http.Handler {
 		// shape, never a source profile or a role); [] when none are defined.
 		meta["aws_connections"] = []AWSConnectionMeta{}
 		if s.Profiles != nil {
-			meta["aws_connections"] = s.Profiles.AWSConnectionMetaList()
+			conns := s.Profiles.AWSConnectionMetaList()
+			// No box layer, so no write window opens: none is write capable.
+			if boxRuntime == "" && s.BoxUnavailableReason != "" {
+				for i := range conns {
+					conns[i].WriteCapable = false
+				}
+			}
+			meta["aws_connections"] = conns
 		}
 		// The configured secret sources, in order: type and file path only, so the
 		// profile page can say where a secret name is looked up. Never a name, a

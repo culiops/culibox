@@ -282,7 +282,9 @@ function spawnAWSFacts(ent, metaConns, credConns) {
   const found = ent.inline ? true : metaConns.some((c) => c && c.name === name);
   const m = ent.inline ? { prod: ent.prod, write_capable: ent.max > 0 } : metaConns.find((c) => c && c.name === name) || {};
   const c = ent.inline ? {} : credConns.find((e) => e && e.name === name) || {};
-  const elevate = ent.inline ? (ent.max > 0 ? { max_minutes: ent.max } : null) : c.elevate && typeof c.elevate === "object" ? c.elevate : null;
+  // meta's false wins over the configured write role the credentials answer lists: on a machine without boxes no
+  // window opens.
+  const elevate = ent.inline ? (ent.max > 0 ? { max_minutes: ent.max } : null) : m.write_capable !== false && c.elevate && typeof c.elevate === "object" ? c.elevate : null;
   return {
     m, found,
     prod: m.prod === true || c.prod === true,

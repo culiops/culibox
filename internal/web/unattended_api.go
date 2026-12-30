@@ -161,7 +161,7 @@ func writeUnattendedErr(w http.ResponseWriter, conn, act string, err error, more
 		status, code = http.StatusConflict, "window_open"
 	case errors.Is(err, unattended.ErrWrongKind), errors.Is(err, unattended.ErrNotSetUp), errors.Is(err, unattended.ErrNoApps),
 		errors.Is(err, unattended.ErrMoved), errors.Is(err, unattended.ErrStopping),
-		errors.Is(err, unattended.ErrLost):
+		errors.Is(err, unattended.ErrLost), errors.Is(err, unattended.ErrNoBoxes):
 		status, code = http.StatusConflict, "refused"
 	default:
 		log.Printf("running without a sign-in: %q on %q: %v", act, conn, err)

@@ -104,6 +104,17 @@ test("reach rows: a connection that cannot write says read only; not PROD has no
   assert.ok(!aws.prod);
 });
 
+// A machine without a box layer: /api/meta says no connection is write capable, though the credentials answer
+// still lists the configured write role.
+test("reach rows: meta saying not write capable wins over the configured write role", () => {
+  const none = { aws_connections: [{ name: "culipulse-prod", prod: true, write_capable: false }] };
+  const rows = reachRows({ profile: sre, tier: "box", cwd: "~/x", meta: none, creds: creds() });
+  assert.strictEqual(byK(rows, "AWS")[0].v, "culipulse-prod · read only");
+  const model = reachModel({ profile: sre, tier: "box", cwd: "~/x", meta: none, creds: creds() });
+  assert.ok(!/grant a window/.test(JSON.stringify(model)), JSON.stringify(model));
+  assert.match(JSON.stringify(reachModel({ profile: sre, tier: "box", cwd: "~/x", meta, creds: creds() })), /grant a window, max 60 min/);
+});
+
 test("reach rows: write-capable with no credentials answer omits the window, never invents one", () => {
   const rows = reachRows({ profile: sre, tier: "box", cwd: "~/x", meta, creds: null });
   assert.strictEqual(byK(rows, "AWS")[0].v, "culipulse-prod · read · write only after you elevate");

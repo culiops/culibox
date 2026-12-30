@@ -59,6 +59,9 @@ type Endpoint struct {
 	// Command is the socket of `culibox env` (command.go), on both OSes; nil when
 	// it did not open, which is logged and stops nothing else.
 	Command net.Listener
+	// NoWindows: there is no box layer, so no write window is ever granted, and
+	// a Host session's AWS listing says so.
+	NoWindows bool
 }
 
 // Listen opens the broker's listeners. Linux: one unix socket per bound box
@@ -110,7 +113,7 @@ func ListenHostOnly(goos, stateRoot string) (Endpoint, error) {
 	if !filepath.IsAbs(stateRoot) {
 		return Endpoint{}, fmt.Errorf("broker: the data directory %q is not an absolute path", stateRoot)
 	}
-	return Endpoint{Hosts: newHostSockets(stateRoot, goos), Command: listenCommand(stateRoot, goos)}, nil
+	return Endpoint{Hosts: newHostSockets(stateRoot, goos), Command: listenCommand(stateRoot, goos), NoWindows: true}, nil
 }
 
 // listenDarwin is the Mac's broker listener: TCP on the loopback, at most

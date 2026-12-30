@@ -892,6 +892,46 @@ func TestSweepHostDirsKeepsLive(t *testing.T) {
 	hostHooks(t, shortDir(t), nil).SweepHostDirs(nil)
 }
 
+// On a machine without a box layer no write window opens, so a Host session's
+// aws.json says no window can be granted, at its start and at a refresh: an
+// agent must not ask for what the page does not offer. The session's binding is
+// not changed.
+func TestHostAWSListingWithoutWindows(t *testing.T) {
+	for _, noWindows := range []bool{true, false} {
+		root := shortDir(t)
+		h := hostHooks(t, root, nil)
+		h.EP.NoWindows = noWindows
+		bs := config.Bindings{AWSConns: twoConns()}
+		_, dir, err := h.HostFor("s1", bs, nil, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(when string) {
+			t.Helper()
+			b, err := os.ReadFile(filepath.Join(dir, AWSListFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(b), `"write_capable":true`); got == noWindows {
+				t.Errorf("no windows %v, %s: %s", noWindows, when, b)
+			}
+		}
+		check("at the start")
+		base := map[string]awsprobe.Result{"acme-prod-read": {State: awsprobe.Writes, Actions: []string{"s3:PutObject"},
+			CheckedAt: time.Date(2026, 11, 23, 8, 0, 0, 0, time.UTC)}}
+		if err := h.WriteAWSListing(bs, base); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(dir, AWSListFile)); !strings.Contains(string(b), "s3:PutObject") {
+			t.Errorf("no windows %v: not refreshed: %s", noWindows, b)
+		}
+		check("after a refresh")
+		if bs.AWSConns[0].Elevate == nil {
+			t.Fatal("the session's binding lost its write role")
+		}
+	}
+}
+
 func TestWriteAWSListingRefreshesHostDirs(t *testing.T) {
 	root := shortDir(t)
 	h := hostHooks(t, root, nil)

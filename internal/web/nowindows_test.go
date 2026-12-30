@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/secrets"
 	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/unattended"
 )
 
 // awsAckBroker is ackBroker for a project with AWS.
@@ -105,5 +108,43 @@ func TestManagerServiceShowsEverySessionThroughItsView(t *testing.T) {
 		if strings.Contains(line, ".Info()") && !strings.Contains(line, "a.info(") {
 			t.Errorf("adapter.go hands out a session as it is: %s", strings.TrimSpace(line))
 		}
+	}
+}
+
+// /api/meta's connections say the same on a machine where no write window
+// opens: the pickers must not promise one.
+func TestMetaNoWriteWindowsMeansNotWriteCapable(t *testing.T) {
+	pm := NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetAWSConnections([]config.AWSConnection{{Name: "sbx-a", AWSBinding: config.AWSBinding{
+		SourceProfile: "corp-sso", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "ap-southeast-1",
+		Elevate: &config.AWSElevate{RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent-write"}}}})
+	for _, none := range []bool{true, false} {
+		s := &Server{AllowedHosts: []string{"example.com"}, API: &API{}, Profiles: pm, BoxRuntime: fixedRuntime("runc")}
+		if none { // no box layer: no runtime, and serve says why
+			s.BoxRuntime, s.BoxUnavailableReason = nil, "Docker is not installed"
+		}
+		got := metaGet(t, s)
+		list, _ := got["aws_connections"].([]any)
+		if len(list) != 1 {
+			t.Fatalf("aws_connections = %v", got["aws_connections"])
+		}
+		if a, _ := list[0].(map[string]any); a["write_capable"] != !none {
+			t.Errorf("no windows %v: %v", none, a)
+		}
+	}
+}
+
+// The refusal of the check or the turning on where apps cannot run reaches the
+// page as a refusal, in its words, not as a failure.
+func TestUnattendedNoBoxesIsARefusal(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeUnattendedErr(rec, "sandbox", "check", fmt.Errorf("%w: %s", unattended.ErrNoBoxes, "Docker was not found. Install it."), nil)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != 409 || body["code"] != "refused" ||
+		body["error"] != "Apps run in boxes, and boxes are not available: Docker was not found. Install it." {
+		t.Errorf("%d %v", rec.Code, body)
 	}
 }

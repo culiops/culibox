@@ -18,6 +18,7 @@ import (
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/proxyline"
 	"github.com/culiops/culibox/internal/session"
+	"github.com/culiops/culibox/internal/unattended"
 	"github.com/culiops/culibox/internal/web"
 )
 
@@ -249,6 +250,36 @@ func TestBrokerThatCannotUseItsFiles(t *testing.T) {
 	}
 }
 
+// Apps run in boxes. Without a box layer the AWS check and the turning on of
+// apps without a sign-in say so, with what to do about it.
+func TestUnattendedWithoutBoxesRefusesTheCheck(t *testing.T) {
+	step := "Docker was not found when CuliBox started."
+	for name, c := range map[string]struct {
+		next func() (string, string)
+		want string
+	}{
+		"a next step":  {func() (string, string) { return step, "" }, step},
+		"nothing said": {nil, "CuliBox could not set up boxes when it started. Run `culibox doctor` to see why."},
+	} {
+		dir := t.TempDir()
+		w := startUnattended(unattendedDeps{cfg: config.Config{AppsUnattended: true}, dataDir: dir,
+			conns: func() []config.AWSConnection { return nil }, audit: &lazyAudit{path: filepath.Join(dir, "audit.db")},
+			noLayer: true, next: c.next})
+		_, checkErr := w.Setup.Check(context.Background(), "sandbox", "")
+		for what, err := range map[string]error{"check": checkErr, "on": w.Setup.TurnOn(context.Background(), "sandbox", "x", nil, "web")} {
+			if !errors.Is(err, unattended.ErrNoBoxes) || err.Error() != unattended.ErrNoBoxes.Error()+": "+c.want {
+				t.Errorf("%s, %s: %v", name, what, err)
+			}
+		}
+	}
+	dir := t.TempDir()
+	w := startUnattended(unattendedDeps{cfg: config.Config{AppsUnattended: true}, dataDir: dir,
+		conns: func() []config.AWSConnection { return nil }, audit: &lazyAudit{path: filepath.Join(dir, "audit.db")}})
+	if _, err := w.Setup.Check(context.Background(), "sandbox", ""); !errors.Is(err, unattended.ErrNoConnection) {
+		t.Errorf("with boxes: %v", err)
+	}
+}
+
 // What no test runs is serve itself: the broker starts whether or not there is a
 // box layer, and without one the sessions are listed with no write role.
 func TestServeStartsTheBrokerWithoutABoxLayerToo(t *testing.T) {
@@ -258,7 +289,7 @@ func TestServeStartsTheBrokerWithoutABoxLayerToo(t *testing.T) {
 	}
 	src, at := string(b), 0
 	for _, line := range []string{"var brokerSvc *brokerService", "web.ManagerService{M: mgr, NoWriteWindows: boxes == nil}",
-		"brokerPlace(layer, dataDir, runtime.GOOS)", "startBrokerWithStore(", "brokerFailed(err, hostOnly)", "brokerListening(brokerUp.Hooks)",
+		"brokerPlace(layer, dataDir, runtime.GOOS)", "startBrokerWithStore(", "brokerFailed(err, hostOnly)", "brokerListening(brokerUp.Hooks)", "noLayer: layer == nil, next: nextStepFunc(boxNext)",
 		"&web.API{Sessions: sessionsView, Past: sessionsView,", "wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List, nextStepFunc(boxNext))"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {

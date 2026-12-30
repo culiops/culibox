@@ -139,7 +139,9 @@ func (h Hooks) HostFor(sessionID string, bs config.Bindings, base map[string]aws
 	if err != nil {
 		return nil, "", err
 	}
-	if err := writeHostFiles(h.StateRoot, hostRel(sessionID), dir, h.Program, bs, base); err != nil {
+	written := bs // its hash below stays the session's: a refresh finds the dir by it
+	written.AWSConns = h.listedConns(bs.AWSConns)
+	if err := writeHostFiles(h.StateRoot, hostRel(sessionID), dir, h.Program, written, base); err != nil {
 		h.EP.Hosts.Release(sessionID)
 		return nil, "", err
 	}
@@ -362,10 +364,10 @@ func removeHostDirIn(root *os.Root, name string) {
 }
 
 // writeAWSListingHosts rewrites a box's listing in the binding dir when that
-// exists, and aws.json in each live Host dir of the same binding (names): there
-// is no script there to bring up to date. A dir that is gone (its session ended
-// meanwhile) is skipped.
-func writeAWSListingHosts(stateRoot string, bs config.Bindings, base map[string]awsprobe.Result, names []string) error {
+// exists, and aws.json (of hostConns) in each live Host dir of the same binding
+// (names): there is no script there to bring up to date. A dir that is gone (its
+// session ended meanwhile) is skipped.
+func writeAWSListingHosts(stateRoot string, bs config.Bindings, hostConns []config.AWSConnection, base map[string]awsprobe.Result, names []string) error {
 	if err := validateBindings(bs); err != nil {
 		return err
 	}
@@ -382,7 +384,7 @@ func writeAWSListingHosts(stateRoot string, bs config.Bindings, base map[string]
 	}
 	errs := []error{write(filepath.Join("broker", "binding-"+bs.Hash()), boxAWSListing(bs, base)...)}
 	for _, n := range names {
-		errs = append(errs, write(filepath.Join(filepath.FromSlash(hostsRel), n), bindingFile{AWSListFile, AWSListing(bs.AWSConns, base)}))
+		errs = append(errs, write(filepath.Join(filepath.FromSlash(hostsRel), n), bindingFile{AWSListFile, AWSListing(hostConns, base)}))
 	}
 	return errors.Join(errs...)
 }

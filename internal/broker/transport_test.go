@@ -642,6 +642,9 @@ func TestListenHostOnly(t *testing.T) {
 			if ep.Hosts == nil || ep.Command == nil {
 				t.Fatalf("Hosts %v, Command %v, want both", ep.Hosts, ep.Command)
 			}
+			if !ep.NoWindows {
+				t.Error("without a box layer no write window opens; the listings must say so")
+			}
 			defer func() {
 				ep.Hosts.Close()
 				_ = ep.Command.Close()

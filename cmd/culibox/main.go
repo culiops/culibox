@@ -1175,7 +1175,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// project manager holds the host's connections (live.Apply). It installs
 	// the project delete guard before the server takes a request. The web API
 	// (slice F1) gets the engine and its deps through appsWeb, below.
-	unattendedSvc := startUnattended(unattendedDeps{cfg: cfg, dataDir: dataDir, broker: brokerSvc, conns: pm.AWSBindings, audit: storeAudit})
+	unattendedSvc := startUnattended(unattendedDeps{cfg: cfg, dataDir: dataDir, broker: brokerSvc, conns: pm.AWSBindings, audit: storeAudit,
+		noLayer: layer == nil, next: nextStepFunc(boxNext)})
 	appsEng := startApps(appsDeps{
 		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
 		projects: pm, unattended: unattendedSvc,
