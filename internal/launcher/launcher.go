@@ -70,9 +70,10 @@ type SpawnSpec struct {
 	// profile's box setup carries (config.HostDrops: context paths, box-only
 	// settings) and has its bindings as the default credentials, not a limit
 	// (config.HostGuardrail). Applied by the session layer's Spawn, which refuses a
-	// host spawn of such a profile without it; Build never reads it. It does not
-	// lift a box_only lock, and it is never persisted: a restart of a host
-	// session sets it itself.
+	// host spawn without it when something is dropped, or when there are bindings
+	// and the profile is not saved as Host (SavedOnHost); Build never reads it. It
+	// does not lift a box_only lock, and it is never persisted: a restart of a
+	// host session sets it itself.
 	HostDropsAck bool
 	// HostOwnLogin names the credential kinds (OwnLoginGitHub, OwnLoginAWS) a
 	// host run takes from this machine's own login instead of the profile's
@@ -709,15 +710,20 @@ func (l *AgentLauncher) EgressFor(agent string) ([]string, bool) {
 }
 
 // LiveEgressFor is EgressFor for a session already running (#95): ok is false
-// when the profile no longer exists or now names another tier than the box,
-// and the session then fails closed. A profile that names no tier on an
-// instance whose default is host still answers (its sessions were boxed per
-// spawn): egress_allow and egress_open need an explicit runtime: box, so its
-// policy is empty either way, and it must not read as removed.
+// when the profile no longer exists, and the session then fails closed. A
+// profile saved as Host is not removed: a Box session of it has the empty
+// websites list the project has. It is answered closed, whatever a hand-edited
+// profiles.json holds: websites are a Box project's alone. A profile that names
+// no tier on an instance whose default is host answers its own (its sessions
+// were boxed per spawn): egress_allow and egress_open need an explicit
+// runtime: box, so its policy is empty too.
 func (l *AgentLauncher) LiveEgressFor(agent string) (allow []string, open, ok bool) {
 	cfg, found := l.agent(agent)
-	if !found || (cfg.Runtime != "" && l.tierOf(cfg) != config.RuntimeBox) {
+	if !found {
 		return nil, false, false
+	}
+	if cfg.Runtime == config.RuntimeHost {
+		return nil, false, true
 	}
 	return slices.Clone(cfg.EgressAllow), cfg.EgressOpen, true
 }
@@ -930,6 +936,15 @@ func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	return config.HostDrops(cfg, l.optionDefs), nil
+}
+
+// SavedOnHost reports whether the profile is saved with runtime: host, which is
+// the acknowledgement for the credentials a Host run of it keeps. The stored
+// word only, never the instance default: a profile that names no tier was never
+// saved as Host. False for an unknown profile.
+func (l *AgentLauncher) SavedOnHost(agent string) bool {
+	cfg, ok := l.agent(agent)
+	return ok && cfg.Runtime == config.RuntimeHost
 }
 
 // HostGuardrailFor returns config.HostGuardrail for the profile: the bindings a

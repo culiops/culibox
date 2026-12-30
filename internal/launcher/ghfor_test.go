@@ -72,12 +72,15 @@ func TestLauncherEgressForClones(t *testing.T) {
 }
 
 // #95: a running session's profile policy, or ok=false (fail closed) for a
-// profile that is gone or no longer runs in a box.
+// profile that is gone. A project saved as Host is not gone: its Box sessions
+// run with the empty websites list it has.
 func TestLauncherLiveEgressFor(t *testing.T) {
 	l := New([]config.AgentConfig{
 		{Name: "c", Bin: "claude", Runtime: config.RuntimeBox, EgressAllow: []string{"pkg.example"}, EgressOpen: true},
 		{Name: "dflt", Bin: "claude"},
 		{Name: "h", Bin: "claude", Runtime: config.RuntimeHost},
+		// Only a hand-edited profiles.json holds this: websites are refused on a save as Host.
+		{Name: "edited", Bin: "claude", Runtime: config.RuntimeHost, EgressAllow: []string{"pkg.example"}, EgressOpen: true},
 	}, fakeResolver{}, nil)
 	allow, open, ok := l.LiveEgressFor("c")
 	if !ok || !reflect.DeepEqual(allow, []string{"pkg.example"}) || !open {
@@ -90,10 +93,13 @@ func TestLauncherLiveEgressFor(t *testing.T) {
 	if a, o, ok := l.LiveEgressFor("dflt"); !ok || a != nil || o {
 		t.Fatalf("a box profile with no policy: %v %v %v", a, o, ok)
 	}
-	for _, name := range []string{"h", "missing"} {
-		if a, o, ok := l.LiveEgressFor(name); ok || a != nil || o {
-			t.Fatalf("%s: %v %v %v, want fail closed", name, a, o, ok)
+	for _, name := range []string{"h", "edited"} {
+		if a, o, ok := l.LiveEgressFor(name); !ok || a != nil || o {
+			t.Fatalf("%s: %v %v %v, want an empty policy of its own", name, a, o, ok)
 		}
+	}
+	if a, o, ok := l.LiveEgressFor("missing"); ok || a != nil || o {
+		t.Fatalf("missing: %v %v %v, want fail closed", a, o, ok)
 	}
 	// A profile naming no tier on a host-default instance is not "removed".
 	l.SetDefaultRuntime(config.RuntimeHost)
@@ -104,5 +110,21 @@ func TestLauncherLiveEgressFor(t *testing.T) {
 	l.SetAgents([]config.AgentConfig{{Name: "c2", Bin: "claude", EgressAllow: []string{"pkg.example"}}})
 	if _, _, ok := l.LiveEgressFor("c"); ok {
 		t.Fatal("a renamed profile's old name must fail closed")
+	}
+}
+
+// SavedOnHost is the profile's stored tier, never the instance default: a
+// project that names none has not been saved as Host.
+func TestLauncherSavedOnHost(t *testing.T) {
+	l := New([]config.AgentConfig{
+		{Name: "h", Bin: "claude", Runtime: config.RuntimeHost},
+		{Name: "b", Bin: "claude", Runtime: config.RuntimeBox},
+		{Name: "dflt", Bin: "claude"},
+	}, fakeResolver{}, nil)
+	l.SetDefaultRuntime(config.RuntimeHost)
+	for name, want := range map[string]bool{"h": true, "b": false, "dflt": false, "missing": false} {
+		if got := l.SavedOnHost(name); got != want {
+			t.Errorf("SavedOnHost(%q) = %v, want %v", name, got, want)
+		}
 	}
 }

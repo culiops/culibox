@@ -521,7 +521,9 @@ func (a *API) handleSessions(w http.ResponseWriter, r *http.Request) {
 			AddRoot   bool           `json:"add_root"`  // the New session form only: make the folder a workspace root (#343)
 			// HostDropsAck: the caller knows a host run of a profile with bindings has
 			// them as its default credentials, not a limit (#360), and drops what a box
-			// setup carries (#359); the spawn refuses a host run of one without it.
+			// setup carries (#359). The spawn refuses a host run without it when
+			// something is dropped, or when there are bindings and the project is not
+			// saved as Host.
 			HostDropsAck bool `json:"host_drops_bindings"`
 			// HostOwnLogin: kinds ("github", "aws") a host run takes from this
 			// machine's own login instead of the binding (#375). Shape is checked

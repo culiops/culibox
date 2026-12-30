@@ -117,12 +117,14 @@ type SpawnEnvRecord struct {
 	AccountToken                    bool
 }
 
-// HostAckRecord is what a Host start that confirmed its bindings and drops asks
-// to have audited (#427): who, which profile, what the run keeps as its default
-// credentials (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it
-// drops (Drops, short noun phrases from config.HostDrops).
+// HostAckRecord is what a Host start with bindings or drops asks to have audited
+// (#427): who, which profile, what the run keeps as its default credentials
+// (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it drops (Drops,
+// short noun phrases from config.HostDrops). Saved says where the consent came
+// from: the profile is saved as Host, else the start picked it.
 type HostAckRecord struct {
 	SessionID, Profile, Actor string
+	Saved                     bool
 	Keeps, Drops              []string
 }
 
@@ -178,7 +180,7 @@ var ErrSpawnEnvAudit error = &spawnAuditError{
 	base: ErrSpawnAudit,
 }
 
-// ErrHostAckAudit refuses a Host start whose confirmation (host_bindings_ack)
+// ErrHostAckAudit refuses a Host start whose acknowledgement (host_bindings_ack)
 // cannot be written (or no auditor is wired): nothing is started. It wraps
 // ErrSpawnAudit and has words of its own: the own-login text would be wrong.
 var ErrHostAckAudit error = &spawnAuditError{

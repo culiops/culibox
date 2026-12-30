@@ -507,3 +507,176 @@ func TestHostSpawnBackstopsHoldWithoutDropsResolver(t *testing.T) {
 		t.Fatalf("refused spawn called the broker")
 	}
 }
+
+// savedLauncher is dropsLauncher for a launcher that also knows the profile's
+// stored tier (SavedTierResolver): saved says the profile is saved as Host.
+type savedLauncher struct {
+	dropsLauncher
+	saved bool
+}
+
+func (l savedLauncher) SavedOnHost(string) bool { return l.saved }
+
+var (
+	_ SavedTierResolver = savedLauncher{}
+	_ SavedTierResolver = (*launcher.AgentLauncher)(nil)
+)
+
+// tokenHost is a profile with a token binding and, saved, stored as Host.
+func tokenHost(saved bool, drops []string) savedLauncher {
+	return savedLauncher{saved: saved, dropsLauncher: dropsLauncher{
+		tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeHost},
+		guardrail:      []string{"token binding"}, drops: drops,
+	}}
+}
+
+// ackAtWrite calls on as each host_bindings_ack row is written.
+type ackAtWrite struct {
+	*fakeSpawnAudit
+	on func()
+}
+
+func (a ackAtWrite) RecordHostAck(r HostAckRecord) error {
+	a.on()
+	return a.fakeSpawnAudit.RecordHostAck(r)
+}
+
+// H2 (changes #414): the project saved as Host is the acknowledgement for its
+// credentials. The start is still audited, before the process exists, whether it
+// named a tier or not.
+func TestHostAckNotNeededForAProjectSavedOnHost(t *testing.T) {
+	for _, tier := range []string{config.RuntimeHost, ""} {
+		t.Run("runtime="+tier, func(t *testing.T) {
+			h := newDropsHarness(t, tokenHost(true, nil))
+			fb := newFakeBackend()
+			h.m.backend = fb
+			fa := &fakeSpawnAudit{}
+			started := -1
+			h.m.SetSpawnAudit(ackAtWrite{fa, func() {
+				fb.mu.Lock()
+				defer fb.mu.Unlock()
+				started = len(fb.created)
+			}})
+			spec := hostSpec(t)
+			spec.Runtime = tier
+			s, err := h.m.Spawn(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			got := fa.ackRecords()
+			if len(got) != 1 || got[0].SessionID != s.ID || !got[0].Saved || !slices.Equal(got[0].Keeps, []string{"token"}) || len(got[0].Drops) != 0 {
+				t.Fatalf("ack rows = %+v, want one saved row keeping token", got)
+			}
+			if started != 0 {
+				t.Fatalf("%d processes existed when the ack row was written, want 0", started)
+			}
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			if len(fb.created) != 1 {
+				t.Fatalf("processes started = %q, want one", fb.created)
+			}
+		})
+	}
+}
+
+// What a Host run drops is never covered by the saved tier.
+func TestHostAckStillNeededForDropsOfAProjectSavedOnHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		guard []string
+		want  string
+	}{
+		{"with credentials", []string{"token binding"}, `profile "p" runs on Host with a token binding as the default credentials, not a limit, and without its context paths; confirm to start it there (host_drops_bindings: true)`},
+		{"drops alone", nil, `profile "p": on the host this profile runs without its context paths; confirm to start it there (host_drops_bindings: true)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := tokenHost(true, ctxDrops)
+			l.guardrail = tc.guard
+			h := ownLoginHarness(t, l)
+			_, err := h.m.Spawn(hostSpec(t))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v\nwant  %q", err, tc.want)
+			}
+			h.untouched(t)
+			if got := auditOf(h).ackRecords(); len(got) != 0 {
+				t.Fatalf("a refused start wrote %+v", got)
+			}
+			// With the ack it starts, and the row still says where the tier's consent came from.
+			s, err := h.m.Spawn(hostAckSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if got := auditOf(h).ackRecords(); len(got) != 1 || !got[0].Saved || !slices.Equal(got[0].Drops, ctxDrops) {
+				t.Fatalf("ack rows = %+v, want one saved row dropping context paths", got)
+			}
+		})
+	}
+}
+
+// Host picked for a project that is not saved as Host needs the ack, as before:
+// with the launcher saying so, or with a launcher that cannot say.
+func TestHostAckNeededWhenHostIsPickedAtStart(t *testing.T) {
+	const want = `profile "p" runs on Host with a token binding as the default credentials, not a limit; confirm to start it there (host_drops_bindings: true)`
+	for name, l := range map[string]launcher.Builder{
+		"not saved on Host":                  tokenHost(false, nil),
+		"launcher without SavedTierResolver": tokenHost(true, nil).dropsLauncher,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := ownLoginHarness(t, l)
+			_, err := h.m.Spawn(hostSpec(t))
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v\nwant  %q", err, want)
+			}
+			h.untouched(t)
+			s, err := h.m.Spawn(hostAckSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if got := auditOf(h).ackRecords(); len(got) != 1 || got[0].Saved || !slices.Equal(got[0].Keeps, []string{"token"}) {
+				t.Fatalf("ack rows = %+v, want one picked-at-start row keeping token", got)
+			}
+		})
+	}
+}
+
+// Without the row there is no start, the saved tier or not.
+func TestHostAckRowNeededForAProjectSavedOnHost(t *testing.T) {
+	for name, set := range map[string]func(h *dropsHarness){
+		"write fails": func(h *dropsHarness) { h.m.SetSpawnAudit(&fakeSpawnAudit{ackErr: errors.New("disk full")}) },
+		"no auditor":  func(h *dropsHarness) { h.m.SetSpawnAudit(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDropsHarness(t, tokenHost(true, nil))
+			fb := newFakeBackend()
+			h.m.backend = fb
+			set(h)
+			_, err := h.m.Spawn(hostSpec(t))
+			if !errors.Is(err, ErrHostAckAudit) {
+				t.Fatalf("err = %v, want ErrHostAckAudit", err)
+			}
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			if len(fb.created) != 0 || len(h.m.List()) != 0 {
+				t.Fatalf("something started: processes %q, %d sessions", fb.created, len(h.m.List()))
+			}
+		})
+	}
+}
+
+// The lock and a box-only option still refuse before the saved tier counts.
+func TestHostSavedTierLiftsNoOtherRefusal(t *testing.T) {
+	locked := tokenHost(true, nil)
+	locked.hostBlock = "this project is set to never run on Host"
+	option := tokenHost(true, nil)
+	option.boxOpt = `the "Skip the critical-rm prompt" option is on`
+	for want, l := range map[string]savedLauncher{locked.hostBlock: locked, option.boxOpt: option} {
+		h := ownLoginHarness(t, l)
+		if _, err := h.m.Spawn(hostSpec(t)); !errors.Is(err, box.ErrUnboxableWorkspace) || err.Error() != `profile "p": `+want {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		h.untouched(t)
+	}
+}

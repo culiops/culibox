@@ -60,9 +60,9 @@ func BindingPhrase(k []string) string {
 // one lowercase clause for the UI and for the refusal. Only the box_only lock
 // refuses a host run. Bindings, context paths and box-only env or options do
 // not: a host run keeps the bindings as a guardrail (see HostGuardrail) and
-// drops the rest (see HostDrops), and the spawn must acknowledge that. It does
-// not look at Runtime: a profile that asks for the box is not refused here,
-// only a host run is.
+// drops the rest (see HostDrops), and the spawn must have the user's say-so for
+// both. It does not look at Runtime: a profile that asks for the box is not
+// refused here, only a host run is.
 func HostBlock(a AgentConfig) string {
 	if a.BoxOnly {
 		return "this project is set to never run on Host"
@@ -75,8 +75,8 @@ func HostBlock(a AgentConfig) string {
 // "token binding"); nil for an unbound profile. On the host they are delivered
 // through the broker as the session's default credentials: a guardrail, not a
 // limit, since any process of the user can still reach the user's own logins
-// (#360). Like HostDrops, a host run needs the caller's say-so when it is
-// non-empty.
+// (#360). A host run needs the user's say-so when it is non-empty: a profile
+// saved as Host has given it, else the caller acknowledges it at the start.
 func HostGuardrail(a AgentConfig) []string {
 	var out []string
 	for _, k := range a.BindingKinds() {

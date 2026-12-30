@@ -418,6 +418,15 @@ type HostDropsResolver interface {
 	HostGuardrailFor(agent string) ([]string, error)
 }
 
+// SavedTierResolver is implemented by launchers that know the tier a profile is
+// saved with: SavedOnHost is true when that is "host", and the save is then the
+// acknowledgement for the credentials a Host run keeps. Optional, like
+// HostBlockResolver: without it every Host start with bindings needs
+// HostDropsAck.
+type SavedTierResolver interface {
+	SavedOnHost(agent string) bool
+}
+
 // BoxOnlyOptionResolver is implemented by launchers that know which box-only
 // option the spawn's merged options turn on (config.BoxOnlyOptionReason): ""
 // when none, else one reason clause. Optional, like HostBlockResolver: a host
@@ -2768,11 +2777,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// than "could not start session". The bindings reach a host run through the
 	// broker as its default credentials, a guardrail and not a limit (#360);
 	// everything else a box setup carries (context paths, box-only settings) is
-	// DROPPED on the host. Both only with the caller's say-so (HostDropsAck): a
-	// spawn that has not given it is refused with the list. Gate order: lock,
-	// the spawn's own box-only option, then the guardrail and drops.
+	// DROPPED on the host. Both only with the user's say-so, and a spawn without
+	// it is refused with the list. For the bindings, a project saved as Host is
+	// that say-so; for one saved as Box, and always for the drops, it is the
+	// caller's HostDropsAck. Gate order: lock, the spawn's own box-only option,
+	// then the guardrail and drops.
 	var hostDropped, hostGuard []string
-	var ackKeeps, ackDrops []string // what the caller confirmed: audited (#427) once every refusal is behind us
+	var ackKeeps, ackDrops []string // what was agreed to: audited (#427) once every refusal is behind us
+	var savedOnHost bool            // and where that came from, for the row
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2804,7 +2816,12 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if err != nil {
 				return nil, err
 			}
-			if (len(drops) > 0 || len(guard) > 0) && !spec.HostDropsAck {
+			// Read after the guard: a save between the two reads then cannot
+			// pair an earlier "saved as Host" with credentials a Box save added.
+			if sr, ok := m.launcher.(SavedTierResolver); ok {
+				savedOnHost = sr.SavedOnHost(spec.Agent)
+			}
+			if (len(drops) > 0 || (len(guard) > 0 && !savedOnHost)) && !spec.HostDropsAck {
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
 			hostDropped, hostGuard = drops, guard
@@ -4199,10 +4216,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
-	// the Host socket): the confirmation of what the run keeps and drops, and a
+	// the Host socket): the acknowledgement of what the run keeps and drops, and a
 	// login on this machine.
 	if len(ackKeeps) > 0 || len(ackDrops) > 0 {
-		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
+		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Saved: savedOnHost, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
 			return nil, err
 		}
 	}

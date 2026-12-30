@@ -33,7 +33,7 @@ const noLaunchFacts = "From before CuliBox kept this list"
 // and digests only, never a value. The zero value stands for a start nobody kept
 // them of; so do facts of another format, once read.
 //
-// HostKeeps and HostDrops are what the person confirms for a Host run: the kinds
+// HostKeeps and HostDrops are what the person agrees to for a Host run: the kinds
 // of credentials it keeps ("AWS", "GitHub", "token") and what it goes without
 // (config.HostDrops). Empty for a box.
 type LaunchFacts struct {

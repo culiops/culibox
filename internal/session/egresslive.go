@@ -10,8 +10,8 @@ import (
 )
 
 // EgressLiveResolver is implemented by launchers that can say what a profile's
-// egress policy is now (#95). ok is false when the profile no longer exists or
-// no longer runs in a box: its running sessions then fail closed.
+// egress policy is now (#95). ok is false when the profile no longer exists: its
+// running sessions then fail closed.
 type EgressLiveResolver interface {
 	LiveEgressFor(agent string) (allow []string, open, ok bool)
 }
@@ -94,7 +94,7 @@ func meet(ps []egressPolicy) egressPolicy {
 // Reasons a session's applied policy is narrower than its own profile's.
 const (
 	EgressHeldSharedBox   = "shared_box"   // another profile with a narrower policy has a session in the box
-	EgressHeldProfileGone = "profile_gone" // the profile was removed or renamed, or no longer runs in a box
+	EgressHeldProfileGone = "profile_gone" // the profile was removed or renamed
 )
 
 // egressLive is a bound boxed session's live egress policy (#95), guarded by
