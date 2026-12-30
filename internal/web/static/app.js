@@ -4797,6 +4797,7 @@ async function refreshSessionsRun() {
   lastSessions = sessions;
   sessionsLoaded = true;
   if (typeof seatSync === "function") seatSync(lastSessions); // before anything below reads what is kept by session id
+  if (typeof keptAsk === "function") keptAsk();
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
   if (typeof psOnSessions === "function") psOnSessions(); // a session that ended is a past one

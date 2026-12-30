@@ -98,6 +98,97 @@ test("a reload after the restart shows what a page that stayed open shows, also 
   }
 });
 
+const stop = (s, over) => Object.assign({}, s, { exited: true, status: "exited", activity: "stopped", stopped: true, need: "" }, over);
+const LIST2 = [A2, B2, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+
+test("a page loaded while every session is stopped keeps the panes, and shows them all again after Reopen all", () => {
+  for (const half of ["", "agent", "shell"]) {
+    const ls = storage();
+    const w = three(ls);
+    w.open("a");
+    if (half) w.toggle(half);
+    w.flush();
+    const was = w.now();
+    const stopped = [A, B, C, row("d"), AS1, AS2].map((s) => stop(s));
+    const x = boot(ls, stopped);
+    assert.deepStrictEqual(x.now(), was, "stopped, " + (half || "whole"));
+    x.flush();
+    const y = boot(ls, stopped); // and once more: what the first load stored is whole too
+    assert.deepStrictEqual(y.now(), was, "a second load");
+    // Reopen all: one after another, the shells after their agent.
+    y.poll([A2, stop(B), stop(C), stop(row("d")), stop(of(AS1, "a2")), stop(of(AS2, "a2"))]);
+    y.poll([A2, B2, again(C, "c2"), again(row("d"), "d2"), again(of(AS1, "a2"), "as7"), again(of(AS2, "a2"), "as8")]);
+    assert.deepStrictEqual(y.now(), renamed(was, { a: "a2", b: "b2", d: "d2", as1: "as7", as2: "as8" }), "opened again, " + (half || "whole"));
+  }
+});
+
+test("a session that could not be opened again keeps its place until it is opened or ended; one that ended by itself has none", () => {
+  const ls = storage();
+  const w = three(ls);
+  w.flush();
+  const list = [A2, stop(B), of(AS1, "a2"), of(AS2, "a2"), Object.assign(row("d"), { exited: true, status: "exited" })];
+  const x = boot(ls, list);
+  assert.deepStrictEqual(x.now().panes, ["b*", "a2*"], "b is stopped, d has exited");
+  x.flush();
+  const y = boot(ls, [A2, B2, of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual(y.now().panes, ["b2*", "a2*"]);
+  y.flush();
+  assert.deepStrictEqual(boot(ls, [A2, of(AS1, "a2"), of(AS2, "a2")]).now().panes, ["a2*"], "ended by the person: off the list");
+});
+
+test("a page load never puts what was maximized over a session that waits for an answer; Files comes back as without it", () => {
+  const asks = { activity: "waiting", need: "ask", attention: "block" };
+  const load = (how, list, files) => {
+    const ls = storage();
+    const w = three(ls);
+    w.open("a");
+    if (files) { w.files.open = true; w.files.show("/work/a.go"); }
+    if (how.startsWith("pane")) w.run("toggleMax(focusedCell)");
+    if (how !== "pane") w.toggle(how.replace("pane+", ""));
+    w.flush();
+    const x = boot(ls, list);
+    return [x.now().max, x.now().half, x.files.open];
+  };
+  const waits = [Object.assign({}, A, asks), B, C, row("d"), AS1, AS2], other = [A, Object.assign({}, B, asks), C, row("d"), AS1, AS2], none = [A, B, C, row("d"), AS1, AS2];
+  assert.deepStrictEqual(load("shell", none, true), [1, ",shell,", false], "nobody waits: as it was left");
+  assert.deepStrictEqual(load("shell", waits, true), [null, ",,", true], "both halves, and Files beside them");
+  assert.deepStrictEqual(load("shell", waits, false), [null, ",,", false]);
+  assert.deepStrictEqual(load("agent", waits, false), [1, ",agent,", false], "the agent's own half hides nothing");
+  assert.deepStrictEqual(load("pane", waits, false), [1, ",,", false]);
+  assert.deepStrictEqual(load("pane+shell", waits, false), [1, ",,", false], "one step back: the pane as a whole");
+  assert.deepStrictEqual(load("pane+shell", [waits[0], other[1], C, row("d"), AS1, AS2], false), [null, ",,", false], "both wait: both are on screen");
+  for (const how of ["shell", "agent", "pane"]) assert.deepStrictEqual(load(how, other, true), [null, ",,", true], how + ": b's prompt would be off the screen");
+});
+
+test("a shell's half that came back gives way when its agent asks for the first time; one the person makes after that stays", () => {
+  const asks = { activity: "waiting", need: "resume", attention: "block" };
+  const list = (over) => [Object.assign({}, A2, over), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  const ls = storage();
+  const w = three(ls);
+  w.open("a");
+  w.toggle("shell");
+  w.flush();
+  for (const x of [w, boot(ls, list())]) { // the page stayed open; it was loaded after Reopen all
+    const ask = (over) => { x.poll(list(over)); x.run("keptAsk()"); return x.now().half; };
+    const n = () => x.p.st.focused.length;
+    assert.strictEqual(ask(), ",shell,");
+    const was = n();
+    assert.strictEqual(ask(asks), ",,", "it starts with a question");
+    assert.strictEqual(n(), was, "the keyboard stays where it is");
+    x.toggle("shell");
+    assert.strictEqual(ask(asks), ",shell,", "made by hand now");
+    ask({});
+    assert.strictEqual(ask(asks), ",shell,");
+  }
+  // Made by hand again before the first question: the person's own.
+  const y = boot(ls, list());
+  y.toggle("shell"); // both
+  y.toggle("shell");
+  y.poll(list(asks));
+  y.run("keptAsk()");
+  assert.strictEqual(y.now().half, ",shell,");
+});
+
 test("a pane with tabs behind the front one keeps their order, and the one in front", () => {
   const w = boot(storage(), [A, B, C], { cap: 1 });
   for (const id of ["a", "b", "c", "b"]) w.open(id);
@@ -146,8 +237,19 @@ test("Activity over the terminal stays, unless the session waits for an answer",
   for (const waits of [false, true]) {
     const w = three();
     w.run('openPaneView("a", "activity")');
-    w.poll([again(A, "a2", waits ? { activity: "waiting", need: "resume", attention: "block" } : {}), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
-    assert.strictEqual(w.run("cells[1].view"), waits ? "terminal" : "activity");
+    const list = (over) => [again(A, "a2", over), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+    const n = w.p.st.focused.length;
+    w.poll(list({}));
+    assert.strictEqual(w.run("cells[1].view"), "activity");
+    w.poll(list(waits ? { activity: "waiting", need: "resume", attention: "block" } : { activity: "idle" }));
+    w.run("keptAsk()");
+    assert.deepStrictEqual([w.run("cells[1].view"), w.p.st.focused.length], [waits ? "terminal" : "activity", n], "and nobody's keyboard moves");
+    // Opened by the person after that question: a later one leaves it.
+    w.run('cells[1].view = "activity"');
+    w.poll(list({}));
+    w.poll(list({ activity: "waiting", need: "ask", attention: "block" }));
+    w.run("keptAsk()");
+    assert.strictEqual(w.run("cells[1].view"), waits ? "activity" : "terminal", waits ? "" : "its first question");
   }
 });
 

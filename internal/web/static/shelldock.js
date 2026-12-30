@@ -215,22 +215,23 @@ function shellRuns(s) {
 }
 
 // keptMembers: the shells that dock beside parent `pid` when it opens. The kept
-// ids that still run and are linked to it (the server's parent_id), in kept
-// order, then its other running linked shells in session-list order. A shell
-// closed from the dock is skipped, and so is one this browser never docked that
+// ids that still run, or that a reboot stopped (they wait to be opened again), and
+// are linked to it (the server's parent_id), in kept order, then its other running
+// linked shells in session-list order. A shell closed from the dock is skipped, and so is one this browser never docked that
 // something else is showing (`attached`: another page, the phone): docking it
 // would take it over, since a session has one viewer.
 function keptMembers(st, pid, sessions) {
   const linked = [];
+  const stopped = [];
   const busy = new Set();
   const p = (sessions || []).find((s) => s && s.id === pid);
   for (const s of sessions || []) {
-    if (!s || typeof s.id !== "string" || s.parent_id !== pid || !shellRuns(s)) continue;
+    if (!s || typeof s.id !== "string" || s.parent_id !== pid || !(shellRuns(s) || s.stopped === true)) continue;
     if (p && p.seat && s.parent_seat && p.seat !== s.parent_seat) continue; // that number is another session's now
-    linked.push(s.id);
+    (shellRuns(s) ? linked : stopped).push(s.id);
     if (s.attached === true) busy.add(s.id);
   }
-  const first = st ? st.ids.filter((id) => linked.includes(id)) : [];
+  const first = st ? st.ids.filter((id) => linked.includes(id) || stopped.includes(id)) : [];
   const closed = st ? st.closed : [];
   return first.concat(linked.filter((id) => !first.includes(id) && !closed.includes(id) && !busy.has(id)));
 }

@@ -203,7 +203,7 @@ function tabsTook(from, to, s) {
     for (const t of c.dockTabs.values()) if (t._dockOf === from) t._dockOf = to;
     if (on && c.dockTabFor(from) === tab) c.dockTabs = new Map([...c.dockTabs].map(([id, t]) => [t === tab ? to : id, t]));
   }
-  if (on) tab.take(to, s);
+  if (on) { tab.take(to, s); tab._kept = true; }
   if (tab) (on ? tabsTaken.on : tabsTaken.gone).push(tab);
 }
 
@@ -215,12 +215,9 @@ function tabsTookShow() {
     if (c && c.tabs.includes(tab)) c.closeTab(tab); else if (c) c.removeShell(tab.id);
   }
   for (const tab of on) tab.goOn();
+  keptAsk();
   for (const c of cells) {
     if (![...c.tabs, ...c.dockTabs.values()].some((t) => on.includes(t))) continue;
-    if (on.includes(c.activeTab) && tabWaits(c.activeTab)) { // it waits for an answer already: its shell's half and its view do not stay over it
-      if (halfOf(c) === "shell") maxEnd();
-      c.view = "terminal";
-    }
     c.renderBar();
     c._syncView();
     c.syncDockBar();
@@ -231,6 +228,21 @@ function tabsTookShow() {
   renderSteerRail();
   if (typeof syncSelectedRow === "function") syncSelectedRow();
   scheduleSaveLayout();
+}
+
+// keptAsk: a session that came back as it was left (started again, or by a page load) asks its first question: its shell's half and its view
+// give way, so the answer buttons are on screen. Runs on every list. Only the first one: what the person makes after it stays.
+function keptAsk() {
+  for (const c of cells) {
+    const t = c.activeTab;
+    if (!t || !t._kept || !tabWaits(t)) continue;
+    t._kept = false;
+    if (halfOf(c) === "shell") maxEnd();
+    if (c.view === "terminal") continue;
+    c.view = "terminal"; // not setView: that gives the terminal the keyboard
+    c.renderBar();
+    c._syncView();
+  }
 }
 
 // gridCols → columns/rows the grid uses, derived from the live cell count.
@@ -2291,6 +2303,7 @@ function toggleHalf(cell, half) {
 }
 
 function maxStart(cell, half) {
+  if (cell.activeTab) cell.activeTab._kept = false; // made by hand: it stays, whatever its agent asks
   setFocusedCell(cell); // the keys go where the eye does; it also ends another pane's maximize
   const was = maximized === cell ? { files: (maxInfo && maxInfo.files) || null } : null;
   maxInfo = { half, files: drawerAside(), pane: half ? was : null };
@@ -2480,11 +2493,26 @@ function halfForget(tab) {
   if (st && st.half) shellDockPut(tab.id, keptHalf(st, null));
 }
 
-// maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane.
+// maxRestore: a reload brings the maximize back (applyPlan). `info` is null for a snapshot that holds only the pane. Not over a session
+// that waits for an answer (#489): the shell's half gives way to its own agent, and all of it to another pane's; Files, which it had
+// hidden, then comes back.
 function maxRestore(cell, info) {
+  let i = info || null, whole = true;
+  if (!(typeof mobileActive === "function" && mobileActive(window.innerWidth))) { // a phone draws none of it: kept for the desktop width
+    const files = i && (i.files || (i.pane && i.pane.files)) || null;
+    if (i && i.half === "shell" && tabWaits(cell.activeTab)) {
+      whole = !!i.pane;
+      i = { half: null, files, pane: null };
+    }
+    if (!whole || hidesPrompt(cell)) {
+      if (files && typeof dockKeepOpen === "function") dockKeepOpen();
+      return;
+    }
+  }
   maximized = cell;
-  maxInfo = info || null;
-  if (currentMaximized() !== cell) { renderGrid(); return; } // a phone: kept for the desktop width
+  maxInfo = i;
+  if (currentMaximized() !== cell) { renderGrid(); return; }
+  if (cell.activeTab) cell.activeTab._kept = true;
   setFocusedCell(cell);
   if (maxInfo && maxInfo.half) cell._dockFocus = maxInfo.half === "shell";
   maxPaint(cell);
@@ -3090,12 +3118,12 @@ function restoreLayout(sessions) {
     let saved = bootLayout;
     // Desktop: files that were open in panes are tabs of the dock of the session each pane shows. They are taken out of the
     // layout before it is reconciled (reconcileLayout then never sees a viewer), and put in the dock's own map, which
-    // dockRestore has already filled from storage (restoreBoot runs it first). A pane with no running terminal (its session
+    // dockRestore has already filled from storage (restoreBoot runs it first). A pane with no terminal to restore (its session
     // is gone or has exited) is not restored, so its files are dropped with it (dockCellSid: null). The layout this boot
     // stores next has no viewers, so a migration runs once. The phone keeps its pane viewers.
     if (saved && saved.v === LAYOUT_V && opensInDock() && typeof dockFromLayout === "function") { // a layout reconcileLayout would refuse is left alone
-      const running = runningIds(sessions); // the set reconcileLayout restores terminals from, so a pane's session is chosen the same way
-      const moved = dockFromLayout(saved, (i) => dockCellSid(saved.cells[i], running));
+      const placed = placedIds(sessions); // the set reconcileLayout restores terminals from, so a pane's session is chosen the same way
+      const moved = dockFromLayout(saved, (i) => dockCellSid(saved.cells[i], placed));
       dockAdopt(moved.map);
       saved = moved.layout;
     }

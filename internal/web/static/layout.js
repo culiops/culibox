@@ -134,15 +134,17 @@ function serializeLayout(model) {
   return out;
 }
 
-// runningIds → the ids a restore may reference: listed AND not exited. A session
-// that has exited is still listed (with its final output) but is not brought back;
-// "detached" is a running abduco session with nothing attached, which is exactly
-// what a reload leaves behind, so it must count as running.
-function runningIds(sessions) {
+// placedIds → the ids a restore may reference: the listed sessions that keep their
+// place. A session that has exited is still listed (with its final output) but is
+// not brought back; "detached" is a running abduco session with nothing attached,
+// which is exactly what a reload leaves behind, so it must count as running. One
+// that CuliBox stopped (a reboot: `stopped`) waits to be opened again, in the place
+// it had (#495).
+function placedIds(sessions) {
   const out = new Set();
   for (const s of sessions || []) {
     if (!s || typeof s.id !== "string") continue;
-    if (s.exited === true || s.status === "exited") continue;
+    if (s.stopped !== true && (s.exited === true || s.status === "exited")) continue;
     out.add(s.id);
   }
   return out;
@@ -158,7 +160,7 @@ function runningIds(sessions) {
 function reconcileLayout(saved, sessions) {
   if (!saved || typeof saved !== "object" || saved.v !== LAYOUT_V) return null;
   if (!Array.isArray(saved.cells)) return null;
-  const live = runningIds(sessions);
+  const live = placedIds(sessions);
   const seen = new Set(); // one session — or one file — cannot be open in two panes
   const cells = [];
   const kept = [];        // original index of each surviving cell
@@ -171,7 +173,7 @@ function reconcileLayout(saved, sessions) {
       const key = tabKey(t);
       if (!key || seen.has(key)) continue;
       if (key[0] !== "t" && isPickPath(t.path)) continue; // a list of files: nothing to come back to
-      // A terminal is restorable only while its session runs. A viewer has
+      // A terminal is restorable only while its session has a place. A viewer has
       // nothing to check here — a path is not in the session list — so a file
       // deleted since the last visit is caught by the tab's own first read.
       if (key[0] === "t" && !live.has(t.id)) continue;

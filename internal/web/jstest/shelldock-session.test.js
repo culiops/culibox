@@ -86,6 +86,16 @@ test("keptMembers: a shell of the session that had the number before is not dock
   assert.deepStrictEqual(d.keptMembers(st({ ids: ["s1", "s2"] }), "p", list), ["s2", "s3"]);
 });
 
+test("keptMembers: a kept shell that a reboot stopped keeps its place; one this browser never docked, or closed, is not brought in (#495)", () => {
+  const stopped = (id) => sess(id, { parent_id: "p", exited: true, status: "exited", stopped: true });
+  const list = [sess("p", { exited: true, status: "exited", stopped: true }), stopped("s1"), stopped("s2"), stopped("s3"), sess("s4", { parent_id: "p", exited: true, status: "exited" })];
+  assert.deepStrictEqual(d.keptMembers(st({ ids: ["s2", "s4", "s1"], closed: ["s3"] }), "p", list), ["s2", "s1"]);
+  assert.deepStrictEqual(d.keptMembers(null, "p", list), []);
+  // Half of them run again: the kept order stays.
+  const half = [sess("p"), stopped("s1"), sess("s2", { parent_id: "p" }), sess("s5", { parent_id: "p" })];
+  assert.deepStrictEqual(d.keptMembers(st({ ids: ["s1", "s2"] }), "p", half), ["s1", "s2", "s5"]);
+});
+
 test("keptMembers: a shell another page or device is showing, that this browser never docked, is left there", () => {
   const list = [sess("p"), sess("s1", { parent_id: "p", attached: true }), sess("s2", { parent_id: "p", attached: true }), sess("s3", { parent_id: "p" })];
   assert.deepStrictEqual(d.keptMembers(null, "p", list), ["s3"], "attached elsewhere and never kept: not taken over");
