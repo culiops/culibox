@@ -165,6 +165,9 @@ type Broker struct {
 	// (macOS: the relay's PROXY source); set before the broker serves
 	// (SetBoxSource). nil refuses every such request.
 	boxSrc BoxSource
+	// cmdSrc decides the project of a command (command.go); nil until
+	// SetCommandSource, which may come while the broker serves.
+	cmdSrc atomic.Pointer[CommandSource]
 
 	started time.Time // when New ran (window.go: the restart hold)
 	// restartClear: the record says that no write credential from before this start
@@ -276,7 +279,8 @@ type Broker struct {
 // a rate-limited row, or one an approval refused, of a bound connection (at most
 // maxBoundAWSConnections per session) or an owner an app step was granted, so each
 // connection's row keeps its own entry; refusals of unbound names are never keyed
-// by name, or a client cycling made-up names would flood the audit log.
+// by name, or a client cycling made-up names would flood the audit log. A
+// command's row has no sid, so conn is its project there, always one that exists.
 type deniedKey struct {
 	outcome Outcome
 	sid     string
@@ -417,6 +421,12 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("/v1/aws/window", b.serveAWSWindow)
 	mux.HandleFunc("/v1/mcp/", b.serveMCP)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The command's socket serves its one path, and no path above is served
+		// there. That path is not in mux, so no other listener has it.
+		if fromCommand(r.Context()) {
+			b.serveCommand(w, r)
+			return
+		}
 		// Everything on the shared socket (boxes from before the per-box
 		// sockets) is refused with a respawn message, whatever the path.
 		if _, _, shared := presenterOf(r.Context()); shared {
@@ -813,6 +823,13 @@ func (b *Broker) allowLocked(sid string, k bucket, now time.Time) bool {
 }
 
 func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Time) bool {
+	return b.allowSomeLocked(sid, k, name, 1, now)
+}
+
+// allowSomeLocked takes n slots of a bucket, or none when fewer are free: a
+// request for several tokens that is refused, and tried again, must not use up
+// the slots that come free.
+func (b *Broker) allowSomeLocked(sid string, k bucket, name string, n int, now time.Time) bool {
 	limit := mintsPerMinute
 	switch k {
 	case bucketStatic:
@@ -827,15 +844,19 @@ func (b *Broker) allowNamedLocked(sid string, k bucket, name string, now time.Ti
 			kept = append(kept, t)
 		}
 	}
-	if len(kept) >= limit {
+	if len(kept)+n > limit {
 		b.mintTimes[key] = kept
 		return false
 	}
-	b.mintTimes[key] = append(kept, now)
+	for range n {
+		kept = append(kept, now)
+	}
+	b.mintTimes[key] = kept
 	return true
 }
 
-// recordDenied writes at most one row per (outcome, session[, connection]) per second, so a
+// recordDenied writes at most one row per (outcome, session[, connection]) per second (for a
+// command, which has no session: per project), so a
 // looping or hostile client cannot grow the audit store without bound, and a
 // probe of one session cannot mask another's row. Dropped requests are counted
 // and the count rides on the next row for that key ("+N similar refusals
@@ -848,6 +869,9 @@ func (b *Broker) recordDenied(r Row) {
 		if r.Request != "" && r.Provider == ProviderGitHub {
 			key.conn = "github:" + r.Subject // of an app step: an owner of its grant
 		}
+	}
+	if r.Tier == TierCommand { // no session id: else one project's refusals would hide another's
+		key.conn = "command:" + r.Profile
 	}
 	var out []Row
 	b.mu.Lock()

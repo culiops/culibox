@@ -868,13 +868,19 @@ func (l *AgentLauncher) TokensFor(agent string) (tokens, pats []config.StaticTok
 	if !ok {
 		return nil, nil, nil
 	}
+	return l.tokensOf(cfg)
+}
+
+// tokensOf is TokensFor for a profile already read, so a caller that decided
+// something about it (CommandProject) gets the tokens of that same version.
+func (l *AgentLauncher) tokensOf(cfg config.AgentConfig) (tokens, pats []config.StaticToken, err error) {
 	l.mu.RLock()
 	entries := l.tokens
 	l.mu.RUnlock()
 	find := func(n string) (config.StaticToken, error) {
 		e, ok := config.TokenByName(entries, n)
 		if !ok {
-			return config.StaticToken{}, fmt.Errorf("profile %q names token entry %q, which is not defined in static_tokens", agent, n)
+			return config.StaticToken{}, fmt.Errorf("profile %q names token entry %q, which is not defined in static_tokens", cfg.Name, n)
 		}
 		return e, nil
 	}

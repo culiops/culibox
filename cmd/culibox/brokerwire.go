@@ -109,7 +109,8 @@ var (
 )
 
 // newBrokerServer is the broker's HTTP server, shared by every listener (the
-// Linux per-box sockets and the shared one, the macOS TCP listener).
+// Linux per-box sockets and the shared one, the macOS TCP listener, the Host
+// sessions' sockets and the command's).
 //
 // IdleTimeout: without it a keep-alive connection that has had its one request
 // answered is held forever, and on macOS one box can fill the connection budget
@@ -261,6 +262,11 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	if ep.Hosts != nil {
 		ep.Hosts.Start(func(l net.Listener) { go serveBroker(srv, l) })
 	}
+	// The socket of `culibox env`, on both OSes. It says that CuliBox is starting
+	// until serve has loaded the projects (SetCommandSource).
+	if ep.Command != nil {
+		go serveBroker(srv, ep.Command)
+	}
 	// The aws CLI is resolved once. Without it the SSO card offers the host
 	// command only (the endpoint answers 502 with it).
 	var sso *ssologin.Runner
@@ -309,6 +315,9 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 			// re-runs HostFor, then sweeps the rest).
 			if ep.Hosts != nil {
 				ep.Hosts.Close()
+			}
+			if ep.Command != nil {
+				_ = ep.Command.Close()
 			}
 			if err := srv.Shutdown(ctx); err != nil {
 				_ = srv.Close() // a mint outlived the grace period; the audit store closes next

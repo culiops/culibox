@@ -18,6 +18,7 @@ import (
 //
 //	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=1 for sso_direct
 //	            an app's own role: n3=2, c=the serial number of its certificate
+//	            a command outside a session: n3=3, d=the project its token is of
 //	approval:   a=action   b=entry c=account_id d=profile e=reason f=cred n1=minutes
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
 //	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
@@ -120,7 +121,8 @@ func partsOrNil(parts []Part, masked string) []Part {
 }
 
 // credentialParts: "aws culipulse-prod · role agent-ops · elevated",
-// "github culiops · 3 repos", "token datadog-read", "MCP linear".
+// "github culiops · 3 repos", "token datadog-read", "openai given to a command in
+// web", "MCP linear".
 func credentialParts(r rawRow) []Part {
 	switch r.a {
 	case "github":
@@ -130,7 +132,11 @@ func credentialParts(r rawRow) []Part {
 		}
 		return p
 	case "static":
-		return labelled("token", first(r.b, r.c))
+		token := first(r.b, r.c)
+		if r.n3 == 3 && r.f == "fetched" && token != "" { // no session on the row says where it went
+			return []Part{ident(token), txt(" given to a command in "), ident(r.d)}
+		}
+		return labelled("token", token)
 	case providerMCP: // a refused MCP stream; its exchanges are mcp_audit rows
 		return labelled("MCP", r.b)
 	}

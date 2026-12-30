@@ -1196,6 +1196,10 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			status.Egress = egressSvc.Stats // nil otherwise: no egress object in the reply
 		}
 		stopBroker = brokerSvc.Stop
+		// `culibox env` is answered from here on. Not where the broker starts: the
+		// launcher then holds config.json's projects alone, so a command below a
+		// stored Box project could have been given the tokens of one above it.
+		brokerSvc.Hooks.B.SetCommandSource(lnch.CommandProject)
 		if boxes != nil {
 			es := elevationService{brk: brokerSvc.Hooks.B, get: mgr.Get, list: mgr.List, blocker: boxes.GrantBlocker, claim: boxes.ClaimForGrant,
 				hosts: newHostFolders()}

@@ -53,6 +53,9 @@ type Endpoint struct {
 	// Hosts are the per-session sockets of bound Host sessions, on both OSes (a
 	// Host session runs on the host itself, so the colima VM is not crossed).
 	Hosts *HostSockets
+	// Command is the socket of `culibox env` (command.go), on both OSes; nil when
+	// it did not open, which is logged and stops nothing else.
+	Command net.Listener
 }
 
 // Listen opens the broker's listeners. Linux: one unix socket per bound box
@@ -78,15 +81,20 @@ type Endpoint struct {
 // user, since a process running as you can read the key (docs/MACOS.md, Token
 // binding). The token guards the rest.
 func Listen(goos, stateRoot string, port int, relayKey proxyline.Key) (Endpoint, error) {
+	var ep Endpoint
+	var err error
 	if goos == "darwin" {
-		ep, err := listenDarwin(port, relayKey, maxDarwinConns, maxDarwinPerSource)
-		if err != nil {
-			return Endpoint{}, err
+		if ep, err = listenDarwin(port, relayKey, maxDarwinConns, maxDarwinPerSource); err == nil {
+			ep.Hosts = newHostSockets(stateRoot, goos)
 		}
-		ep.Hosts = newHostSockets(stateRoot, goos)
-		return ep, nil
+	} else {
+		ep, err = listenLinux(stateRoot)
 	}
-	return listenLinux(stateRoot)
+	if err != nil {
+		return Endpoint{}, err
+	}
+	ep.Command = listenCommand(stateRoot, goos)
+	return ep, nil
 }
 
 // listenDarwin is the Mac's broker listener: TCP on the loopback, at most
