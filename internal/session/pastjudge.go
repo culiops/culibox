@@ -325,6 +325,11 @@ func (l *pastLook) ask(it *pastItem) string {
 	if e.HostAckSaved && e.Runtime != config.RuntimeBox && !l.m.savedAsHost(e.Project) {
 		return e.Project + " is no longer saved as Host"
 	}
+	if dr, ok := l.m.launcher.(HostDropsResolver); ok && !e.HostAckSaved && e.HostAckKinds != nil && e.Runtime != config.RuntimeBox {
+		if guard, err := dr.HostGuardrailFor(e.Project); err != nil || (addsKinds(guard, e.HostAckKinds) && !l.m.savedAsHost(e.Project)) {
+			return e.Project + " now has credentials this session did not start with"
+		}
+	}
 	if reach.waits {
 		return pastLocked
 	}

@@ -1259,6 +1259,12 @@ type Session struct {
 	// (restartConsent). False for a start that was acknowledged. Immutable after
 	// publication, like the fields above.
 	hostAckSaved bool
+	// hostAckKinds is the credential kinds the project had when this Host start
+	// was let through ("AWS", "GitHub", "token"): all that a later start may
+	// carry its acknowledgement for. Empty and not nil for a project that had
+	// none; nil is not known (a Box session, a record from before). Immutable
+	// after publication.
+	hostAckKinds []string
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
@@ -2797,6 +2803,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	var hostDropped, hostGuard []string
 	var ackKeeps, ackDrops []string // what was agreed to: audited (#427) once every refusal is behind us
 	var ackSaved bool               // the start relies on the project being saved as Host
+	var hostKinds []string          // Session.hostAckKinds
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2834,6 +2841,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if (len(drops) > 0 || (len(guard) > 0 && !saved)) && !spec.HostDropsAck {
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
+			if !saved && addsKinds(guard, plan.Acked) {
+				return nil, hostKindsRefusal(spec.Agent)
+			}
 			hostDropped, hostGuard = drops, guard
 			// The save covers the credentials, never a drop: a run that drops
 			// something was agreed to at its start.
@@ -2842,6 +2852,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			for _, g := range guard {
 				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
 			}
+			hostKinds = append([]string{}, ackKeeps...) // none is a list too, not "not known"
 		}
 	}
 	// A launcher that lists drops decides here what the host run lacks, so the
@@ -2990,7 +3001,9 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		}
 	}
 	// The bindings above were read after the gate, and the project can have been
-	// saved in between: what is about to be handed over is checked once more.
+	// saved in between: what is about to be handed over is checked once more. The
+	// consent is for what the gate saw (hostGuard), whatever the project has by
+	// now: a save that also removed the credentials must not lift the check.
 	if dr, ok := m.launcher.(HostDropsResolver); ok && runtime != config.RuntimeBox {
 		guard, err := dr.HostGuardrailFor(spec.Agent)
 		if err != nil {
@@ -2998,10 +3011,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		}
 		saved := m.savedAsHost(spec.Agent)
 		added := slices.ContainsFunc(guard, func(g string) bool { return !slices.Contains(hostGuard, g) })
-		if added || (len(guard) > 0 && !saved && !spec.HostDropsAck) {
+		if len(hostGuard) > 0 && !saved && !spec.HostDropsAck {
+			return nil, hostAckRefusal(spec.Agent, hostGuard, hostDropped)
+		}
+		if added {
 			return nil, hostAckRefusal(spec.Agent, guard, hostDropped)
 		}
-		ackSaved = ackSaved && saved
+		// Only a start that had its own acknowledgement stops relying on the
+		// save: one that relied on it was refused above.
+		ackSaved = ackSaved && (saved || !spec.HostDropsAck)
 	}
 	// Egress control is a box's: a host process has the host's network, and
 	// its policy must not split the binding hash a host session's files carry.
@@ -4397,7 +4415,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		sess.hostOwnActor = ownLoginActor
 	}
 	sess.hostOwnDefaulted = defaulted
-	sess.hostAckSaved = ackSaved
+	sess.hostAckSaved, sess.hostAckKinds = ackSaved, hostKinds
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
@@ -4464,7 +4482,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if sc != nil {
 		sc.handOver(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, HostAckSaved: ackSaved, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, HostAckSaved: ackSaved, HostAckKinds: hostKinds, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: link, Seat: sess.seat, ParentSeat: linkSeat, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven}, gone, shells)
 	}
@@ -4624,6 +4642,21 @@ func bindingKinds(bs config.Bindings) []string {
 		k = append(k, "token")
 	}
 	return k
+}
+
+// addsKinds reports whether guard (config.HostGuardrail) has a credential kind
+// that acked, the kinds an earlier start was let through with, lacks. A nil
+// acked is not known, and nothing is compared.
+func addsKinds(guard, acked []string) bool {
+	return acked != nil && slices.ContainsFunc(guard, func(g string) bool {
+		return !slices.Contains(acked, strings.TrimSuffix(g, " binding"))
+	})
+}
+
+// hostKindsRefusal refuses to carry a session's acknowledgement to credentials
+// it was not given for. A person reads it, so it names where to pick Host again.
+func hostKindsRefusal(agent string) error {
+	return refusal(agent + " now has credentials this session did not start with. Start it from New session to pick Host again.")
 }
 
 // hostAckRefusal is the refusal of a host spawn that has not confirmed what the
@@ -5851,6 +5884,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 		}
 		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
 		sess.hostAckSaved = md.HostAckSaved
+		sess.hostAckKinds = slices.Clone(md.HostAckKinds)
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost

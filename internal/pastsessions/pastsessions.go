@@ -89,7 +89,10 @@ type Entry struct {
 	HostOwnActor   string         `json:"host_own_actor,omitempty"`
 	// HostAckSaved: the Host start relied on the project being saved as Host, so
 	// nobody confirmed it then. Records from before lack it and read false.
-	HostAckSaved bool            `json:"host_ack_saved,omitempty"`
+	HostAckSaved bool `json:"host_ack_saved,omitempty"`
+	// HostAckKinds: the credential kinds the Host start was let through with.
+	// Empty is "none"; absent (nil) is not known, as in records from before.
+	HostAckKinds []string        `json:"host_ack_kinds,omitzero"`
 	Launch       json.RawMessage `json:"-"` // stored once per content, under "launches"
 	Started      time.Time       `json:"started"`
 	LastActivity time.Time       `json:"last_activity"`
@@ -297,6 +300,7 @@ func cloneMap(m map[string]any) map[string]any {
 // copyEntry shares nothing a caller could change.
 func copyEntry(e Entry) Entry {
 	e.Options = cloneMap(e.Options)
+	e.HostAckKinds = slices.Clone(e.HostAckKinds)
 	if e.Replyable != nil {
 		on := *e.Replyable
 		e.Replyable = &on

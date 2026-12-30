@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -28,6 +29,29 @@ type savedProject struct {
 	saved        bool
 	guard, drop  []string
 	whileResolve func() // runs once, as a start resolves the bindings
+	atGate       func() // runs once, as a start reaches its Host gate
+	deleted      bool
+}
+
+func unknownProject(name string) error {
+	return fmt.Errorf("%w %q", launcher.ErrUnknownAgent, name)
+}
+
+func (p *savedProject) HostBlockFor(string) (string, error) {
+	p.mu.Lock()
+	f := p.atGate
+	p.atGate = nil
+	p.mu.Unlock()
+	if f != nil {
+		f()
+	}
+	return "", nil
+}
+
+func (p *savedProject) delete() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.saved, p.deleted = false, true
 }
 
 func newSavedProject(saved bool, guard, drops []string) *savedProject {
@@ -47,15 +71,21 @@ func (p *savedProject) SavedOnHost(string) bool {
 	return p.saved
 }
 
-func (p *savedProject) HostGuardrailFor(string) ([]string, error) {
+func (p *savedProject) HostGuardrailFor(name string) ([]string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.deleted {
+		return nil, unknownProject(name)
+	}
 	return slices.Clone(p.guard), nil
 }
 
-func (p *savedProject) HostDropsFor(string) ([]string, error) {
+func (p *savedProject) HostDropsFor(name string) ([]string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.deleted {
+		return nil, unknownProject(name)
+	}
 	return slices.Clone(p.drop), nil
 }
 
@@ -84,9 +114,20 @@ func savedFlags(fa *fakeSpawnAudit) []bool {
 // refusedAsGone checks a refusal to start s again, and that s is as it was.
 func refusedAsGone(t *testing.T, m *Manager, s *Session, err error) {
 	t.Helper()
-	if err == nil || err.Error() != gone(s.Agent) || !errors.Is(err, box.ErrUnboxableWorkspace) {
-		t.Fatalf("err = %v\nwant  %q", err, gone(s.Agent))
+	refusedStart(t, m, s, err, gone(s.Agent))
+}
+
+func refusedStart(t *testing.T, m *Manager, s *Session, err error, want string) {
+	t.Helper()
+	if err == nil || err.Error() != want || !errors.Is(err, box.ErrUnboxableWorkspace) {
+		t.Fatalf("err = %v\nwant  %q", err, want)
 	}
+	untouchedRow(t, m, s)
+}
+
+// untouchedRow checks that a refused start left s listed and free to be asked again.
+func untouchedRow(t *testing.T, m *Manager, s *Session) {
+	t.Helper()
 	got, ok := m.Get(s.ID)
 	if !ok || got != s || len(m.List()) != 1 {
 		t.Fatalf("the session is not as it was: listed=%v, %d rows", ok, len(m.List()))
@@ -247,16 +288,157 @@ func TestReopenedShellOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 	}
 }
 
+// newKinds is the refusal of a start that would carry an acknowledgement to
+// credentials it was not given for.
+func newKinds(project string) string {
+	return project + " now has credentials this session did not start with. Start it from New session to pick Host again."
+}
+
+var awsAndToken = []string{"AWS binding", "token binding"}
+
+// An acknowledgement is carried to the credential kinds the session started
+// with, and no others. A project saved as Host needs none of it (H2).
+func TestRestartCarriesTheAcknowledgementOnlyForTheKindsItHad(t *testing.T) {
+	type project struct {
+		saved        bool
+		guard, drops []string
+	}
+	for name, tc := range map[string]struct {
+		start, now project
+		ack        bool
+		kinds      []string // recorded at the start
+		refused    bool
+	}{
+		"a kind added":                        {project{false, tokenGuard, nil}, project{false, awsAndToken, nil}, true, []string{"token"}, true},
+		"the first credentials":               {project{false, nil, ctxDrops}, project{false, tokenGuard, ctxDrops}, true, []string{}, true},
+		"one kind for another":                {project{false, []string{"AWS binding"}, nil}, project{false, tokenGuard, nil}, true, []string{"AWS"}, true},
+		"a kind removed":                      {project{false, awsAndToken, nil}, project{false, tokenGuard, nil}, true, []string{"AWS", "token"}, false},
+		"saved as Host since, a kind added":   {project{false, tokenGuard, nil}, project{true, awsAndToken, nil}, true, []string{"token"}, false},
+		"relied on the saved tier, added":     {project{true, tokenGuard, nil}, project{true, awsAndToken, nil}, false, []string{"token"}, false},
+		"saved as Host with drops, added":     {project{true, tokenGuard, ctxDrops}, project{true, awsAndToken, ctxDrops}, true, []string{"token"}, false},
+		"nothing at the start, saved as Host": {project{true, nil, nil}, project{true, tokenGuard, nil}, false, []string{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newSavedProject(tc.start.saved, tc.start.guard, tc.start.drops)
+			h := ownLoginHarness(t, p)
+			spec := hostSpec(t)
+			spec.HostDropsAck = tc.ack
+			old := exitedSession(t, h.m, spec)
+			if got := sidecarEntry(t, h.path, old.ID).HostAckKinds; got == nil || !slices.Equal(got, tc.kinds) {
+				t.Fatalf("recorded kinds = %#v, want %#v", got, tc.kinds)
+			}
+			rows := len(auditOf(h).ackRecords())
+			p.save(tc.now.saved, tc.now.guard, tc.now.drops)
+			ns, err := h.m.Restart(old.ID, "")
+			if tc.refused {
+				refusedStart(t, h.m, old, err, newKinds("p"))
+				if got := auditOf(h).ackRecords(); len(got) != rows {
+					t.Fatalf("a refused Restart wrote a row: %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(ns.ID) })
+		})
+	}
+}
+
+// The check before the old session is touched is not the only one: a kind saved
+// between it and the gate gets no carried acknowledgement either.
+func TestRestartRefusesAKindAddedAfterTheEarlyCheck(t *testing.T) {
+	p := newSavedProject(false, tokenGuard, nil)
+	h := ownLoginHarness(t, p)
+	old := exitedSession(t, h.m, hostAckSpec(t))
+	p.atGate = func() { p.save(false, awsAndToken, nil) }
+	_, err := h.m.Restart(old.ID, "")
+	refusedStart(t, h.m, old, err, newKinds("p"))
+	if got := auditOf(h).ackRecords(); len(got) != 1 {
+		t.Fatalf("rows %+v", got)
+	}
+}
+
+// A deleted project is said to be unknown, not to be saved as something else.
+func TestRestartOfADeletedProject(t *testing.T) {
+	for name, saved := range map[string]bool{"relied on the saved tier": true, "acknowledged": false} {
+		t.Run(name, func(t *testing.T) {
+			p := newSavedProject(saved, tokenGuard, nil)
+			h := ownLoginHarness(t, p)
+			spec := hostSpec(t)
+			spec.HostDropsAck = !saved
+			old := exitedSession(t, h.m, spec)
+			p.delete()
+			_, err := h.m.Restart(old.ID, "")
+			if !errors.Is(err, launcher.ErrUnknownAgent) || err.Error() != unknownProject("p").Error() {
+				t.Fatalf("err = %v\nwant  %q", err, unknownProject("p"))
+			}
+			untouchedRow(t, h.m, old)
+		})
+	}
+}
+
+// A stopped record says which kinds its acknowledgement was for; one without the
+// field is from before and is carried as it was.
+func TestReopenAllOfAcknowledgedStartsWithKinds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kinds []string
+		opens bool
+	}{
+		"the kinds it has":               {[]string{"token"}, true},
+		"started with none":              {[]string{}, false},
+		"started with another":           {[]string{"AWS"}, false},
+		"a record from before the field": {nil, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			md := stoppedHost(t, false)
+			md.HostAckKinds = tc.kinds
+			m, fa := reopenSaved(t, newSavedProject(false, tokenGuard, nil), map[string]sessionMeta{"p-1": md})
+			if _, err := m.ReopenStopped(""); err != nil {
+				t.Fatal(err)
+			}
+			st := waitReopenDone(t, m)
+			if tc.opens {
+				if st.Reopened != 1 || st.Failed != 0 || len(fa.ackRecords()) != 1 {
+					t.Fatalf("state %+v, rows %+v", st, fa.ackRecords())
+				}
+				return
+			}
+			in := m.List()
+			if st.Failed != 1 || len(in) != 1 || in[0].ID != "p-1" || in[0].ReopenErr == nil || in[0].ReopenErr.Error() != newKinds("p") || len(fa.ackRecords()) != 0 {
+				t.Fatalf("state %+v, rows %+v", st, in)
+			}
+		})
+	}
+}
+
 // savedSignIn is the sign-in rig's project with a token, saved as saved says.
 type savedSignIn struct {
 	*signInLauncher
-	saved bool
-	drops []string
+	saved   bool
+	drops   []string
+	guard   []string // nil: a token
+	deleted bool
 }
 
-func (l savedSignIn) SavedOnHost(string) bool                   { return l.saved }
-func (l savedSignIn) HostGuardrailFor(string) ([]string, error) { return tokenGuard, nil }
-func (l savedSignIn) HostDropsFor(string) ([]string, error)     { return l.drops, nil }
+func (l savedSignIn) SavedOnHost(string) bool { return l.saved }
+
+func (l savedSignIn) HostGuardrailFor(name string) ([]string, error) {
+	switch {
+	case l.deleted:
+		return nil, unknownProject(name)
+	case l.guard != nil:
+		return l.guard, nil
+	}
+	return tokenGuard, nil
+}
+
+func (l savedSignIn) HostDropsFor(name string) ([]string, error) {
+	if l.deleted {
+		return nil, unknownProject(name)
+	}
+	return l.drops, nil
+}
 
 // UpdateAgent and UseSavedToken end a running agent to start it again: they are
 // refused while it still runs, and leave everything as it was.
@@ -278,17 +460,22 @@ func TestLiveRestartsAreRefusedBeforeTheAgentEnds(t *testing.T) {
 	}
 	for name, sw := range switches {
 		for how, tc := range map[string]struct {
-			saved bool
-			drops []string
-			want  string
+			now    savedSignIn
+			relied bool
+			kinds  []string
+			want   string
 		}{
-			"saved as Box since": {false, nil, gone("claude")},
-			"drops added since":  {true, ctxDrops, `profile "claude" runs on Host with a token binding as the default credentials, not a limit, and without its context paths; confirm to start it there (host_drops_bindings: true)`},
+			"saved as Box since": {savedSignIn{}, true, []string{"token"}, gone("claude")},
+			"drops added since": {savedSignIn{saved: true, drops: ctxDrops}, true, []string{"token"},
+				"claude now runs on Host without its context paths, which you have not agreed to for this session. Start it from New session."},
+			"a kind added since": {savedSignIn{guard: awsAndToken}, false, []string{"token"}, newKinds("claude")},
+			"deleted since":      {savedSignIn{deleted: true}, true, []string{"token"}, unknownProject("claude").Error()},
 		} {
 			t.Run(name+"/"+how, func(t *testing.T) {
 				r := sw.rig(t)
-				r.m.launcher = savedSignIn{signInLauncher: r.l, saved: tc.saved, drops: tc.drops}
-				r.s.hostAckSaved = true
+				tc.now.signInLauncher = r.l
+				r.m.launcher = tc.now
+				r.s.hostAckSaved, r.s.hostAckKinds = tc.relied, tc.kinds
 				_, err := sw.run(r)
 				if err == nil || err.Error() != tc.want {
 					t.Fatalf("err = %v\nwant  %q", err, tc.want)
@@ -303,8 +490,8 @@ func TestLiveRestartsAreRefusedBeforeTheAgentEnds(t *testing.T) {
 		}
 		t.Run(name+"/still saved as Host", func(t *testing.T) {
 			r := sw.rig(t)
-			r.m.launcher = savedSignIn{signInLauncher: r.l, saved: true}
-			r.s.hostAckSaved = true
+			r.m.launcher = savedSignIn{signInLauncher: r.l, saved: true, guard: awsAndToken}
+			r.s.hostAckSaved, r.s.hostAckKinds = true, []string{"token"}
 			ns, err := sw.run(r)
 			if err != nil || ns == nil {
 				t.Fatal(err)
@@ -341,8 +528,8 @@ func TestOneClickOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 		if err := r.st.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		if e, ok := pastsessions.Open(r.pastRig.file).Get(p, id); !ok || !e.HostAckSaved {
-			t.Fatalf("on disk: %+v %v, want relying on the saved tier", e, ok)
+		if e, ok := pastsessions.Open(r.pastRig.file).Get(p, id); !ok || !e.HostAckSaved || !slices.Equal(e.HostAckKinds, []string{"token"}) {
+			t.Fatalf("on disk: %+v %v, want relying on the saved tier, with a token", e, ok)
 		}
 		r.goesOn(t, p, id, nil)
 		if got := savedFlags(r.audit); !slices.Equal(got, []bool{true, true}) {
@@ -379,7 +566,7 @@ func TestOneClickOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 		r, l := newSavedListRig(t)
 		p, id := r.ran(t, "auto")
 		e, _ := r.st.Get(p, id)
-		e.HostAckSaved = false
+		e.HostAckSaved, e.HostAckKinds = false, nil
 		r.st.Put(e)
 		l.saved = false
 		r.goesOn(t, p, id, nil)
@@ -387,12 +574,35 @@ func TestOneClickOfAStartThatReliedOnTheSavedTier(t *testing.T) {
 			t.Fatalf("rows saved = %v", got)
 		}
 	})
+	t.Run("acknowledged for no credentials", func(t *testing.T) {
+		r, l := newSavedListRig(t)
+		p, id := r.ran(t, "auto")
+		e, _ := r.st.Get(p, id)
+		e.HostAckSaved, e.HostAckKinds = false, []string{}
+		r.st.Put(e)
+		if got, _ := r.st.Get(p, id); got.HostAckKinds == nil {
+			t.Fatal("the store lost the empty list: it reads as not known")
+		}
+		l.saved = false
+		why := "claude now has credentials this session did not start with"
+		r.wantState(t, id, PastForm, why)
+		_, err := r.again(t, p, id, nil)
+		wantForm(t, err, why)
+		r.nothing(t, 0)
+	})
+	t.Run("acknowledged for no credentials, saved as Host", func(t *testing.T) {
+		r, _ := newSavedListRig(t)
+		p, id := r.ran(t, "auto")
+		e, _ := r.st.Get(p, id)
+		e.HostAckSaved, e.HostAckKinds = false, []string{}
+		r.st.Put(e)
+		r.goesOn(t, p, id, nil)
+	})
 }
 
 // The bindings are resolved after the gate: what is handed over is checked
 // against the consent once more.
 func TestHostConsentCheckedAgainAfterTheBindings(t *testing.T) {
-	both := []string{"AWS binding", "token binding"}
 	for name, tc := range map[string]struct {
 		ack   bool
 		saved bool // after the save
@@ -401,7 +611,9 @@ func TestHostConsentCheckedAgainAfterTheBindings(t *testing.T) {
 	}{
 		"saved as Box meanwhile": {false, false, tokenGuard,
 			`profile "p" runs on Host with a token binding as the default credentials, not a limit; confirm to start it there (host_drops_bindings: true)`},
-		"a kind added meanwhile": {true, true, both,
+		"saved as Box and unbound meanwhile": {false, false, nil,
+			`profile "p" runs on Host with a token binding as the default credentials, not a limit; confirm to start it there (host_drops_bindings: true)`},
+		"a kind added meanwhile": {true, true, awsAndToken,
 			`profile "p" runs on Host with AWS and token bindings as the default credentials, not a limit; confirm to start it there (host_drops_bindings: true)`},
 	} {
 		t.Run(name, func(t *testing.T) {
