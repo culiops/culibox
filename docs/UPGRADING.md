@@ -266,7 +266,7 @@ From this version a project saved as Host can hold tokens, GitHub and AWS. A Hos
 Before you go back to an older version:
 
 - **A `config.json` that you wrote by hand** with `runtime: "host"` and `tokens`, `github`, `aws_connections` or `aws` stops an older version from starting. Set `"runtime": "box"` on that agent first. A project saved from the page is in `profiles.json`: an older build loads it, opens it on Box, and can only save it again as Box.
-- **`git` in open Host sessions.** In a Host session that this version started, with a GitHub binding, `git` against GitHub fails after you go back until you restart the session. The older build writes its own scripts again for the open sessions, but does not know the file that git runs there. Where `node` is not on an open Host session's `PATH`, `agentbox-env`, `gh` and AWS fail there too, with or without a GitHub binding, and a restarted session starts without its credentials.
+- **Open Host sessions.** In a Host session that this version started, with a GitHub binding, `git` against GitHub fails after you go back until you restart the session. The older build writes its own scripts again for the open sessions, but does not know the file that git runs there. Where `node` is not on an open Host session's `PATH`, its `agentbox-env` and AWS connections fail there too, and so does `gh` in a session with a GitHub binding; a restarted session starts without its credentials. On a machine without Docker the older version runs no broker, so there every credential helper of an open Host session fails, with or without `node`, and a session with credentials does not start.
 - **Scripts.** An older build has no `culibox env`, so a script or timer that uses it fails.
 
 ### Kept box folders
