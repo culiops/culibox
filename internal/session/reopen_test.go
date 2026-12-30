@@ -19,10 +19,17 @@ type reopenLauncher struct {
 	maxFlight *int
 	failAgent *string // read under mu; point it at "" to stop failing
 	gate      chan struct{}
+	each      *time.Duration // read under mu; how long one Build takes
+}
+
+func (l reopenLauncher) slow(d time.Duration) {
+	l.mu.Lock()
+	*l.each = d
+	l.mu.Unlock()
 }
 
 func newReopenLauncher() reopenLauncher {
-	return reopenLauncher{mu: &sync.Mutex{}, built: new([]string), inFlight: new(int), maxFlight: new(int), failAgent: new(string)}
+	return reopenLauncher{mu: &sync.Mutex{}, built: new([]string), inFlight: new(int), maxFlight: new(int), failAgent: new(string), each: new(time.Duration)}
 }
 
 func (l reopenLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, error) {
@@ -32,8 +39,10 @@ func (l reopenLauncher) Build(spec launcher.SpawnSpec) ([]string, []string, erro
 	if *l.inFlight > *l.maxFlight {
 		*l.maxFlight = *l.inFlight
 	}
+	each := *l.each
 	l.mu.Unlock()
 	defer func() { l.mu.Lock(); *l.inFlight--; l.mu.Unlock() }()
+	time.Sleep(each)
 	if l.gate != nil {
 		<-l.gate
 	}

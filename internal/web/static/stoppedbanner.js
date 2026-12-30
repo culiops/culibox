@@ -30,9 +30,13 @@ let stoppedBannerOpen = false;
 
 // stoppedBannerModel(sessions): null with no stopped row, else { count, reopening, ids }. Only rows the server marked
 // `stopped` count (nested shells included, as the server counts them): an ended row that merely came back from disk is
-// plain exited and is never offered here. `reopening` is true while any of them is being reopened by a run.
+// plain exited and is never offered here. One that opens by itself (reopen_at) is not either, nor its shells, which come back with it (also when it is there already): nobody has to do a thing. `reopening` is true while any of them is being reopened by a run.
 function stoppedBannerModel(sessions) {
-  const rows = (Array.isArray(sessions) ? sessions : []).filter((s) => s && s.stopped);
+  const list = (Array.isArray(sessions) ? sessions : []).filter(Boolean);
+  const all = list.filter((s) => s.stopped);
+  const there = new Set(list.filter((s) => !s.stopped).map((s) => s.id));
+  const later = new Set(all.filter((s) => s.reopen_at).map((s) => s.id));
+  const rows = all.filter((s) => !later.has(s.id) && !later.has(s.parent_id) && !(s.reopening && there.has(s.parent_id)));
   if (!rows.length) return null;
   return { count: rows.length, reopening: rows.some((s) => !!s.reopening), ids: rows.map((s) => s.id) };
 }
@@ -58,8 +62,10 @@ function stoppedBannerText(model, running, ending) {
 // from GET /api/sessions/reopen-stopped. "" when the run had nothing in it.
 function stoppedReopenSummary(st) {
   if (!st || !(st.total > 0 || st.reopened > 0 || st.failed > 0)) return "";
-  const ok = st.reopened + " reopened";
-  return st.failed > 0 ? ok + ", " + st.failed + " failed — see the stopped rows" : ok;
+  const parts = [st.reopened + " reopened"];
+  if (st.waiting > 0) parts.push(st.waiting + (st.waiting === 1 ? " opens later by itself" : " open later by themselves"));
+  if (st.failed > 0) parts.push(st.failed + " failed");
+  return parts.join(", ") + (parts.length > 1 ? " — see the stopped rows" : "");
 }
 
 // stoppedReopenFailText: the error toast for a Reopen-all request that was refused or got no answer. `msg` is the

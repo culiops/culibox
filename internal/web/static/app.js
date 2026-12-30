@@ -2712,8 +2712,11 @@ async function restartSessionRun(s, action = "restart") {
         toastOpts.link = ctl.act === "link" ? { label: ctl.label, run: () => window.open(ctl.href, "_blank", "noopener,noreferrer") } : { label: ctl.label, run: () => spawnNextRun(ctl, deps) };
       }
     }
+    // Its folder is closed until write credentials expire (#495): nothing failed and there is nothing to do.
+    const opens = code === "workspace_held" ? opensAtWords(body.reopen_at, Date.now()) : "";
+    if (opens) showToast((s.name || s.id) + " " + opens + " by itself. Until then its folder is closed: AWS write credentials given out earlier may still be valid.");
     // Refused before anything was ended: the agent works, or runs the installed version by now. With a code it is the start that failed.
-    if (action === "update-agent" && res.status === 409 && !code && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
+    else if (action === "update-agent" && res.status === 409 && !code && msg) showToast(msg.charAt(0).toUpperCase() + msg.slice(1), { warn: true });
     else showToast(named ? "Restart failed: " + toastMsg : actionFailText("restart", res.status), toastOpts);
     if (res.status === 423) refreshStore();
     await refreshSessions();

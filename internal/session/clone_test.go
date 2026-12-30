@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -953,6 +954,58 @@ func TestCloneSpawnRefreshesAfterPrepare(t *testing.T) {
 	}
 	if hooks.nReleased() != 1 {
 		t.Fatalf("released %d times, want 1", hooks.nReleased())
+	}
+}
+
+// elevCloneLauncher is a cloneLauncher whose project can be granted a write window.
+type elevCloneLauncher struct{ cloneLauncher }
+
+func (elevCloneLauncher) AWSFor(string) *config.AWSBinding { return elevTestBinding() }
+
+// #495: a copy that is held is not made or refreshed for a start that is refused then.
+func TestAHeldCopyIsRefusedBeforeItIsTouched(t *testing.T) {
+	l, dir := testCloneLauncher(t, config.RuntimeBox)
+	hooks := &fakeCloneHooks{}
+	m, boxes := cloneManager(t, l, hooks)
+	refused := box.HeldUntil(fmt.Errorf("%w: closed", box.ErrWorkspaceHeld), time.Now().Add(time.Minute))
+	boxes.heldFn = func(string) error { return refused }
+	if s, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir}); err == nil || !errors.Is(err, refused) {
+		if s != nil {
+			_ = m.Kill(s.ID)
+		}
+		t.Fatalf("err = %v, want the refusal as it is", err)
+	}
+	if hooks.nPrepares() != 0 || hooks.nRefreshes() != 0 || boxes.wraps != 0 {
+		t.Fatalf("prepares %d, refreshes %d, wraps %d, want none", hooks.nPrepares(), hooks.nRefreshes(), boxes.wraps)
+	}
+	if want := []string{l.clone.Dir + " false"}; !slices.Equal(boxes.heldAsked, want) {
+		t.Fatalf("asked %q, want %q", boxes.heldAsked, want)
+	}
+
+	// One that can be granted AWS write access is asked about as such.
+	boxes.heldAsked = nil
+	m.SetBroker(&fakeBrokerHooks{})
+	m.SetEgress(&fakeEgressHooks{})
+	m.mu.Lock()
+	m.launcher = elevCloneLauncher{l}
+	m.mu.Unlock()
+	if _, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir}); !errors.Is(err, refused) {
+		t.Fatalf("err = %v, want the refusal", err)
+	}
+	if want := []string{l.clone.Dir + " true"}; !slices.Equal(boxes.heldAsked, want) {
+		t.Fatalf("asked %q, want %q", boxes.heldAsked, want)
+	}
+	m.mu.Lock()
+	m.launcher = l
+	m.mu.Unlock()
+
+	// What comes in between is refused by the check that counts.
+	boxes.heldFn, boxes.wrapErr = nil, refused
+	if _, err := m.Spawn(launcher.SpawnSpec{Agent: "clone", Cwd: dir}); !errors.Is(err, refused) {
+		t.Fatalf("err = %v, want the later refusal", err)
+	}
+	if hooks.nRefreshes() != 1 {
+		t.Fatalf("refreshes %d, want 1", hooks.nRefreshes())
 	}
 }
 

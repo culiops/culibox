@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert");
-const { activityClass, connStateLabel, reattachGaveUp, detachedWhy, sessionConn } = require("../static/activity.js");
+const { activityClass, connStateLabel, opensAtWords, reattachGaveUp, detachedWhy, sessionConn } = require("../static/activity.js");
 
 test("known states map to their class + human title", () => {
   assert.deepEqual(activityClass("working"), { cls: "dot working", title: "working" });
@@ -49,6 +49,16 @@ test("connStateLabel: ended and crashed are the row sub-line words the pane bars
 test("connStateLabel: stopped and reopening are the row words of a session stopped by a restart", () => {
   assert.strictEqual(connStateLabel("stopped"), "stopped");
   assert.strictEqual(connStateLabel("reopening"), "reopening…");
+});
+
+// #495: a stopped session whose folder is closed until write credentials expire opens by itself then.
+test("opensAtWords: the reader's own time, rounded up to the minute; nothing when it does not wait", () => {
+  const at = (h, m, s, ms) => new Date(2026, 11, 30, h, m, s, ms || 0), now = at(14, 16, 0).getTime();
+  assert.strictEqual(opensAtWords(at(14, 32, 0).toISOString(), now), "opens at 14:32");
+  assert.strictEqual(opensAtWords(at(14, 32, 0, 1).toISOString(), now), "opens at 14:33", "never too early");
+  assert.strictEqual(opensAtWords(at(23, 59, 30).toISOString(), now), "opens at 00:00");
+  assert.strictEqual(opensAtWords(at(14, 15, 0).toISOString(), now), "opens in a moment", "a machine that slept");
+  for (const v of ["", undefined, null, "soon", "0001-01-01T00:00:00Z"]) assert.strictEqual(opensAtWords(v, now), "", String(v));
 });
 
 // #484: the server attaches a lost terminal again by itself and says when it stopped trying (reattach: "failed").

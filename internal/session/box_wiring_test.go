@@ -85,6 +85,22 @@ type fakeBoxes struct {
 	endFn   func(context.Context) (bool, error)
 	ends    []string
 	killErr error
+	// heldFn is FolderHeld's answer, nil = nothing holds; heldAsked records what it was
+	// asked, as "folder exclusive".
+	heldFn    func(cwd string) error
+	heldAsked []string
+}
+
+// FolderHeld is the box layer's HoldChecker.
+func (f *fakeBoxes) FolderHeld(_ context.Context, cwd string, exclusive bool) error {
+	f.mu.Lock()
+	f.heldAsked = append(f.heldAsked, fmt.Sprintf("%s %v", cwd, exclusive))
+	fn := f.heldFn
+	f.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(cwd)
 }
 
 // LiveWithout is the box layer's LiveMountChecker.

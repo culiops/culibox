@@ -67,6 +67,16 @@ function connStateLabel(state) {
   }
 }
 
+// opensAtWords: when a stopped session opens by itself (reopen_at: its folder is closed until write credentials expire, #495), "" when
+// it does not. The reader's own time, rounded up to the minute: never too early. Past when the machine slept meanwhile.
+function opensAtWords(iso, nowMs) {
+  const t = Date.parse(iso || "");
+  if (!(t > 0)) return "";
+  if (t <= nowMs) return "opens in a moment";
+  const d = new Date(Math.ceil(t / 60000) * 60000);
+  return "opens at " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { activityClass, connStateLabel, reattachGaveUp, detachedWhy, sessionConn };
+  module.exports = { activityClass, connStateLabel, opensAtWords, reattachGaveUp, detachedWhy, sessionConn };
 }

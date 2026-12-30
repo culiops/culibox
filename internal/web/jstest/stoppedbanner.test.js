@@ -35,6 +35,22 @@ test("model: reopening is true when any stopped row is reopening", () => {
   assert.strictEqual(m.count, 2);
 });
 
+test("model: a session that opens by itself asks nothing of the person, so it is not counted", () => {
+  const waits = (id) => stopped(id, { reopen_at: "2026-12-30T14:32:00Z", reopen_error: "closed" });
+  assert.deepStrictEqual(B.stoppedBannerModel([stopped("a"), waits("b")]), { count: 1, reopening: false, ids: ["a"] });
+  assert.strictEqual(B.stoppedBannerModel([waits("b"), waits("c")]), null);
+  // Its shells come back with it; a shell of another one does not.
+  const list = [waits("b"), stopped("b1", { parent_id: "b" }), stopped("a"), stopped("a1", { parent_id: "a" }), stopped("x1", { parent_id: "gone" })];
+  assert.deepStrictEqual(B.stoppedBannerModel(list).ids, ["a", "a1", "x1"]);
+  // While it opens too: no "Reopening…" with both buttons locked for what nobody started.
+  assert.deepStrictEqual(B.stoppedBannerModel([stopped("a"), { ...waits("b"), reopening: true }]), { count: 1, reopening: false, ids: ["a"] });
+  // Then the session is there and its shells still come back.
+  const live = { id: "n", status: "live" }, back = stopped("n1", { parent_id: "n", reopening: true });
+  assert.strictEqual(B.stoppedBannerModel([live, back]), null);
+  assert.deepStrictEqual(B.stoppedBannerModel([live, back, stopped("a", { reopening: true })]), { count: 1, reopening: true, ids: ["a"] });
+  assert.deepStrictEqual(B.stoppedBannerModel([live, stopped("n1", { parent_id: "n" })]).ids, ["n1"], "one that did not come back");
+});
+
 test("text: singular and plural title, body, labels", () => {
   const one = B.stoppedBannerText({ count: 1, reopening: false, ids: ["a"] });
   assert.strictEqual(one.title, "1 session stopped while CuliBox was off");
@@ -58,6 +74,8 @@ test("text: Reopening… and disabled while a run is going (rows say so, or this
 test("summary toast: N reopened, or with the failures; nothing when the run had no rows", () => {
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 3, failed: 0 }), "3 reopened");
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 2, failed: 1 }), "2 reopened, 1 failed — see the stopped rows");
+  assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 3, reopened: 2, failed: 0, waiting: 1 }), "2 reopened, 1 opens later by itself — see the stopped rows");
+  assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 4, reopened: 1, failed: 1, waiting: 2 }), "1 reopened, 2 open later by themselves, 1 failed — see the stopped rows");
   assert.strictEqual(B.stoppedReopenSummary({ running: false, total: 0, reopened: 0, failed: 0 }), "");
   assert.strictEqual(B.stoppedReopenSummary(null), "");
 });

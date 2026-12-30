@@ -232,6 +232,7 @@ func TestPastResumeRefusals(t *testing.T) {
 		{&session.OpenError{SessionID: "claude-3", Left: true}, 409, "agent_left", "The last session of this conversation has ended, but CuliBox cannot tell whether its agent still runs in the box. End that session, then resume it from Past sessions."},
 		{&session.OpenError{Left: true}, 409, "agent_left", (&session.OpenError{Left: true}).Error()},
 		{session.ErrConversationBusy, 409, "conversation_busy", session.ErrConversationBusy.Error()},
+		{session.ErrEndedMeanwhile, 409, "", "This session was ended while it was being started, so it does not run."},
 		{session.ErrResumeChanged, 409, "project_changed", "The project changed while the session started. Try again."},
 		{&session.PastOffError{Reason: "The private copy is gone"}, 410, "resume_gone", "The private copy is gone"},
 		{fmt.Errorf("%s: %w", secret, session.ErrResumeGone), 410, "resume_gone", session.ErrResumeGone.Error()},

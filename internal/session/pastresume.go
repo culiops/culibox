@@ -78,6 +78,8 @@ func (m *Manager) ResumePast(p pastsessions.Place, id string, form *PastChoice, 
 		switch {
 		case errors.Is(err, ErrRestarting):
 			return nil, ErrConversationBusy
+		case errors.Is(err, ErrEndedMeanwhile):
+			return nil, err
 		case errors.Is(err, ErrNoSession), errors.Is(err, ErrNotExited), errors.Is(err, errRowMoved):
 			continue // the row went on while this looked
 		}

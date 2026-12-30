@@ -2,11 +2,13 @@ package session
 
 import (
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/launcher"
 )
 
@@ -23,12 +25,14 @@ const reopenParallel = 2
 // counts once: a top-level session and each stopped shell that comes back with
 // it. A row that drops out of the run (the user restarted or removed it
 // meanwhile, the daemon is shutting down, or its parent failed so it was never
-// tried) leaves Total, so a finished run has Total == Reopened + Failed.
+// tried) leaves Total, so a finished run has Total == Reopened + Failed + Waiting.
+// Waiting are the rows that open by themselves later (Info.ReopenAt).
 type ReopenStatus struct {
 	Running  bool `json:"running"`
 	Total    int  `json:"total"`
 	Reopened int  `json:"reopened"`
 	Failed   int  `json:"failed"`
+	Waiting  int  `json:"waiting,omitempty"`
 }
 
 // ReopenState is the state of the current or last run (zero before the first).
@@ -106,6 +110,7 @@ func (m *Manager) queueStopped() []reopenItem {
 		}
 		s.mu.Lock()
 		s.reopening, s.reopenErr = true, nil
+		s.dropWaitLocked() // this run tries it now
 		s.mu.Unlock()
 		items = append(items, reopenItem{id: id, s: s, created: created})
 	}
@@ -169,27 +174,146 @@ func (m *Manager) reopenOne(it reopenItem) {
 		m.reopenCount(func(st *ReopenStatus) {
 			st.Reopened += 1 + kids.reopened
 			st.Failed += kids.failed
-			st.Total += kids.reopened + kids.failed - it.shells
+			st.Waiting += kids.waiting
+			st.Total += kids.reopened + kids.failed + kids.waiting - it.shells
 		})
 		return
 	}
-	if errors.Is(err, ErrRestarting) || errors.Is(err, ErrNoSession) || errors.Is(err, ErrNotExited) {
+	if notThisReopens(err) {
 		m.reopenSkip(it)
 		return
 	}
-	m.setReopenFailed(it.id, it.s, err)
+	waits := m.setReopenFailed(it.id, it.s, it.actor, err)
 	m.reopenCount(func(st *ReopenStatus) {
-		st.Failed++
+		if waits {
+			st.Waiting++
+		} else {
+			st.Failed++
+		}
 		st.Total -= it.shells
 	})
+}
+
+// notThisReopens: someone else is restarting the row or has, or it is gone.
+func notThisReopens(err error) bool {
+	return errors.Is(err, ErrRestarting) || errors.Is(err, ErrNoSession) || errors.Is(err, ErrNotExited)
+}
+
+// ReopenWaitError is Restart's answer for a stopped session whose folder is closed
+// until At: it is not started now, and opens by itself then.
+type ReopenWaitError struct {
+	At  time.Time
+	Err error // the refusal
+}
+
+func (e *ReopenWaitError) Error() string {
+	return e.Err.Error() + " This session opens by itself then."
+}
+func (e *ReopenWaitError) Unwrap() error { return e.Err }
+
+// setReopenFailed records on a stopped row why it could not be reopened, and logs
+// the raw error: the row keeps the error value, the web layer decides what of it
+// may be shown.
+//
+// When the folder is only closed until write credentials expire (box.HeldError), the
+// person has nothing to do and has asked for the session already: the row is opened
+// then (reopenHeld), and waits is true. The wait is in memory: after a restart of
+// CuliBox the row is a stopped one like any other.
+func (m *Manager) setReopenFailed(id string, s *Session, actor string, err error) (waits bool) {
+	log.Printf("reopen %s: %v", id, err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reopening, s.reopenErr = false, err
+	s.dropWaitLocked()
+	var held *box.HeldError
+	if !errors.As(err, &held) || s.ended {
+		return false
+	}
+	s.reopenAt = held.Until
+	m.waitLocked(id, s, actor, held.Until)
+	return true
+}
+
+// waitLocked calls reopenHeld when `at` is near, or after reopenHeldStep to look again.
+// s.mu is held.
+func (m *Manager) waitLocked(id string, s *Session, actor string, at time.Time) {
+	d := min(max(time.Until(at), reopenHeldMin), reopenHeldStep)
+	s.reopenTimer = time.AfterFunc(d, func() { m.reopenHeld(id, s, actor, at) })
+}
+
+// reopenHeldStep: a timer does not go on while the machine sleeps, so a long wait looks
+// at the clock on the way. A var for its test.
+var reopenHeldStep = 30 * time.Second
+
+// wallEnd is `at` as the clock on the wall will show it, with `left` still to go by the
+// machine's own clock: after a sleep that one is behind, and what is held until `at`
+// goes by it.
+func wallEnd(at, now time.Time, left time.Duration) time.Time {
+	if end := now.Round(0).Add(left); end.Sub(at.Round(0)).Abs() > time.Second {
+		return end
+	}
+	return at
+}
+
+// reopenHeldMin is the shortest wait for the end of a hold, so an end that has
+// passed already cannot make the tries follow each other without a pause.
+const reopenHeldMin = 200 * time.Millisecond
+
+// dropWaitLocked: the row no longer opens by itself. s.mu is held.
+func (s *Session) dropWaitLocked() {
+	if s.reopenTimer != nil {
+		s.reopenTimer.Stop()
+	}
+	s.reopenAt, s.reopenTimer = time.Time{}, nil
+}
+
+// notReopening: what marked the row as reopening leaves it to somebody else.
+func (s *Session) notReopening() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reopening = false
+}
+
+// reopenHeld opens a row that waited until `at`, by the same way and past the same
+// checks as any reopen: a folder that is closed again makes it wait again. Rows that
+// wait for the same moment go reopenParallel at a time.
+func (m *Manager) reopenHeld(id string, s *Session, actor string, at time.Time) {
+	s.mu.Lock()
+	mine := s.reopenAt.Equal(at) && !s.reopening // else a later wait, a run, or nobody
+	early := mine && time.Until(at) > 0
+	switch {
+	case early:
+		m.waitLocked(id, s, actor, at)
+	case mine:
+		// reopenAt stays: the row still opens by itself, now.
+		s.reopenTimer, s.reopening, s.reopenErr = nil, true, nil
+	}
+	s.mu.Unlock()
+	if !mine || early {
+		return
+	}
+	m.heldSem <- struct{}{}
+	defer func() { <-m.heldSem }()
+	if m.stopping() {
+		return
+	}
+	_, _, err := m.restartCounted(id, nil, actor, nil)
+	switch {
+	case err == nil:
+	case notThisReopens(err):
+		s.mu.Lock()
+		s.reopening = false
+		s.dropWaitLocked()
+		s.mu.Unlock()
+	default:
+		m.setReopenFailed(id, s, actor, err)
+	}
 }
 
 // reopenSkip takes an item that will not be tried (or was not this run's to
 // try) out of the run: not reopening, no error, not counted.
 func (m *Manager) reopenSkip(it reopenItem) {
-	it.s.mu.Lock()
-	it.s.reopening = false
-	it.s.mu.Unlock()
+	it.s.notReopening()
 	m.reopenCount(func(st *ReopenStatus) { st.Total -= 1 + it.shells })
 }
 

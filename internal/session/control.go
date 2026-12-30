@@ -5,12 +5,12 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
-	"log"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/pastsessions"
@@ -154,8 +154,28 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 // signed-in browser, "bearer" for a token; "" means "web"): the new session's
 // spawn_env row carries it, while its host_own_login row keeps naming whoever
 // chose the machine login.
+//
+// A stopped session whose folder is closed until write credentials expire is opened
+// by itself then, as after "Reopen all": the answer is a ReopenWaitError.
 func (m *Manager) Restart(id, actor string) (*Session, error) {
-	return m.restart(id, nil, actor)
+	ns, err := m.restart(id, nil, actor)
+	var held *box.HeldError
+	if !errors.As(err, &held) {
+		return ns, err
+	}
+	m.mu.Lock()
+	s := m.sessions[id]
+	m.mu.Unlock()
+	if s == nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if !stopped || !m.setReopenFailed(id, s, actor, err) {
+		return nil, err
+	}
+	return nil, &ReopenWaitError{At: held.Until, Err: err}
 }
 
 // restartPick is a Restart that a person asked for by picking a past conversation:
@@ -166,6 +186,17 @@ type restartPick struct {
 	plan    resumePlan
 	replies *bool
 }
+
+// ErrEndedMeanwhile is the end of a start whose session the user ended while it ran.
+// The row is gone (ErrNoSession), and nobody wants the conversation again.
+var ErrEndedMeanwhile error = endedMeanwhile{}
+
+type endedMeanwhile struct{}
+
+func (endedMeanwhile) Error() string {
+	return "This session was ended while it was being started, so it does not run."
+}
+func (endedMeanwhile) Unwrap() error { return ErrNoSession }
 
 // errRowMoved refuses a restartPick whose row goes on with another conversation.
 var errRowMoved = errors.New("session: the row is on another conversation")
@@ -179,8 +210,9 @@ func (m *Manager) restart(id string, under *Session, actor string) (*Session, er
 }
 
 // carried counts what reopenShells did with the stopped shells of a restarted
-// stopped session: restarted, or failed (the shell stays a stopped row).
-type carried struct{ reopened, failed int }
+// stopped session: restarted, failed (the shell stays a stopped row), or waiting (it
+// stays one until it opens by itself).
+type carried struct{ reopened, failed, waiting int }
 
 // restartCounted is restart, also answering for the stopped shells it brought back.
 // pick is nil for a plain Restart.
@@ -204,6 +236,9 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 	}
 	s.mu.Lock()
 	switch {
+	case s.ended:
+		s.mu.Unlock()
+		return nil, carried{}, ErrNoSession
 	case s.status != statusExited:
 		s.mu.Unlock()
 		return nil, carried{}, ErrNotExited
@@ -306,7 +341,29 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		s.mu.Unlock()
 		return nil, carried{}, err
 	}
+	if s.endedMeanwhile() {
+		_ = m.KillAs(ns.ID, actor)
+		return nil, carried{}, ErrEndedMeanwhile
+	}
 	return ns, m.replaceRow(s, ns, actor), nil
+}
+
+// markEnded: the user ends s. Its row can stay for some seconds, until its agent is
+// known to be gone, and nothing starts it again in that time.
+func (s *Session) markEnded() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = true
+	s.dropWaitLocked()
+}
+
+// endedMeanwhile: the user ended s while it was being started again, which can take
+// minutes, so what was started must not run on. KillAs marks the row while it is
+// listed, and the start took it off the list: after a start the answer is final.
+func (s *Session) endedMeanwhile() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended
 }
 
 // replaceRow ends what is left of ended session s, whose place ns took when it was
@@ -380,6 +437,7 @@ func (m *Manager) reopenShells(parent *Session, actor string) (n carried) {
 		c.mu.Lock()
 		if c.ParentID == parent.ID && c.stopped {
 			kids = append(kids, child{cid, c, c.Created})
+			c.reopening, c.reopenErr = true, nil
 		}
 		c.mu.Unlock()
 	}
@@ -392,30 +450,22 @@ func (m *Manager) reopenShells(parent *Session, actor string) (n carried) {
 	})
 	for _, k := range kids {
 		if m.shuttingDown.Load() {
-			break
+			k.s.notReopening()
+			continue
 		}
 		_, err := m.restart(k.id, parent, actor)
 		switch {
 		case err == nil:
 			n.reopened++
-		case errors.Is(err, ErrRestarting), errors.Is(err, ErrNoSession), errors.Is(err, ErrNotExited):
-			// Someone else is restarting it, or it is gone: not this run's failure.
+		case notThisReopens(err): // not this run's failure
+			k.s.notReopening()
+		case m.setReopenFailed(k.id, k.s, actor, err):
+			n.waiting++
 		default:
 			n.failed++
-			m.setReopenFailed(k.id, k.s, err)
 		}
 	}
 	return n
-}
-
-// setReopenFailed records on a stopped row why it could not be reopened, and logs
-// the raw error: the row keeps the error value, the web layer decides what of it
-// may be shown.
-func (m *Manager) setReopenFailed(id string, s *Session, err error) {
-	log.Printf("reopen %s: %v", id, err)
-	s.mu.Lock()
-	s.reopening, s.reopenErr = false, err
-	s.mu.Unlock()
 }
 
 // interruptKey is chosen here, never by a caller. Esc ends an agent's turn

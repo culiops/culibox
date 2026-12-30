@@ -27,6 +27,7 @@ function deskDep(name) {
     shellChildren: typeof shellChildren === "function" ? shellChildren : null,
     shortModel: typeof shortModel === "function" ? shortModel : null,
     connStateLabel: typeof connStateLabel === "function" ? connStateLabel : null,
+    opensAtWords: typeof opensAtWords === "function" ? opensAtWords : null,
     reattachGaveUp: typeof reattachGaveUp === "function" ? reattachGaveUp : null,
     spawnIsShellProfile: typeof spawnIsShellProfile === "function" ? spawnIsShellProfile : null,
     claudeKindOf: typeof claudeKindOf === "function" ? claudeKindOf : null,
@@ -38,7 +39,7 @@ function deskDep(name) {
   const mod = { needsYou: "./attention.js", attentionClass: "./attention.js", activityClass: "./activity.js", cardContent: "./attention.js", plainSummary: "./attention.js",
     needLabel: "./attention.js", connSSOSources: "./attention.js", sessionDot: "./attention.js", tierBadge: "./tier.js",
     isElevated: "./sessionrow.js", minutesLeft: "./sessionrow.js", awsBadgeParts: "./sessionrow.js",
-    isNestedShell: "./shellnest.js", shellChildren: "./shellnest.js", shortModel: "./analytics.js", connStateLabel: "./activity.js", reattachGaveUp: "./activity.js",
+    isNestedShell: "./shellnest.js", shellChildren: "./shellnest.js", shortModel: "./analytics.js", connStateLabel: "./activity.js", opensAtWords: "./activity.js", reattachGaveUp: "./activity.js",
     spawnIsShellProfile: "./spawnpreview.js", claudeKindOf: "./claudemark.js", hostOwnLoginRow: "./steerrail.js",
     boxLoginNextAccount: "./boxlogin.js", boxLoginState: "./boxlogin.js" }[name];
   return require(mod)[name];
@@ -289,7 +290,8 @@ function rowSubline(s, opts) {
     const help = deskConnHelp(s, opts);
     // A failed reopen shows on the row itself, not only on hover: the summary toast says "see the stopped rows".
     // (help is only non-empty on a stopped row.)
-    const text = help && s.reopen_error ? conn + " \u00b7 could not reopen" : conn;
+    const opens = help && deskDep("opensAtWords")(s.reopen_at, Date.now());
+    const text = opens ? conn + " \u00b7 " + opens : help && s.reopen_error ? conn + " \u00b7 could not reopen" : conn;
     return help ? { text, amber: false, title: help } : { text, amber: false };
   }
   if (attn === "background") return { text: BACKGROUND_TURN_WORDS, amber: false };
@@ -359,10 +361,10 @@ function deskConnState(s, opts) {
 const DESK_STOPPED_HELP = "Stopped while CuliBox was off (machine restart or logout). Restart continues it.";
 
 // deskConnHelp: the hover text of the row's connection word, "" when it has none. Only a stopped row has one: the
-// help, or why its last reopen failed (reopen_error is the server's sanitised text; callers set it as text).
+// help, or why its last reopen failed, or has to wait (reopen_error is the server's sanitised text; callers set it as text).
 function deskConnHelp(s, opts) {
   if (deskConnState(s, opts) !== "stopped") return "";
-  return s.reopen_error ? "Could not reopen: " + s.reopen_error : DESK_STOPPED_HELP;
+  return s.reopen_error ? (s.reopen_at ? "It opens by itself: " : "Could not reopen: ") + s.reopen_error : DESK_STOPPED_HELP;
 }
 
 // deskDot: the activity dot (class + title) on every desktop surface that draws

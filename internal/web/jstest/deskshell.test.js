@@ -1367,6 +1367,12 @@ test("rowSubline: a stopped row reads stopped with the help as its hover text; a
   // Text, never markup: the string goes through untouched for textContent / title.
   assert.equal(d.deskConnHelp({ ...s, reopen_error: "<b>x</b>" }), "Could not reopen: <b>x</b>");
   assert.deepEqual(d.rowSubline({ ...s, reopening: true }), { text: "reopening…", amber: false });
+  // #495: it opens by itself, so it did not fail; the title says why not now.
+  const at = new Date(Date.now() + 3600000);
+  at.setSeconds(0, 0);
+  const w = { ...s, reopen_error: "closed until then", reopen_at: at.toISOString() }, when = String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0");
+  assert.deepEqual(d.rowSubline(w), { text: "stopped \u00b7 opens at " + when, amber: false, title: "It opens by itself: closed until then" });
+  assert.equal(d.rowSubline({ ...w, reopening: true }).text, "reopening\u2026");
   // An ended row and a live row have no hover help.
   assert.equal(d.deskConnHelp({ exited: true }), "");
   assert.equal(d.deskConnHelp({ activity: "working" }), "");

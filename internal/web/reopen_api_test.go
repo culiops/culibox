@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/session"
 )
@@ -187,6 +189,38 @@ func TestRestartOfAnOpenConversation(t *testing.T) {
 		if row.ReopenError != c.text || row.ReopenSessionID != map[bool]string{true: c.sid}[c.code == "conversation_open"] {
 			t.Errorf("%v: row %q in %q", c.err, row.ReopenError, row.ReopenSessionID)
 		}
+	}
+}
+
+// #495: a Restart in a folder that is closed until write credentials expire says when
+// the session opens by itself. A start that does not wait (New session) reads as before.
+func TestRestartOfASessionThatOpensByItself(t *testing.T) {
+	until := time.Now().Add(time.Hour)
+	refusal := box.HeldUntil(fmt.Errorf("%w: closed.", box.ErrWorkspaceHeld), until)
+	rec := httptest.NewRecorder()
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", &session.ReopenWaitError{At: until, Err: refusal})
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	at, _ := time.Parse(time.RFC3339, fmt.Sprint(body["reopen_at"]))
+	if rec.Code != http.StatusConflict || body["code"] != "workspace_held" || !at.Equal(until) || body["error"] != "workspace held: closed. This session opens by itself then." {
+		t.Fatalf("%d %v", rec.Code, body)
+	}
+	row, _ := json.Marshal(withReopenText(session.Info{Stopped: true, ReopenErr: refusal, ReopenAt: until}))
+	for _, want := range []string{`"reopen_error":"workspace held: closed."`, `"reopen_at":"` + until.Format("2006-01-02T15:04:05")} {
+		if !strings.Contains(string(row), want) {
+			t.Errorf("row %s, want %s", row, want)
+		}
+	}
+	if row, _ := json.Marshal(session.Info{Stopped: true}); strings.Contains(string(row), "reopen_at") {
+		t.Errorf("a row that does not wait: %s", row)
+	}
+
+	rec = httptest.NewRecorder()
+	writeSpawnErr(rec, cookieReq(), nil, "claude", "", refusal)
+	if rec.Code != http.StatusBadRequest || strings.TrimSpace(rec.Body.String()) != `{"error":"workspace held: closed."}` {
+		t.Fatalf("New session: %d %s", rec.Code, rec.Body)
 	}
 }
 
