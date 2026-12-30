@@ -4265,6 +4265,9 @@
   #page-host > #settings-modal.as-page #pfv .pfv-tag { display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: var(--r-chip); box-shadow: inset 0 0 0 1px rgba(240, 106, 106, .55); color: var(--red); font-size: var(--t-xs); font-weight: 600; letter-spacing: .02em; }
   #page-host > #settings-modal.as-page #pfv .pfv-miss { color: var(--red); }
   #page-host > #settings-modal.as-page #pfv .pfv-tnote { margin-top: 12px; font-size: var(--t-sm); color: var(--muted); }
+  /* Open on Box instead, under the line about a Host project's credentials (the same .pfv-tnote): it belongs to that line, so 8px, not 12. */
+  #page-host > #settings-modal.as-page #pfv .pfv-onbox { display: flex; width: fit-content; margin-top: 8px; }
+  #page-host > #settings-modal.as-page #pfv .pfv-onbox + .pfv-check { margin-top: 12px; }
   /* + Add access / + Add folder or domain is the kit's .link-add.t-sm (§C2): 400 12/18, no padding, no radius (the .pfv-link look above is the
      accent button it is not). Under the helper line of an empty block it is 10px down: `.m2-bc` gap 2 + `.m2-add` margin-top 8 (§B2). */
   #page-host > #settings-modal.as-page #pfv .pfv-add { display: block; width: fit-content; margin-top: 12px; padding: 0; border-radius: 0; font: 400 var(--t-sm)/var(--lh-sm) var(--font-ui); }

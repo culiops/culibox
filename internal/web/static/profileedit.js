@@ -450,15 +450,14 @@ function pfvDuplicateDoc(src, name, o) {
 
 // What a copy lists, in the sections' order (the mockup's dup state): where it runs and the folder are the page's own inputs.
 const PFE_COPY_BLOCKS = ["cloud", "reachable", "agent", "network", "advanced"];
-// The sections that describe what a box gets: a copy that runs on this machine gets none of them.
-const PFE_BOX_BLOCKS = ["cloud", "reachable", "network"];
+// The sections that only a box has: a copy that runs on this machine gets none of them. Its credentials are not one: they come along.
+const PFE_BOX_BLOCKS = ["reachable", "network"];
 
 // pfvCopyList: the "This copy will also get" list from the sections (profileview.js pfvDetailView) of the profile as it will be created:
 // one item {id, label, lines, rows, note, count} per block that has something to say, in the read view's own words
 // (the rows of reachModel, the agent line, the network sentence); what only apps may read on GitHub follows its owners. A cloud
 // or folder block with no row is left out: nothing is copied. Advanced is a count ("None set", "3 set") with its rows when there
-// are any. A host copy lists its agent and Advanced only: the other sections are left out as box ones, so the credentials it
-// keeps (pfvToHost) are not listed here yet.
+// are any. A host copy lists the credentials it keeps (pfvToHost), its agent and Advanced: folders and websites are a box's.
 function pfvCopyList(model) {
   const blocks = model && Array.isArray(model.blocks) ? model.blocks : [];
   const out = [];

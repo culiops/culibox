@@ -9,7 +9,7 @@ const { err, IT } = require("./svpage.js");
 const enumOpt = (key, label, choices, value, more) => Object.assign({ key, label, type: "enum", choices, value }, more);
 const OPTS = () => [enumOpt("model", "Model", ["opus", "sonnet"], "opus"), enumOpt("permission_mode", "Permission mode", ["manual", "plan", "bypassPermissions"], "manual")];
 const P = (name, more) => Object.assign({ name, editable: true, bin: "claude", claude: true, accepts_prompt: true, runtime: "box", default_cwd: "/home/user/" + name, options: OPTS() }, more);
-const PROFILES = () => [P("web"), P("notes"), P("ops", { runtime: "host" }), P("copy", { clone_of: "/home/user/repo" }), P("cloud", { aws_connections: ["prod"] }),
+const PROFILES = () => [P("web"), P("notes"), P("ops", { runtime: "host" }), P("opstoken", { runtime: "host", tokens: ["grafana-prod"] }), P("copy", { clone_of: "/home/user/repo" }), P("cloud", { aws_connections: ["prod"] }),
   P("free", { options: [OPTS()[0], enumOpt("permission_mode", "Permission mode", ["manual", "bypassPermissions"], "bypassPermissions")] }),
   P("nofolder", { default_cwd: "" }), P("desk", { desk: true, default_cwd: "/home/user/culibox" }), P("shell", { bin: "bash", claude: false, accepts_prompt: false })];
 const REVIEW = IT("a1", { name: "Review", text: "Review the changes.\nWorst first." });
@@ -334,6 +334,7 @@ test("everything one click asks about opens New session with the project and the
     ["a private copy", "copy", {}],
     ["credentials", "cloud", {}],
     ["Host", "ops", {}],
+    ["Host with a token", "opstoken", {}],
     ["bypass", "free", {}],
     ["no folder", "nofolder", {}],
     ["a folder that would be added", "web", { check: { root: "", would_add: true, add_root_path: "/home/user/web" } }],

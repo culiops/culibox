@@ -1439,7 +1439,7 @@ test("credAWSActions: signin is offered for an ok AWS entry that is not signed i
   assert.strictEqual(credAWSActions(null).signin, false);
 });
 
-test("credUseChoices: an editable profile that is not at its limit is ok (Host too: the save moves it to Box), each other one says why", () => {
+test("credUseChoices: an editable profile that is not at its limit is ok (Host too: it may hold one), each other one says why", () => {
   const conns = (n) => Array.from({ length: n }, (_, i) => "c" + i);
   const profiles = [
     { name: "p6", source: "runtime", runtime: "box", aws_connections: conns(16) },
@@ -1466,11 +1466,11 @@ test("credUseChoices: an editable profile that is not at its limit is ok (Host t
   assert.strictEqual(credUseChoices([{ name: "a", source: "runtime", runtime: "box", aws_connections: conns(15) }], { name: "sandbox" })[0].ok, true);
 });
 
-test("credBindBody: a Host project gets Box in the same body; a Box one keeps it", () => {
-  assert.strictEqual(credBindBody({ name: "p", runtime: "host" }, "s").runtime, "box");
-  assert.deepStrictEqual(credBindBody({ name: "p", runtime: "host", default_cwd: "/h/x", rev: "r" }, "s"), { name: "p", runtime: "box", default_cwd: "/h/x", aws_connections: ["s"] });
+test("credBindBody: a project saved as Host stays Host, a Box one stays Box, and one that names no tier gets Box in the same body", () => {
+  assert.deepStrictEqual(credBindBody({ name: "p", runtime: "host", default_cwd: "/h/x", rev: "r" }, "s"), { name: "p", runtime: "host", default_cwd: "/h/x", aws_connections: ["s"] });
+  assert.strictEqual(credBindBody({ name: "p", runtime: "host", tokens: ["t"] }, "s").runtime, "host");
   assert.strictEqual(credBindBody({ name: "p", runtime: "box" }, "s").runtime, "box");
-  assert.strictEqual(credBindBody({ name: "p" }, "s").runtime, "box");
+  for (const none of [{}, { runtime: "" }, { runtime: null }, { runtime: "HOST" }]) assert.strictEqual(credBindBody(Object.assign({ name: "p" }, none), "s").runtime, "box", JSON.stringify(none));
 });
 
 test("credBindBody: the doc without rev and schema, the connection appended once, the tier written when the doc names none", () => {

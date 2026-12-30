@@ -54,14 +54,16 @@ const PFA_ENV_HINT = "Variables are saved as plain text in the project. Put a to
 const PFA_ENV_NONE_BOX = "None. The agent gets the box's minimal environment.";
 const PFA_ENV_NONE_HOST = "None added on top of the starting environment.";
 const PFA_SECRET_NO_SOURCE = "No secret source is configured, so a session with this project will refuse to start. Use a service token instead.";
-// On a profile that does not run in a box a token binding needs runtime "box" (config/statictoken.go validateTokens), which the save of
-// one sends along (profileform.js pfAutoBox, #414 D2), so the pointer to a service token says what it means. c.tier is the tier a save
-// writes (profilepage.js). Draft (#414): "set Runs in to Box" named a control that is gone.
+// On a project that names no tier and reads as Host the first token moves it to Box in the same save (profileform.js pfAutoBox, #414 D2),
+// so the pointer to a service token says what it means. One saved as Host keeps its tokens there (pfaTokenMoves). Draft (#414): "set
+// Runs in to Box" named a control that is gone.
 const PFA_SECRET_NO_SOURCE_NOT_BOX = "No secret source is configured, so a session with this project will refuse to start. A service token needs the Box tier: adding one makes New session open on Box.";
 const PFA_SECRET_PICK_LABEL = "Add a secret";
 const PFA_PICK_CLAUDE = "Pick the account this project signs in with.";
 const PFA_PICK_TOKEN = "An API key or token for a service. It only reaches that service's hosts.";
 const PFA_PICK_TOKEN_NOT_BOX = "An API key or token for a service. It needs the Box tier.";
+// On Host nothing limits where a token is used, so this one does not say it only reaches its service.
+const PFA_PICK_TOKEN_HOST = "An API key or token for a service.";
 
 // pfaSources: the secret sources the daemon has configured (app.js secretSources, from /api/meta), [] when none are configured or
 // they are not known yet (pfaSourcesKnown tells the two apart).
@@ -83,13 +85,16 @@ function pfaSourcesWords(sources) {
 }
 
 // pfaSecretHint: what a stored secret row says about where its value comes from. True for every config: with sources it names
-// them, without any the launcher refuses a name it cannot resolve and the way out depends on the tier (tier: c.tier; anything but "box"
-// cannot hold a service token).
-function pfaSecretHint(sources, tier) {
+// them, without any the launcher refuses a name it cannot resolve and the way out is a service token, which on some projects means Box
+// (moves: pfaTokenMoves).
+function pfaSecretHint(sources, moves) {
   const words = pfaSourcesWords(sources);
   if (words) return "Resolved at start from " + words + ".";
-  return tier !== undefined && tier !== "box" ? PFA_SECRET_NO_SOURCE_NOT_BOX : PFA_SECRET_NO_SOURCE;
+  return moves === true ? PFA_SECRET_NO_SOURCE_NOT_BOX : PFA_SECRET_NO_SOURCE;
 }
+
+// pfaTokenMoves: adding a service token makes New session open on Box: the page reads the project as Host, but it is not saved as Host.
+const pfaTokenMoves = (c) => c.tier !== "box" && !(c.doc && c.doc.runtime === "host");
 
 const pfaLines = (text) => String(text || "").split("\n").map((s) => s.trim()).filter(Boolean);
 // pfaLive: the variable rows that count: not pending removal.
@@ -287,7 +292,7 @@ function pfaSecretPick(rec, c) {
     });
   }
   items.push({
-    key: "token", title: "A service token", sub: c.tier === "box" ? PFA_PICK_TOKEN : PFA_PICK_TOKEN_NOT_BOX,
+    key: "token", title: "A service token", sub: c.tier === "box" ? PFA_PICK_TOKEN : pfaTokenMoves(c) ? PFA_PICK_TOKEN_NOT_BOX : PFA_PICK_TOKEN_HOST,
     act: () => {
       const tokens = typeof stEntries !== "undefined" && Array.isArray(stEntries) ? stEntries : [];
       // With none defined there is nothing to choose from: straight to the drawer that makes one (the Access block takes it from there).
@@ -320,7 +325,7 @@ function pfaEnvField(rec, host, c) {
   const secretsNode = secretsErr ? pfvMk("p", "pfv-ferr", secretsErr) : null;
   if (secretsNode) box.append(secretsNode);
   // Before /api/meta has answered nothing is known about the sources, so a stored secret's row says nothing about them yet.
-  const hint = pfaSourcesKnown() ? pfaSecretHint(pfaSources(), c.tier) : "";
+  const hint = pfaSourcesKnown() ? pfaSecretHint(pfaSources(), pfaTokenMoves(c)) : "";
   let names = [];
   let btns = [];
   // A row was typed in or taken, put or brought back: a refusal about the list is stale.

@@ -1,11 +1,11 @@
 "use strict";
 
 // The first credential keeps the websites (#414, D9). A project with no binding reaches the whole internet; once it holds an AWS
-// connection, a GitHub binding or a token its box reaches only the built-in list and egress_allow. The websites its box sessions
-// reached in the last 30 days (POST /api/profiles/{name}/keep-hosts, which has already left out port-other, not-allowable and
-// already-listed hosts) are offered as a checklist, so the save does not cut a project off from what it used. This file is the
-// model and the panel; the editors that show it (the project page's Access block, the Credentials "Use in project…" drawer, the
-// phone editor) own when to ask and what to send.
+// connection, a GitHub binding or a token its box reaches only the built-in list and egress_allow (a Host project has no such list).
+// The websites its box sessions reached in the last 30 days (POST /api/profiles/{name}/keep-hosts, which has already left out
+// port-other, not-allowable and already-listed hosts) are offered as a checklist, so the save does not cut a project off from what it
+// used. This file is the model and the panel; the editors that show it (the project page's Access block, the Credentials "Use in
+// project…" drawer, the phone editor) own when to ask and what to send.
 //
 // Classic script: its globals are read by profilepage.js and credentials.js. accSharedHost / accAllowText come from accessmodel.js
 // (loaded before this file), so the tests run both scripts in one vm context.
@@ -31,9 +31,11 @@ function pfBound(doc) {
   return !!d.aws || (Array.isArray(d.aws_connections) && d.aws_connections.length > 0) || !!d.github || (Array.isArray(d.tokens) && d.tokens.length > 0);
 }
 
-// keepTrigger: the save would take the project from no binding to a binding, and the network is cut by it (egress_open leaves it open).
+// keepTrigger: the save would take the project from no binding to a binding, and the network is cut by it: egress_open leaves it open,
+// and a Host project has no list to be cut by. draft is the document as it will be sent, with its tier settled (pfAutoBox), so a
+// project the save moves to Box is asked.
 function keepTrigger(saved, draft) {
-  return !pfBound(saved) && pfBound(draft) && !!draft && draft.egress_open !== true;
+  return !pfBound(saved) && pfBound(draft) && !!draft && draft.egress_open !== true && draft.runtime !== "host";
 }
 
 // keepFetch: what the project's box sessions reached, for the draft (8 s at most: Save waits for it). Rejects on any failure: the caller saves without a panel then.

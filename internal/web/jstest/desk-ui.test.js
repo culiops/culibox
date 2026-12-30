@@ -368,7 +368,7 @@ test("Reset with nothing stored is information, any other refusal an error", () 
 // desk.js's page part runs in a vm context whose globals are stubs that record what was asked: the plan's input, the spawn, the
 // dialog. oneClickPlan is a stub too, so each test says what the plan answers.
 // onPost(deskNow) may change the create/repair answer (a vm_apply) or act during it; onApply(n) answers the n-th poll of the VM apply.
-function clickPage({ desk, oneClick = "desk", plan, apiFail, onPost, onApply } = {}) {
+function clickPage({ desk, oneClick = "desk", plan, apiFail, onPost, onApply, profiles } = {}) {
   const log = { plans: [], spawns: [], dialogs: [], toasts: [], posts: [], notices: [], applyPolls: 0, errors: [] };
   let deskNow = Object.assign(deskState({ one_click_profile: oneClick }), desk);
   const el = () => ({ textContent: "", value: "", hidden: false, disabled: false, focus() {}, open: false, showModal() { this.open = true; } });
@@ -376,7 +376,7 @@ function clickPage({ desk, oneClick = "desk", plan, apiFail, onPost, onApply } =
   const document = { getElementById: (id) => (els[id] = els[id] || el()) };
   const ctx = vm.createContext({
     console, document, globalThis: undefined,
-    profiles: [deskProfile(), Object.assign(notes(), { name: "aws-ops", aws_connections: ["prod"] })],
+    profiles: profiles || [deskProfile(), Object.assign(notes(), { name: "aws-ops", aws_connections: ["prod"] })],
     metaLoaded: true, boxRuntime: "runc", boxUnavailableReason: "", boxDaemonReason: "", boxNextStep: "", storeState: null,
     api: async (url, opts) => {
       if (opts && opts.method === "POST") {
@@ -425,6 +425,14 @@ test("deskClick spawns only on a spawn plan", async () => {
   const { ctx, log } = clickPage({ plan: (i) => ({ action: "create", prefill: prefillOf(i) }) });
   await ctx.deskClick();
   assert.strictEqual(log.spawns.length, 0, "create opens the notice, it does not spawn");
+});
+
+test("the Desk button set to a Host project that holds a token opens New session, with the real plan: nothing starts on one click", async () => {
+  const ops = Object.assign(notes(), { name: "ops", runtime: "host", runtime_asked: "host", tokens: ["grafana-prod"] });
+  const { ctx, log } = clickPage({ oneClick: "ops", profiles: [deskProfile(), ops], plan: require("../static/oneclick.js").oneClickPlan });
+  await ctx.deskClick();
+  assert.deepStrictEqual(log.dialogs, ["ops"]);
+  assert.strictEqual(log.spawns.length, 0);
 });
 
 test("the page asks for the desktop's words on the desktop and the phone's on the phone: the button and the click", async () => {

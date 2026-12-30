@@ -35,6 +35,10 @@ test("keepTrigger: only false → true, never with egress_open (Review Focus 3)"
   assert.strictEqual(t.run('keepTrigger({}, { aws_connections: [], tokens: [] })'), false, "empty lists bind nothing");
   assert.strictEqual(t.run('keepTrigger({ aws: {} }, { aws: {}, tokens: ["t"] })'), false, "already bound is not a first binding");
   assert.strictEqual(t.run("keepTrigger({}, null)"), false);
+  // The draft is the document as it will be sent: one that stays on Host has no list to be cut by; one that names no tier may be a box.
+  assert.strictEqual(t.run('keepTrigger({}, { tokens: ["t"], runtime: "host" })'), false);
+  assert.strictEqual(t.run('keepTrigger({ runtime: "host" }, { tokens: ["t"], runtime: "box" })'), true);
+  assert.strictEqual(t.run('keepTrigger({}, { tokens: ["t"], runtime: "" })'), true);
 });
 
 test("pfBound mirrors config.Bindings.Any", () => {

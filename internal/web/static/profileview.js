@@ -366,10 +366,17 @@ function pfvOpensOnText(view, doc, tier, git, cloneUnavailable) {
   return pfvDep("tierOpensOnText", "./tierpick.js")(key);
 }
 
+// pfvStaysHost: the project is saved as Host and New session opens it there: it holds its credentials on Host, where no list limits
+// them. False for one that names no tier (its first credential moves it to Box) and for one something keeps off Host (pfHostLock).
+function pfvStaysHost(view, doc) {
+  return !!doc && doc.runtime === "host" && pfvDep("pfHostLock", "./profileform.js")(view).length === 0;
+}
+
 // pfvWebsitesLine: the Access block's Websites row (spec §8), over a ProfileView (or the stored profile): what a box of the project
 // reaches. With no credentials the box reaches any public website; once it holds them, the built-in list plus the project's own
-// websites; egress_open lifts the list.
-function pfvWebsitesLine(view) {
+// websites; egress_open lifts the list. host (pfvStaysHost): nothing limits it, with credentials or without, so no list is named.
+function pfvWebsitesLine(view, host) {
+  if (host === true) return "Any public website";
   const v = view && typeof view === "object" ? view : {};
   const bound = pfvBound(v) || (v.aws !== null && typeof v.aws === "object") || (v.github !== null && typeof v.github === "object");
   if (!bound) return "Any public website (a list starts once it holds credentials)";
@@ -520,7 +527,8 @@ function pfvMoreRows(view, doc, a, x) {
 // Websites also lists, after its line, "<host> through CuliBox" for each of `through` (1b: the hosts CuliBox reaches for the box, for the
 // Library entries that need a token; the box itself does not reach them, so the line above stays as it is). Such an item has no src.
 // GitHub ends with what only apps may read (`also`: the words of pfvDetailView's cloud block), an item with a Remove of its own (remove).
-function pfvAccessRows(view, cloud, reachable, through, also) {
+// host: pfvWebsitesLine's.
+function pfvAccessRows(view, cloud, reachable, through, also, host) {
   const short = pfvDep("shortPath", "./fsops.js");
   const low = (t) => (typeof t === "string" && t !== "" ? t.charAt(0).toLowerCase() + t.slice(1) : "");
   const item = (r, text) => {
@@ -539,7 +547,7 @@ function pfvAccessRows(view, cloud, reachable, through, also) {
   const tok = of(["Token"]).map((r) => item(r, r.name));
   if (tok.length) rows.push({ kind: "Tokens", items: tok });
   const via = (Array.isArray(through) ? through : []).map((h) => ({ text: pfvDep("libThrough", "./librarymodel.js")(h), tag: "", scope: "", missing: false, src: null }));
-  rows.push({ kind: "Websites", items: via, line: pfvWebsitesLine(view) });
+  rows.push({ kind: "Websites", items: via, line: pfvWebsitesLine(view, host) });
   const folders = reachable.filter((r) => r.kind === "Folder").map((r) => item(r, short(r.name)));
   if (folders.length) rows.push({ kind: "Folders it can read", items: folders });
   return rows;
@@ -776,7 +784,7 @@ function pfvReadView(o) {
   // The Library entries that need a token and would load: the Websites row says CuliBox reaches their hosts for the box (box projects only).
   const lib = tier === "box" && x.library && typeof x.library === "object" ? x.library : null;
   const through = lib ? pfvDep("libBearerHosts", "./librarymodel.js")(pfvLibPicks(doc.library), lib.entries, lib.tokens) : [];
-  const rows = pfvAccessRows(view, cloud.rows, reach.rows, through, cloud.also);
+  const rows = pfvAccessRows(view, cloud.rows, reach.rows, through, cloud.also, pfvStaysHost(view, doc));
   const access = { id: "access", label: "Access", edit, add: edit ? "+ Add access" : "", lines: [], rows, count: rows.length, note: "", cloud: cloud.rows, reach: reach.rows };
 
   // The account New session signs the project in with: its pin, else the one it would carry from the last start (boxLogin).
@@ -821,7 +829,7 @@ function pfvReadView(o) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
+    pfvReadView, pfvDetailView, pfvStaysHost, pfvWebsitesLine, pfvLoginLine, pfvLoginParts, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable,
     pfvRefusedWithoutBox, pfvDaemonRefuses, PFV_LIB_HOST_RISK, PFV_LIB_BOX_SESSIONS, pfvLibPicks, pfvSortPicks, pfvLibDraft, PFV_LIB_NOTHING_ON,
   };
 }

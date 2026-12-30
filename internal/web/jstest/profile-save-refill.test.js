@@ -225,16 +225,16 @@ test("#pf-runtime is labelled New session opens on, with the choices Box and Hos
   assert.deepStrictEqual(segButtons(pg).map((b) => b.dataset.segvalue), ["box", "host"]);
 });
 
-test("a work view: Host is off, with pfHostLockLine(credentials, websites, a private copy) under the seg and as its title; the seg shows Box", () => {
+test("a work view: Host is off, with pfHostLockLine(websites, a private copy) under the seg and as its title; the seg shows Box", () => {
   const pg = editorPage({ profiles: [WORK_ROW], stored: { work: WORK }, awsc: [{ name: "prod" }] });
   pg.open("work");
-  const line = pg.run('pfHostLockLine(["credentials", "websites", "a private copy"])');
+  const line = pg.run('pfHostLockLine(["websites", "a private copy"])');
   const host = segButtons(pg)[1];
   assert.strictEqual(host.disabled, true, "after the lock loop of syncEditorActions, which re-enables every seg button");
   assert.strictEqual(host.title, line);
   assert.strictEqual(pg.$("pf-runtime-why").hidden, false);
   assert.strictEqual(pg.$("pf-runtime-why").textContent, line);
-  assert.strictEqual(line, "Box, because this project has credentials, websites and a private copy. Host is one click away in New session.");
+  assert.strictEqual(line, "Box, because this project has websites and a private copy. Host is one click away in New session.");
   assert.strictEqual(pg.run('segValue($("pf-runtime"))'), "box");
   // Any later pass keeps it off (an AWS tick runs syncEditorActions again).
   pg.run("syncEditorActions()");

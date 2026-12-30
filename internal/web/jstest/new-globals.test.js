@@ -73,7 +73,7 @@ const NEW_GLOBALS = {
   // profilepage.js and credentials.js call these bare; pfMovedLine and pfHostLockLine read tier.js's tierJoinWords at run time.
   "profileform.js": { pfHostKeeps: "function", pfCredsPhrase: "function", pfBoxReasons: "function", pfAutoBox: "function", pfMovedLine: "function", pfHostLock: "function", pfHostLockLine: "function" },
   // profilepage.js, pfv-cloud.js and pfv-new.js call these bare.
-  "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
+  "profileview.js": { pfvReadView: "function", pfvDetailView: "function", pfvStaysHost: "function", pfvWebsitesLine: "function", pfvLoginLine: "function", pfvLoginParts: "function", pfvMoreSummary: "function" },
   // camehomepage.js draws with camehome.js's rows and keptview.js's section; app.js's phone editor calls the two that bring work home.
   "camehome.js": { cameHomeModel: "function", cameHomeRow: "function", cameHomeMenuItems: "function", cameHomeNotHome: "function", cameHomeRead: "function",
     cameHomeNewest: "function", cameHomeReload: "function", cameHomeIsClone: "function", cameHomeBringHome: "function", cameHomeOverride: "function" },

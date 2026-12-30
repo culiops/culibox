@@ -52,6 +52,11 @@ const PFC_NO_REPOS = "List at least one repository.";
 const PFC_NO_LOGIN = "Pick a GitHub App or token to sign in with.";
 const PFC_NO_LOGINS = "No GitHub App or token is defined yet.";
 const PFC_MOVE = "Move to a saved connection";
+// Access of a project that opens on Host and holds credentials: what Host means for them, and the one click to the tier that limits them.
+// The phone form says the same line (index.html #pf-host-creds).
+const PFC_HOST_CREDS_LINE = "This project opens on Host. There its credentials are the default, not a limit: any program running as you can get them.";
+const PFC_OPEN_ON_BOX = "Open on Box instead";
+const PFC_OPEN_ON_BOX_WAIT = "Save or discard the open block first";
 
 const pfcNames = (l) => (Array.isArray(l) ? l.filter((x) => typeof x === "string" && x !== "") : []);
 const pfcLive = (l) => l.filter((e) => e.removed !== true);
@@ -930,8 +935,50 @@ function pfcAccessPick(rec, c) {
   return { label: "Add access", filter: "Filter access", groups: cloud.groups.concat([reach]) };
 }
 
+// pfcTierFixed: this page cannot change the project's tier: it is config.json's or a built-in, or Desk, whose tier is fixed.
+const pfcTierFixed = (v) => v.editable === false || v.source === "config" || (v.source === "builtin" && v.desk !== true) ||
+  (v.desk === true && typeof dkBlockLocked === "function" && dkBlockLocked(v, "runs"));
+
+// pfcHostCredsNodes: what Access says after its rows, in the read view and in edit alike, on a project that holds credentials and opens on
+// Host: PFC_HOST_CREDS_LINE and the button to Box. [] for any other: a Host project something keeps off Host (pfHostLock) opens on Box.
+// It reads the stored project, not the open form. No button where the tier is not this page's to change or there is no box; off while a
+// block is open, as the page redraws after the save and what was typed there would be lost. c: pfvEditCtx.
+function pfcHostCredsNodes(c) {
+  if (c.tier !== "host" || pfCredsPhrase(c.doc) === "" || pfHostLock(c.view).length > 0) return [];
+  const out = [pfvMk("p", "pfv-tnote", PFC_HOST_CREDS_LINE)];
+  if (c.boxAvailable && !pfcTierFixed(c.view)) {
+    const b = pfvKitBtn(PFC_OPEN_ON_BOX, "btn-sm pfv-onbox", () => pfcOpenOnBox(b));
+    b.disabled = Object.keys(pfvState.edits).length > 0;
+    if (b.disabled) b.title = PFC_OPEN_ON_BOX_WAIT;
+    out.push(b);
+  }
+  return out;
+}
+
+// pfcOpenOnBox: the stored project with runtime "box" and nothing else changed, saved as every other save of the page is (pfvSendDoc).
+// Nothing is asked: Box is the tier that limits the credentials. Refused while a block is open (the button is off then) or a save is
+// out. btn: the pressed button.
+async function pfcOpenOnBox(btn) {
+  const name = pfvState.name;
+  if (!name || !pfvState.doc || pfvState.saving || pfcConverting || Object.keys(pfvState.edits).length > 0) return false;
+  let refused = null;
+  const ok = await pfvSendDoc(Object.assign({}, pfvState.doc, { runtime: "box" }), { ids: [], block: "access", btn, line: "", failed: (e) => { refused = pfvShowError(e, "access"); } });
+  if (ok || !refused || refused.kind !== "stale") return ok;
+  // Changed elsewhere: nothing was written. Show what is stored now under the sentence, so the next press is checked against that. A
+  // block opened meanwhile is being edited: it is left alone, and its own save says the same with Reload.
+  await loadProfiles(false);
+  let doc;
+  try { doc = await api("/api/profiles/" + encodeURIComponent(name)); } catch (e) { return false; }
+  if (pfvState.name !== name || pfvState.page || pfvState.saving || Object.keys(pfvState.edits).length > 0) return false;
+  pfvSeq++; // an older pfvShow answer must not land over this one
+  pfvState.doc = doc;
+  pfvTakeRow(name);
+  pfvRender();
+  return false;
+}
+
 // pfcAccessDraw: the Access block in edit: every grant as a row (cloud, then folders and domains, then what is being added), the
-// token note, the Network switch, then "+ Add access" with its picker.
+// token note, what Host means for the credentials (pfcHostCredsNodes), the Network switch, then "+ Add access" with its picker.
 function pfcAccessDraw(rec, c) {
   const v = rec.values;
   const list = pfvMk("div", "pfv-rows");
@@ -941,7 +988,7 @@ function pfcAccessDraw(rec, c) {
   const extra = [];
   // The note comes once, after the rows, while any token is still bound.
   if (pfcLive(v.tokens).length) extra.push(pfvMk("p", "pfv-tnote", SPAWN_TOKEN_NOTE));
-  extra.push(...pfvNetworkForm(rec));
+  extra.push(...pfcHostCredsNodes(c), ...pfvNetworkForm(rec));
   out.splice(out.length - 1, 0, ...extra);
   return out;
 }

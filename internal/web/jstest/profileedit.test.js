@@ -856,15 +856,17 @@ test("copy list: what only apps may read on GitHub follows the owners, and is no
   assert.strictEqual(cloud(noOwner, { app_permissions: { vulnerability_alerts: "read" } }).rows.length, 4);
 });
 
-test("copy list leaves out a block that has nothing to copy, and a host copy gets only its agent and Advanced", () => {
+test("copy list leaves out a block that has nothing to copy, and a host copy lists its credentials, its agent and Advanced: no folders, no websites", () => {
   const bareIn = copyIn({ name: "x", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true }, { name: "x", bin: "claude", runtime: "box" });
   // With bundling on, the CLAUDE.md imports are a row of Also reachable (the read view's, so the copy lists it too).
   assert.deepStrictEqual(pfvCopyList(pfvDetailView(bareIn)).map((i) => i.id), ["reachable", "agent", "network", "advanced"]);
   const bare = pfvCopyList(pfvDetailView(Object.assign(bareIn, { bundleImports: false })));
   assert.deepStrictEqual(bare.map((i) => i.id), ["agent", "network", "advanced"]);
-  // The tier it will have, not the source's: a host copy cannot hold the cloud blocks.
+  // The tier it will have, not the source's: a host copy keeps the credentials (pfvToHost) and none of what only a box has.
   const host = pfvCopyList(pfvDetailView(copyIn(Object.assign({}, copyView, { runtime: "host" }), Object.assign({}, aws, { runtime: "host" }))));
-  assert.deepStrictEqual(host.map((i) => i.id), ["agent", "advanced"]);
+  assert.deepStrictEqual(host.map((i) => i.id), ["cloud", "agent", "advanced"]);
+  const box = pfvCopyList(pfvDetailView(copyIn(copyView, aws)));
+  assert.deepStrictEqual(host[0], box.find((i) => i.id === "cloud"), "the same rows as the box copy's");
   assert.deepStrictEqual(pfvCopyList(null), []);
 });
 

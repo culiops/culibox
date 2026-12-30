@@ -11,7 +11,8 @@
 // the profile it copies and lists, under the card, everything else the copy will get, in the words of the read view
 // (profileedit.js pfvCopyList of profileview.js's pfvDetailView: one builder, so the list cannot drift from the page it leads
 // to). Nothing is written until Create: then the profile is POSTed (profileedit.js pfvDuplicateDoc builds a copy), a host profile
-// is asked about first (the C3 question, spec 5.8), and the page lands on the new profile's read view with its next steps.
+// is asked about first (the C3 question, spec 5.8, which names the credentials that come along), and the page lands on the new
+// profile's read view with its next steps.
 //
 // The page is one record in pfvState.edits, under the id "draft", registered through the editor seam
 // (pfvRegisterEditor): rec.values = {name, nameSet, tier, folder, dflt} is what the controls hold (nameSet: the name is the user's,
@@ -269,8 +270,8 @@ function pfnCancel() {
 }
 
 // pfnCopyItems: "This copy will also get" for the profile as it will be created with the tier and folder the page holds
-// now: the read model of that profile (a copy that runs on this machine has none of the cloud blocks, so it lists none),
-// listed by pfvCopyList.
+// now: the read model of that profile, listed by pfvCopyList (a copy that runs on this machine lists its credentials, which come along,
+// and no folder or website, which do not).
 function pfnCopyItems(rec, c) {
   const src = pfvState.src;
   const v = rec.values;
@@ -514,7 +515,8 @@ async function pfnCreateRun(rec) {
   } else {
     doc = pfvDuplicateDoc(src.doc, name, { tier: v.tier, folder: v.folder, home: pfnHome(), taken: pfnTaken(), boxAvailable: c.boxAvailable });
   }
-  // A host copy gives up the container: say so, and say what it drops. Cancel writes nothing and leaves the page as it is.
+  // A host copy gives up the container: say so, name the credentials it keeps, and say what it drops. This is the one path that can
+  // create a Host project with credentials, and it asks every time. Cancel writes nothing and leaves the page as it is.
   if (!isNew && v.tier === "host") {
     if (!(await pfvConfirmHost(doc))) return false;
     if (pfvState.edits.draft !== rec) return false; // the page moved on while it was asked
@@ -627,9 +629,9 @@ pfvRegisterEditor("draft", { values: pfnValues, settled: pfnSettled, draw: pfnDr
 
 // pfvNextSteps: under the header of a profile that was just created: it can start sessions (not on a machine with no Docker, for a
 // profile in a box). After New profile, and what it may need next, each a button that opens what it says (cloud access and a
-// folder with the "+ Add" choice open); a host profile has no cloud and no folder to add, so only its model is offered. After
-// Create copy, only the status line: the copy already has what its source had (spec 5.8, the b-created state is New profile's).
-// rv is the read model of the page.
+// folder with the "+ Add" choice open). New project always makes a Box one, so those two are for Box only. After Create copy,
+// only the status line: the copy already has what its source had (spec 5.8, the b-created state is New profile's). rv is the read
+// model of the page.
 function pfvNextSteps(rv) {
   const host = rv.header.tier === "host";
   const wrap = pfvMk("div", "pfv-next");

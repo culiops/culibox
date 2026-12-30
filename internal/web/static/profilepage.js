@@ -601,7 +601,8 @@ const pfvHasCls = (n, cls) => !!n && typeof n.className === "string" && n.classN
 
 // pfvDrawAccess: the Access block's body (spec §8): a row per kind (Cloud, GitHub, Tokens, Websites, Folders it can read),
 // each grant one line: its name, its tag, then what it can do, or "Not found in Credentials" in red with Remove (the server refuses
-// every save until it goes), and the old-style AWS setting's "Move to a saved connection". Then "+ Add access".
+// every save until it goes), and the old-style AWS setting's "Move to a saved connection". Then, on a Host project with credentials,
+// what Host means for them and the way to Box (pfv-cloud.js pfcHostCredsNodes), and "+ Add access".
 function pfvDrawAccess(b, known) {
   const body = pfvMk("div", "pfv-body");
   const rows = pfvMk("div", "pfv-arows");
@@ -645,7 +646,7 @@ function pfvDrawAccess(b, known) {
     row.append(vals);
     rows.append(row);
   }
-  body.append(rows);
+  body.append(rows, ...pfcHostCredsNodes(pfvEditCtx()));
   if (b.add) {
     const add = pfvDrawLink(b.add, "pfv-add");
     add.onclick = () => pfvOpenAdd(b.id);
@@ -1832,7 +1833,9 @@ function pfvPaintEdit(rec) {
 const pfvKeepBlock = (id) => id === "access";
 
 // pfvDraftDoc: the profile as a save of the blocks in `ids` would write it, before the tier question and the confirm: the loaded
-// profile with each block's values merged in (Folder last, as the save does: the tier it writes depends on what the rest holds).
+// profile with each block's values merged in. Folder goes last: with no box layer the tier it writes depends on what the saved profile
+// holds (runtimeToSend), and every other block's merge decides that. The blocks are listed in the order they were opened, which can
+// put Folder first.
 function pfvDraftDoc(ids, c) {
   let doc = pfvState.doc;
   let tierMerged = false;
@@ -1847,14 +1850,39 @@ function pfvDraftDoc(ids, c) {
   return { doc, tierMerged };
 }
 
+// pfvTieredDraft: pfvDraftDoc with the tier in it. Whichever block it is, a save writes the tier the page shows (spec 9 rule 1): a
+// profile that stores no runtime reads as the instance's default, and the server wants it named for credentials and egress. The tier
+// did not change, so there is nothing to confirm. With no box layer runtimeToSend keeps a blank unless the profile holds something that
+// needs a box. toHost: the Folder block switches the project to Host, which the save asks about before it sends anything.
+function pfvTieredDraft(ids, c) {
+  const drafted = pfvDraftDoc(ids, c);
+  return {
+    doc: drafted.tierMerged ? drafted.doc : pfvMergeBlock(drafted.doc, "runs", { tier: c.tier, boxAvailable: c.boxAvailable }),
+    toHost: ids.includes("folder") && pfvToHostPending(pfvState.edits.folder, c),
+  };
+}
+
+// pfvSettle: the document as the save sends it, {doc, moved, hostKeeps}: runtime "box" in it when it holds what may not go on Host. It may
+// keep its credentials there only when the project is stored as Host, or asked is true: the "Save as host" question was answered in
+// this very save (pfHostKeeps). The tier in `doc` is not enough: a project that names none reads as Host on an instance that defaults to it.
+function pfvSettle(doc, asked) {
+  const hostKeeps = pfHostKeeps(doc.runtime, pfvState.doc.runtime || "", asked === true);
+  const s = pfAutoBox(doc, hostKeeps);
+  return { doc: s.doc, moved: s.moved, hostKeeps };
+}
+
 // pfvKeepSync: the keep-hosts state of block `rec` when its draft takes the project from no binding to one (keepTrigger), else null.
-// The first time it does, the ask goes out, once per edit session: the answer is reused until the block closes, and removing the
-// binding and adding it again does not ask again. A failed ask is a state, not an error: the save is never held for it.
+// It looks at the document as it would be sent: one that stays on Host has no list to cut, so nothing is asked. The first time it does,
+// the ask goes out, once per edit session: the answer is reused until the block closes, and removing the binding and adding it again
+// does not ask again. A failed ask is a state, not an error: the save is never held for it.
 function pfvKeepSync(rec, c) {
   if (!pfvKeepBlock(rec.id) || !rec.values || !pfvState.doc) return null;
   const ids = Object.keys(pfvState.edits).filter((i) => i === rec.id || pfvEditDirty(pfvState.edits[i]));
   let draft;
-  try { draft = pfvDraftDoc(ids, c).doc; } catch (e) { return null; }
+  try {
+    const d = pfvTieredDraft(ids, c);
+    draft = pfvSettle(d.toHost ? pfvToHost(d.doc) : d.doc, d.toHost).doc;
+  } catch (e) { return null; }
   if (!keepTrigger(c.doc, draft)) return null;
   if (rec.keepHosts) return rec.keepHosts;
   const k = { state: "loading", model: null, ticked: null };
@@ -2131,7 +2159,7 @@ const pfvToHostPending = (rec, c) => rec.values.tier === "host" && c.tier !== "h
 
 // What the confirm calls each kind it lists (profileedit.js pfvHostRemovals gives the plural kind words): the singular
 // when the profile has one, ("Readable folder"). Folders and domains are machine text.
-const PFV_REMOVAL_ONE = new Map([["AWS connections", "AWS connection"], ["Tokens", "Token"], ["Folders it can read", "Folder it can read"], ["Websites", "Website"]]);
+const PFV_REMOVAL_ONE = new Map([["Folders it can read", "Folder it can read"], ["Websites", "Website"]]);
 const PFV_REMOVAL_MONO = ["Folders it can read", "Websites"];
 // A setting that has no name to list.
 const PFV_REMOVAL_NONAME = new Map([["Websites", "CuliBox's proxy and its list of websites"]]);
@@ -2158,12 +2186,13 @@ function pfvHostConfirmNodes(name, removals, question) {
 }
 
 // pfvConfirmHost: the C3 question before a profile is saved as host: today's title, body and "Save as host" button
-// (containmentConfirm), and under the body what the switch removes (pfvHostRemovals of `doc`, the profile as it
-// would be saved). The body's closing question is moved below the list. Resolves true only
-// on the explicit "Save as host". Cancel is focused: Enter must not be the way into containment loss.
+// (containmentConfirm) with the credentials that come along by name, and under the body what the switch removes
+// (pfvHostRemovals), both of `doc`, the profile as it would be saved. The body's closing question is moved below the
+// list. Resolves true only on the explicit "Save as host": that answer is what lets the save keep the credentials on
+// Host (pfHostKeeps). Cancel is focused: Enter must not be the way into containment loss.
 async function pfvConfirmHost(doc) {
   const name = doc && typeof doc.name === "string" && doc.name !== "" ? doc.name : pfvState.name;
-  const ask = containmentConfirm("host", name);
+  const ask = containmentConfirm("host", name, pfCredsPhrase(doc));
   const removals = pfvHostRemovals(doc);
   if (removals.length === 0) return askConfirm(Object.assign({}, ask, { focusCancel: true }));
   const q = /\s*(Save it that way\?)$/.exec(ask.body);
@@ -2596,33 +2625,35 @@ async function pfvSaveBlock(id, opts) {
       return false;
     }
   }
-  // Folder goes last: with no box layer the tier it writes depends on what the saved profile holds (runtimeToSend), and every
-  // other block's merge decides that. The blocks are listed in the order they were opened, which can put Folder first.
-  const drafted = pfvDraftDoc(ids, c);
-  let doc = drafted.doc;
-  const tierMerged = drafted.tierMerged;
-  // Whichever block it is, a save writes the tier the page shows (spec 9 rule 1): a profile that stores no runtime reads as the
-  // instance's default, and the server wants an explicit box for credentials and egress. The tier did not change,
-  // so there is nothing to confirm. With no box layer runtimeToSend keeps a blank unless the profile holds something that needs a box.
-  if (!tierMerged) doc = pfvMergeBlock(doc, "runs", { tier: c.tier, boxAvailable: c.boxAvailable });
-  // What the user's own edit holds, before the kept websites join it: the moved line names that, not the websites it brings along.
-  const editReasons = pfBoxReasons(doc);
+  const draft = pfvTieredDraft(ids, c);
+  let doc = draft.doc;
   // The websites the user chose to keep (the D9 panel's "Save with N websites"): added to egress_allow in this same PUT.
   if (keepHosts && keepHosts.length) doc = keepMerge(doc, keepHosts);
-  // A box profile becoming host: say what that costs and what it removes, then save it without. Cancel saves nothing and
-  // leaves the form as it is.
-  if (ids.includes("folder") && pfvToHostPending(pfvState.edits.folder, c)) {
+  // A box profile becoming host: say what that costs, which credentials come along and what it removes, then save it without that.
+  // Cancel saves nothing and leaves the form as it is.
+  let asked = false;
+  if (draft.toHost) {
     if (!(await pfvConfirmHost(doc))) return false;
     if (pfvState.name !== name) return false; // the page moved on while it was asked
+    asked = true;
     doc = pfvToHost(doc);
   }
-  // A Host or tier-less project that now holds credentials, folders, websites or a private copy is sent as Box in this same save
-  // (#414 D2): the server refuses those without an explicit box, and a refusal here was a loop. After the tier merge, the keep merge
-  // and the host question, so what it looks at is exactly what is sent. A project already on box, or one the user just chose
-  // Host for (the host question removed what a host cannot hold), has nothing to move.
-  const boxed = pfAutoBox(doc);
-  doc = boxed.doc;
-  const movedLine = boxed.moved ? pfMovedLine(editReasons.length ? editReasons : pfBoxReasons(doc)) : "";
+  // A Host or tier-less project that now holds folders, websites or a private copy is sent as Box in this same save (#414 D2), and so is
+  // one that holds credentials nobody chose Host for: the server refuses those as they are, and a refusal here was a loop. After the
+  // tier merge, the keep merge and the host question, so what it looks at is exactly what is sent.
+  const sent = pfvSettle(doc, asked);
+  // The moved line names what the user's own edit holds, not the websites it brought along (the draft before the keep merge).
+  const editReasons = pfBoxReasons(draft.doc, sent.hostKeeps);
+  const movedLine = sent.moved ? pfMovedLine(editReasons.length ? editReasons : pfBoxReasons(sent.doc, sent.hostKeeps)) : "";
+  return pfvSendDoc(sent.doc, { ids, block: id, btn: rec.nodes ? rec.nodes.save : null, line: movedLine, failed: (e) => pfvShowError(e, id) });
+}
+
+// pfvSendDoc: the page's one PUT of the project on screen: `doc` at the revision and schema the page loaded, then what the server holds
+// now, the list again and the read view. o: {ids: the open blocks this save wrote, block: the one it was pressed in (its "Saved", and
+// the focus after), btn: the pressed button (busy meanwhile) or null, line: a line to show once it is saved, failed(err)}. Resolves
+// true when it was saved. The caller checks that no save is out (pfvState.saving).
+async function pfvSendDoc(doc, o) {
+  const name = pfvState.name;
   // The revision and schema in the body are the page's (withRev, withSchema), not copies the loaded profile carries.
   const send = Object.assign({}, doc);
   delete send.rev;
@@ -2636,13 +2667,13 @@ async function pfvSaveBlock(id, opts) {
   try {
     let saved;
     try {
-      saved = rec.nodes ? await withPending(rec.nodes.save, "Saving…", put) : await put();
+      saved = o.btn ? await withPending(o.btn, "Saving…", put) : await put();
     } catch (e) {
-      if (pfvState.name === name) pfvShowError(e, id);
+      if (pfvState.name === name) o.failed(e);
       return false;
     }
     // It is written: an edit a forced close kept of it while the save was out is saved too, and must not come back as unsaved.
-    if (pfvKept && pfvKept.name === name) pfvKept = null;
+    if (o.ids.length && pfvKept && pfvKept.name === name) pfvKept = null;
     // A pfvShow GET that was already out when the block was opened would answer with the profile as it was before this
     // save, so every older answer is dropped from here on. Not when the user has moved to another profile since: the GET that move
     // sent is that profile's own, and dropping it would leave the pane blank.
@@ -2664,12 +2695,12 @@ async function pfvSaveBlock(id, opts) {
       pfvState.doc = withSavedRev(doc, saved);
       pfvState.errors = ["Saved, but reloading it failed: " + (reloadErr && reloadErr.message ? reloadErr.message : "no answer")];
     }
-    pfvState.warnings = (movedLine ? [movedLine] : []).concat(typeof pfappSaved === "function" ? pfappSaved(name, was, pfvState.doc.github) : [], pfvWarnLines(saved));
+    pfvState.warnings = (o.line ? [o.line] : []).concat(typeof pfappSaved === "function" ? pfappSaved(name, was, pfvState.doc.github) : [], pfvWarnLines(saved));
     // The first steps of a new profile end with its first change.
     pfvState.created = "";
-    pfvMarkSaved(ids);
+    pfvMarkSaved(o.ids.includes(o.block) ? o.ids : o.ids.concat(o.block));
     pfvRender();
-    const back = pfvRefs.edit[id];
+    const back = pfvRefs.edit[o.block];
     if (back && typeof back.focus === "function") back.focus();
     return true;
   } finally {

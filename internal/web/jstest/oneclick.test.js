@@ -110,6 +110,14 @@ test("host tier: dialog (a host run needs the dialog's own confirmations)", () =
   assert.match(r.reason, /host/);
 });
 
+test("host tier with credentials: still the dialog, never a direct start", () => {
+  for (const creds of [{ tokens: ["grafana-prod"] }, { aws_connections: ["sandbox"] }, { github_owners: ["acme"] }, { tokens: ["grafana-prod"], host_guardrail: ["tokens"] }]) {
+    const r = oneClickPlan(otherInput({ profile: Object.assign(otherProfile(), { runtime: "host", runtime_asked: "host" }, creds) }));
+    assert.strictEqual(r.action, "dialog", JSON.stringify(creds));
+    assert.strictEqual(r.prefill.runtime, "host");
+  }
+});
+
 test("host profile that would drop box settings opens on box, so it does not by itself force the dialog", () => {
   const p = Object.assign(otherProfile(), { runtime: "host", host_drops: ["context paths"] });
   assert.strictEqual(oneClickPlan(otherInput({ profile: p })).action, "spawn");
