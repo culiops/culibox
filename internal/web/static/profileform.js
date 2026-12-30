@@ -225,12 +225,14 @@ const pfJoin = (words) => (typeof tierJoinWords === "function" ? tierJoinWords :
 const pfNoBoxes = () => typeof metaLoaded !== "undefined" && metaLoaded === true && !boxRuntime;
 
 // pfMovedLine: the one line after a save that moved the project to Box, naming the real reason ("holds credentials", else "has
-// websites"), then the way back to Host. "" with no reason.
+// websites"), then the way back to Host. "" with no reason. Without boxes the way there is named: Host is switched off while the
+// project holds anything but credentials.
 function pfMovedLine(reasons) {
   const l = Array.isArray(reasons) ? reasons.filter((x) => typeof x === "string" && x !== "") : [];
   if (l.length === 0) return "";
   return "New session now opens on Box, because this project " + (l[0] === PF_REASON_CREDENTIALS ? "holds " : "has ") + pfJoin(l) + "." +
-    (pfNoBoxes() ? " Boxes do not work on this computer, so it cannot start until you set it to Host." : " Host is still one click away.");
+    (pfNoBoxes() ? " Boxes do not work on this computer, so it cannot start until you " +
+      (l.some((x) => x !== PF_REASON_CREDENTIALS) ? "remove that and " : "") + "set it to Host." : " Host is still one click away.");
 }
 
 // pfHostLock: why New session opens on Box for the project (ProfileView), in pfBoxReasons' words and order: folders (context_paths,

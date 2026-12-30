@@ -3371,6 +3371,24 @@ const USE_PROFILES = [
 ];
 const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bin: "claude", aws_connections: ["other"], github: { owners: [] } };
 
+// A Host project's tokens reach the agent with no box: the empty Tokens card does not speak of one.
+test("the empty Tokens card says the agent gets a token, on Box or Host", () => {
+  const { box } = page();
+  const text = box.credTokensEmpty().textContent;
+  assert.match(text, /, and the agent gets it as an environment variable\.$/);
+});
+
+test("the line under Use in project offers no write window on a computer without boxes", () => {
+  const entry = { name: "sandbox", account_id: "123456789012", role_arn: "arn:aws:iam::123456789012:role/reader", elevate: { role_arn: "arn:aws:iam::123456789012:role/writer" } };
+  for (const [meta, runtime, offered] of [[true, "", false], [true, "runc", true], [false, "", true]]) {
+    const { box } = page();
+    const ctx = vm.createContext(box);
+    for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+    new vm.Script("var metaLoaded = " + meta + "; var boxRuntime = " + JSON.stringify(runtime) + ";").runInContext(ctx);
+    assert.strictEqual(box.credUseLine(entry, "p1").includes("write windows on request"), offered, meta + " " + runtime);
+  }
+});
+
 // A page with the profile page's globals the Use panel calls: the revision/schema helpers (profileform.js, the real ones), the
 // page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
 function usePage(opts, entries, replies) {

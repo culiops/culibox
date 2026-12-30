@@ -820,6 +820,12 @@ test("without boxes, neither line points at a Host card that New session does no
   assert.strictEqual(none("pfMovedLine(['credentials'])"),
     "New session now opens on Box, because this project holds credentials. Boxes do not work on this computer, so it cannot start until you set it to Host.");
   assert.strictEqual(none("pfMovedLine([])"), "");
+  // Anything else switches Host off while it is there, so "set it to Host" alone could not be done.
+  for (const [reasons, has] of [["['websites']", "has websites"], ["['folders it can read']", "has folders it can read"],
+    ["['a private copy']", "has a private copy"], ["['box-only options']", "has box-only options"], ["['credentials', 'websites']", "holds credentials and websites"]]) {
+    assert.strictEqual(none("pfMovedLine(" + reasons + ")"),
+      "New session now opens on Box, because this project " + has + ". Boxes do not work on this computer, so it cannot start until you remove that and set it to Host.");
+  }
   assert.strictEqual(none("pfHostLockLine(['websites'])"), "Box, because this project has websites.");
   // With boxes, and before /api/meta has answered (boxRuntime is "" then too), the Host card is assumed.
   for (const run of [page(true, "runc"), page(false, "")]) {

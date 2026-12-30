@@ -408,14 +408,14 @@ function credBindBody(doc, conn) {
 }
 
 // credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
-// on request (its elevate role), a full-access acknowledgement, PROD.
+// on request (its elevate role; a box asks for one, so none is offered without boxes), a full-access acknowledgement, PROD.
 function credUseLine(entry, profile) {
   const e = entry || {};
   const parts = [];
   if (e.account_id) parts.push("account " + e.account_id);
   parts.push(e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn));
   let line = "Sessions of " + profile + " started from now on can use " + e.name + " (" + parts.join(", ") + ")";
-  if (e.elevate) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
+  if (e.elevate && !(typeof pfNoBoxes === "function" && pfNoBoxes())) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
   if (e.full_access === true) line += " \u00b7 full access";
   if (e.prod) line += " \u00b7 PROD";
   return line;
@@ -4472,7 +4472,7 @@ function credTokensEmpty() {
       h.appendChild(b);
     }
   }
-  sec.append(h, credEl("p", "hint", "No tokens yet. Add a Sentry, Grafana, Datadog, PagerDuty or GitHub token, or your own, and the box gets it as an environment variable."));
+  sec.append(h, credEl("p", "hint", "No tokens yet. Add a Sentry, Grafana, Datadog, PagerDuty or GitHub token, or your own, and the agent gets it as an environment variable."));
   return sec;
 }
 
