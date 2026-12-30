@@ -147,6 +147,25 @@ func serveBroker(srv *http.Server, l net.Listener) {
 	log.Printf("credential broker stopped: %v", err)
 }
 
+// brokerPlace is where serve's broker keeps its sockets and files, and what its
+// box listener needs. With a box layer that is the layer's. Without one (no
+// Docker) the broker serves Host sessions and `culibox env` alone (hostOnly), at
+// the data dir as `culibox env` spells it (stateRootFor), so the two agree.
+func brokerPlace(layer *boxLayer, dataDir, goos string) (stateRoot string, addrs *boxaddr.Cache, relayKey proxyline.Key, hostOnly bool) {
+	if layer == nil {
+		return stateRootFor(dataDir, goos), nil, proxyline.Key{}, true
+	}
+	return layer.stateRoot, layer.addrs, layer.relayKey, false
+}
+
+// brokerListening is serve's log line for a broker that started.
+func brokerListening(h broker.Hooks) string {
+	if h.EP.BoxURL == "" {
+		return "credential broker listening for Host sessions only (no box layer)"
+	}
+	return "credential broker listening on " + h.EP.BoxURL
+}
+
 // startBroker brings the credential broker up: the persisted HMAC secret, the
 // audit store, the listener and the HTTP server. dataDir holds broker.secret and
 // audit.db; stateRoot (symlink-resolved on darwin) holds the socket and the
@@ -155,7 +174,7 @@ func serveBroker(srv *http.Server, l net.Listener) {
 // failure to listen wraps errBrokerListen.
 func startBroker(dataDir, stateRoot, goos string, port int, get func(id string) (*session.Session, bool),
 	info func(id string) (session.Info, bool), apps []config.GitHubApp, entries []config.StaticToken) (*brokerService, error) {
-	return startBrokerWithStore(dataDir, stateRoot, goos, port, get, info, apps, entries, nil, nil, proxyline.Key{})
+	return startBrokerWithStore(dataDir, stateRoot, goos, port, get, info, apps, entries, nil, nil, proxyline.Key{}, false)
 }
 
 // startBrokerWithStore is startBroker with the daemon's encrypted store, which
@@ -164,10 +183,12 @@ func startBroker(dataDir, stateRoot, goos string, port int, get func(id string) 
 // the layer's box-address cache, which decides the box of a request that
 // arrives on no per-box socket (macOS); nil leaves every such request refused.
 // relayKey is the key the relay proves on macOS (the layer's); the darwin
-// listener refuses to open without it, and Linux ignores it.
+// listener refuses to open without it, and Linux ignores it. hostOnly is a
+// machine without a box layer: nothing opens for boxes, and port, addrs and
+// relayKey are not used.
 func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id string) (*session.Session, bool),
 	info func(id string) (session.Info, bool), apps []config.GitHubApp, entries []config.StaticToken,
-	vstore *secretstore.Store, addrs *boxaddr.Cache, relayKey proxyline.Key) (*brokerService, error) {
+	vstore *secretstore.Store, addrs *boxaddr.Cache, relayKey proxyline.Key, hostOnly bool) (*brokerService, error) {
 	sec, err := auth.NewCookieAuth(filepath.Join(dataDir, "broker.secret"))
 	if err != nil {
 		return nil, fmt.Errorf("broker secret: %w", err)
@@ -184,7 +205,7 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	// What the last run gave is in the record only: whether a leftover box may still
 	// hold write credentials is asked before the next lines close its open windows.
 	restartClear, held := audit.RestartClear(time.Now())
-	if !restartClear {
+	if !restartClear && !hostOnly { // the hold is the box layer's
 		log.Printf("broker: folders of boxes from before this start are held for up to 16 minutes: %s", held)
 	}
 	// Write windows live in memory only, so a restart ended any that were open.
@@ -242,7 +263,12 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 		brk.SetBoxSource(addrs)
 	}
 
-	ep, err := broker.Listen(goos, stateRoot, port, relayKey)
+	var ep broker.Endpoint
+	if hostOnly {
+		ep, err = broker.ListenHostOnly(goos, stateRoot)
+	} else {
+		ep, err = broker.Listen(goos, stateRoot, port, relayKey)
+	}
 	if err != nil {
 		_ = audit.Close()
 		return nil, fmt.Errorf("%w: %v", errBrokerListen, err)
@@ -251,7 +277,9 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 	// shared one) into every request context: the broker learns which box
 	// presents a token from the socket it arrived on.
 	srv := newBrokerServer(brk.Handler())
-	go serveBroker(srv, ep.Listener)
+	if ep.Listener != nil { // nil without a box layer
+		go serveBroker(srv, ep.Listener)
+	}
 	if ep.Boxes != nil {
 		// A listener per bound box, started as the session layer takes a box's
 		// socket and closed when its last session ends.

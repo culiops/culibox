@@ -9,8 +9,9 @@ package main
 // A missing dependency never stops serve and never lets a step run unfenced:
 // without the egress service the runner gets no egress seam and refuses every
 // step (need_unmet, R23); without the broker it gets no broker seam and
-// refuses every step that uses AWS; without a box layer it gets neither, so
-// nothing reaches docker. The web API (slice F1) gets the engine's Svc and
+// refuses every step that uses AWS; without a box layer (where the broker runs
+// for Host sessions alone) every run is refused before its claim, so nothing
+// reaches docker. The web API (slice F1) gets the engine's Svc and
 // Sched from serve (appsEng in main.go).
 
 import (

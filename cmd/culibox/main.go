@@ -948,28 +948,29 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		h.hostRun = ch.review.hostRunNotes
 	}
 
-	// Credential broker (M3a): it starts only with a box layer, so on an
-	// instance without one a bound profile is refused on either tier, Host
-	// included (pinned by TestHostBoundSpawnRefusedWithoutBroker). Before
-	// Reconcile so reattached sessions find the hooks.
+	// Credential broker (M3a). With or without a box layer: without one it serves
+	// Host sessions and `culibox env` alone, and a Box spawn is still refused for
+	// want of boxes. Before Reconcile so reattached sessions find the hooks.
 	var brokerSvc *brokerService
-	if layer != nil {
-		svc, err := startBrokerWithStore(dataDir, layer.stateRoot, runtime.GOOS, cfg.BrokerPortOrDefault(),
-			mgr.Get, web.ManagerService{M: mgr}.Get, cfg.GitHubApps, cfg.StaticTokens, vstore, layer.addrs, layer.relayKey)
-		switch {
-		case errors.Is(err, errBrokerListen):
-			log.Printf("%v (profiles with an AWS binding will refuse to spawn)", err)
-		case err != nil:
-			log.Fatalf("%v", err)
-		default:
-			brokerSvc = svc
-			live.tokens, live.gh = svc.Tokens, svc.GitHub
-			mgr.SetBroker(svc.Hooks)
-			// The Library's remote-server route and its token source, now
-			// that the broker and the token set exist (R20, R34).
-			wireLibraryBroker(svc, libStore, libSvc, vstore, &libTokens, mcpPinnedClient)
-			log.Printf("credential broker listening on %s", svc.Hooks.EP.BoxURL)
-		}
+	// How the page is shown sessions: a write window needs the box layer
+	// (wireElevation), so without one none is offered.
+	sessionsView := web.ManagerService{M: mgr, NoWriteWindows: boxes == nil}
+	brokerRoot, addrs, relayKey, hostOnly := brokerPlace(layer, dataDir, runtime.GOOS)
+	brokerUp, err := startBrokerWithStore(dataDir, brokerRoot, runtime.GOOS, cfg.BrokerPortOrDefault(),
+		mgr.Get, sessionsView.Get, cfg.GitHubApps, cfg.StaticTokens, vstore, addrs, relayKey, hostOnly)
+	switch {
+	case errors.Is(err, errBrokerListen):
+		log.Printf("%v (profiles with an AWS binding will refuse to spawn)", err)
+	case err != nil:
+		log.Fatalf("%v", err)
+	default:
+		brokerSvc = brokerUp
+		live.tokens, live.gh = brokerUp.Tokens, brokerUp.GitHub
+		mgr.SetBroker(brokerUp.Hooks)
+		// The Library's remote-server route and its token source, now
+		// that the broker and the token set exist (R20, R34).
+		wireLibraryBroker(brokerUp, libStore, libSvc, vstore, &libTokens, mcpPinnedClient)
+		log.Print(brokerListening(brokerUp.Hooks))
 	}
 
 	// Egress control: on both OSes every box reaches the network only through
@@ -1187,7 +1188,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if rateLimitsFile == "" {
 		rateLimitsFile = filepath.Join(home, ".claude", "abtop-rate-limits.json")
 	}
-	api := &web.API{Sessions: web.ManagerService{M: mgr}, Past: web.ManagerService{M: mgr}, DefaultCwd: defaultCwd, Home: home,
+	api := &web.API{Sessions: sessionsView, Past: sessionsView, DefaultCwd: defaultCwd, Home: home,
 		Handback:       flagged,
 		OptionsDropped: lnch.DroppedOptions,
 		ProfileCwd: func(name string) string {
@@ -1208,31 +1209,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// launcher then holds config.json's projects alone, so a command below a
 		// stored Box project could have been given the tokens of one above it.
 		brokerSvc.Hooks.B.SetCommandSource(commandSource(lnch, profilesPath, parseErr))
-		if boxes != nil {
-			es := elevationService{brk: brokerSvc.Hooks.B, get: mgr.Get, list: mgr.List, blocker: boxes.GrantBlocker, claim: boxes.ClaimForGrant,
-				hosts: newHostFolders()}
-			if brokerSvc.SSO != nil { // a nil *Runner must stay a nil interface
-				es.runner = brokerSvc.SSO
-			}
-			brokerSvc.Hooks.B.SetClaimCheck(es.claimCheck)
-			// #325: an elevatable session's folder is shared until it holds write
-			// credentials. Before the API serves: no boxed spawn can run earlier,
-			// and without the hook exclusive boxes refuse every other spawn.
-			boxes.SetWriteHold(es.writeHold)
-			// #360: a broker-served Host session's window closes its folder
-			// too. Host sessions reattached at boot are held as adopted boxes.
-			es.seedHostFolders(time.Now())
-			// #331: the guardrail cache is in memory; check the surviving
-			// sessions' write roles in the background, so their grant panel
-			// shows the real state instead of "not checked" for long.
-			es.seedGuardrails()
-			boxes.SetHostHolds(es.hostHolds)
-			api.Elevation = es
-			status.Elevation = brokerSvc.Hooks.B.Elevation
-			status.SSO = es.ssoStatus
-			status.SignIn = es.signInByConn
-			status.Grant = es.grantContext
-		}
+		wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List)
 		api.AWS = status
 		api.Activity = brokerSvc.Activity
 	}

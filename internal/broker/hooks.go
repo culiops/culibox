@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -32,6 +33,9 @@ func (h Hooks) Token(id, nonce string) string { return h.B.Token(id, nonce) }
 // AWS), which aws.json carries per connection. The box's own broker socket is
 // not here: AcquireBox hands it out once the box's name is known.
 func (h Hooks) BoxFor(bs config.Bindings, base map[string]awsprobe.Result) ([]box.Mount, []string, error) {
+	if h.EP.BoxURL == "" { // ListenHostOnly: a box would be pointed at nothing
+		return nil, nil, errors.New("broker: there is no box layer, so a box cannot reach the broker")
+	}
 	dir, err := EnsureBindingDirWith(h.StateRoot, bs, base)
 	if err != nil {
 		return nil, nil, err

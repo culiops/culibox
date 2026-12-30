@@ -507,3 +507,23 @@ func TestSSOGateRefusalWordingPerTier(t *testing.T) {
 		t.Fatalf("host gate refusal: %v", err)
 	}
 }
+
+// A broker does not make boxes: on a machine without a box layer the broker runs
+// for Host sessions, and a Box start is refused in the words it had before.
+func TestBoxSpawnRefusedWithoutBoxLayerThoughTheBrokerRuns(t *testing.T) {
+	l, _ := hostBoundLauncher(t, envDumpArgv)
+	m := NewManager(l, nil, 1<<16, time.Minute)
+	h := &fakeBrokerHooks{}
+	m.SetBroker(h)
+	spec := hostSpec(t)
+	spec.Runtime = config.RuntimeBox
+	_, err := m.Spawn(spec)
+	want := "boxes are not available: CuliBox could not set up boxes when it started. Run `culibox doctor` to see why. " +
+		"To run this session without a box, start it on Host (not contained)."
+	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want the box refusal", err)
+	}
+	if calls, _, _ := h.hostState(); len(calls) != 0 || len(m.List()) != 0 {
+		t.Fatalf("a refused spawn left %d sessions and HostFor calls %+v", len(m.List()), calls)
+	}
+}

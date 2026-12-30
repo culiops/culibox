@@ -16,9 +16,36 @@ import (
 
 // ManagerService adapts *session.Manager to the Info-based SessionService the
 // API depends on (so handlers never hold a live *Session).
-type ManagerService struct{ M *session.Manager }
+type ManagerService struct {
+	M *session.Manager
+	// NoWriteWindows: this machine has no box layer, so no write window can be
+	// opened on it. Sessions are listed without their write roles, which is what
+	// the page offers a window by.
+	NoWriteWindows bool
+}
 
-func (a ManagerService) List() []session.Info { return a.M.List() }
+func (a ManagerService) List() []session.Info {
+	list := a.M.List()
+	for i := range list {
+		list[i] = a.info(list[i])
+	}
+	return list
+}
+
+// info is in as this machine shows it: see NoWriteWindows. in is a copy Info
+// made for this call, so it is edited in place.
+func (a ManagerService) info(in session.Info) session.Info {
+	if !a.NoWriteWindows {
+		return in
+	}
+	if in.AWS != nil {
+		in.AWS.Elevate = nil
+	}
+	for i := range in.AWSConnections {
+		in.AWSConnections[i].Elevate, in.AWSConnections[i].WriteCapable = nil, false
+	}
+	return in
+}
 
 // SessionsInBox is the live sessions of the named box, oldest first (see sessionsInBox).
 func (a ManagerService) SessionsInBox(box string) []BoxSession { return sessionsInBox(a.M.List(), box) }
@@ -30,7 +57,7 @@ func (a ManagerService) Spawn(spec launcher.SpawnSpec) (session.Info, error) {
 	if err != nil {
 		return session.Info{}, err
 	}
-	return sess.Info(), nil
+	return a.info(sess.Info()), nil
 }
 
 func (a ManagerService) PastSessions(ctx context.Context, q session.PastQuery) (session.PastPage, error) {
@@ -46,7 +73,7 @@ func (a ManagerService) ResumePast(p pastsessions.Place, id string, form *sessio
 	if err != nil {
 		return session.Info{}, err
 	}
-	return sess.Info(), nil
+	return a.info(sess.Info()), nil
 }
 
 func (a ManagerService) Kill(id, actor string) error { return a.M.KillAs(id, actor) }
@@ -58,7 +85,7 @@ func (a ManagerService) Get(id string) (session.Info, bool) {
 	if !ok {
 		return session.Info{}, false
 	}
-	return sess.Info(), true
+	return a.info(sess.Info()), true
 }
 
 func (a ManagerService) UsageFor(id string) (session.Usage, bool) { return a.M.UsageFor(id) }
@@ -92,7 +119,7 @@ func (a ManagerService) Restart(id, actor string) (session.Info, error) {
 	if err != nil {
 		return session.Info{}, err
 	}
-	return s.Info(), nil
+	return a.info(s.Info()), nil
 }
 
 func (a ManagerService) UpdateAgent(id, actor string) (session.Info, error) {
@@ -100,7 +127,7 @@ func (a ManagerService) UpdateAgent(id, actor string) (session.Info, error) {
 	if err != nil {
 		return session.Info{}, err
 	}
-	info := s.Info()
+	info := a.info(s.Info())
 	if info.StartNotice == "" {
 		info.StartNotice = note
 	}
@@ -112,7 +139,7 @@ func (a ManagerService) UseSavedToken(id, actor string) (session.Info, error) {
 	if err != nil {
 		return session.Info{}, err
 	}
-	info := s.Info()
+	info := a.info(s.Info())
 	info.SignedIn = signedIn
 	return info, nil
 }

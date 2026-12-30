@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
@@ -41,7 +42,9 @@ const maxDarwinConns = 256
 // idle connections stalls every other box's credential calls.
 const maxDarwinPerSource = 64
 
-// Endpoint is how boxes reach the broker on this OS.
+// Endpoint is how sessions and `culibox env` reach the broker on this OS. On a
+// machine without a box layer (ListenHostOnly) there is nothing for boxes:
+// Listener and Boxes are nil and BoxURL is "".
 type Endpoint struct {
 	// Listener: darwin, the relay-facing TCP listener. Linux, the shared socket
 	// (a *sharedListener) that boxes from before the per-box sockets mount.
@@ -95,6 +98,19 @@ func Listen(goos, stateRoot string, port int, relayKey proxyline.Key) (Endpoint,
 	}
 	ep.Command = listenCommand(stateRoot, goos)
 	return ep, nil
+}
+
+// ListenHostOnly is Listen on a machine without a box layer: the Host sessions'
+// sockets and the command's, on both OSes. Nothing that a box could reach opens,
+// on macOS no TCP port either, so it needs no port and no relay key. A data
+// directory too long for a Host session's socket is not refused here: that Host
+// start says so, and the command's socket, which is shorter, may still open.
+func ListenHostOnly(goos, stateRoot string) (Endpoint, error) {
+	// The sockets are bound by path.
+	if !filepath.IsAbs(stateRoot) {
+		return Endpoint{}, fmt.Errorf("broker: the data directory %q is not an absolute path", stateRoot)
+	}
+	return Endpoint{Hosts: newHostSockets(stateRoot, goos), Command: listenCommand(stateRoot, goos)}, nil
 }
 
 // listenDarwin is the Mac's broker listener: TCP on the loopback, at most

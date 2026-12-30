@@ -413,7 +413,7 @@ type shutdownSteps struct {
 	// itself. Nil in tests that do not care.
 	StopChannels func()
 	// StopBroker stops the credential broker and closes its audit store. Nil when
-	// the broker is not running (no containment layer, or it could not listen).
+	// the broker is not running (it could not listen).
 	StopBroker   func(context.Context)
 	ShutdownHTTP func(context.Context) error
 	// Stopping runs the moment the signal arrives, before BeginShutdown: it tells
