@@ -59,6 +59,7 @@ const usage = `usage:
   culibox clone fetch [-config <path>] [-base <branch>] [-allow-old-history] <profile> <branch>   bring a clone-mode box's branch home as box/<branch>; safe while culibox serves (a daemon restart aborts it; rerun)
   culibox store init|status|unlock|lock|passwd|list [-config <path>]   the encrypted value store
   culibox store set|rm [-config <path>] <id>           put a value (read from stdin, never argv) or delete one
+  culibox env [-project <name>] [-config <path>] <token> [<token>...] -- <command> [args...]   run a command with a Host project's tokens in its environment
   culibox service install|uninstall|status|restart [-config <path>]   run serve as a systemd --user service (Linux) or a LaunchAgent (macOS); loopback only, opt-in
   culibox upgrade [-config <path>]                     install the newest CuliBox release (verified) and restart the service
   culibox version                                      print the version and commit
@@ -69,7 +70,7 @@ A ~/.local/share/agent-box from before the rename is moved there by serve, when 
 `
 
 type cliArgs struct {
-	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "upgrade" | "version"
+	Cmd        string // "serve" | "doctor" | "bug-report" | "init" | "box" | "clone" | "store" | "service" | "upgrade" | "version" | "env"
 	Sub        string // box: "setup" | "stop" | "status" | "share"; clone: "fetch"; store: "init" | "status" | ... | "list"; service: "install" | "uninstall" | "status" | "restart"
 	ID         string // store set|rm: the value id
 	ConfigPath string
@@ -102,6 +103,9 @@ type cliArgs struct {
 	// Check: init -check only says whether a config file exists (no questions,
 	// no terminal); setup.sh asks it to tell a first install from an upgrade.
 	Check bool
+
+	// Env is what env was asked for, nil for every other command.
+	Env *envArgs
 }
 
 // storeSubs are the `agent-box store` subcommands. There is no get: a value
@@ -126,6 +130,10 @@ func parseArgs(argv []string) (cliArgs, error) {
 	cmd := "serve"
 	if len(argv) > 0 && !strings.HasPrefix(argv[0], "-") {
 		cmd, argv = argv[0], argv[1:]
+	}
+	// env reads its own arguments: what follows "--" is another program's.
+	if cmd == "env" {
+		return parseEnvArgs(argv)
 	}
 	sub := ""
 	switch cmd {

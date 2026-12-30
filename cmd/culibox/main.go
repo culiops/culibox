@@ -107,6 +107,11 @@ func main() {
 		fmt.Print(versionLine())
 		return
 	}
+	// Before the data root can move and the config is read: env moves and writes
+	// nothing, and in a session it reads no config at all.
+	if args.Cmd == "env" {
+		os.Exit(envFromProcess(args))
+	}
 	// The daemon keeps its last log lines for the bug-report bundle. Installed
 	// before anything logs so a startup error is captured; the one-shot
 	// subcommands (doctor, bug-report, box, ...) keep plain stderr.
