@@ -220,12 +220,17 @@ function pfAutoBox(draft, hostKeeps) {
 // pfJoin: tier.js's prose join, a global in the page and its export under node.
 const pfJoin = (words) => (typeof tierJoinWords === "function" ? tierJoinWords : require("./tier.js").tierJoinWords)(words);
 
+// pfNoBoxes: this computer has no box layer (/api/meta has answered, with no box_runtime): New session then cannot start a Box
+// project and has no Host card. Read from app.js's globals, so no caller has to pass it; before the answer boxes are assumed.
+const pfNoBoxes = () => typeof metaLoaded !== "undefined" && metaLoaded === true && !boxRuntime;
+
 // pfMovedLine: the one line after a save that moved the project to Box, naming the real reason ("holds credentials", else "has
-// websites"). "" with no reason.
+// websites"), then the way back to Host. "" with no reason.
 function pfMovedLine(reasons) {
   const l = Array.isArray(reasons) ? reasons.filter((x) => typeof x === "string" && x !== "") : [];
   if (l.length === 0) return "";
-  return "New session now opens on Box, because this project " + (l[0] === PF_REASON_CREDENTIALS ? "holds " : "has ") + pfJoin(l) + ". Host is still one click away.";
+  return "New session now opens on Box, because this project " + (l[0] === PF_REASON_CREDENTIALS ? "holds " : "has ") + pfJoin(l) + "." +
+    (pfNoBoxes() ? " Boxes do not work on this computer, so it cannot start until you set it to Host." : " Host is still one click away.");
 }
 
 // pfHostLock: why New session opens on Box for the project (ProfileView), in pfBoxReasons' words and order: folders (context_paths,
@@ -248,7 +253,7 @@ function pfHostLock(view) {
 function pfHostLockLine(reasons) {
   const l = Array.isArray(reasons) ? reasons.filter((x) => typeof x === "string" && x !== "") : [];
   if (l.length === 0) return "";
-  return "Box, because this project has " + pfJoin(l) + ". Host is one click away in New session.";
+  return "Box, because this project has " + pfJoin(l) + "." + (pfNoBoxes() ? "" : " Host is one click away in New session.");
 }
 
 // The readable-host-paths field (context_paths): one absolute path per line.

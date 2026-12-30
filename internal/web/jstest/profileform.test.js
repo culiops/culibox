@@ -804,6 +804,30 @@ test("pfMovedLine names the actual reason", () => {
   assert.strictEqual(pfMovedLine([]), "", "no reason, no line");
 });
 
+// A machine without boxes (no Docker): New session cannot start a Box project and has no Host card, so neither line may point at one.
+// The page's two globals are app.js's `let`s, so the check runs in a vm context that declares them the same way.
+test("without boxes, neither line points at a Host card that New session does not have", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const page = (meta, runtime) => {
+    const ctx = vm.createContext({});
+    for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(__dirname, "../static", f), "utf8"), { filename: f }).runInContext(ctx);
+    new vm.Script("let metaLoaded = " + meta + "; let boxRuntime = " + JSON.stringify(runtime) + ";").runInContext(ctx);
+    return (expr) => vm.runInContext(expr, ctx);
+  };
+  const none = page(true, "");
+  assert.strictEqual(none("pfMovedLine(['credentials'])"),
+    "New session now opens on Box, because this project holds credentials. Boxes do not work on this computer, so it cannot start until you set it to Host.");
+  assert.strictEqual(none("pfMovedLine([])"), "");
+  assert.strictEqual(none("pfHostLockLine(['websites'])"), "Box, because this project has websites.");
+  // With boxes, and before /api/meta has answered (boxRuntime is "" then too), the Host card is assumed.
+  for (const run of [page(true, "runc"), page(false, "")]) {
+    assert.strictEqual(run("pfMovedLine(['credentials'])"), "New session now opens on Box, because this project holds credentials. Host is still one click away.");
+    assert.strictEqual(run("pfHostLockLine(['websites'])"), "Box, because this project has websites. Host is one click away in New session.");
+  }
+});
+
 const LOCK_VIEWS = [
   { name: "plain" },
   { name: "guarded", host_guardrail: ["AWS binding"] },

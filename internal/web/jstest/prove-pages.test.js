@@ -949,7 +949,7 @@ test("a card too narrow for the fixed columns sizes them to content, in a contai
   const fixed = [1, 2, 3, 5].reduce((n, i) => n + parseInt(decls(AU + " .au-tbl th:nth-child(" + i + ")").get("width"), 10), 0);
   assert.strictEqual(fixed, 528);
   // Three @containers, all on the card: the first below the fixed columns plus ~240px for What, the second (the narrow tier) below,
-  // the third at and above the fixed layout (the Outcome's one line, next test).
+  // the third at and above the fixed layout (the Outcome's padding, next test).
   const queries = [...new Set(CONTAINER_RULES.filter((r) => parts(r.selector).some((s) => s.startsWith(AU + " .au-tbl"))).flatMap((r) => r.at.filter((a) => a.startsWith("@container"))))];
   assert.deepStrictEqual(queries, ["@container au-card (width < 770px)", "@container au-card (max-width: 479px)", "@container au-card (width >= 770px)"]);
   // The pair is range syntax so a fractional card width (769.5px) falls in exactly one of them.
@@ -991,11 +991,11 @@ test("a card too narrow for the fixed columns sizes them to content, in a contai
   assert.ok(src.indexOf("@container au-card") > src.indexOf(AU + " .au-tbl th:nth-child(5) { width: 150px; }"));
 });
 
-// The Outcome stays on one line only in the fixed layout (a card of 770px or more), where its glyph shows and the 150px column has
-// no room to spare (#168 G2 22). The cascade is simulated: every rule that lists the Outcome cell, in source order, whose container
-// condition holds at that card width; the last white-space wins. A container rule has no extra weight, so this fails if the
-// nowrap comes before the narrow card's wrap or is a base rule.
-test("the Outcome is one line at a card of 770px or more and wraps below, whatever the rule order", () => {
+// The Outcome wraps at every card width: "host bindings ack · you" is wider than the fixed layout's 150px column, and the card cuts
+// whatever runs past its edge. In that layout (770px or more) the cell gives up its right padding, so what fitted on one line by
+// spilling into it (`refused · API token` with its glyph) still does. The cascade is simulated: every rule that lists the Outcome cell,
+// in source order, whose container condition holds at that card width; the last declaration wins.
+test("the Outcome wraps at every card width, and in the fixed layout uses the cell's right padding first", () => {
   const sel = AU + " .au-tbl td.au-out";
   // The condition is one of (min-width: N), (max-width: N), (width < N) or (width >= N); anything else fails closed (holds nothing).
   const holds = (r, w) => r.at.filter((a) => a.startsWith("@container")).every((a) => {
@@ -1004,15 +1004,15 @@ test("the Outcome is one line at a card of 770px or more and wraps below, whatev
     if (m[1]) return m[1] === "min" ? w >= Number(m[2]) : w <= Number(m[2]);
     return m[3] === "<" ? w < Number(m[4]) : w >= Number(m[4]);
   });
-  const ws = (w) => {
+  const last = (prop, w) => {
     let v;
-    for (const r of RULES) if (parts(r.selector).includes(sel) && r.decls.has("white-space") && holds(r, w)) v = r.decls.get("white-space");
+    for (const r of RULES) if (parts(r.selector).includes(sel) && r.decls.has(prop) && holds(r, w)) v = r.decls.get(prop);
     return v;
   };
-  for (const w of [340, 399, 479, 480, 600, 769, 769.5]) assert.strictEqual(ws(w), "normal", w + "px card wraps");
-  for (const w of [770, 919, 1079]) assert.strictEqual(ws(w), "nowrap", w + "px card is one line");
-  // The nowrap is a container rule on the card, not a base rule.
-  assert.ok(!BASE_RULES.some((r) => parts(r.selector).includes(sel) && r.decls.get("white-space") === "nowrap"));
+  for (const w of [340, 399, 479, 480, 600, 769, 769.5, 770, 919, 1079]) assert.strictEqual(last("white-space", w), "normal", w + "px card wraps");
+  for (const w of [770, 919, 1079]) assert.strictEqual(last("padding-right", w), "0", w + "px card");
+  // Narrower cards size their columns to content and keep their padding.
+  for (const w of [340, 479, 600, 769.5]) assert.strictEqual(last("padding-right", w), undefined, w + "px card");
   // Its glyph is hidden exactly where the Outcome wraps.
   const hidden = (w) => CONTAINER_RULES.some((r) => parts(r.selector).includes(AU + " .au-tbl :is(td.au-kind, td.au-out) > .ui-icon") && r.decls.get("display") === "none" && holds(r, w));
   assert.strictEqual(hidden(769), true);

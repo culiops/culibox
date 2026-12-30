@@ -951,9 +951,9 @@ func sessionIDAndRest(detail string) (id, rest string, ok bool) {
 	return id, rest, true
 }
 
-// hostAckParts: "Started <id> on Host with its AWS and GitHub bindings as
-// defaults; dropped context paths (picked at start)", from "<id> · picked at
-// start · keeps: AWS,GitHub · drops: context paths". The source is "saved as
+// hostAckParts: "Started <id> on Host with its credentials: AWS and GitHub;
+// dropped context paths (picked at start)", from "<id> · picked at start ·
+// keeps: AWS,GitHub · drops: context paths". The source is "saved as
 // Host" or "picked at start"; a row written before it was kept has none and reads
 // without. It words the acknowledgement of a start, not a click: a Restart of a
 // Host session writes it too.
@@ -977,7 +977,13 @@ func hostAckParts(r rawRow) []Part {
 	p := []Part{txt("Started "), ident(id), txt(" on Host")}
 	if keeps != "" {
 		kinds := strings.Split(keeps, ",")
-		p = append(p, txt(" with its "+joinWords(kinds)+" "+plural(int64(len(kinds)), "binding", "bindings")+" as defaults"))
+		// The row's kind is "token"; in this list, beside "credentials", it reads "tokens".
+		for i, k := range kinds {
+			if k == "token" {
+				kinds[i] = "tokens"
+			}
+		}
+		p = append(p, txt(" with its credentials: "+joinWords(kinds)))
 	}
 	if drops != "" {
 		p = append(p, txt("; dropped "+strings.ReplaceAll(drops, ",", ", ")))

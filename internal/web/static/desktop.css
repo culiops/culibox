@@ -3421,14 +3421,12 @@
      6px gap; a seg item is not, so each glyph carries the 6px. */
   #page-host > #audit-page.as-page .au-tbl :is(td.au-kind, td.au-out) > .ui-icon,
   #page-host > #audit-page.as-page #au-filters .seg-item > .ui-icon { margin-right: 6px; }
-  /* In the fixed layout (a card of 770px or more) the Outcome stays on one line beside its glyph (the frame's gate fix): the column
-     is 150px, less 12px of padding a side, so 126px of text and glyph, and the nowrap text may spill into its own right padding,
-     about 138px of glyph plus text in all. The longest real outcomes today are about 132px (`refused · API token` with its
-     glyph); a longer one would be cut by the card's edge, not wrapped. Below 770px the columns size to content, the glyph is
-     hidden and the base rule above wraps it, as before. This rule is inside the container query, not a base rule: a container
-     rule adds no weight, so it must come after the base white-space it overrides and apply only here. */
+  /* In the fixed layout (a card of 770px or more) the Outcome column is 150px: 126px of text and glyph inside its padding. It
+     wraps (the base rule above), since a longer outcome ("host bindings ack · you") would be cut by the card's edge. The cell gives
+     up its right padding there, about 138px of glyph plus text in all, so `refused · API token` with its glyph (132px) stays on
+     one line. Below 770px the columns size to content and the glyph is hidden. */
   @container au-card (width >= 770px) {
-    #page-host > #audit-page.as-page .au-tbl td.au-out { white-space: nowrap; }
+    #page-host > #audit-page.as-page .au-tbl td.au-out { padding-right: 0; }
   }
   /* au-ok has the muted rules' weight and comes after them, so it wins; au-bad out-weighs them. */
   #page-host > #audit-page.as-page .au-tbl td.au-ok { color: var(--ok); }
