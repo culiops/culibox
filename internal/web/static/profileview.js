@@ -360,6 +360,7 @@ function pfvOpensOnText(view, doc, tier, git, cloneUnavailable) {
     host_drops: view.host_drops,
     host_guardrail: view.host_guardrail,
     host_block: view.host_block,
+    saved_tier_unknown: view.saved_tier_unknown,
   };
   const home = (typeof window !== "undefined" && window.HOME_DIR) || "";
   const key = pfvDep("tierOpensOn", "./tierpick.js")({ profile: p, cwd: p.clone_of || p.default_cwd, home, git: git || null, cloneUnavailable: pfvText(cloneUnavailable) });
@@ -367,9 +368,10 @@ function pfvOpensOnText(view, doc, tier, git, cloneUnavailable) {
 }
 
 // pfvStaysHost: the project is saved as Host and New session opens it there: it holds its credentials on Host, where no list limits
-// them. False for one that names no tier (its first credential moves it to Box) and for one something keeps off Host (pfHostLock).
+// them. False for one that names no tier (its first credential moves it to Box), for one something keeps off Host (pfHostLock) and
+// for one whose saved tier is not known (saved_tier_unknown, tierPreselect).
 function pfvStaysHost(view, doc) {
-  return !!doc && doc.runtime === "host" && pfvDep("pfHostLock", "./profileform.js")(view).length === 0;
+  return !!doc && doc.runtime === "host" && !(view && view.saved_tier_unknown) && pfvDep("pfHostLock", "./profileform.js")(view).length === 0;
 }
 
 // pfvWebsitesLine: the Access block's Websites row (spec §8), over a ProfileView (or the stored profile): what a box of the project

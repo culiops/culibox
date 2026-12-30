@@ -15,6 +15,8 @@ test("the form opens on the tier the selected profile declares", () => {
 
 test("spawnRuntimeDefault is tierPreselect: host only for a saved Host with no drops or clone", () => {
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, "runc"), "host");
+  // The phone's seg and one-click take this: a saved tier that is not known is not Host.
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", saved_tier_unknown: true }, "runc"), "box");
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "host");
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_drops: ["context paths"] }, "runc"), "box");
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/c", "/home/u"), "box");

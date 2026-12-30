@@ -131,6 +131,19 @@ test("tierPreselect: a host profile with host_drops opens on Box; a clone still 
   assert.strictEqual(tierPreselect({ profile: hostp, cwd: "/home/u/x", home }), "host");
 });
 
+// While profiles.json cannot be read a project config.json has on Host is not known to be saved as Host: no Start preselects it.
+test("a project whose saved tier is unknown opens on Box, and Host is one click away", () => {
+  const unknown = { runtime: "host", host_guardrail: ["token binding"], saved_tier_unknown: true };
+  assert.strictEqual(tierPreselect({ profile: unknown, cwd: "/home/u/x", home }), "box");
+  const m = tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "", short });
+  assert.strictEqual(m.pick, "box");
+  assert.strictEqual(m.dflt, "box");
+  assert.strictEqual(m.cards[2].disabled, false);
+  assert.strictEqual(tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "host", short }).pick, "host");
+  // A git folder: the private copy, as for a project that is not saved as Host.
+  assert.strictEqual(tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "", short, git: { repo: "/home/u/x" } }).pick, "clone");
+});
+
 test("tierModel: Host stays pickable with host_drops, and its Left out line is there only then (#359)", () => {
   const m = tierModel({ profile: dropper, cwd: "/home/u/x", home, picked: "", short });
   assert.strictEqual(m.pick, "box");

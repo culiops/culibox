@@ -174,7 +174,7 @@ function appsGhCheckView(check, g, lacks) {
 
 // appsGhOnHost: New session opens the project on Host (its row of the list), so allowing a website moves it to Box. A project that names no tier
 // cannot hold the GitHub connection this part needs, so a row that reads Host here is one saved as Host.
-const appsGhOnHost = (profile) => !!profile && profile.runtime === "host" && pfHostLock(profile).length === 0;
+const appsGhOnHost = (profile) => !!profile && profile.runtime === "host" && !profile.saved_tier_unknown && pfHostLock(profile).length === 0;
 
 // appsGhView: this part as data, null for an app that reads no GitHub. profile: the project's row of the list (null: not known), for a project
 // that cannot be changed here.

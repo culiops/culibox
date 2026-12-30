@@ -132,6 +132,8 @@ test("Access rows and Websites wording", () => withHome(() => {
   for (const [v, d] of [[{ runtime: "host" }, {}], [{ runtime: "host" }, { runtime: "" }], [{ runtime: "box" }, { runtime: "box" }], [{ runtime: "host", host_drops: ["X (box only)"] }, { runtime: "host" }], [null, null]]) {
     assert.strictEqual(pfvStaysHost(v, d), false, JSON.stringify([v, d]));
   }
+  // Nor one whose saved tier is not known (profiles.json cannot be read): New session opens it on Box.
+  assert.strictEqual(pfvStaysHost({ runtime: "host", saved_tier_unknown: true }, { runtime: "host", tokens: ["t"] }), false);
   // There a token's hosts are what it is for: nothing on Host holds it to them. Kept on Box by something else, they limit it again.
   const tokenScope = (over) => byId(pfvReadView(hostIn({ view: { ...hostView, tokens: ["sentry-staging"], ...over }, doc: { ...hostDoc, tokens: ["sentry-staging"] } })), "access")
     .rows.find((r) => r.kind === "Tokens").items[0].scope;

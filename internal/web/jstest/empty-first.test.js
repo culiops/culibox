@@ -300,6 +300,13 @@ test("the repaint key follows the token state and the next step", () => {
   assert.notStrictEqual(k2("a"), k2("b"));
 });
 
+test("Welcome's first step says Box for a project whose saved tier is unknown, as New session preselects it", () => {
+  const tierOf = (profile) => new Function("firstStartProfile", "return (" + fnSource(APP, "firstStartTier") + ")();")(() => profile);
+  assert.strictEqual(tierOf({ runtime: "host" }), "host");
+  assert.strictEqual(tierOf({ runtime: "host", saved_tier_unknown: true }), "box");
+  assert.strictEqual(tierOf(null), "");
+});
+
 test("source: the token reads only on the desktop, from the account list and the whole choices store; Welcome keeps one pick for tier and token", () => {
   const input = fnSource(APP, "emptyStateInput");
   assert.match(input, /drawerDesktop\(\)[^\n]*welcomeToken\(\{[^}]*accounts: accountsCache[^}]*choices: spawnChoicesRead\(/);

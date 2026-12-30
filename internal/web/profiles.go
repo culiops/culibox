@@ -155,6 +155,10 @@ type ProfileView struct {
 	// asks for an acknowledgement of them only when the profile is not saved as
 	// Host.
 	HostGuardrail []string `json:"host_guardrail,omitempty"`
+	// SavedTierUnknown: config.json has the project on Host and profiles.json
+	// could not be read, so it is not known what the project is saved as: New
+	// session does not preselect Host for it.
+	SavedTierUnknown bool `json:"saved_tier_unknown,omitempty"`
 	// HostKeeps names the profile's own secrets and env a host run still
 	// passes to the agent (config.HostKeeps), so the Host warning does not
 	// claim the agent has only this machine's logins.
@@ -1118,10 +1122,12 @@ func (m *ProfileManager) viewsLocked() ([]ProfileView, func(config.AgentConfig) 
 			HostBlock:      config.HostBlock(a),
 			HostDrops:      config.HostDrops(a, m.optDefs),
 			HostGuardrail:  config.HostGuardrail(a),
-			HostKeeps:      config.HostKeeps(a),
-			EgressAllow:    slices.Clone(a.EgressAllow),
-			CloneShare:     slices.Clone(a.CloneShare),
-			BindingHosts:   bindingHosts(m.draftBindingsLocked(a)),
+			// The stored word, as SavedOnHost reads it.
+			SavedTierUnknown: a.Runtime == config.RuntimeHost && m.store.Unreadable() != nil,
+			HostKeeps:        config.HostKeeps(a),
+			EgressAllow:      slices.Clone(a.EgressAllow),
+			CloneShare:       slices.Clone(a.CloneShare),
+			BindingHosts:     bindingHosts(m.draftBindingsLocked(a)),
 		}
 		if isLocked {
 			pv.Desk = true

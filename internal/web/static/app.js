@@ -8751,9 +8751,11 @@ function firstStartProfile() {
 }
 
 // firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of that profile
-// ("box" after init, "host" on a zero-config instance); "" before profiles load.
+// ("box" after init, "host" on a zero-config instance); "" before profiles load. One whose saved tier is not known opens on Box
+// (tierPreselect).
 function firstStartTier() {
   const p = firstStartProfile();
+  if (p && p.saved_tier_unknown) return "box";
   return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 

@@ -607,6 +607,13 @@ test("a Host project has the same four blocks, says New session opens on Host, a
   assert.ok(!/Everything you can|If you start it on Host instead/.test(root.textContent));
 });
 
+test("a Host project whose saved tier is unknown does not say New session opens on Host", async () => {
+  const t = page();
+  t.box.profiles = PROFILES.map((p) => (p.name === "runbook-host" ? Object.assign({}, p, { saved_tier_unknown: true }) : p));
+  await t.box.pfvShow("runbook-host");
+  assert.deepStrictEqual(texts(blockOf(t, "folder"), "pfv-sub"), ["New session opens on: Box · in place (automatic)"]);
+});
+
 test("a read-only profile has no Edit, the config.json note and no menu", async () => {
   const t = page();
   await t.box.pfvShow("claude");

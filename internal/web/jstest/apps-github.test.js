@@ -339,6 +339,8 @@ test("Allow it where New session opens on Box already says nothing of a move: a 
   const cases = [
     [Object.assign({}, HOST_SHOP, { runtime: "box" }), Object.assign({}, HOST_SHOP_DOC, { runtime: "box" })],
     [Object.assign({}, HOST_SHOP, { host_drops: ["DOCKER_HOST (box only)"] }), HOST_SHOP_DOC],
+    // Its saved tier is unknown (profiles.json cannot be read): New session opens it on Box already.
+    [Object.assign({}, HOST_SHOP, { saved_tier_unknown: true }), HOST_SHOP_DOC],
   ];
   for (const [row, doc] of cases) {
     const t = strict(await turnOn(reply({ unmet: [HOST] }), { profiles: [row], doc }));
