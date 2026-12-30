@@ -1,6 +1,6 @@
 # Static tokens for agents
 
-Some services have no short-lived credential to mint: Grafana service-account tokens, Sentry auth tokens, Atlassian API tokens, a GitHub personal access token. A boxed profile can bind **static token entries** that you define once, on the Credentials screen. The agent gets a token only for one command at a time, through a small in-box wrapper, and the box's egress is opened to exactly the hosts the entry names. A profile with tokens cannot be saved as host by default (`runtime: "host"`), but a session of it started on Host (from New session, or the API with `host_drops_bindings: true`) gets them as the default credentials, not a limit: the same `agentbox-env` wrapper fetches each token per command through the broker, and the token is never put in the session's environment, but the agent keeps your full access to this machine, and any process of yours can ask the broker while the session lives. Egress entries do not apply on Host, and token MCP servers start through the wrapper. Without `node` on the session's PATH the session starts without the tokens and says why (see [Security](SECURITY.md#known-limits)). On macOS a boxed session goes through the websites list like on Linux (the list and the token wrapper are both verified on a Mac; see [docs/MACOS.md](MACOS.md#every-box)).
+Some services have no short-lived credential to mint: Grafana service-account tokens, Sentry auth tokens, Atlassian API tokens, a GitHub personal access token. A profile (a project) can bind **static token entries** that you define once, on the Credentials screen. The agent gets a token only for one command at a time, through a small wrapper, `agentbox-env`. In a box, the box's egress is opened to exactly the hosts the entry names. A project with tokens can be saved as Host (`runtime: "host"`) and then opens there; one saved as Box can still be started on Host (from New session, or the API with `host_drops_bindings: true`). On Host the tokens are the default credentials, not a limit: `agentbox-env` fetches each token per command through the broker, and the token is never put in the session's environment, but the agent keeps your full access to this machine, and any process of yours can ask the broker while the session lives. A script outside a session can get them with [`culibox env`](#in-a-script-without-a-session). Egress entries do not apply on Host, and token MCP servers start through the wrapper. Host needs no `node`: the wrapper runs the `culibox` program. On macOS a boxed session goes through the websites list like on Linux (the list and the token wrapper are both verified on a Mac; see [docs/MACOS.md](MACOS.md#every-box)).
 
 ## What this does and does not protect against
 
@@ -74,7 +74,7 @@ An entry can also be declared in `config.json`, which is read at daemon start, s
 | `provider`, `label`, `description` | Optional, for the UI and `--list`. `provider` is `^[a-z0-9][a-z0-9-]{0,31}$` and groups the picker. `label` is at most 32 characters, `description` at most 200. |
 | `prod` | Optional. Shows a "production" chip in the picker and a `[prod]` mark in `--list`. A label only: it changes no behaviour. |
 
-**2. Bind it to a profile.** Set the profile's runtime to the box (a profile with tokens cannot be saved as host), then tick the entries in the profile form's **Tokens** block. In `config.json` or the profile's JSON, set `"runtime": "box"` explicitly and list the names:
+**2. Bind it to a profile.** Set the profile's runtime to Box or Host, then tick the entries in the profile form's **Tokens** block. A project that names no runtime is saved as Box with its first credential, also where the instance's default is Host. In `config.json` or the profile's JSON, set `"runtime": "box"` or `"host"` explicitly (without it: `tokens require runtime: box or host (set it explicitly)`) and list the names:
 
 ```json
 { "name": "claude-ops", "bin": "claude", "runtime": "box", "tokens": ["grafana-prod"] }
@@ -90,7 +90,7 @@ agentbox-env NAME [NAME...] -- CMD [ARGS...]   # run CMD with those tokens in it
 agentbox-env --list                            # what is bound; never a value
 ```
 
-`agentbox-env` asks the broker for each named token, then runs `CMD` (no shell, so a `$VAR` you type is expanded by your own shell before the token exists; wrap such a command in `sh -c '...'`) with the token and the entry's `config_env` in that one process's environment. Nothing is fetched until it runs; if any fetch fails, or two named entries would set the same variable, nothing runs. `--list` reads `/opt/agentbox/tokens.json`, which holds names, labels, hosts and `config_env` but no token.
+`agentbox-env` asks the broker for each named token, then runs `CMD` (no shell, so a `$VAR` you type is expanded by your own shell before the token exists; wrap such a command in `sh -c '...'`) with the token and the entry's `config_env` in that one process's environment. Nothing is fetched until it runs; if any fetch fails, or two named entries would set the same variable, nothing runs. `--list` reads `/opt/agentbox/tokens.json` (on Host, `tokens.json` in the session's own folder), which holds names, labels, hosts and `config_env` but no token.
 
 At start, CuliBox tells a boxed Claude session which credentials it has: the names, which are PROD and how to use each kind. It never tells it a value, an account or a role. `agentbox-env --list` shows the details. Name entries so the agent can tell them apart (`sentry-prod`, `sentry-staging`): the note carries names and the PROD mark, never labels or descriptions.
 
@@ -148,12 +148,103 @@ A token entry declared in `config.json` can still carry an `mcp` block, as above
 
 When you create the token on GitHub, make it a fine-grained one: only the repos you need, Contents read and write, Pull requests read and write, Metadata read; avoid Administration and "All repositories". CuliBox cannot read a fine-grained token's permissions or repository list; scope it on GitHub.
 
-**Audit.** Every fetch writes a row to `audit.db` (session, profile, entry name, outcome) before the value leaves, never the value; if the row cannot be written, no token is returned. That is one row per `agentbox-env` call and per `git` or `gh` call with a PAT owner. Only egress rows and the rows of Library MCP exchanges are pruned (`audit_egress_retention_days` in [Configuration](CONFIG.md)); token fetch rows are kept, so the table grows with use; plan for it.
+**Audit.** Every fetch writes a row to `audit.db` (session, profile, entry name, outcome) before the value leaves, never the value; if the row cannot be written, no token is returned. That is one row per token of an `agentbox-env` or [`culibox env`](#in-a-script-without-a-session) call, and one per `git` or `gh` call with a PAT owner. Only egress rows and the rows of Library MCP exchanges are pruned (`audit_egress_retention_days` in [Configuration](CONFIG.md)); token fetch rows are kept, so the table grows with use; plan for it.
+
+## In a script, without a session
+
+`culibox env` runs one command with a Host project's tokens, for a script that you start by hand or by a schedule.
+
+```sh
+culibox env [-project NAME] [-config PATH] TOKEN [TOKEN...] -- COMMAND [ARGS...]
+```
+
+It asks the running CuliBox for the named tokens and then replaces itself with `COMMAND`. The tokens and their `config_env` are in the environment of that process, and of what it starts. Signals, Ctrl-C, `nohup`, the exit code and the process id are the command's own. No shell runs in between, so wrap a command that uses `$VAR` in `sh -c '...'`. All tokens or none: nothing runs when one is refused or two set the same variable. Flags go before the first token, and one call takes at most 16 tokens. It prints no value and has no list command; the names are on the project page.
+
+It does not make a token safer: any program running as you can run it, an agent on Host included (see [Security](SECURITY.md#host-credentials)).
+
+**Which project.**
+
+- `-project NAME` names it.
+- Without it, the project whose folder holds the current folder, with links resolved. The deepest such folder decides, whatever that project's tier. A project that works on a private copy counts with its copy and with the repo it copies.
+- When the project that decides opens on Box, the command is refused, also when a Host project's folder lies above it, so a script never runs on another project's key unnoticed. A project that works on a private copy, or is set to never run on Host, counts as Box.
+- A Host and a Box project on the same folder: the Host one. Two Host projects on it: refused; name one with `-project`.
+- No project's folder holds the current folder: refused; name one with `-project`.
+
+Only a project saved as Host (`runtime: "host"`) gives tokens, and only the ones ticked in it.
+
+**Inside a Host session** that has credentials, `culibox env` uses that session's credentials, as `agentbox-env` does, and refuses `-project`. That keeps an agent from taking another project's token by accident. It is not a barrier.
+
+**It needs CuliBox to run.** It reads the same config as `culibox serve` to find it: if you start CuliBox with `-config` or `CULIBOX_HOME`, give the script the same. It does not use a socket that belongs to another user. It works without Docker.
+
+**Exit codes.**
+
+| Code | When |
+|---|---|
+| the command's own | the command started |
+| 1 | refused, and nothing ran: CuliBox is not running, the store is locked, the project opens on Box, the project has no such token, two tokens set one variable, or another reason in the message |
+| 2 | wrong usage |
+| 127 | the command cannot run |
+
+The messages start with `culibox env:`. Three of them:
+
+- `the store is locked; unlock it in CuliBox or run: culibox store unlock`
+- `CuliBox is not running (no answer on <path>)`
+- `<project> opens on Box, so its tokens are for its boxes. Set it to Host, or name a Host project with -project.`
+
+**Limits and audit.** A project's commands can fetch 60 tokens a minute, counted apart from its sessions. Each token writes an audit row before any value leaves; the Audit page reads "example-llm given to a command in example-reports". The row names the project, not the program that asked.
+
+**On a schedule: a systemd timer.** The names below are made up. Put both files in `~/.config/systemd/user/`:
+
+```ini
+# example-report.service
+[Unit]
+Description=Example weekly report
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/culibox env -project example-reports example-llm example-chat -- %h/example/weekly-report.sh
+```
+
+```ini
+# example-report.timer
+[Unit]
+Description=Run the example weekly report on Mondays
+
+[Timer]
+OnCalendar=Mon 08:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now example-report.timer
+journalctl --user -u example-report.service    # why a run failed
+```
+
+A user timer runs while you are logged in; `loginctl enable-linger` keeps it running after that. The service gets the user manager's `PATH`, not your shell's, so give full paths.
+
+**The store's lock.** On Linux the store is locked after every reboot, and `store.unlock_ttl` after the last unlock (7 days by default, see [Configuration](CONFIG.md)). A scheduled script whose token is in the store fails until someone unlocks it (`culibox store unlock`, or the web page). The failed run is not tried again. That is the store's design; `culibox env` does not change it.
+
+## Copies of a key in your shell files
+
+A key that you moved into CuliBox can still be set in an old place. `agentbox-env` and `culibox env` set their own value over it, so nothing breaks, but every other program still gets the old copy, with no audit row. For a project saved as Host with tokens, the project page (on a computer, not the phone's form) says where the variables of its ticked tokens are also set, for example `OPENAI_API_KEY is also set in ~/.zshrc:12. Delete that line to use only this one.`
+
+- **Where it looks:** the startup files of sh, bash, zsh and fish in your home folder; the files they load by a plain path, two levels down; `~/.config/environment.d/*.conf`; `.env`, `.env.local` and `.envrc` in the project's folder; and CuliBox's own environment.
+- **What it shows:** the variable, the file and the line, with **Copy** for the path and line. No value is returned, logged or kept. Only this page's signed-in browser can ask, not a device token.
+- **CuliBox edits none of these files.** You delete the line.
+- **What it says it could not read.** A file it cannot read is named as `could not be read`. Only plain files are read, up to 1 MiB each and 64 files; past a limit the page says there is more than CuliBox reads.
+- **What a clean answer does not mean.** It reads lines and runs nothing. It does not see a variable set by a command, a loop or `env`, an assignment after `{`, `(` or a pipe on the same line, a file loaded through a variable other than `HOME`, or a place outside the list above.
+- A variable that a token defined in CuliBox reads its value from is that token's source, not a copy, and is not searched for. GitHub and AWS logins are not looked for.
+
+It looks each time you open the project page. It does not watch the files.
 
 ## Limits and operations
 
 - A running session keeps the entry it was spawned with, even across a daemon restart. Deleting an entry stops its fetches but not its egress; kill the session to cut an agent off.
 - Entries made on the Credentials screen apply at once. `static_tokens` in `config.json` is read at daemon start only: adding, removing or editing an entry there needs a restart. The token itself is read at each fetch, so rotating a token file takes effect with no restart. An `env` reference is the daemon's environment, so changing it needs a restart too.
-- A session may fetch at most 60 tokens a minute; more are refused with a rate-limit error.
+- A session may fetch at most 60 tokens a minute; more are refused with a rate-limit error. `culibox env` has its own 60 a minute for each project.
 - `culibox doctor` prints a line per entry: whether its reference resolves (a file problem fails; an `env` variable unset in doctor's own shell is a warning, because the daemon reads its own environment) and a warning for a wide private `cidr`.
 - The box image must ship `agentbox-env` and the MCP server binaries your entries use (Grafana, Sentry, Atlassian): use the image `culibox box setup` builds, or `ghcr.io/culiops/culibox` pinned by digest, and set `box_image` to it.

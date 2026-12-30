@@ -259,6 +259,16 @@ Swapping only the binary back (the `.prev` rollback line) runs the older CuliBox
 
 From this version a project on Host can keep Library entries, and its Host sessions load the [skills](FEATURES.md#library-skills-on-host). A Box project that already has Library skills on loads them too when you start it on Host: before, a Host session got none, and you turn nothing on for this. An older build reads such a project from `profiles.json` and starts its Host sessions without the skills, but it does not save the project again until you set it to Box or take the entries out. In `config.json` it is stricter: an older build does not start while an agent there has `library` with a runtime other than `box` (`library requires runtime: box`). Take `library` out of that agent before you go back.
 
+### Credentials on a Host project
+
+From this version a project saved as Host can hold tokens, GitHub and AWS. A Host session that is open during the upgrade keeps working.
+
+Before you go back to an older version:
+
+- **A `config.json` that you wrote by hand** with `runtime: "host"` and `tokens`, `github`, `aws_connections` or `aws` stops an older version from starting. Set `"runtime": "box"` on that agent first. A project saved from the page is in `profiles.json`: an older build loads it, opens it on Box, and can only save it again as Box.
+- **`git` in open Host sessions.** In a Host session that this version started, with a GitHub binding, `git` against GitHub fails after you go back until you restart the session. The older build writes its own scripts again for the open sessions, but does not know the file that git runs there.
+- **Scripts.** An older build has no `culibox env`, so a script or timer that uses it fails.
+
 ### Kept box folders
 
 Nothing moves when the version that adds kept box folders first starts. A box that this version creates gets a record of its profile's store. When that box stops (its idle timeout, or the end of its last session), or at the next start or reclaim pass if CuliBox was down then, its keepable folders move into `<data dir>/boxstate/.kept/<key>/home/`. So an old box home is covered only once a box of the same name is created again by this version. An older CuliBox (the `.prev` binary) never mounts `.kept/`, so its boxes do not see them. They are not deleted: they are lost from view, not lost. To get one back by hand, stop the boxes, then copy the folder from `<data dir>/boxstate/.kept/<key>/home/<path>` to the same path in the box home under `<data dir>/boxstate/<box name>/`. `<key>` is the store folder; its `state.json` names the profile and workspace. Folders that were in an old home that no box used again before the upgrade are not moved: they stay in that home and go at the 30-day reclaim, as before.
