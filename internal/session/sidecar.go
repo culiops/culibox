@@ -198,6 +198,10 @@ type sessionMeta struct {
 	// ParentID is the session this one is a companion shell of; empty for a
 	// top-level session. Written once at spawn, restored by Reconcile.
 	ParentID string `json:"parent_id,omitempty"`
+	// Seat is Session.seat, and ParentSeat the seat ParentID was on. Records from
+	// before lack both: metaSeat, and a link that is the id alone.
+	Seat       string `json:"seat,omitempty"`
+	ParentSeat string `json:"parent_seat,omitempty"`
 	// EndedAt is when the agent exited, written once the exit has settled
 	// (Manager.endedSettle) and never after the daemon's shutdown signal: a
 	// reboot kills boxed agents while the daemon drains, and those did not end.
@@ -445,17 +449,30 @@ func (sc *sidecar) setConfigDir(id, dir string) {
 	_ = sc.flushLocked()
 }
 
-// setParentID records the session a companion shell now belongs to. No-op if
-// the id is absent.
-func (sc *sidecar) setParentID(id, parent string) {
+// handOver is put for a session that took the place of gone, with their shells. One
+// write: a CuliBox that stops in between must not find a session beside the one it
+// replaced (opening that would run a second agent on the conversation), nor a shell
+// without its session.
+func (sc *sidecar) handOver(id string, md sessionMeta, gone []replaced, shells []string) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	md, ok := sc.m[id]
-	if !ok {
-		return
-	}
-	md.ParentID = parent
 	sc.m[id] = md
+	for _, r := range gone {
+		old, ok := sc.m[r.id]
+		switch {
+		case ok && r.left:
+			old.Left, old.EndAsked = true, r.asked
+			sc.m[r.id] = old
+		case ok:
+			delete(sc.m, r.id)
+		}
+	}
+	for _, s := range shells {
+		if c, ok := sc.m[s]; ok {
+			c.ParentID, c.ParentSeat = id, md.Seat
+			sc.m[s] = c
+		}
+	}
 	_ = sc.flushLocked()
 }
 

@@ -320,6 +320,11 @@ func TestReplacedRowKeepsItsUnknownAgent(t *testing.T) {
 	}
 	clientDies(t, first)
 	next := r.m.restoreDead("claude-9", sessionMeta{Agent: "claude", Cwd: r.cwd, Runtime: config.RuntimeBox, Created: time.Now()}, time.Now())
+	r.m.mu.Lock()
+	gone, _ := r.m.handOverLocked(next, []*Session{first})
+	rec := r.m.sidecar
+	r.m.mu.Unlock()
+	rec.handOver(next.ID, sessionMeta{Agent: "claude"}, gone, nil)
 	r.m.replaceRow(first, next, "")
 	sc, err := openSidecar(path)
 	if err != nil {

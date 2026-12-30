@@ -41,7 +41,7 @@ func (m *Manager) ReopenState() ReopenStatus {
 // ReopenStopped restarts every stopped session, oldest first, in the
 // background, and returns how many it queued (0 is not an error). Only the
 // top-level stopped sessions are queued: the stopped shells of a stopped parent
-// come back with it (see carryShellsTo), and ended rows are left alone. It
+// come back with it (see reopenShells), and ended rows are left alone. It
 // refuses while the store is locked (nothing spawned, nothing marked) and while
 // an earlier run is still going. actor is who asked, as Restart takes it: every
 // restart of the run (shells included) audits it.
@@ -91,12 +91,12 @@ func (m *Manager) queueStopped() []reopenItem {
 	m.mu.Lock()
 	for id, s := range m.sessions {
 		s.mu.Lock()
-		stopped, parent, created := s.stopped, s.ParentID, s.Created
+		stopped, created := s.stopped, s.Created
 		s.mu.Unlock()
 		if !stopped {
 			continue
 		}
-		if p := m.sessions[parent]; parent != "" && p != nil {
+		if p := m.parentLocked(s.parentOf()); p != nil {
 			p.mu.Lock()
 			shell := p.stopped
 			p.mu.Unlock()
@@ -113,10 +113,11 @@ func (m *Manager) queueStopped() []reopenItem {
 	for i := range items {
 		for _, c := range m.sessions {
 			c.mu.Lock()
-			if c.ParentID == items[i].id && c.stopped {
+			stopped := c.stopped
+			c.mu.Unlock()
+			if stopped && m.parentLocked(c.parentOf()) == items[i].s {
 				items[i].shells++
 			}
-			c.mu.Unlock()
 		}
 	}
 	m.mu.Unlock()
@@ -155,7 +156,7 @@ func (m *Manager) runReopen(items []reopenItem) {
 // restarted by hand at the same moment, already gone, or not started because
 // the daemon is shutting down, drops out of Total (with its shells) rather than
 // count as a success or a failure. The shells that come back with it are
-// counted by what carryShellsTo did; a failed session's shells were never tried
+// counted by what reopenShells did; a failed session's shells were never tried
 // and drop out.
 func (m *Manager) reopenOne(it reopenItem) {
 	if m.shuttingDown.Load() {

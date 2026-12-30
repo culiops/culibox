@@ -620,8 +620,9 @@ const appOpenNoShellMsg = "an Open session from an app run has no shell: it runs
 // it is reachable from the signed-in browser only (never a bearer token, never
 // an agent, which has no cookie), so an agent cannot hide a session under
 // another or have one ended with a parent it chose. Nesting is one level: a shell's
-// target is replaced by its own parent, but only by one created no later than
-// the shell (a newer one reused a freed id after a restart). When nothing alive
+// target is replaced by its own parent, but only by the one on the seat the shell
+// was linked to (session.Info.Seat; for a link from before seats, by one created
+// no later than the shell): any other reused a freed id. When nothing alive
 // is left to belong to (the parent exited or is gone), the shell opens
 // unlinked in the target's own cwd and tier, as "+ Shell" always did.
 func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID string) {
@@ -649,9 +650,13 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	parent, linked := target, true
 	if target.ParentID != "" {
 		p, ok := byID[target.ParentID]
-		// The client's nesting rule, server-side: a parent must be top-level
-		// and no newer than its shell, or the shell is listed as top-level.
-		if ok && p.ParentID == "" && !p.Created.After(target.Created) {
+		// The client's nesting rule, server-side (shellnest.js): a parent must be
+		// top-level and the shell's own, or the shell is listed as top-level.
+		own := p.Seat == target.ParentSeat
+		if target.ParentSeat == "" {
+			own = !p.Created.After(target.Created)
+		}
+		if ok && p.ParentID == "" && own {
 			parent = p
 		} else {
 			linked = false
@@ -662,7 +667,7 @@ func (a *API) handleSpawnShell(w http.ResponseWriter, r *http.Request, targetID 
 	}
 	spec := launcher.SpawnSpec{Cwd: target.Cwd, Runtime: target.Runtime}
 	if linked {
-		spec = launcher.SpawnSpec{Cwd: parent.Cwd, Runtime: parent.Runtime, ParentID: parent.ID}
+		spec = launcher.SpawnSpec{Cwd: parent.Cwd, Runtime: parent.Runtime, ParentID: parent.ID, ParentSeat: parent.Seat}
 	}
 	shell := ""
 	if a.QuickShell != nil {

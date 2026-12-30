@@ -669,7 +669,7 @@ func (b killProbeBackend) Kill(id string) error {
 }
 
 // A shutdown between Spawn and removeSession must not leave the old record
-// beside its replacement: the next start would restore it, and reopening it
+// beside its replacement, nor may a list show both: the next start would restore it, and reopening it
 // would run a second agent on the same conversation. The backend Kill is the
 // first call after Spawn and before removeSession, so the sidecar is read there.
 func TestRestartDropsTheOldRecordRightAfterSpawn(t *testing.T) {
@@ -718,7 +718,7 @@ func TestRestartDropsTheOldRecordRightAfterSpawn(t *testing.T) {
 	if _, ok := onDisk[ns.ID]; !ok {
 		t.Fatalf("the replacement has no record: %v", onDisk)
 	}
-	if !inMemory {
-		t.Fatal("the old row left memory before removeSession: its shells would unblock early")
+	if inMemory {
+		t.Fatal("the old row is still listed beside the one that took its place")
 	}
 }

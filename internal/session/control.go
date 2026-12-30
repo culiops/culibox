@@ -109,6 +109,9 @@ type resumePlan struct {
 	// Unseen: nobody ever saw a transcript of the conversation. With none in the
 	// folder the agent will read either, a Host start begins a new one.
 	Unseen bool
+	// Over answers, right before the new session is listed and with m.mu held, the
+	// ended sessions it takes the place of, the newest first (handOverLocked). nil: none.
+	Over func() []*Session
 }
 
 // demands reports whether a person picked the conversation to resume: such a
@@ -176,7 +179,7 @@ func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
 	return ns, err
 }
 
-// carried counts what carryShellsTo did with the stopped shells of a restarted
+// carried counts what reopenShells did with the stopped shells of a restarted
 // stopped session: restarted, or failed (the shell stays a stopped row).
 type carried struct{ reopened, failed int }
 
@@ -214,14 +217,14 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	}
 	s.restarting = true
 	name, sid, nameAuto, endMode := s.name, s.lastConversationLocked(), !s.nameGiven, s.endMode
-	parent := s.ParentID
+	parent, seat := s.ParentID, s.parentSeat
 	if parentOverride != "" {
-		parent = parentOverride
+		parent, seat = parentOverride, ""
 	} else if unlink {
 		// Nothing alive is left to belong to: the shell opens unlinked, as
 		// handleSpawnShell does, so its exit scan of the folder still runs
 		// (handbackEligible skips any session that has a parent).
-		parent = ""
+		parent, seat = "", ""
 	}
 	s.mu.Unlock()
 
@@ -276,9 +279,10 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 		}
 		plan, replies = pick.plan, pick.replies
 	}
+	plan.Over = func() []*Session { return []*Session{s} }
 	ns, err := m.spawnResume(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
-		Resume: resume, ParentID: parent, Clone: clone, Replyable: replies,
+		Resume: resume, ParentID: parent, ParentSeat: seat, Clone: clone, Replyable: replies,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
@@ -305,34 +309,14 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	return ns, m.replaceRow(s, ns, actor), nil
 }
 
-// replaceRow ends the row of ended session s, whose conversation ns goes on with.
+// replaceRow ends what is left of ended session s, whose place ns took when it was
+// listed (handOverLocked), and starts its stopped shells again when it was stopped too.
 func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
 	s.mu.Lock()
-	oldIDs, oldComplete, wasStopped := slices.Clone(s.claudeSessionIDs), s.costComplete, s.stopped
-	mayRun := s.Runtime == config.RuntimeBox && s.agentKind && !s.agentGone
+	wasStopped := s.stopped
 	s.mu.Unlock()
-	// The replacement is a new session that resumes the old conversation: its
-	// cost is everything the old one spent plus its own.
-	ns.inheritConversations(oldIDs, oldComplete)
-	m.persistConversations(ns, ns.ID)
-	// The replacement exists: drop the old record from the sidecar now, not at
-	// removeSession. A shutdown between the two would otherwise restore the old
-	// record (stopped or ended) next to its replacement, and reopening it would
-	// run a second agent on the same conversation. The in-memory row stays until
-	// removeSession: a shell stays blocked until its parent's replacement exists.
-	// The record of an agent that may still run in its box stays, as one that never
-	// comes back as a row: removeSession decides about it.
-	m.mu.Lock()
-	sc := m.sidecar
-	m.mu.Unlock()
-	switch {
-	case sc != nil && mayRun:
-		sc.setLeft(s.ID, false)
-	case sc != nil:
-		sc.remove(s.ID)
-	}
 	if wasStopped {
-		kids = m.carryShellsTo(s.ID, ns.ID, actor)
+		kids = m.reopenShells(ns, actor)
 	}
 	m.mu.Lock()
 	backend := m.backend
@@ -348,13 +332,10 @@ func (m *Manager) replaceRow(s, ns *Session, actor string) (kids carried) {
 // whose parent is stopped too, else "". m.mu is held (s.mu nests inside it).
 func (m *Manager) restartBlockedLocked(s *Session) string {
 	s.mu.Lock()
-	stopped, parent := s.stopped, s.ParentID
+	stopped := s.stopped
 	s.mu.Unlock()
-	if !stopped || parent == "" {
-		return ""
-	}
-	p := m.sessions[parent]
-	if p == nil {
+	p := m.parentLocked(s.parentOf())
+	if !stopped || p == nil {
 		return ""
 	}
 	p.mu.Lock()
@@ -369,13 +350,11 @@ func (m *Manager) restartBlockedLocked(s *Session) string {
 // missing, exited, stopped or restored as ended. m.mu is held (s.mu and p.mu
 // nest inside it).
 func (m *Manager) parentNotLiveLocked(s *Session) bool {
-	s.mu.Lock()
-	parent := s.ParentID
-	s.mu.Unlock()
+	parent, seat := s.parentOf()
 	if parent == "" {
 		return false
 	}
-	p := m.sessions[parent]
+	p := m.parentLocked(parent, seat)
 	if p == nil {
 		return true
 	}
@@ -384,27 +363,23 @@ func (m *Manager) parentNotLiveLocked(s *Session) bool {
 	return p.status == statusExited || p.stopped
 }
 
-// carryShellsTo moves the companion shells of a stopped parent, which has just
-// been restarted as newParent, under it: a stopped shell is restarted there (and
-// stays a stopped shell of newParent if that fails, so the user can retry), any
-// other is only re-pointed. Memory and sidecar both change, so a shell never
-// stays linked to an id that is about to disappear. The children are collected
-// under m.mu and acted on after it is released: restart takes it again. A shell
-// that fails keeps its error (setReopenFailed) and is counted in the result. At
-// shutdown no shell is restarted: it is only re-pointed.
-func (m *Manager) carryShellsTo(oldParent, newParent, actor string) (n carried) {
+// reopenShells restarts the stopped companion shells of parent, which has just taken
+// the place of a stopped session, oldest first. One that fails stays a stopped shell of
+// parent, so the user can retry: it keeps its error (setReopenFailed) and is counted in
+// the result. They are collected under m.mu and acted on after it is released: restart
+// takes it again. At shutdown none is restarted.
+func (m *Manager) reopenShells(parent *Session, actor string) (n carried) {
 	type child struct {
 		id      string
 		s       *Session
-		stopped bool
 		created time.Time
 	}
 	var kids []child
 	m.mu.Lock()
 	for cid, c := range m.sessions {
 		c.mu.Lock()
-		if c.ParentID == oldParent {
-			kids = append(kids, child{cid, c, c.stopped, c.Created})
+		if c.ParentID == parent.ID && c.stopped {
+			kids = append(kids, child{cid, c, c.Created})
 		}
 		c.mu.Unlock()
 	}
@@ -416,20 +391,19 @@ func (m *Manager) carryShellsTo(oldParent, newParent, actor string) (n carried) 
 		return strings.Compare(a.id, b.id)
 	})
 	for _, k := range kids {
-		if k.stopped && !m.shuttingDown.Load() {
-			_, err := m.restart(k.id, newParent, actor)
-			switch {
-			case err == nil:
-				n.reopened++
-				continue
-			case errors.Is(err, ErrRestarting), errors.Is(err, ErrNoSession), errors.Is(err, ErrNotExited):
-				// Someone else is restarting it, or it is gone: not this run's failure.
-			default:
-				n.failed++
-				m.setReopenFailed(k.id, k.s, err)
-			}
+		if m.shuttingDown.Load() {
+			break
 		}
-		m.relink(k.id, k.s, newParent)
+		_, err := m.restart(k.id, parent.ID, actor)
+		switch {
+		case err == nil:
+			n.reopened++
+		case errors.Is(err, ErrRestarting), errors.Is(err, ErrNoSession), errors.Is(err, ErrNotExited):
+			// Someone else is restarting it, or it is gone: not this run's failure.
+		default:
+			n.failed++
+			m.setReopenFailed(k.id, k.s, err)
+		}
 	}
 	return n
 }
@@ -442,19 +416,6 @@ func (m *Manager) setReopenFailed(id string, s *Session, err error) {
 	s.mu.Lock()
 	s.reopening, s.reopenErr = false, err
 	s.mu.Unlock()
-}
-
-// relink points a session at a new parent, in memory and in the sidecar.
-func (m *Manager) relink(id string, s *Session, parent string) {
-	s.mu.Lock()
-	s.ParentID = parent
-	s.mu.Unlock()
-	m.mu.Lock()
-	sc := m.sidecar
-	m.mu.Unlock()
-	if sc != nil {
-		sc.setParentID(id, parent)
-	}
 }
 
 // interruptKey is chosen here, never by a caller. Esc ends an agent's turn

@@ -380,7 +380,7 @@ func TestKillAnnouncesTheExitScanBeforeRelease(t *testing.T) {
 }
 
 // TestHandbackEligibleVsRelinkRace: re-pointing a shell at a restarted parent
-// (relink) while its exit path asks handbackBegin whether to scan it. Under
+// (linkTo) while its exit path asks handbackBegin whether to scan it. Under
 // -race an unlocked ParentID read in handbackEligible is reported here.
 func TestHandbackEligibleVsRelinkRace(t *testing.T) {
 	f := &fakeHandback{}
@@ -391,8 +391,8 @@ func TestHandbackEligibleVsRelinkRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := 0; i < 500; i++ {
-			m.relink(s.ID, s, "claude-2")
-			m.relink(s.ID, s, "claude-3")
+			s.linkTo("claude-2", "")
+			s.linkTo("claude-3", "")
 		}
 	}()
 	go func() {

@@ -682,6 +682,7 @@ func TestLaunchFactsCoverSpawnSpec(t *testing.T) {
 		"OwnLoginActor":  "who chose, for the audit",
 		"ExtraArgs":      "flags the session layer makes from what is in the facts",
 		"ParentID":       "says whose companion shell it is",
+		"ParentSeat":     "the same link as ParentID",
 	})
 }
 

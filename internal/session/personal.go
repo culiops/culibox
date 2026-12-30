@@ -207,7 +207,7 @@ func (m *Manager) joinedBox(sb stateBoxes, ws string, spec launcher.SpawnSpec, k
 		return "", "", false
 	}
 	m.mu.Lock()
-	p := m.sessions[spec.ParentID]
+	p := m.parentLocked(spec.ParentID, spec.ParentSeat)
 	m.mu.Unlock()
 	if p == nil || p.Runtime != config.RuntimeBox || p.Box == "" || p.appOpen != nil || m.canonicalAccount(p.Account) != "" {
 		return "", "", false

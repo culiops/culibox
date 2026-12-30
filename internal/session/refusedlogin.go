@@ -303,8 +303,8 @@ func (s *Session) signedInAgain(in launcher.SignIn) bool {
 }
 
 // endForSwitch is how long endLive waits for the agent to be gone, once the
-// backend was told to end it (which waits for the process itself).
-const endForSwitch = 5 * time.Second
+// backend was told to end it (which waits for the process itself). A var for tests.
+var endForSwitch = 5 * time.Second
 
 // UseSavedToken sets this machine's refused sign-in aside for the token saved on
 // the default account, then ends the agent of session id and starts it again on
@@ -355,7 +355,7 @@ func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string,
 	if err = m.endLive(s, ErrNotEnded); err != nil {
 		return nil, "", err
 	}
-	if ns, err = m.restartSwitched(s, actor); err != nil {
+	if ns, err = m.Restart(s.ID, actor); err != nil {
 		return nil, "", err
 	}
 	switch {

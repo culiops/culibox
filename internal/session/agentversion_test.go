@@ -381,7 +381,7 @@ func TestAgentUpdateWhileAShellMoves(t *testing.T) {
 	go func() {
 		defer close(done)
 		for range 200 {
-			r.m.relink(r.s.ID, r.s, "")
+			r.s.linkTo("", "")
 		}
 	}()
 	for range 200 {
