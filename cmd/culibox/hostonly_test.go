@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -146,8 +147,10 @@ func TestWireElevationWithoutBoxes(t *testing.T) {
 	svc, _ := noLayerBroker(t, "linux", sessions, nil)
 	defer svc.Stop(context.Background())
 	api, status := &web.API{}, svc.Status
+	var step string
 	wireElevation(api, &status, svc, nil, func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
-		func() []session.Info { return []session.Info{{ID: "aws-1"}} })
+		func() []session.Info { return []session.Info{{ID: "aws-1"}} },
+		func() (string, string) { return step, "" })
 
 	if status.Elevation != nil || status.Grant != nil {
 		t.Error("the status reply speaks of a write window")
@@ -164,6 +167,13 @@ func TestWireElevationWithoutBoxes(t *testing.T) {
 	}
 	if rows, err := svc.Status.Approvals("aws-1", 0, 10); err != nil || len(rows) != 1 || rows[0].Action != broker.ActionRefused {
 		t.Errorf("approval rows %+v %v, want the refusal", rows, err)
+	}
+	// What to do is read at the time of the refusal: a Docker installed since
+	// boot asks for a restart, as the refusal of a Box session does.
+	step = "Docker was installed after CuliBox started. Restart it."
+	_, err = api.Elevation.Grant("aws-1", broker.ElevateRequest{Minutes: 30, Reason: "apply", Cred: broker.CredCookie})
+	if !errors.Is(err, broker.ErrElevateRefused) || !strings.HasSuffix(err.Error(), "write windows need boxes: "+step) {
+		t.Errorf("Grant = %v, want the next step of the moment", err)
 	}
 	if _, err := api.Elevation.Grant("nope-1", broker.ElevateRequest{Minutes: 30, Cred: broker.CredCookie}); !errors.Is(err, web.ErrElevationUnknown) {
 		t.Errorf("an unknown session: %v", err)
@@ -182,13 +192,60 @@ func TestWireElevationWithBoxes(t *testing.T) {
 	svc, _ := boxWireBroker(t)
 	api, status := &web.API{}, svc.Status
 	wireElevation(api, &status, svc, &box.Manager{}, func(id string) (*session.Session, bool) { s, ok := sessions[id]; return s, ok },
-		func() []session.Info { return nil })
+		func() []session.Info { return nil }, nil)
 	es, ok := api.Elevation.(elevationService)
 	if !ok || es.blocker == nil || es.claim == nil || es.hosts == nil {
 		t.Fatalf("api.Elevation = %T %+v", api.Elevation, api.Elevation)
 	}
 	if status.Elevation == nil || status.Grant == nil || status.SSO == nil || status.SignIn == nil {
 		t.Error("the status reply lost a part")
+	}
+}
+
+// A machine without a box layer started before the broker ran there, so a file
+// the broker cannot use does not stop serve now. A machine with boxes keeps the
+// exit: its boxes depend on the broker.
+func TestBrokerThatCannotUseItsFiles(t *testing.T) {
+	for _, c := range []struct {
+		name, file string
+		damage     func(path string) error
+	}{
+		{"audit.db is not a database", "audit.db", func(p string) error { return os.WriteFile(p, []byte(strings.Repeat("garbage ", 512)), 0o600) }},
+		{"broker.secret has the wrong length", "broker.secret", func(p string) error { return os.WriteFile(p, []byte("short"), 0o600) }},
+		{"broker.secret cannot be read", "broker.secret", func(p string) error { return os.Mkdir(p, 0o700) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dataDir := shortRoot(t)
+			path := filepath.Join(dataDir, c.file)
+			if err := c.damage(path); err != nil {
+				t.Fatal(err)
+			}
+			_, err := startBrokerWithStore(dataDir, dataDir, "linux", 0,
+				func(string) (*session.Session, bool) { return nil, false },
+				func(string) (session.Info, bool) { return session.Info{}, false }, nil, nil, nil, nil, proxyline.Key{}, true)
+			if err == nil {
+				t.Fatal("the broker started")
+			}
+			line, fatal := brokerFailed(err, true)
+			if fatal {
+				t.Errorf("serve would stop on a machine without boxes: %q", line)
+			}
+			for _, want := range []string{path, "credentials will not start", "`culibox env` gets no answer", "restarted"} {
+				if !strings.Contains(line, want) {
+					t.Errorf("log line %q lacks %q", line, want)
+				}
+			}
+			if line, fatal := brokerFailed(err, false); !fatal || line != err.Error() {
+				t.Errorf("with a box layer: %q, fatal %v; want the error, fatal", line, fatal)
+			}
+		})
+	}
+	listen := fmt.Errorf("%w: %v", errBrokerListen, "address in use")
+	for _, hostOnly := range []bool{true, false} {
+		line, fatal := brokerFailed(listen, hostOnly)
+		if fatal || line != listen.Error()+" (profiles with an AWS binding will refuse to spawn)" {
+			t.Errorf("a listen failure, hostOnly %v: %q, fatal %v", hostOnly, line, fatal)
+		}
 	}
 }
 
@@ -201,8 +258,8 @@ func TestServeStartsTheBrokerWithoutABoxLayerToo(t *testing.T) {
 	}
 	src, at := string(b), 0
 	for _, line := range []string{"var brokerSvc *brokerService", "web.ManagerService{M: mgr, NoWriteWindows: boxes == nil}",
-		"brokerPlace(layer, dataDir, runtime.GOOS)", "startBrokerWithStore(", "brokerListening(brokerUp.Hooks)",
-		"&web.API{Sessions: sessionsView, Past: sessionsView,", "wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List)"} {
+		"brokerPlace(layer, dataDir, runtime.GOOS)", "startBrokerWithStore(", "brokerFailed(err, hostOnly)", "brokerListening(brokerUp.Hooks)",
+		"&web.API{Sessions: sessionsView, Past: sessionsView,", "wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List, nextStepFunc(boxNext))"} {
 		i := strings.Index(src[at:], line)
 		if i < 0 {
 			t.Fatalf("main.go: %q is not there, or not after what comes before it", line)

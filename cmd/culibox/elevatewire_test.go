@@ -332,6 +332,7 @@ func hostBroker(t *testing.T, views map[string]broker.SessionView) *broker.Broke
 	b := broker.New([]byte(strings.Repeat("s", 32)),
 		func(id string) (broker.SessionView, bool) { v, ok := views[id]; return v, ok }, &guardMinter{}, audit)
 	b.SetPolicyReader(guardReader(t, false))
+	b.SetClaimCheck(func(string) error { return nil }) // no box uses the folder
 	return b
 }
 

@@ -166,12 +166,26 @@ func brokerListening(h broker.Hooks) string {
 	return "credential broker listening on " + h.EP.BoxURL
 }
 
+// brokerFailed is what serve does with a broker that did not start: the line it
+// logs, and whether it must stop. A machine without a box layer (hostOnly)
+// started before the broker ran there, so it still starts, with none; a Host
+// session with credentials is then refused for want of the broker.
+func brokerFailed(err error, hostOnly bool) (line string, fatal bool) {
+	switch {
+	case errors.Is(err, errBrokerListen):
+		return fmt.Sprintf("%v (profiles with an AWS binding will refuse to spawn)", err), false
+	case hostOnly:
+		return fmt.Sprintf("no credential broker: %v. CuliBox starts without it: a session with credentials will not start and `culibox env` gets no answer until this is fixed and CuliBox is restarted", err), false
+	}
+	return err.Error(), true
+}
+
 // startBroker brings the credential broker up: the persisted HMAC secret, the
 // audit store, the listener and the HTTP server. dataDir holds broker.secret and
 // audit.db; stateRoot (symlink-resolved on darwin) holds the socket and the
-// per-binding box files. A failure of the secret or the audit store is fatal for
-// the caller (a broker without them could mint nothing or forge tokens); a
-// failure to listen wraps errBrokerListen.
+// per-binding box files. Without the secret or the audit store there is no broker
+// (it could mint nothing or forge tokens); a failure to listen wraps
+// errBrokerListen. Whether serve goes on is brokerFailed's answer.
 func startBroker(dataDir, stateRoot, goos string, port int, get func(id string) (*session.Session, bool),
 	info func(id string) (session.Info, bool), apps []config.GitHubApp, entries []config.StaticToken) (*brokerService, error) {
 	return startBrokerWithStore(dataDir, stateRoot, goos, port, get, info, apps, entries, nil, nil, proxyline.Key{}, false)
@@ -189,18 +203,19 @@ func startBroker(dataDir, stateRoot, goos string, port int, get func(id string) 
 func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id string) (*session.Session, bool),
 	info func(id string) (session.Info, bool), apps []config.GitHubApp, entries []config.StaticToken,
 	vstore *secretstore.Store, addrs *boxaddr.Cache, relayKey proxyline.Key, hostOnly bool) (*brokerService, error) {
-	sec, err := auth.NewCookieAuth(filepath.Join(dataDir, "broker.secret"))
+	secretPath, auditPath := filepath.Join(dataDir, "broker.secret"), filepath.Join(dataDir, "audit.db")
+	sec, err := auth.NewCookieAuth(secretPath)
 	if err != nil {
-		return nil, fmt.Errorf("broker secret: %w", err)
+		return nil, fmt.Errorf("broker secret %s: %w", secretPath, err)
 	}
 	// Fail closed: tokens are HMACs under this key, and an empty or short key
 	// would make them forgeable.
 	if n := len(sec.Secret()); n != 32 {
-		return nil, fmt.Errorf("broker secret: want 32 bytes, have %d", n)
+		return nil, fmt.Errorf("broker secret %s: want 32 bytes, have %d", secretPath, n)
 	}
-	audit, err := broker.OpenAudit(filepath.Join(dataDir, "audit.db"))
+	audit, err := broker.OpenAudit(auditPath)
 	if err != nil {
-		return nil, fmt.Errorf("audit store: %w", err)
+		return nil, fmt.Errorf("audit store %s: %w", auditPath, err)
 	}
 	// What the last run gave is in the record only: whether a leftover box may still
 	// hold write credentials is asked before the next lines close its open windows.

@@ -131,6 +131,7 @@ func TestReasonIsCountedInCharactersAndStoredWhole(t *testing.T) {
 	defer a.Close()
 	now := time.Unix(1_800_000_000, 0)
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: func() time.Time { return now }}, auditRec{a})
+	b.SetClaimCheck(func(string) error { return nil })
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	b.now = func() time.Time { return now }
 	withTimers(b)
@@ -355,6 +356,7 @@ func TestUnauditedExtendRemovesTheOverlay(t *testing.T) {
 
 func TestNoApprovalRecorderRefusesEveryGrant(t *testing.T) {
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: time.Now}, onlyRows{})
+	b.SetClaimCheck(func(string) error { return nil })
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	if _, err := b.Elevate("aws-1", cookie(60)); !errors.Is(err, ErrElevateRefused) {
 		t.Fatalf("got %v", err)
@@ -386,6 +388,7 @@ func blockedBroker(t *testing.T) (*Broker, *blockRec, *time.Time) {
 	now := time.Unix(1_800_000_000, 0)
 	rec := &blockRec{memRec: &memRec{}, entered: make(chan struct{}), release: make(chan struct{})}
 	b := New(secret, withTestBox(func(string) (SessionView, bool) { return liveElev(), true }), &fakeMinter{now: func() time.Time { return now }}, rec)
+	b.SetClaimCheck(func(string) error { return nil })
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	b.now = func() time.Time { return now }
 	withTimers(b)
@@ -491,6 +494,26 @@ func TestElevatedPredicateNeedsSixteenMinutes(t *testing.T) {
 	}
 	if elevatedNow(b, "nobody", *now) {
 		t.Fatal("no window, elevated")
+	}
+}
+
+// The check that no other box uses the folder is installed after the broker is
+// built (SetClaimCheck). A broker without it grants nothing, whoever asks.
+func TestNoClaimCheckNoWindow(t *testing.T) {
+	b, fm, rec, _ := setup(t, map[string]SessionView{"aws-1": liveElev()})
+	b.SetClaimCheck(nil)
+	_, err := b.Elevate("aws-1", cookie(30))
+	if !errors.Is(err, ErrElevateRefused) || !strings.Contains(err.Error(), "no check of the folder") {
+		t.Fatalf("Elevate = %v, want a refusal that says why", err)
+	}
+	if v, ok := b.Elevation("aws-1"); ok {
+		t.Fatalf("a window opened: %+v", v)
+	}
+	if len(rec.appr) != 1 || rec.appr[0].Action != ActionRefused {
+		t.Errorf("approval rows %+v, want the refusal", rec.appr)
+	}
+	if len(fm.calls) != 0 {
+		t.Errorf("mints: %d", len(fm.calls))
 	}
 }
 

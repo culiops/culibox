@@ -959,10 +959,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	brokerUp, err := startBrokerWithStore(dataDir, brokerRoot, runtime.GOOS, cfg.BrokerPortOrDefault(),
 		mgr.Get, sessionsView.Get, cfg.GitHubApps, cfg.StaticTokens, vstore, addrs, relayKey, hostOnly)
 	switch {
-	case errors.Is(err, errBrokerListen):
-		log.Printf("%v (profiles with an AWS binding will refuse to spawn)", err)
 	case err != nil:
-		log.Fatalf("%v", err)
+		line, fatal := brokerFailed(err, hostOnly)
+		if fatal {
+			log.Fatal(line)
+		}
+		log.Print(line)
 	default:
 		brokerSvc = brokerUp
 		live.tokens, live.gh = brokerUp.Tokens, brokerUp.GitHub
@@ -1209,7 +1211,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// launcher then holds config.json's projects alone, so a command below a
 		// stored Box project could have been given the tokens of one above it.
 		brokerSvc.Hooks.B.SetCommandSource(commandSource(lnch, profilesPath, parseErr))
-		wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List)
+		wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List, nextStepFunc(boxNext))
 		api.AWS = status
 		api.Activity = brokerSvc.Activity
 	}
