@@ -1045,8 +1045,8 @@ func TestSettingOff(t *testing.T) {
 	}
 }
 
-// Where no app can run (CuliBox has no boxes there), the check and the turning
-// on are refused with that reason before anything reads AWS: a person must not
+// Where no app can run (CuliBox has no boxes there), Set up, the check and the
+// turning on are refused with that reason before anything reads AWS: a person must not
 // add trust for apps that will never run. Turning off still works.
 func TestNoCheckNorTurnOnWhereAppsCannotRun(t *testing.T) {
 	g := onRig(t)
@@ -1058,7 +1058,14 @@ func TestNoCheckNorTurnOnWhereAppsCannotRun(t *testing.T) {
 		return read(ctx, c)
 	}
 	_, checkErr := g.s.Check(bg, "sandbox", "")
-	for what, err := range map[string]error{"check": checkErr, "on": g.s.TurnOn(bg, "sandbox", "x", nil, "web")} {
+	_, startErr := g.s.Start("sandbox", "web")
+	// And a first Set up makes no key, and so no file to apply in AWS.
+	fresh := newRig(t)
+	fresh.s.d.CannotRun = g.s.d.CannotRun
+	if _, err := fresh.s.Start("sandbox", "web"); !errors.Is(err, ErrNoBoxes) || len(fresh.secrets()) != 0 {
+		t.Errorf("a first Set up: %v, %d keys", err, len(fresh.secrets()))
+	}
+	for what, err := range map[string]error{"start": startErr, "check": checkErr, "on": g.s.TurnOn(bg, "sandbox", "x", nil, "web")} {
 		if !errors.Is(err, ErrNoBoxes) || !strings.HasSuffix(err.Error(), ": Docker was not found.") {
 			t.Errorf("%s: %v", what, err)
 		}

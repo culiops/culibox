@@ -105,8 +105,8 @@ type Deps struct {
 	Keys    Keys
 	Dir     string      // the data folder
 	Enabled func() bool // the setting apps_unattended; nil = off
-	// CannotRun is why no app can run on this machine, so that Check and TurnOn
-	// refuse; nil (or a nil answer) = apps can run.
+	// CannotRun is why no app can run on this machine, so that Start, Check and
+	// TurnOn refuse; nil (or a nil answer) = apps can run.
 	CannotRun func() error
 	// Conns are the AWS connections as they are now, and every binding that a
 	// project holds itself, with an empty name: its write role counts too.
@@ -617,8 +617,8 @@ func (st State) file(c config.AWSConnection, apps []AppsOn, ca *CA) (string, err
 // Start makes the id and the key, and gives the file. Asked again, it answers
 // with what is there.
 func (s *Setup) Start(connection, actor string) (View, error) {
-	if !s.d.Enabled() {
-		return View{}, ErrSettingOff
+	if err := s.offered(); err != nil {
+		return View{}, err
 	}
 	if err := s.start(connection, actor); err != nil {
 		return View{}, err
@@ -848,9 +848,9 @@ func (p plan) digest(f found) string {
 // notes is what the person should know beside the list.
 func (p plan) notes(f found) []string { return slices.Concat(p.full, f.Notes) }
 
-// offered is why Check and TurnOn are refused before they look at anything: the
-// setting is off, or apps cannot run here, and then no trust for them belongs in
-// AWS.
+// offered is why Start, Check and TurnOn are refused before they look at
+// anything: the setting is off, or apps cannot run here, and then no trust for
+// them belongs in AWS.
 func (s *Setup) offered() error {
 	if !s.d.Enabled() {
 		return ErrSettingOff
