@@ -352,10 +352,10 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		Resume: resume, ParentID: parent, ParentSeat: seat, Clone: clone, Replyable: replies,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
-		// confirmation (and, with node on its PATH, gets its bindings through the
-		// broker again, on a new id's socket). One that relied on the project
-		// being saved as Host confirmed nothing: the gate asks whether it still
-		// is. A box session has neither.
+		// confirmation (and gets its bindings through the broker again, on a new
+		// id's socket). One that relied on the project being saved as Host
+		// confirmed nothing: the gate asks whether it still is. A box session has
+		// neither.
 		HostDropsAck: s.Runtime == config.RuntimeHost && !s.hostAckSaved,
 		// The recorded list is sent as the explicit choice, never as "pick for
 		// me" (D8, #414): a session the server defaulted keeps what it used,

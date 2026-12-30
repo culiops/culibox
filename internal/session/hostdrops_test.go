@@ -24,7 +24,7 @@ type dropsLauncher struct {
 	hostBlock string   // HostBlockFor's answer
 	drops     []string // HostDropsFor's answer
 	guardrail []string // HostGuardrailFor's answer
-	path      string   // Build's PATH ("" = none, so node is never found)
+	path      string   // Build's PATH ("" = none)
 	extraEnv  []string // more of Build's env, after PATH
 	boxOpt    string   // BoxOnlyOptionFor's answer
 	bound     bool     // AWS + GitHub + token bindings, context paths, egress
@@ -118,33 +118,10 @@ var _ HostDropsResolver = (*launcher.AgentLauncher)(nil)
 var (
 	threeGuard = []string{"AWS binding", "GitHub binding", "token binding"}
 	ctxDrops   = []string{"context paths"}
-	// nodeDropped is HostDropped when node is not on the session PATH: the
-	// bindings with the reason (one item, so they are named once), then the drops.
-	nodeDropped = []string{nodeMissingItem, "context paths"}
 )
 
-const nodeMissingItem = "AWS, GitHub and token bindings (node was not found on this session's PATH; CuliBox's credential helpers need it)"
-
-// The node item names the bindings once, whatever their number.
-func TestHostNodeMissingItemNamesBindingsOnce(t *testing.T) {
-	const why = " (node was not found on this session's PATH; CuliBox's credential helpers need it)"
-	for _, tc := range []struct {
-		guard []string
-		want  string
-	}{
-		{[]string{"AWS binding"}, "an AWS binding" + why},
-		{[]string{"token binding"}, "a token binding" + why},
-		{[]string{"AWS binding", "GitHub binding"}, "AWS and GitHub bindings" + why},
-		{threeGuard, nodeMissingItem},
-	} {
-		if got := hostNodeMissingItem(tc.guard); got != tc.want {
-			t.Errorf("hostNodeMissingItem(%q) = %q, want %q", tc.guard, got, tc.want)
-		}
-	}
-}
-
-// boundDropsLauncher's Build env has no PATH, so a Host run finds no node and
-// drops the bindings (see hostbroker_test.go for a Host run that keeps them).
+// boundDropsLauncher is the bound profile with something a Host run drops too
+// (its context paths). hostbroker_test.go has the one with bindings alone.
 func boundDropsLauncher(argv []string, tier string) dropsLauncher {
 	return dropsLauncher{tieredLauncher: tieredLauncher{argv: argv, runtime: tier}, bound: true, drops: ctxDrops, guardrail: threeGuard}
 }
@@ -249,9 +226,9 @@ func TestHostSpawnWithDropsNeedsAck(t *testing.T) {
 	h.untouched(t)
 }
 
-// Without node on the session PATH the Host run drops the bindings, as before
-// #360, and says why.
-func TestHostSpawnWithAckDropsBindings(t *testing.T) {
+// A confirmed Host run keeps the bindings and drops what only a box can hold,
+// and says which.
+func TestHostSpawnWithAckKeepsBindingsAndNamesTheDrops(t *testing.T) {
 	h := newDropsHarness(t, boundDropsLauncher(envDumpArgv, config.RuntimeBox))
 	spec := hostSpec(t)
 	spec.HostDropsAck = true
@@ -262,7 +239,7 @@ func TestHostSpawnWithAckDropsBindings(t *testing.T) {
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
 
 	names := envOfHostProcess(t, s)
-	for _, bad := range []string{brokerTokenEnv, "GH_REPO", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", config.ContextPathsEnv} {
+	for _, bad := range []string{"GH_REPO", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", config.ContextPathsEnv} {
 		if slices.Contains(names, bad) {
 			t.Fatalf("host process has %s in its env: %v", bad, names)
 		}
@@ -270,33 +247,24 @@ func TestHostSpawnWithAckDropsBindings(t *testing.T) {
 	h.noBoxSideEffects(t)
 
 	in := s.Info()
-	if in.AWS != nil || in.GitHub != nil || len(in.Tokens) != 0 || len(in.AWSConnections) != 0 || len(in.ContextPaths) != 0 || in.Egress != "" {
-		t.Fatalf("host session carries bindings: %+v", in)
+	if !in.HostBroker || in.AWS == nil || in.GitHub == nil || len(in.Tokens) == 0 || len(in.ContextPaths) != 0 || in.Egress != "" {
+		t.Fatalf("host session: %+v", in)
 	}
-	if s.BrokerNonce != "" || s.EgressNonce != "" || s.Bindings().Any() {
-		t.Fatalf("host session holds broker state: nonce=%q egress=%q bindings=%+v", s.BrokerNonce, s.EgressNonce, s.Bindings())
-	}
-	if !slices.Equal(in.HostDropped, nodeDropped) {
-		t.Fatalf("Info.HostDropped = %q, want %q", in.HostDropped, nodeDropped)
+	if !slices.Equal(in.HostDropped, ctxDrops) {
+		t.Fatalf("Info.HostDropped = %q, want %q", in.HostDropped, ctxDrops)
 	}
 	md := sidecarEntry(t, h.path, s.ID)
-	if !slices.Equal(md.HostDropped, nodeDropped) {
-		t.Fatalf("sidecar host_dropped = %q, want %q", md.HostDropped, nodeDropped)
-	}
-	if md.AWS != nil || md.GitHub != nil || len(md.Tokens) != 0 || len(md.ContextPaths) != 0 || md.BrokerNonce != "" || md.HostBroker {
-		t.Fatalf("sidecar carries bindings: %+v", md)
-	}
-	if s.HostBroker || in.HostBroker {
-		t.Fatal("a Host session without node is marked as having its bindings")
+	if !slices.Equal(md.HostDropped, ctxDrops) || !md.HostBroker || len(md.ContextPaths) != 0 {
+		t.Fatalf("sidecar: dropped=%q host_broker=%v context=%v", md.HostDropped, md.HostBroker, md.ContextPaths)
 	}
 }
 
-// noBoxSideEffects is untouched for a session that exists: the broker, the egress and
-// the box layer were never asked for anything.
+// noBoxSideEffects is untouched for a session that exists: nothing was asked for
+// a box, of the broker, the egress or the box layer.
 func (h *dropsHarness) noBoxSideEffects(t *testing.T) {
 	t.Helper()
-	if n, tk, bf := h.hooks.calls(); n+tk+bf != 0 {
-		t.Fatalf("broker called for a host spawn: nonce=%d token=%d boxFor=%d", n, tk, bf)
+	if _, _, bf := h.hooks.calls(); bf != 0 {
+		t.Fatalf("a box's files were asked for a host spawn: boxFor=%d", bf)
 	}
 	if h.eg.spawnCalls() != 0 || h.boxes.prepares != 0 || h.boxes.wraps != 0 {
 		t.Fatalf("egress=%d prepares=%d wraps=%d for a host spawn", h.eg.spawnCalls(), h.boxes.prepares, h.boxes.wraps)
@@ -404,7 +372,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 	spec := hostSpec(t)
 	spec.HostDropsAck = true
 	old := exitedSession(t, h.m, spec)
-	if !slices.Equal(old.HostDropped, nodeDropped) {
+	if !slices.Equal(old.HostDropped, ctxDrops) {
 		t.Fatalf("old HostDropped = %q", old.HostDropped)
 	}
 	ns, err := h.m.Restart(old.ID, "")
@@ -412,7 +380,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 		t.Fatalf("a host session of a bound profile did not restart: %v", err)
 	}
 	t.Cleanup(func() { _ = h.m.Kill(ns.ID) })
-	if ns.Runtime != config.RuntimeHost || !slices.Equal(ns.HostDropped, nodeDropped) || ns.Bindings().Any() {
+	if ns.Runtime != config.RuntimeHost || !slices.Equal(ns.HostDropped, ctxDrops) || !ns.HostBroker || ns.Bindings().Hash() != old.Bindings().Hash() {
 		t.Fatalf("restarted: runtime=%s dropped=%q bindings=%+v", ns.Runtime, ns.HostDropped, ns.Bindings())
 	}
 	h.noBoxSideEffects(t)
@@ -432,8 +400,16 @@ func TestRestartBoxSessionStaysBox(t *testing.T) {
 }
 
 // The sidecar record survives a daemon restart: the host card still says what
-// it runs without.
+// it runs without, also in the words of an older release: up to v0.87 a session
+// without node on its PATH started without its bindings, and it still runs so.
 func TestSidecarRestoresHostDropped(t *testing.T) {
+	const nodeItem = "AWS, GitHub and token bindings (node was not found on this session's PATH; CuliBox's credential helpers need it)"
+	for name, recorded := range map[string][]string{"now": ctxDrops, "v0.87": {nodeItem, "context paths"}} {
+		t.Run(name, func(t *testing.T) { sidecarRestoresHostDropped(t, recorded) })
+	}
+}
+
+func sidecarRestoresHostDropped(t *testing.T, recorded []string) {
 	l := boundDropsLauncher([]string{"sh", "-c", "sleep 30"}, config.RuntimeBox)
 	h := newDropsHarness(t, l)
 	fb := newFakeBackend()
@@ -445,6 +421,16 @@ func TestSidecarRestoresHostDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	if !slices.Equal(s.HostDropped, recorded) {
+		sc, err := openSidecar(h.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md := sc.all()[s.ID]
+		md.HostDropped, md.HostBroker, md.BrokerNonce = recorded, false, ""
+		md.AWS, md.GitHub, md.Tokens, md.PATs = nil, nil, nil, nil
+		sc.put(s.ID, md)
+	}
 	fb.seedLive(s.ID)
 	m2 := NewManager(l, fb, 1<<16, time.Minute)
 	if err := m2.SetSidecarPath(h.path); err != nil {
@@ -458,7 +444,7 @@ func TestSidecarRestoresHostDropped(t *testing.T) {
 	if !ok {
 		t.Fatal("session not restored")
 	}
-	if !slices.Equal(r.HostDropped, nodeDropped) || !slices.Equal(r.Info().HostDropped, nodeDropped) {
+	if !slices.Equal(r.HostDropped, recorded) || !slices.Equal(r.Info().HostDropped, recorded) {
 		t.Fatalf("restored HostDropped = %q", r.Info().HostDropped)
 	}
 }

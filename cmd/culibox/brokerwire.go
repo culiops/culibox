@@ -276,7 +276,9 @@ func startBrokerWithStore(dataDir, stateRoot, goos string, port int, get func(id
 		sso = ssologin.New(bin, os.Environ())
 	}
 	return &brokerService{
-		Hooks: broker.Hooks{B: brk, StateRoot: stateRoot, EP: ep},
+		// exePath once, here at the start: an upgrade that puts a new binary in place
+		// must not change what this run writes into a session's folder.
+		Hooks: broker.Hooks{B: brk, StateRoot: stateRoot, EP: ep, Program: exePath()},
 		Status: web.AWSStatusAdapter{Get: info, Stats: brk.Stats, ConnStats: brk.ConnStats,
 			Recent: func(id string, n int) ([]broker.Row, error) {
 				return audit.ForSessionExcept(id, broker.ProviderStatic, n)

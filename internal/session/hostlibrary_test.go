@@ -461,7 +461,7 @@ func (l hostLibFlagLauncher) LibraryFor(string) []config.LibraryPick { return l.
 
 // The launcher runs twice for a bound project: the skills stay, once.
 func TestHostSkillsWithBindings(t *testing.T) {
-	h := newHostFlagHarness(t, true, nil, "mcp-grafana")
+	h := newHostFlagHarness(t, nil, "mcp-grafana")
 	r := newHostLibRig(t, config.AgentConfig{}, "notes")
 	r.lib.picks = []config.LibraryPick{pick("skill", "notes")}
 	h.m.launcher = hostLibFlagLauncher{h.m.launcher.(hostFlagLauncher), r.lib}

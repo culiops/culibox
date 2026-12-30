@@ -104,9 +104,9 @@ func TestSSOLoginRunnerFailureOffersTheCommand(t *testing.T) {
 	}
 }
 
-// A plain Host session (HostBroker false: unbound, or started without node)
-// still has no card; see TestElevationAppliesToAHostBrokerSession for one
-// that does (#360).
+// A plain Host session (HostBroker false: unbound, or started by an older
+// release without node) still has no card; see
+// TestElevationAppliesToAHostBrokerSession for one that does (#360).
 func TestElevationOnlyAppliesToLiveBoxedBoundSessions(t *testing.T) {
 	host := boundSess("h-1")
 	host.Runtime = config.RuntimeHost

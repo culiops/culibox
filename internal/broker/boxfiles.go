@@ -153,10 +153,11 @@ type bindingFile struct {
 	data []byte
 }
 
-// bindingFiles is the file set of a binding's script dir, shared by a box's
-// binding dir and a Host session's own dir. cred is the command that runs
-// agentbox-cred.js as aws-config's credential_process names it: the box's
-// fixed path, or a Host dir's single-quoted one. aws-config when there is an
+// bindingFiles is the file set of a binding's script dir: a box's binding dir as
+// it is, and a Host session's own dir with a shim in the place of each script
+// (hostShims). cred is the command that runs the credential helper as
+// aws-config's credential_process names it: agentbox-cred.js at the box's fixed
+// path, or a Host dir's cred shim. aws-config when there is an
 // AWS binding (or named AWS connections, which also get aws.json and
 // agentbox-env.js), agentbox-cred.js always, agentbox-gh.js, github.json and
 // agentbox-env.js when there is a GitHub binding, agentbox-env.js and
@@ -263,18 +264,23 @@ func WriteAWSListing(stateRoot string, bs config.Bindings, base map[string]awspr
 		return fmt.Errorf("broker: opening state root: %w", err)
 	}
 	defer root.Close()
-	return writeAWSListingIn(root, filepath.Join("broker", "binding-"+bs.Hash()), bs, base)
+	return replaceFilesIn(root, filepath.Join("broker", "binding-"+bs.Hash()), boxAWSListing(bs, base)...)
 }
 
-// writeAWSListingIn rewrites aws.json and agentbox-env.js in rel, an existing
-// plain directory of root (a binding dir or a Host session's dir).
-func writeAWSListingIn(root *os.Root, rel string, bs config.Bindings, base map[string]awsprobe.Result) error {
+// boxAWSListing is what a re-probe rewrites in a box's binding dir. The env
+// script goes too: a box spawned before the base-role probe has an old one, and
+// the re-probe would otherwise leave its --list output stale.
+func boxAWSListing(bs config.Bindings, base map[string]awsprobe.Result) []bindingFile {
+	return []bindingFile{{"agentbox-env.js", envScript}, {AWSListFile, AWSListing(bs.AWSConns, base)}}
+}
+
+// replaceFilesIn replaces files in rel, an existing plain directory of root (a
+// binding dir or a Host session's dir).
+func replaceFilesIn(root *os.Root, rel string, files ...bindingFile) error {
 	if fi, err := root.Lstat(rel); err != nil || !fi.IsDir() {
 		return fmt.Errorf("broker: %s is not a plain directory", rel)
 	}
-	// The env script goes too: a box spawned before the base-role probe has an
-	// old one, and the re-probe would otherwise leave its --list output stale.
-	for _, f := range []bindingFile{{"agentbox-env.js", envScript}, {AWSListFile, AWSListing(bs.AWSConns, base)}} {
+	for _, f := range files {
 		if err := replaceFile(root, rel, f.name, f.data); err != nil {
 			return fmt.Errorf("broker: writing %s: %w", f.name, err)
 		}
@@ -290,8 +296,8 @@ func AWSConfigFor(conns []config.AWSConnection) []byte {
 	return awsConfigFor(conns, "node "+BoxDir+"/agentbox-cred.js")
 }
 
-// awsConfigFor is AWSConfigFor with cred, the command that runs
-// agentbox-cred.js (already shell-quoted where it has to be).
+// awsConfigFor is AWSConfigFor with cred, the command that runs the credential
+// helper (already shell-quoted where it has to be).
 func awsConfigFor(conns []config.AWSConnection, cred string) []byte {
 	sorted := slices.Clone(conns)
 	slices.SortFunc(sorted, func(a, b config.AWSConnection) int { return strings.Compare(a.Name, b.Name) })
@@ -541,7 +547,7 @@ func GitHubEnv(g config.GitHubBinding) []string {
 	return gitHubEnv(g, "node "+BoxDir+"/agentbox-cred.js", GHConfigDir, nil, nil)
 }
 
-// gitHubEnv is GitHubEnv with cred the command that runs agentbox-cred.js,
+// gitHubEnv is GitHubEnv with cred the command that runs the credential helper,
 // ghDir gh's config dir, and extra git config pairs before (pre) and after
 // (post) the helper's two.
 func gitHubEnv(g config.GitHubBinding, cred, ghDir string, pre, post [][2]string) []string {

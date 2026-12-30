@@ -16,6 +16,9 @@ type Hooks struct {
 	B         *Broker
 	StateRoot string
 	EP        Endpoint
+	// Program is the absolute path of the running culibox, which a Host
+	// session's credential helpers run (HostFor). A box has its own.
+	Program string
 }
 
 // NewNonce is a fresh per-spawn secret for a token.

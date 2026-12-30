@@ -81,8 +81,8 @@ func (e elevationService) isExited(s *session.Session) bool {
 // boundOrExited is bound without the liveness test: a session with an AWS
 // binding (inline or named connections) that may already have exited but is
 // still listed. It is boxed, or a Host session whose bindings the broker
-// serves (D8, #360); a Host session without them (plain, or started without
-// node) has no card.
+// serves (D8, #360); a Host session without them (plain, or one an older
+// release started without node) has no card.
 func (e elevationService) boundOrExited(id string) (*session.Session, bool) {
 	s, ok := e.get(id)
 	if !ok || s == nil || (s.AWS == nil && len(s.AWSConns) == 0) || !brokerTier(s) {

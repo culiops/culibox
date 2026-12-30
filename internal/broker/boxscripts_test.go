@@ -1350,9 +1350,6 @@ func TestAgentboxEnvListDefaultDirIsTheBoxs(t *testing.T) {
 }
 
 func TestAgentboxEnvFetchOverHostSocket(t *testing.T) {
-	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("node not installed")
-	}
 	e := boxSetup(t, map[string]SessionView{"h1": hostSession(), "h2": hostSession()})
 	root := shortDir(t)
 	h := hostHooks(t, root, func(l net.Listener) {
@@ -1371,8 +1368,8 @@ func TestAgentboxEnvFetchOverHostSocket(t *testing.T) {
 		}
 	}
 	// Through the shim, as the agent's shell would run it.
-	cmd := exec.Command(filepath.Join(dir, "bin", "agentbox-env"), "grafana-prod", "--", "node", "-e",
-		"console.log(process.env.GRAFANA_SERVICE_ACCOUNT_TOKEN + ' ' + process.env.GRAFANA_URL)")
+	cmd := exec.Command(filepath.Join(dir, "bin", "agentbox-env"), "grafana-prod", "--", "sh", "-c",
+		`echo "$GRAFANA_SERVICE_ACCOUNT_TOKEN $GRAFANA_URL"`)
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), TokenEnv + "=" + tokA("h1")}, env...)
 	var errb strings.Builder
 	cmd.Stderr = &errb

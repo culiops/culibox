@@ -298,7 +298,7 @@ function shadowRow(s) {
   return lines.length ? { k: "tools", v: lines.join("; "), wrap: true } : null;
 }
 
-// hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings, and its bindings when node was missing (Info.host_dropped, #359, #360).
+// hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings (Info.host_dropped, #359), and in a session an older CuliBox started without node, its bindings (#360).
 // The list is joined as prose (tier.js tierJoinWords). null when nothing was dropped, like dropsRow.
 function hostDroppedRow(s) {
   const d = s && Array.isArray(s.host_dropped) ? s.host_dropped.map(String).filter(Boolean) : [];

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/awsprobe"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/proxyline"
 	"github.com/culiops/culibox/internal/sesstoken"
@@ -32,6 +33,62 @@ func TestHooksBoxFor(t *testing.T) {
 	}
 	if !slices.Contains(env, "AGENTBOX_BROKER=unix:///opt/agentbox-broker/s") {
 		t.Fatalf("env %q", env)
+	}
+}
+
+// Everything a box with every kind of binding gets, held to literals: the one
+// mount, the env, and each file of the folder with its content. A Host session
+// is made from the same functions, so a change there must not reach a box.
+func TestHooksBoxForGolden(t *testing.T) {
+	h := testHooks(t)
+	bs := allKinds()
+	mounts, env, err := h.BoxFor(bs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(h.StateRoot, "broker", "binding-"+bs.Hash())
+	if len(mounts) != 1 || mounts[0] != (box.Mount{Host: dir, Box: "/opt/agentbox"}) {
+		t.Fatalf("mounts %+v, want %s at /opt/agentbox", mounts, dir)
+	}
+	wantEnv := []string{"AWS_CONFIG_FILE=/opt/agentbox/aws-config", "AWS_REGION=eu-west-1", "AWS_DEFAULT_REGION=eu-west-1",
+		"AGENTBOX_BROKER=unix:///opt/agentbox-broker/s", "TF_CLI_ARGS_plan=-lock=false",
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=credential.https://github.com.helper",
+		"GIT_CONFIG_VALUE_0=!node /opt/agentbox/agentbox-cred.js github-git",
+		"GIT_CONFIG_KEY_1=credential.https://github.com.useHttpPath", "GIT_CONFIG_VALUE_1=true",
+		"GIT_TERMINAL_PROMPT=0", "GH_CONFIG_DIR=/tmp/agentbox-gh", "GH_PROMPT_DISABLED=1", "AGENTBOX_GH_OWNERS=culiops,CuliOps2"}
+	if !slices.Equal(env, wantEnv) {
+		t.Errorf("env\n got %q\nwant %q", env, wantEnv)
+	}
+	const perms = `"permissions":{"actions":"read","checks":"read","contents":"read","issues":"read","metadata":"read","pull_requests":"read"}`
+	want := map[string]string{
+		"aws-config": "[default]\ncredential_process = node /opt/agentbox/agentbox-cred.js aws\n\n" +
+			"[profile acme-prod-read]\ncredential_process = node /opt/agentbox/agentbox-cred.js aws acme-prod-read\nregion = eu-west-1\n\n" +
+			"[profile acme-stg-read]\ncredential_process = node /opt/agentbox/agentbox-cred.js aws acme-stg-read\nregion = eu-west-1\n",
+		"aws.json": `[{"name":"acme-prod-read","label":"Acme prod","prod":true,"account_id":"111111111111","role_arn":"arn:aws:iam::111111111111:role/agent-read","region":"eu-west-1","write_capable":true,"description":"Prod, read only","base_access":"unverified","base_access_reason":"not_checked"},` +
+			`{"name":"acme-stg-read","prod":false,"account_id":"222222222222","role_arn":"arn:aws:iam::222222222222:role/agent-read","region":"eu-west-1","write_capable":false,"base_access":"unverified","base_access_reason":"not_checked"}]` + "\n",
+		"github.json": `[{"owner":"culiops","repos":["agent-box"],"via":"app",` + perms + `},{"owner":"CuliOps2","repos":["agent-box"],"via":"app",` + perms + "}]\n",
+		"tokens.json": `[{"name":"grafana-cloud","provider":"grafana","label":"Grafana","prod":true,"description":"Dashboards and alerts","env":["GRAFANA_SERVICE_ACCOUNT_TOKEN"],"config_env":{"GRAFANA_URL":"https://acme.grafana.net"},"egress":[{"host":"acme.grafana.net"},{"host":"sentry.corp.example","port":8443,"private":true}],"mcp_server":"grafana"},` +
+			`{"name":"atlassian","env":["JIRA_API_TOKEN"],"egress":[{"host":"acme.atlassian.net"}]}]` + "\n",
+	}
+	for _, name := range []string{"agentbox-cred.js", "agentbox-env.js", "agentbox-gh.js"} {
+		src, err := os.ReadFile(name) // the script in this package is what a box runs
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[name] = string(src)
+	}
+	for name, mode := range fileModes(t, dir) {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if w, ok := want[name]; !ok || string(b) != w || mode != 0o600 {
+			t.Errorf("%s (mode %v, expected %v)\n got %q\nwant %q", name, mode, ok, b, w)
+		}
+		delete(want, name)
+	}
+	for name := range want {
+		t.Errorf("%s is missing", name)
 	}
 }
 

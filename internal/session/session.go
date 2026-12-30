@@ -1090,10 +1090,10 @@ type Info struct {
 	LibrarySkills []LibrarySkill `json:"library_skills,omitempty"`
 	// HostDropped is what this host session runs without because the host has
 	// no box layer: the profile's context paths and box-only settings
-	// (config.HostDrops), and its bindings when node was not on the session's
-	// PATH (with that reason as one item), as noun phrases. Host sessions of such
-	// a profile only; absent otherwise, so every other session's wire shape is
-	// unchanged.
+	// (config.HostDrops), as noun phrases. A session of an older release may also
+	// have its bindings here: up to v0.87 they needed a node on the session's
+	// PATH. Host sessions of such a profile only; absent otherwise, so every other
+	// session's wire shape is unchanged.
 	HostDropped []string `json:"host_dropped,omitempty"`
 	// HostOwnLogin is what this host session takes from the machine's own
 	// login instead of its profile's binding (#375): "github" and/or "aws".
@@ -4130,71 +4130,65 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	var hostDir string
 	if runtime != config.RuntimeBox && bs.Any() {
 		// hostBound holds here (the refusals above), and so does brk != nil.
-		// The credential helpers are node scripts: look for node on the PATH
-		// the session itself will have, never install it (D7). Without it the
-		// run goes ahead without its bindings, and says why.
-		if launcher.SessionLookPath(env, "node") == "" {
-			hostDropped = append([]string{hostNodeMissingItem(ownLoginGuard(hostGuard, own))}, hostDropped...)
-			log.Printf("session %s: profile %q runs on Host without its %s: node was not found on this session's PATH; CuliBox's credential helpers need it",
-				id, spec.Agent, bindingNames(bs))
-			binding, awsConns, ghBinding, tokens, pats = nil, nil, nil, nil, nil
-			bs = config.Bindings{}
-		} else {
-			// Before PATH gets the shim dir: the real gh can never be our own shim.
-			realGH := launcher.SessionLookPath(env, "gh")
-			var err error
-			if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, true, &watched); err != nil {
+		// Before PATH gets the shim dir: the real gh can never be our own shim.
+		realGH := launcher.SessionLookPath(env, "gh")
+		var err error
+		if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, true, &watched); err != nil {
+			return nil, err
+		}
+		nonce = brk.NewNonce()
+		henv, dir, err := brk.HostFor(id, bs, baseAccess, realGH)
+		if err != nil {
+			// The user chose a bound profile: refuse rather than start it
+			// without its bindings. The reason (a socket path over the OS
+			// limit names the path) is shown as is.
+			return nil, profileRefusal(spec.Agent, fmt.Sprintf("cannot prepare its %s access on Host: %v", bindingNames(bs), err))
+		}
+		heldHost, hostDir = true, dir
+		// The note and the MCP config name the dir, which exists only now,
+		// after the launcher (a box's flags are known before it): with
+		// something to add, the launcher runs again with them, and its env
+		// replaces the first run's.
+		flags, drops, ferr := hostAgentFlags(brk, id, dir, bin, bs, own, env, bundleDrops)
+		if ferr != nil {
+			return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, ferr)
+		}
+		bundleDrops = drops
+		if len(flags) > 0 {
+			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
+			if argv, env, envNames, err = m.build(spec); err != nil {
 				return nil, err
 			}
-			nonce = brk.NewNonce()
-			henv, dir, err := brk.HostFor(id, bs, baseAccess, realGH)
-			if err != nil {
-				// The user chose a bound profile: refuse rather than start it
-				// without its bindings. The reason (a socket path over the OS
-				// limit names the path) is shown as is.
-				return nil, profileRefusal(spec.Agent, fmt.Sprintf("cannot prepare its %s access on Host: %v", bindingNames(bs), err))
+			if len(argv) == 0 {
+				return nil, fmt.Errorf("session: launcher produced empty argv")
 			}
-			heldHost, hostDir = true, dir
-			// The note and the MCP config name the dir, which exists only now,
-			// after the launcher (a box's flags are known before it): with
-			// something to add, the launcher runs again with them, and its env
-			// replaces the first run's.
-			flags, drops, ferr := hostAgentFlags(brk, id, dir, bin, bs, own, env, bundleDrops)
-			if ferr != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, ferr)
+			if env == nil {
+				env = []string{} // fail closed, as after the first run
 			}
-			bundleDrops = drops
-			if len(flags) > 0 {
-				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
-				if argv, env, envNames, err = m.build(spec); err != nil {
-					return nil, err
-				}
-				if len(argv) == 0 {
-					return nil, fmt.Errorf("session: launcher produced empty argv")
-				}
-				if env == nil {
-					env = []string{} // fail closed, as after the first run
-				}
-			}
-			// Strip before adding, as for a box: whatever the profile or daemon
-			// env says about AWS, GitHub or a token entry must neither bypass the
-			// broker nor shadow one of its values. Every name set below is set
-			// exactly once.
-			strip := append(slices.Clone(brk.HostStripEnv(bs, slices.Contains(own, launcher.OwnLoginAWS))), brokerTokenEnv, "PATH") // never append into the hooks' own slice
-			for _, e := range bs.Tokens {
-				strip = append(strip, e.Names()...)
-			}
-			for _, kv := range henv {
-				if i := strings.IndexByte(kv, '='); i > 0 {
-					strip = append(strip, kv[:i])
-				}
-			}
-			sessionPath := envValue(env, "PATH")
-			env = withoutEnv(env, strip)
-			env = append(env, henv...)
-			env = append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
-			env = append(env, "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+sessionPath)
 		}
+		// Strip before adding, as for a box: whatever the profile or daemon
+		// env says about AWS, GitHub or a token entry must neither bypass the
+		// broker nor shadow one of its values. Every name set below is set
+		// exactly once.
+		strip := append(slices.Clone(brk.HostStripEnv(bs, slices.Contains(own, launcher.OwnLoginAWS))), brokerTokenEnv, "PATH") // never append into the hooks' own slice
+		for _, e := range bs.Tokens {
+			strip = append(strip, e.Names()...)
+		}
+		for _, kv := range henv {
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				strip = append(strip, kv[:i])
+			}
+		}
+		sessionPath := envValue(env, "PATH")
+		if sessionPath == "" {
+			// An empty entry in a PATH is the current folder, so a file of the
+			// project would be a command of the session. The launcher's default.
+			sessionPath = "/usr/local/bin:/usr/bin:/bin"
+		}
+		env = withoutEnv(env, strip)
+		env = append(env, henv...)
+		env = append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
+		env = append(env, "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+sessionPath)
 	}
 
 	if runtime != config.RuntimeBox {
@@ -4630,17 +4624,6 @@ func bindingKinds(bs config.Bindings) []string {
 		k = append(k, "token")
 	}
 	return k
-}
-
-// hostNodeMissingItem is the HostDropped item for a Host run that went without
-// its bindings because node is missing (D7): the bindings (guard, from
-// config.HostGuardrail) and the reason in one item, so they are named once.
-func hostNodeMissingItem(guard []string) string {
-	kinds := make([]string, len(guard))
-	for i, g := range guard {
-		kinds[i] = strings.TrimSuffix(g, " binding")
-	}
-	return config.BindingPhrase(kinds) + " (node was not found on this session's PATH; CuliBox's credential helpers need it)"
 }
 
 // hostAckRefusal is the refusal of a host spawn that has not confirmed what the

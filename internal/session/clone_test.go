@@ -903,7 +903,7 @@ func TestWithGitPushRewrite(t *testing.T) {
 func TestClonePushRewriteAppendsAfterHostRewrites(t *testing.T) {
 	in := []string{"GIT_CONFIG_COUNT=5",
 		"GIT_CONFIG_KEY_0=credential.https://github.com.helper", "GIT_CONFIG_VALUE_0=",
-		"GIT_CONFIG_KEY_1=credential.https://github.com.helper", "GIT_CONFIG_VALUE_1=!node '/d/agentbox-cred.js' github-git",
+		"GIT_CONFIG_KEY_1=credential.https://github.com.helper", "GIT_CONFIG_VALUE_1=!'/d/cred' github-git",
 		"GIT_CONFIG_KEY_2=credential.https://github.com.useHttpPath", "GIT_CONFIG_VALUE_2=true",
 		"GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_3=git@github.com:",
 		"GIT_CONFIG_KEY_4=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_4=ssh://git@github.com/"}

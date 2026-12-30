@@ -95,6 +95,9 @@ var uidemoHealth func(*health.Options)
 var uidemoScanBases func() []string
 
 func main() {
+	if code, handled := hostHelper(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	args, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "culibox: %v\n%s", err, usage)

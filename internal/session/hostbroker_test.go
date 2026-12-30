@@ -16,12 +16,12 @@ import (
 )
 
 // #360: a bound profile on Host gets its bindings through the broker, on a
-// socket and files of its own, when node is on the session PATH.
+// socket and files of its own.
 
 // sessionTools is a PATH dir holding only what envDumpArgv runs (env, sleep),
-// plus a stand-in node and gh when asked: whether node is "installed" is the
-// test's choice, never the machine's.
-func sessionTools(t *testing.T, node, gh bool) string {
+// plus a stand-in gh when asked. It never holds a node: nothing in a Host
+// session needs one.
+func sessionTools(t *testing.T, gh bool) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, tool := range []string{"env", "sleep"} {
@@ -33,20 +33,18 @@ func sessionTools(t *testing.T, node, gh bool) string {
 			t.Fatal(err)
 		}
 	}
-	for name, want := range map[string]bool{"node": node, "gh": gh} {
-		if want {
-			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+	if gh {
+		if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
 		}
 	}
 	return dir
 }
 
-// hostBoundLauncher is the bound profile with node (and gh) on its PATH, and
-// nothing else a Host run would drop.
+// hostBoundLauncher is the bound profile with a gh on its PATH, and nothing a
+// Host run would drop.
 func hostBoundLauncher(t *testing.T, argv []string, extraEnv ...string) (dropsLauncher, string) {
-	tools := sessionTools(t, true, true)
+	tools := sessionTools(t, true)
 	return dropsLauncher{tieredLauncher: tieredLauncher{argv: argv, runtime: config.RuntimeBox}, bound: true,
 		guardrail: threeGuard, path: tools, extraEnv: extraEnv}, tools
 }
@@ -194,9 +192,14 @@ func TestHostBoundSpawnStripsDaemonCreds(t *testing.T) {
 	}
 }
 
-func TestHostSpawnWithoutNodeDropsBindings(t *testing.T) {
+// H7 (replaces #360 D7): the credential helpers run from culibox, so a session
+// whose PATH has no node starts with its bindings, and nothing is said of node.
+func TestHostBoundSpawnNeedsNoNode(t *testing.T) {
 	l, _ := hostBoundLauncher(t, envDumpArgv)
-	l.path = sessionTools(t, false, true) // gh, but no node
+	l.path = sessionTools(t, false) // no gh either
+	if got := launcher.SessionLookPath([]string{"PATH=" + l.path}, "node"); got != "" {
+		t.Fatalf("the session PATH has a node: %s", got)
+	}
 	h := newDropsHarness(t, l)
 	s, err := h.m.Spawn(hostAckSpec(t))
 	if err != nil {
@@ -204,30 +207,33 @@ func TestHostSpawnWithoutNodeDropsBindings(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
 	env := envOfHostProcessKV(t, s)
-	for _, bad := range []string{"AGENTBOX_BROKER", brokerTokenEnv, "AGENTBOX_DIR", "AWS_CONFIG_FILE", "GH_CONFIG_DIR"} {
-		if v, ok := env[bad]; ok {
-			t.Fatalf("%s=%q in a Host session without node", bad, v)
-		}
+	dir := h.hooks.hostDirFor(s.ID)
+	if env["AGENTBOX_BROKER"] != "unix://"+dir+"/s" || env[brokerTokenEnv] == "" || env["PATH"] != dir+"/bin:"+l.path {
+		t.Fatalf("AGENTBOX_BROKER=%q token set=%v PATH=%q", env["AGENTBOX_BROKER"], env[brokerTokenEnv] != "", env["PATH"])
 	}
-	if env["PATH"] != l.path {
-		t.Fatalf("PATH = %q, want the session's own %q", env["PATH"], l.path)
+	in := s.Info()
+	if !s.HostBroker || !in.HostBroker || in.HostDropped != nil || in.AWS == nil || in.GitHub == nil || len(in.Tokens) == 0 {
+		t.Fatalf("host_broker=%v dropped=%q aws=%v github=%v tokens=%d", in.HostBroker, in.HostDropped, in.AWS != nil, in.GitHub != nil, len(in.Tokens))
 	}
-	want := []string{nodeMissingItem}
-	if !slices.Equal(s.HostDropped, want) || !slices.Equal(s.Info().HostDropped, want) {
-		t.Fatalf("HostDropped = %q, want %q", s.Info().HostDropped, want)
+	if calls, _, _ := h.hooks.hostState(); len(calls) != 1 || calls[0].realGH != "" {
+		t.Fatalf("HostFor calls = %+v, want one without a gh", calls)
 	}
-	if s.HostBroker || s.BrokerNonce != "" || s.Bindings().Any() {
-		t.Fatalf("session holds broker state: host=%v nonce=%q bindings=%+v", s.HostBroker, s.BrokerNonce, s.Bindings())
+}
+
+// A session whose env has no PATH gets the usual folders after its shims. An
+// empty entry in a PATH is the current folder: the project's own files would be
+// commands of the session.
+func TestHostBoundSpawnWithoutAPath(t *testing.T) {
+	l, _ := hostBoundLauncher(t, []string{"/bin/sh", "-c", "env; echo ENDOFENV; sleep 30"})
+	l.path = ""
+	h := newDropsHarness(t, l)
+	s, err := h.m.Spawn(hostAckSpec(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if calls, _, _ := h.hooks.hostState(); len(calls) != 0 {
-		t.Fatalf("HostFor called without node: %+v", calls)
-	}
-	h.noBoxSideEffects(t)
-	h.hooks.mu.Lock()
-	n := len(h.hooks.probeCalls)
-	h.hooks.mu.Unlock()
-	if n != 0 {
-		t.Fatalf("base roles probed for bindings that were dropped: %d", n)
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	if got, want := envOfHostProcessKV(t, s)["PATH"], h.hooks.hostDirFor(s.ID)+"/bin:/usr/local/bin:/usr/bin:/bin"; got != want {
+		t.Fatalf("PATH = %q, want %q", got, want)
 	}
 }
 

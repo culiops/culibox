@@ -14,6 +14,11 @@ import (
 // product resolves paths, so a test comparing the path it made with the one the
 // product reports would fail there for no product reason.
 func TestMain(m *testing.M) {
+	if os.Getenv(mainVar) != "" { // a child that is the program (runMain)
+		os.Unsetenv(mainVar)
+		main()
+		os.Exit(0)
+	}
 	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
 		os.Setenv("TMPDIR", real)
 	}

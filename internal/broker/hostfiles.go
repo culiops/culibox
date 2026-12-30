@@ -16,15 +16,18 @@ import (
 	"github.com/culiops/culibox/internal/config"
 )
 
-// A bound Host session runs on the host, so nothing is mounted: its helper
-// scripts, shims, listings, aws-config and gh config dir sit in its own
-// directory next to its broker socket, <state>/broker/h/<12 hex>/ (dir 0700,
-// files 0600, shims and subdirs 0700). CuliBox never writes anywhere else for
-// it: only this dir and the session's env (#360 D2). Paths written into
-// aws-config, the git helper and the shims are single-quoted, since a data dir
-// may hold spaces.
+// A bound Host session runs on the host, so nothing is mounted: its shims,
+// listings, aws-config and gh config dir sit in its own directory next to its
+// broker socket, <state>/broker/h/<12 hex>/ (dir 0700, files 0600, shims and
+// subdirs 0700). CuliBox never writes anywhere else for it: only this dir and
+// the session's env (#360 D2). Paths written into aws-config, the git helper and
+// the shims are single-quoted, since a data dir may hold spaces.
+//
+// A box runs its credential helpers as node scripts, and its image has node. A
+// Host session cannot count on node, so its shims run the same helpers from the
+// culibox program (`culibox host-helper`, package hosthelper).
 
-// HostDirEnv names a Host session's own dir in its env; the scripts read their
+// HostDirEnv names a Host session's own dir in its env; the helpers read their
 // listings from it (a box's are at BoxDir).
 const HostDirEnv = "AGENTBOX_DIR"
 
@@ -39,15 +42,29 @@ const (
 	hostGHDir  = "gh"
 )
 
-// hostShims are the POSIX sh shims in bin/: name → the script it runs.
-var hostShims = []struct{ name, script string }{
-	{"agentbox-env", "agentbox-env.js"},
-	{"gh", "agentbox-gh.js"},
+// hostCredName is the shim git and the AWS tools run. It is named by its path
+// and is no command of the session, so it is not in bin/. git's command lives in
+// the running session's env, which nothing can change later: it names this file,
+// not the program, so a CuliBox that moved only has to write the file again.
+const hostCredName = "cred"
+
+// hostShims is the POSIX sh shim a Host session gets where a box gets a script
+// (bindingFiles): its name in the dir, and the helper it runs.
+var hostShims = map[string]struct{ name, kind string }{
+	"agentbox-cred.js": {hostCredName, "cred"},
+	"agentbox-env.js":  {hostBinDir + "/agentbox-env", "env"},
+	"agentbox-gh.js":   {hostBinDir + "/gh", "gh"},
 }
 
-// hostFileNames is every file HostFor may write, relative to the dir: a
-// respawn of the same session id removes the ones its binding no longer has.
-var hostFileNames = []string{"agentbox-cred.js", "agentbox-env.js", "agentbox-gh.js", "aws-config", hostAWSCredsFile,
+// hostOldCred is the script git ran in a Host session before the shims ran
+// culibox (up to v0.87). A session from then still has the command in its env,
+// so a dir that has the script keeps it until the session ends.
+const hostOldCred = "agentbox-cred.js"
+
+// hostFileNames is every file HostFor may write, or did before the shims ran
+// culibox, relative to the dir: writing the dir again (the session is found after
+// a restart, or its id is used again) removes the ones it no longer has.
+var hostFileNames = []string{hostCredName, hostOldCred, "agentbox-env.js", "agentbox-gh.js", "aws-config", hostAWSCredsFile,
 	AWSListFile, GitHubListFile, TokensFile, hostBinDir + "/agentbox-env", hostBinDir + "/gh"}
 
 // hostAWSCredsFile is a Host session's AWS shared credentials file, always
@@ -81,6 +98,9 @@ func shq(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// hostCredCmd is the command that runs the cred shim of a Host session's dir.
+func hostCredCmd(dir string) string { return shq(dir + "/" + hostCredName) }
+
 // hostRel is the state-root-relative path of a Host session's dir.
 func hostRel(sessionID string) string {
 	return filepath.Join(filepath.FromSlash(hostsRel), HostDirName(sessionID))
@@ -102,6 +122,10 @@ func (h Hooks) HostFor(sessionID string, bs config.Bindings, base map[string]aws
 		// A bare name would resolve to the gh shim itself.
 		return nil, "", fmt.Errorf("broker: the real gh must be an absolute path, not %q", realGH)
 	}
+	if !filepath.IsAbs(h.Program) {
+		// The shims would run nothing, or another culibox on the session PATH.
+		return nil, "", errors.New("broker: the culibox program path is not known")
+	}
 	if h.EP.Hosts == nil {
 		return nil, "", errors.New("broker: host sockets are not available")
 	}
@@ -109,7 +133,7 @@ func (h Hooks) HostFor(sessionID string, bs config.Bindings, base map[string]aws
 	if err != nil {
 		return nil, "", err
 	}
-	if err := writeHostFiles(h.StateRoot, hostRel(sessionID), dir, bs, base); err != nil {
+	if err := writeHostFiles(h.StateRoot, hostRel(sessionID), dir, h.Program, bs, base); err != nil {
 		h.EP.Hosts.Release(sessionID)
 		return nil, "", err
 	}
@@ -119,8 +143,9 @@ func (h Hooks) HostFor(sessionID string, bs config.Bindings, base map[string]aws
 
 // writeHostFiles writes the binding's files into rel (dir, absolute), the
 // session's existing socket dir, through an os.Root at stateRoot: a symlink
-// planted at any name is replaced or refused, never followed.
-func writeHostFiles(stateRoot, rel, dir string, bs config.Bindings, base map[string]awsprobe.Result) error {
+// planted at any name is replaced or refused, never followed. program is the
+// culibox the shims run.
+func writeHostFiles(stateRoot, rel, dir, program string, bs config.Bindings, base map[string]awsprobe.Result) error {
 	root, err := os.OpenRoot(stateRoot)
 	if err != nil {
 		return fmt.Errorf("broker: opening state root: %w", err)
@@ -146,25 +171,41 @@ func writeHostFiles(stateRoot, rel, dir string, bs config.Bindings, base map[str
 		}
 	}
 	written := map[string]bool{}
-	files := bindingFiles(bs, base, "node "+shq(dir+"/agentbox-cred.js"))
+	write := func(name string, data []byte, perm os.FileMode) error {
+		sub, file := path.Split(name)
+		if err := replaceFileMode(root, filepath.Join(rel, sub), file, data, perm); err != nil {
+			return fmt.Errorf("broker: writing %s: %w", name, err)
+		}
+		written[name] = true
+		return nil
+	}
+	cred := hostCredCmd(dir)
+	if bs.AWS != nil {
+		// The line of the unnamed binding is this command alone. The Go SDK
+		// (Terraform) takes a value that is one quoted word out of its quotes, and
+		// a path with a space would then be two words.
+		cred = "/bin/sh " + cred
+	}
+	files := bindingFiles(bs, base, cred)
 	if bs.AWS != nil || len(bs.AWSConns) > 0 {
 		files = append(files, bindingFile{hostAWSCredsFile, nil}) // empty: see hostAWSCredsFile
 	}
 	for _, f := range files {
-		if err := replaceFile(root, rel, f.name, f.data); err != nil {
-			return fmt.Errorf("broker: writing %s: %w", f.name, err)
+		name, data, perm := f.name, f.data, os.FileMode(0o600)
+		if s, ok := hostShims[f.name]; ok {
+			name, perm = s.name, 0o700
+			data = []byte("#!/bin/sh\nexec " + shq(program) + " host-helper " + s.kind + " \"$@\"\n")
 		}
-		written[f.name] = true
+		if err := write(name, data, perm); err != nil {
+			return err
+		}
 	}
-	for _, s := range hostShims {
-		if !written[s.script] {
-			continue
+	// Only where it already is (see hostOldCred): a new session's dir gets no
+	// script. A symlink there becomes a file of its own, as at any other name.
+	if fi, err := root.Lstat(filepath.Join(rel, hostOldCred)); err == nil && (fi.Mode().IsRegular() || fi.Mode()&fs.ModeSymlink != 0) {
+		if err := write(hostOldCred, clientScript, 0o600); err != nil {
+			return err
 		}
-		body := "#!/bin/sh\nexec node " + shq(dir+"/"+s.script) + " \"$@\"\n"
-		if err := replaceFileMode(root, filepath.Join(rel, hostBinDir), s.name, []byte(body), 0o700); err != nil {
-			return fmt.Errorf("broker: writing %s/%s: %w", hostBinDir, s.name, err)
-		}
-		written[hostBinDir+"/"+s.name] = true
 	}
 	for _, name := range hostFileNames {
 		if written[name] {
@@ -214,7 +255,7 @@ func hostEnv(bs config.Bindings, dir, realGH string) []string {
 		env = append(env, "AWS_SHARED_CREDENTIALS_FILE="+dir+"/"+hostAWSCredsFile, tfPlanNoLock)
 	}
 	if bs.GitHub != nil {
-		env = append(env, gitHubEnv(*bs.GitHub, "node "+shq(dir+"/agentbox-cred.js"), dir+"/"+hostGHDir, hostGitReset, hostGitRewrites)...)
+		env = append(env, gitHubEnv(*bs.GitHub, hostCredCmd(dir), dir+"/"+hostGHDir, hostGitReset, hostGitRewrites)...)
 		if realGH != "" {
 			env = append(env, GHRealEnv+"="+realGH)
 		}
@@ -314,9 +355,10 @@ func removeHostDirIn(root *os.Root, name string) {
 	}
 }
 
-// writeAWSListingHosts rewrites aws.json in the binding dir when it exists and
-// in each live Host dir of the same binding (names). A dir that is gone (its
-// session ended meanwhile) is skipped.
+// writeAWSListingHosts rewrites a box's listing in the binding dir when that
+// exists, and aws.json in each live Host dir of the same binding (names): there
+// is no script there to bring up to date. A dir that is gone (its session ended
+// meanwhile) is skipped.
 func writeAWSListingHosts(stateRoot string, bs config.Bindings, base map[string]awsprobe.Result, names []string) error {
 	if err := validateBindings(bs); err != nil {
 		return err
@@ -326,16 +368,15 @@ func writeAWSListingHosts(stateRoot string, bs config.Bindings, base map[string]
 		return fmt.Errorf("broker: opening state root: %w", err)
 	}
 	defer root.Close()
-	rels := []string{filepath.Join("broker", "binding-"+bs.Hash())}
-	for _, n := range names {
-		rels = append(rels, filepath.Join(filepath.FromSlash(hostsRel), n))
-	}
-	var errs []error
-	for _, rel := range rels {
+	write := func(rel string, files ...bindingFile) error {
 		if _, err := root.Lstat(rel); errors.Is(err, fs.ErrNotExist) {
-			continue
+			return nil
 		}
-		errs = append(errs, writeAWSListingIn(root, rel, bs, base))
+		return replaceFilesIn(root, rel, files...)
+	}
+	errs := []error{write(filepath.Join("broker", "binding-"+bs.Hash()), boxAWSListing(bs, base)...)}
+	for _, n := range names {
+		errs = append(errs, write(filepath.Join(filepath.FromSlash(hostsRel), n), bindingFile{AWSListFile, AWSListing(bs.AWSConns, base)}))
 	}
 	return errors.Join(errs...)
 }
