@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1804,6 +1805,16 @@ func TestCIWorkflow(t *testing.T) {
 	if !strings.Contains(jobBlock(t, wf, "darwin-test"), "run: go test -timeout 20m ./...") {
 		t.Error(`job darwin-test lacks "run: go test -timeout 20m ./..." (the clone package alone runs near the 10 m default there)`)
 	}
+	// Room for a slow hosted runner (measured 2026-12-29): cmd/culibox took 394 s on one runner and over 600 s on the next,
+	// and the whole job 15 minutes and over 20. Go's own limit is 10 minutes a package.
+	if !strings.Contains(jobBlock(t, wf, "test"), "run: go test -race -timeout 20m ./...") {
+		t.Error(`job test lacks "run: go test -race -timeout 20m ./..." (cmd/culibox alone passes the 10 m default on a slow runner)`)
+	}
+	if m := regexp.MustCompile(`(?m)^    timeout-minutes: (\d+)$`).FindStringSubmatch(jobBlock(t, wf, "test")); m == nil {
+		t.Error("job test has no timeout-minutes")
+	} else if n, _ := strconv.Atoi(m[1]); n < 40 {
+		t.Errorf("job test ends after %d minutes: a slow runner needs over 20, and a test that hangs late 20 more to be named", n)
+	}
 	// The upgrade test is Linux only: darwin's store is the login Keychain, which a
 	// CI runner cannot use unattended (#293). Bringing it back means solving that first.
 	if strings.Contains(jobBlock(t, wf, "darwin-test"), "upgrade-test.sh") {
@@ -1822,7 +1833,7 @@ func TestCIWorkflow(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"go test -race ./...",
+		"go test -race -timeout 20m ./...",
 		"scripts/ci/install-abduco.sh",
 		"GOOS=darwin GOARCH=arm64 go vet ./...",
 		"GOOS=darwin GOARCH=amd64 go vet ./...",
