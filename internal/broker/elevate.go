@@ -514,36 +514,72 @@ func (b *Broker) endGranting(sid string) {
 	}
 }
 
+// SetRestartClear says that the record shows no write credential from before this
+// start that can still be valid (Audit.RestartClear), so nothing is held for one.
+// Call it before the broker serves; without it every hold after a restart stands.
+func (b *Broker) SetRestartClear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.restartClear = true
+}
+
 // WriteHold is why session sid may hold AWS write credentials now, as the end
-// of a sentence that starts with the session's name; "" = it holds none. The
-// box layer refuses other boxes in the session's folder while it is not ""
+// of a sentence that starts with the session's name; "" = it holds none. until is
+// when that is over whatever anyone does; zero for a window and a grant, which have
+// no such time. The box layer refuses other boxes in the session's folder while it is not ""
 // (#325): a grant in progress, a window (also one whose approval row is still
 // being written), or write credentials from a dropped window that are still
 // valid, also after the session was removed (#333: Forget keeps them, and a
-// window open at removal counts as dropped then). adoptedAt, when set, is when the session's box was adopted after a
-// restart: the broker has no record of windows from before it, and a write
-// credential issued then may be valid for up to minElevatedRemaining after.
-func (b *Broker) WriteHold(sid string, adoptedAt time.Time) string {
+// window open at removal counts as dropped then).
+//
+// adoptedAt, when set, is when the session's box was adopted after a restart. A
+// write credential of an earlier run may be valid for up to minElevatedRemaining
+// after this one started, unless the record says there is none (SetRestartClear).
+// For sid "", a box of a session nobody can name, that is not enough: when only the
+// box VM restarted, the box is one of this run, so whatever any session of this run
+// may hold counts too.
+func (b *Broker) WriteHold(sid string, adoptedAt time.Time) (why string, until time.Time) {
 	now := b.now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if e := b.elev[sid]; e != nil && !e.pending {
-		return "has a write window open until " + e.until.Local().Format("15:04")
+		return "has a write window open until " + e.until.Local().Format("15:04"), time.Time{}
 	}
 	if b.elev[sid] != nil || b.granting[sid] > 0 {
-		return "is opening a write window"
+		return "is opening a write window", time.Time{}
 	}
 	if d, ok := b.dropped[sid]; ok {
-		if d.lastValid.Add(dropHoldSkew).After(now) {
+		if end := d.lastValid.Add(dropHoldSkew); end.After(now) {
 			return "dropped its write window, but the write credentials it was given stay valid until " +
-				d.lastValid.Add(dropHoldSkew).Local().Format("15:04") + " (with a minute for clock skew)"
+				ClockAt(end) + " (with a minute for clock skew)", end
 		}
 		delete(b.dropped, sid) // expired, margin included: a removed session's is asked about only here
 	}
-	if end := adoptedAt.Add(minElevatedRemaining); !adoptedAt.IsZero() && end.After(now) {
-		return "was running when CuliBox or its box VM restarted, and write credentials it may have been given before then stay valid until " + end.Local().Format("15:04") + " at the latest"
+	if adoptedAt.IsZero() {
+		return "", time.Time{}
 	}
-	return ""
+	end := adoptedAt.Add(minElevatedRemaining)
+	if sid != "" || !b.writesLocked(now, func(string) bool { return true }) {
+		// Nothing of this run counts, and what an earlier one gave is over in time.
+		if b.restartClear {
+			return "", time.Time{}
+		}
+		if e := b.started.Add(minElevatedRemaining); e.Before(end) {
+			end = e
+		}
+	}
+	if !end.After(now) {
+		return "", time.Time{}
+	}
+	end = now.Add(end.Sub(now)) // by the clock on the wall as it is now: the machine can have slept since
+	return "was running when CuliBox or its box VM restarted, and write credentials it may have been given before then stay valid until " +
+		ClockAt(end) + " at the latest", end
+}
+
+// ClockAt is the time of day of t for a person who waits for it: rounded up to the
+// minute, so it is never too early.
+func ClockAt(t time.Time) string {
+	return t.Add(time.Minute - time.Nanosecond).Local().Format("15:04")
 }
 
 // WriteOpenIn reports whether any session, a removed one included, holds write
@@ -556,22 +592,26 @@ func (b *Broker) WriteOpenIn(account string) bool {
 	now := b.now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.writesLocked(now, func(a string) bool { return a == account })
+}
+
+// writesLocked is WriteOpenIn for the accounts `in` says yes to. Caller holds b.mu.
+func (b *Broker) writesLocked(now time.Time, in func(account string) bool) bool {
 	if len(b.granting) > 0 {
 		return true
 	}
 	for _, e := range b.elev {
-		if e.row.AccountID == account {
+		if in(e.row.AccountID) {
 			return true
 		}
 	}
+	valid := func(d droppedWin) bool { return in(d.account) && d.lastValid.Add(dropHoldSkew).After(now) }
 	for _, d := range b.dropped {
-		if d.account == account && d.lastValid.Add(dropHoldSkew).After(now) {
+		if valid(d) {
 			return true
 		}
 	}
-	return slices.ContainsFunc(b.past, func(d droppedWin) bool {
-		return d.account == account && d.lastValid.Add(dropHoldSkew).After(now)
-	})
+	return slices.ContainsFunc(b.past, valid)
 }
 
 // elevatedLocked is the one predicate the mint path uses to decide whether a

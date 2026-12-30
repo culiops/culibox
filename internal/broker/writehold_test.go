@@ -16,11 +16,11 @@ import (
 func TestWriteHoldFollowsTheWindow(t *testing.T) {
 	b, _, _, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	ts := withTimers(b)
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("no window: %q", why)
 	}
 	var atClaim string
-	b.SetClaimCheck(func(sid string) error { atClaim = b.WriteHold(sid, time.Time{}); return nil })
+	b.SetClaimCheck(func(sid string) error { atClaim, _ = b.WriteHold(sid, time.Time{}); return nil })
 	if _, err := b.Elevate("aws-1", cookie(60)); err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +28,7 @@ func TestWriteHoldFollowsTheWindow(t *testing.T) {
 		t.Fatalf("the hold must be visible when the claim check runs: %q", atClaim)
 	}
 	until := now.Add(time.Hour).Local().Format("15:04")
-	if why := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "write window open until "+until) {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "write window open until "+until) {
 		t.Fatalf("open window: %q", why)
 	}
 	// A write credential handed out, then a drop: it stays valid for a while.
@@ -38,21 +38,21 @@ func TestWriteHoldFollowsTheWindow(t *testing.T) {
 	b.Drop("aws-1", CredCookie)
 	// The STS expiry is AWS's clock: the hold runs a minute past it.
 	last := now.Add(11 * time.Minute).Local().Format("15:04")
-	if why := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "stay valid until "+last) {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "stay valid until "+last) {
 		t.Fatalf("after a drop: %q", why)
 	}
 	*now = now.Add(10 * time.Minute)
 	b.Elevation("aws-1") // the panel's poll forgets an expired leftover; not inside the margin
-	if why := b.WriteHold("aws-1", time.Time{}); why == "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 		t.Fatal("at the credentials' expiry the clock-skew minute still holds the folder")
 	}
 	*now = now.Add(time.Minute - time.Second)
 	b.Elevation("aws-1")
-	if why := b.WriteHold("aws-1", time.Time{}); why == "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 		t.Fatal("inside the clock-skew minute the folder is still held")
 	}
 	*now = now.Add(time.Second)
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("the dropped window's credentials have expired, margin included: %q", why)
 	}
 	b.Elevation("aws-1")
@@ -67,7 +67,7 @@ func TestWriteHoldFollowsTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	(*ts)[len(*ts)-1].f()
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("after expiry: %q", why)
 	}
 	// The session ends: the broker forgets it.
@@ -75,7 +75,7 @@ func TestWriteHoldFollowsTheWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Forget("aws-1")
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("after Forget: %q", why)
 	}
 }
@@ -90,7 +90,7 @@ func TestRefusedGrantReleasesTheHold(t *testing.T) {
 	if _, err := b.Elevate("aws-1", cookie(60)); !errors.Is(err, ErrElevateRefused) || !strings.Contains(err.Error(), `session "sh:proj"`) {
 		t.Fatalf("got %v", err)
 	}
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("a refused grant left a hold: %q", why)
 	}
 }
@@ -104,14 +104,14 @@ func TestHoldIsReleasedOnEveryRefusal(t *testing.T) {
 	if _, err := b.Elevate("aws-1", cookie(45)); !errors.Is(err, ErrElevateRefused) {
 		t.Fatalf("got %v", err)
 	}
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("a refused grant left a hold: %q", why)
 	}
 	rec.apprErr = errors.New("disk full")
 	if _, err := b.Elevate("aws-1", cookie(30)); !errors.Is(err, ErrElevateRefused) {
 		t.Fatalf("got %v", err)
 	}
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("an unaudited grant left a hold: %q", why)
 	}
 }
@@ -123,12 +123,13 @@ func TestWriteHoldCoversCredentialsFromBeforeARestart(t *testing.T) {
 	b, _, _, now := setup(t, map[string]SessionView{"aws-1": liveElev()})
 	withTimers(b)
 	adopted := *now
+	b.started = adopted
 	until := adopted.Add(minElevatedRemaining).Local().Format("15:04")
-	if why := b.WriteHold("aws-1", adopted); !strings.Contains(why, "restarted") || !strings.Contains(why, until) {
+	if why, _ := b.WriteHold("aws-1", adopted); !strings.Contains(why, "restarted") || !strings.Contains(why, until) {
 		t.Fatalf("just adopted: %q", why)
 	}
 	*now = adopted.Add(minElevatedRemaining)
-	if why := b.WriteHold("aws-1", adopted); why != "" {
+	if why, _ := b.WriteHold("aws-1", adopted); why != "" {
 		t.Fatalf("every credential from before the restart has expired: %q", why)
 	}
 }
@@ -170,15 +171,15 @@ func TestForgetKeepsTheHoldOfIssuedWriteCredentials(t *testing.T) {
 				t.Fatal("Forget leaked the window's timer")
 			}
 			last := now.Add(11 * time.Minute).Local().Format("15:04")
-			if why := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "stay valid until "+last) {
+			if why, _ := b.WriteHold("aws-1", time.Time{}); !strings.Contains(why, "stay valid until "+last) {
 				t.Fatalf("after the session was removed: %q", why)
 			}
 			*now = now.Add(11*time.Minute - time.Second)
-			if why := b.WriteHold("aws-1", time.Time{}); why == "" {
+			if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 				t.Fatal("inside the clock-skew minute the folder is still held")
 			}
 			*now = now.Add(time.Second)
-			if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+			if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 				t.Fatalf("the credentials have expired, margin included: %q", why)
 			}
 		})
@@ -194,7 +195,7 @@ func TestForgetOfAWindowThatIssuedNothingHoldsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Forget("aws-1")
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("nothing was issued: %q", why)
 	}
 	b.mu.Lock()
@@ -260,11 +261,11 @@ func TestWindowEndKeepsTheSkewMinute(t *testing.T) {
 			case "expire":
 				(*ts)[len(*ts)-1].f()
 			}
-			if why := b.WriteHold("aws-1", time.Time{}); why == "" {
+			if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 				t.Fatal("inside the clock-skew minute the folder is still held")
 			}
 			*now = last.Add(dropHoldSkew)
-			if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+			if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 				t.Fatalf("past the margin: %q", why)
 			}
 		})
@@ -295,11 +296,11 @@ func TestRegrantInsideTheSkewMinuteKeepsTheOldExpiry(t *testing.T) {
 	if _, ok := b.Drop("aws-1", CredCookie); !ok { // nothing minted in the new window
 		t.Fatal("drop of the new window")
 	}
-	if why := b.WriteHold("aws-1", time.Time{}); why == "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 		t.Fatal("the old credentials' skew minute was lost by the re-grant")
 	}
 	*now = last.Add(dropHoldSkew)
-	if why := b.WriteHold("aws-1", time.Time{}); why != "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why != "" {
 		t.Fatalf("past the margin: %q", why)
 	}
 }
@@ -368,7 +369,7 @@ func TestWriteOpenInKeepsTheOldAccount(t *testing.T) {
 	if !b.WriteOpenIn(testAccount) || !b.WriteOpenIn(otherAccount) {
 		t.Errorf("first %v, next %v; both are open", b.WriteOpenIn(testAccount), b.WriteOpenIn(otherAccount))
 	}
-	if b.WriteHold("aws-1", time.Time{}) == "" {
+	if why, _ := b.WriteHold("aws-1", time.Time{}); why == "" {
 		t.Error("the folder is not held")
 	}
 	*now = now.Add(dropHoldSkew)

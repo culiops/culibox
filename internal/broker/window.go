@@ -40,7 +40,7 @@ func (b *Broker) windowState(sid string, sv SessionView) windowReply {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if hold := b.started.Add(minElevatedRemaining); now.Before(hold) && (sv.Started.IsZero() || sv.Started.Before(b.started)) {
+	if hold := b.started.Add(minElevatedRemaining); !b.restartClear && now.Before(hold) && (sv.Started.IsZero() || sv.Started.Before(b.started)) {
 		out.RestartedAt, out.RestartHoldUntil = b.started.UTC(), hold.UTC()
 	}
 

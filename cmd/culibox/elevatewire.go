@@ -308,13 +308,13 @@ func sessionLabel(in session.Info) string {
 // layer's opMu, so it takes as little as it can: the broker's lock and one
 // session lookup (the manager's lock, then that session's own), neither of
 // which ever waits on opMu. Never the full session list.
-func (e elevationService) writeHold(sid string, adoptedAt time.Time) string {
-	why := e.brk.WriteHold(sid, adoptedAt)
+func (e elevationService) writeHold(sid string, adoptedAt time.Time) (string, time.Time) {
+	why, until := e.brk.WriteHold(sid, adoptedAt)
 	if why == "" {
-		return ""
+		return "", time.Time{}
 	}
 	if sid == "" { // a box reaped at boot: its session is not known (#333)
-		return "a session " + why
+		return "a session " + why, until
 	}
 	in := session.Info{ID: sid}
 	if e.get != nil {
@@ -322,7 +322,7 @@ func (e elevationService) writeHold(sid string, adoptedAt time.Time) string {
 			in.Name = s.Name()
 		}
 	}
-	return sessionLabel(in) + " " + why
+	return sessionLabel(in) + " " + why, until
 }
 
 // ssoStatus is the sso object of GET .../aws: whether the session waits on a
@@ -610,7 +610,7 @@ func (e elevationService) hostHolds() []box.HostHold {
 	var out []box.HostHold
 	for _, id := range ids {
 		f := held[id]
-		why := e.writeHold(id, f.adoptedAt)
+		why, until := e.writeHold(id, f.adoptedAt)
 		s, ok := e.get(id)
 		ended := !ok || s == nil || e.isExited(s)
 		if why == "" {
@@ -619,7 +619,7 @@ func (e elevationService) hostHolds() []box.HostHold {
 			}
 			continue
 		}
-		out = append(out, box.HostHold{Workspace: f.ws, Why: why, Ended: ended})
+		out = append(out, box.HostHold{Workspace: f.ws, Why: why, Until: until, Ended: ended})
 	}
 	return out
 }
