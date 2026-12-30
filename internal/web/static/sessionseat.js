@@ -145,6 +145,8 @@ function seatMerge(stored, mem) {
     const [last, first] = o.at > m.at ? [o, m] : [m, o];
     out.set(seat, { id: last.id, at: last.at, was: seatIds([...new Set([...first.was, first.id, ...last.was])].filter((id) => id !== last.id)) });
   }
+  const here = new Set([...mem.values()].map((m) => m.id + "@" + m.at));
+  for (const [seat, m] of stored) if (!mem.has(seat) && here.has(m.id + "@" + m.at)) out.delete(seat); // seatSame gave it another seat
   return seatTrim(out, mem);
 }
 

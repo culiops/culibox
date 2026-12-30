@@ -203,8 +203,18 @@ function tabsTook(from, to, s) {
     for (const t of c.tabs) if (t.kind === "viewer" && t.box === from) Object.assign(t, { box: to, id: "view:box:" + to + ":" + t.path }); // viewer-tab.js
     if (on && c.dockTabFor(from) === tab) c.dockTabs = new Map([...c.dockTabs].map(([id, t]) => [t === tab ? to : id, t]));
   }
-  if (on) { tab.take(to, s); tab._kept = true; }
+  if (on) { tab.take(to, s, typeof stoppedAskedHere === "function" && stoppedAskedHere(s)); tab._kept = true; }
   if (tab) (on ? tabsTaken.on : tabsTaken.gone).push(tab);
+}
+
+// tabsRetake: `ns` is the answer to a Restart or a Resume that was pressed on this page, and the list is here. Another page may have been
+// faster, and the tabs of `ns` and of the shells that came back with it gave way (terminal-tab.js take): they are this page's.
+function tabsRetake(ns) {
+  if (!ns || !ns.seat) return;
+  for (const s of lastSessions || []) {
+    const tab = s && (s.seat === ns.seat || s.parent_seat === ns.seat) ? terminalTabFor(s.id) : null;
+    if (tab && tab.elsewhere) tab.retryNow();
+  }
 }
 
 function tabsTookShow() {
@@ -219,8 +229,7 @@ function tabsShowTaken(on, gone) {
     const c = cells.find((x) => x.tabs.includes(tab) || x.dockTabFor(tab.id) === tab);
     if (c && c.tabs.includes(tab)) c.closeTab(tab); else if (c) c.removeShell(tab.id);
   }
-  const asked = typeof stoppedAskedHere === "function" && stoppedAskedHere();
-  for (const tab of on) tab.goOn(asked);
+  for (const tab of on) tab.goOn();
   for (const c of cells) {
     if (![...c.tabs, ...c.dockTabs.values()].some((t) => on.includes(t))) continue;
     c.renderBar();

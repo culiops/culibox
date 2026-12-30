@@ -2730,6 +2730,7 @@ async function restartSessionRun(s, action = "restart") {
   const tab = terminalTabFor(ns.id);
   if (tab && tab.status() === "taken over") tab.retryNow(); // another page had the old one; the new one was asked for here
   await refreshSessions();
+  if (typeof tabsRetake === "function") tabsRetake(ns);
   at = typingAt(tab && tab.el) || at;
   if (!tab || !showAsIs(tab)) openTerminal(ns.id, ns.name);
   keysBack(at);
@@ -7956,6 +7957,7 @@ async function spawnSession(req, opts) {
       typeof loadWorkspaceRoots === "function" ? loadWorkspaceRoots() : null,
     ]);
   }
+  if (typeof tabsRetake === "function") tabsRetake(s); // a Resume goes on in the place of the ended session, and another page may have been there first
   openTerminal(s.id, s.name);
   // Either way the user hears about the root: a folder Files, git and search can now open is never added in silence.
   if (s.root && s.root.added === true && s.root.path) {

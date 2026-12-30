@@ -19,6 +19,7 @@ const STOPPED_POLL_MAX_FAILS = 5;
 
 let stoppedStarted = false;
 let stoppedBusy = false; // a Reopen-all request or its poll is going
+let stoppedAsked = [];   // the seats of the sessions it was pressed for (sessionseat.js), while it goes
 let stoppedPolling = false;
 let stoppedTimer = null;
 let stoppedFails = 0;
@@ -258,8 +259,9 @@ async function stoppedRowsNow() {
   try { await refreshSessions(); } catch (_) { /* the poll tries again */ }
 }
 
-// stoppedAskedHere: Reopen all was pressed on this page and has not ended, so the sessions that come are this page's (tabs.js tabsShowTaken).
-function stoppedAskedHere() { return stoppedBusy; }
+// stoppedAskedHere: session `s` came back because Reopen all was pressed on this page, so it is this page's, also when another one is on it
+// already (terminal-tab.js take).
+function stoppedAskedHere(s) { return stoppedBusy && !!s && !!s.seat && stoppedAsked.includes(s.seat); }
 
 // stoppedReopenAll: the Reopen all button. POST sent as the restart POST is (method only, same-origin credentials).
 // 202 {queued}: poll until the run ends (queued 0 is nothing to reopen: no poll, no toast). 409 reopen_running: a run
@@ -267,6 +269,8 @@ function stoppedAskedHere() { return stoppedBusy; }
 async function stoppedReopenAll() {
   if (stoppedBusy) return;
   stoppedBusy = true;
+  const model = stoppedBannerModel(lastSessions);
+  stoppedAsked = model ? lastSessions.filter((s) => s && model.ids.includes(s.id)).map((s) => s.seat) : [];
   stoppedBannerSync();
   let res;
   try {

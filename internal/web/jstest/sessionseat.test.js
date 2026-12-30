@@ -86,9 +86,17 @@ test("an older CuliBox in between forgets the seats: the session with the same n
     n = S.seatStep(S.seatMerge(r.mem, n.mem), [row("s4", 19)], false); // what is stored still names the old seat
     assert.deepStrictEqual(n.moves, [], "nor at the next list");
     assert.deepStrictEqual(S.seatStep(n.mem, [row("s6", 30, own)], false).moves, [["s4", "s6"]], "and it goes on with the next restart, once");
+    const kept = S.seatMerge(r.mem, n.mem); // what the page goes on with once it has stored it
+    assert.deepStrictEqual([...kept.keys()], [own], "one session is there once");
+    assert.deepStrictEqual(S.seatStep(kept, [row("s6", 30, own)], false).moves, [["s4", "s6"]]);
   }
-  // Another time is another session with the number.
+  // Another time is another session with the number, and no time says nothing.
   assert.deepStrictEqual(S.seatStep(r.mem, [row("s4", 40)], false).moves, [["s4", ""]]);
+  const none = new Map([[A, { id: "s4", at: 0, was: [] }]]);
+  assert.deepStrictEqual(S.seatStep(none, [{ id: "s4", created: "", seat: "s4@0" }], false).moves, [["s4", ""]]);
+  // Both seats are known already: the earlier numbers of both are.
+  const both = new Map([[A, { id: "s4", at: T0 + 19 * 60000, was: ["s1"] }], [own, { id: "s4", at: T0 + 19 * 60000, was: ["s3"] }]]);
+  assert.deepStrictEqual([...S.seatStep(both, [row("s4", 19)], false).mem], [[own, { id: "s4", at: T0 + 19 * 60000, was: ["s1", "s3"] }]]);
 });
 
 test("what the seat's older numbers kept is left alone once another session has the number", () => {

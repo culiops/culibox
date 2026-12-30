@@ -437,20 +437,34 @@ test("Reopen all: POST like the restart POST, then ONE 2 s poll; the summary toa
   assert.deepStrictEqual(box.toasts.map((t) => t[0]), ["1 reopened, 1 failed — see the stopped rows"]);
 });
 
-test("Reopen all: from the press to the list after the end the sessions that come were asked for on this page, and then no more", async () => {
+test("Reopen all: the sessions that were stopped at the press were asked for on this page, until the list after the end", async () => {
   const { box, list: slot, fire } = page();
+  box.lastSessions = [stopped("a", { seat: "a@1" }), stopped("w", { seat: "w@1", reopen_at: "2026-12-30T14:32:00Z" }), stopped("n"), { id: "b", status: "live", seat: "b@1" }];
   box.getReplies = [{ running: true, total: 2, reopened: 1, failed: 0 }, { running: false, total: 2, reopened: 2, failed: 0 }];
   box.stoppedBannerStart();
+  const asked = () => ["a@1", "w@1", "b@1", undefined].map((seat) => box.stoppedAskedHere({ id: "x", seat }));
   const seen = [], refresh = box.refreshSessions, post = box.fetch;
-  box.refreshSessions = (...a) => { seen.push(box.stoppedAskedHere()); return refresh(...a); };
-  box.fetch = (...a) => { seen.push(box.stoppedAskedHere()); return post(...a); };
-  assert.strictEqual(box.stoppedAskedHere(), false);
+  box.refreshSessions = (...a) => { seen.push(asked()); return refresh(...a); };
+  box.fetch = (...a) => { seen.push(asked()); return post(...a); };
+  const none = [false, false, false, false], a = [true, false, false, false];
+  assert.deepStrictEqual(asked(), none);
   click(controlsOf(slot)[0]);
   await flush();
+  box.lastSessions = [{ id: "a2", status: "live", seat: "a@1" }];
   await fire();
   await fire();
-  assert.deepStrictEqual(seen, [true, true, true, true], "the POST, the list after it, and the list of each poll");
-  assert.strictEqual(box.stoppedAskedHere(), false);
+  assert.deepStrictEqual(seen, [a, a, a, a], "the POST, the list after it, and the list of each poll");
+  assert.deepStrictEqual(asked(), none);
+});
+
+test("Reopen all that was refused asked for nothing", async () => {
+  const { box, list: slot } = page();
+  box.lastSessions = [stopped("a", { seat: "a@1" })];
+  box.fetch = () => Promise.resolve({ ok: false, status: 500, json: async () => ({}) });
+  box.stoppedBannerStart();
+  click(controlsOf(slot)[0]);
+  await flush();
+  assert.strictEqual(box.stoppedAskedHere({ id: "a2", seat: "a@1" }), false);
 });
 
 test("Reopen all: the list is refreshed right after the 202, so the rows show reopening… in a short run", async () => {

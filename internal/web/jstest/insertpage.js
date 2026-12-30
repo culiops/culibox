@@ -119,9 +119,12 @@ function page(over, opts) {
       title() { return this.name; }
       setTitle(n) { this.name = n; }
       status() { return this.parked ? "taken over" : "connected"; }
-      take(id, s) { this.went.push("take " + id); this.id = id; this.name = (s && s.name) || id; } // sessionterm.test.js runs the real ones
-      goOn(asked) { this.went.push(asked ? "on, asked" : "on"); }
-      retryNow() { this.went.push("retry"); this.parked = false; }
+      take(id, s, asked) { // sessionterm.test.js runs the real ones: a tab that finds another page there gives way, and says so
+        this.went.push("take " + id); this.id = id; this.name = (s && s.name) || id;
+        this.elsewhere = !this.parked && !asked && !!s && s.attached === true;
+      }
+      goOn() { this.went.push(this.elsewhere ? "gave way" : "on"); if (this.elsewhere) this.parked = true; }
+      retryNow() { this.went.push("retry"); this.parked = this.elsewhere = false; }
       sendText(t) { return __send(this.id, t); }
       grabFocus() { __focus(this.id); }
       onShow() {} onHide() {} onAttach() {} fit() {} dispose() { this.disposed = true; }
