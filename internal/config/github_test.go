@@ -135,16 +135,16 @@ func TestBindingsHashEqualsAWSWhenNoGitHub(t *testing.T) {
 	}
 }
 
-func TestValidateGitHubRequiresBox(t *testing.T) {
+func TestValidateGitHubRequiresARuntime(t *testing.T) {
 	p := AgentConfig{Name: "c", Bin: "claude", Runtime: RuntimeHost, GitHub: goodGitHub()}
-	if err := ValidateProfile(p, nil); err == nil || !strings.Contains(err.Error(), "box") {
-		t.Fatalf("host runtime must be refused, got %v", err)
-	} else {
-		assertRuntimeBoxText(t, err, "github binding requires runtime: box (set it explicitly)")
+	if err := ValidateProfile(p, nil); err != nil {
+		t.Fatalf("host runtime must be accepted, got %v", err)
 	}
 	p.Runtime = ""
-	if err := ValidateProfile(p, nil); err == nil || !strings.Contains(err.Error(), "runtime: box") {
-		t.Fatalf("empty runtime must be refused, got %v", err)
+	if err := ValidateProfile(p, nil); err == nil {
+		t.Fatal("empty runtime must be refused")
+	} else {
+		assertRuntimeBoxText(t, err, "github binding requires runtime: box or host (set it explicitly)")
 	}
 	p.Runtime = RuntimeBox
 	if err := ValidateProfile(p, nil); err != nil {

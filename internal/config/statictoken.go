@@ -390,16 +390,15 @@ func TokenByName(entries []StaticToken, name string) (StaticToken, bool) {
 // maxBoundTokens caps how many entries one profile may bind.
 const maxBoundTokens = 16
 
-// validateTokens checks a profile's tokens list on its own: boxed only, a
-// bounded count, no duplicates and well-formed names. Whether the entries exist
-// is CheckTokens' question. Like validateAWS, the runtime must be named "box":
-// an empty runtime means "the instance default", which may be host.
+// validateTokens checks a profile's tokens list on its own: a named runtime
+// (bindingRuntime), a bounded count, no duplicates and well-formed names.
+// Whether the entries exist is CheckTokens' question.
 func validateTokens(a AgentConfig) error {
 	if len(a.Tokens) == 0 {
 		return nil
 	}
-	if a.Runtime != RuntimeBox {
-		return WithField("tokens", errors.New("tokens require runtime: box (set it explicitly)"))
+	if !bindingRuntime(a.Runtime) {
+		return WithField("tokens", errors.New("tokens require runtime: box or host (set it explicitly)"))
 	}
 	if len(a.Tokens) > maxBoundTokens {
 		return WithField("tokens", fmt.Errorf("tokens: at most %d entries, got %d", maxBoundTokens, len(a.Tokens)))

@@ -21,7 +21,7 @@ func awsConnLauncher() *AgentLauncher {
 		{Name: "bad", Bin: "claude", Runtime: config.RuntimeBox, AWSConnections: []string{"gone"}},
 		{Name: "both", Bin: "claude", Runtime: config.RuntimeBox, AWSConnections: []string{"sbx-a"},
 			AWS: &config.AWSBinding{SourceProfile: "p", RoleARN: "arn:aws:iam::123456789012:role/x", Region: "us-east-1"}},
-		{Name: "hosttier", Bin: "claude", AWSConnections: []string{"sbx-a"}},
+		{Name: "noruntime", Bin: "claude", AWSConnections: []string{"sbx-a"}},
 	}, fakeResolver{}, nil)
 	l.SetAWSConnections(awsConnList())
 	return l
@@ -34,12 +34,12 @@ func TestAWSConnectionsForUnknownRefuses(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	// The spawn-time profile-binding rule is re-run: inline aws plus connections,
-	// and a host-tier profile, are refused rather than spawned.
+	// and a profile that names no runtime, are refused rather than spawned.
 	if _, err := l.AWSConnectionsFor("both"); err == nil {
 		t.Fatal("inline aws + aws_connections spawned")
 	}
-	if _, err := l.AWSConnectionsFor("hosttier"); err == nil {
-		t.Fatal("aws_connections without runtime: box spawned")
+	if _, err := l.AWSConnectionsFor("noruntime"); err == nil {
+		t.Fatal("aws_connections without a runtime spawned")
 	}
 	if got, err := l.AWSConnectionsFor("plain"); got != nil || err != nil {
 		t.Fatalf("profile without connections = %v, %v", got, err)

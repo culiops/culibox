@@ -410,7 +410,7 @@ func TestDefHashCoversEveryFieldButValue(t *testing.T) {
 	}
 }
 
-func TestValidateTokensRequiresBox(t *testing.T) {
+func TestValidateTokensRequiresARuntime(t *testing.T) {
 	ok := AgentConfig{Name: "p", Bin: "claude", Runtime: RuntimeBox, Tokens: []string{"sentry-corp"}}
 	if err := validateTokens(ok); err != nil {
 		t.Fatal(err)
@@ -418,15 +418,17 @@ func TestValidateTokensRequiresBox(t *testing.T) {
 	if err := validateTokens(AgentConfig{Name: "p"}); err != nil {
 		t.Fatalf("no tokens is fine: %v", err)
 	}
-	for _, rt := range []string{"", RuntimeHost} {
-		a := ok
-		a.Runtime = rt
-		err := ValidateProfile(a, nil)
-		if err == nil || !strings.Contains(err.Error(), "runtime: box") {
-			t.Errorf("runtime %q must be refused, got %v", rt, err)
-		} else {
-			assertRuntimeBoxText(t, err, "tokens require runtime: box (set it explicitly)")
-		}
+	onHost := ok
+	onHost.Runtime = RuntimeHost
+	if err := ValidateProfile(onHost, nil); err != nil {
+		t.Errorf("a project saved as Host may hold tokens, got %v", err)
+	}
+	blank := ok
+	blank.Runtime = ""
+	if err := ValidateProfile(blank, nil); err == nil {
+		t.Error("an empty runtime must be refused")
+	} else {
+		assertRuntimeBoxText(t, err, "tokens require runtime: box or host (set it explicitly)")
 	}
 	many := ok
 	for i := 0; i < 17; i++ {
@@ -566,8 +568,12 @@ func TestConfigValidateChecksAgentTokens(t *testing.T) {
 	}
 	c.Options = nil
 	c.Agents[0].Runtime = RuntimeHost
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "runtime: box") {
-		t.Fatalf("host runtime must be refused, got %v", err)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("host runtime must be accepted, got %v", err)
+	}
+	c.Agents[0].Runtime = ""
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "tokens require runtime: box or host") {
+		t.Fatalf("an empty runtime must be refused, got %v", err)
 	}
 }
 

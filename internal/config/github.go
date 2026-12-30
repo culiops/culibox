@@ -103,7 +103,7 @@ type GitHubOwner struct {
 	Token string   `json:"token,omitempty"`
 }
 
-// GitHubBinding gives a boxed profile GitHub access through the credential
+// GitHubBinding gives a profile GitHub access through the credential
 // broker: read by default, write only on the keys GitHubWritablePermissions
 // lists. Every field that shapes a session's scope goes into Hash and therefore
 // into the box key; AppPermissions is not one and stays out.
@@ -434,13 +434,13 @@ func CheckGitHubApps(a AgentConfig, apps []GitHubApp) error {
 
 // validateGitHub is the one check for an agent's GitHub binding, shared by
 // ValidateProfile and Config.Validate. Like validateAWS, the runtime must be
-// named "box": an empty runtime means "the instance default", which may be host.
+// named (bindingRuntime).
 func validateGitHub(a AgentConfig) error {
 	if a.GitHub == nil {
 		return nil
 	}
-	if a.Runtime != RuntimeBox {
-		return WithField("github", errors.New("github binding requires runtime: box (set it explicitly)"))
+	if !bindingRuntime(a.Runtime) {
+		return WithField("github", errors.New("github binding requires runtime: box or host (set it explicitly)"))
 	}
 	return a.GitHub.Validate()
 }

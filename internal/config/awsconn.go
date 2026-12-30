@@ -142,16 +142,16 @@ func AWSConnectionsRegion(conns []AWSConnection) string {
 }
 
 // validateAWSConnBinding checks a profile's aws_connections list on its own:
-// boxed only (the runtime must be named "box", as with validateAWS), a bounded
-// count, no duplicates, well-formed names, and not combined with the inline
-// aws binding. Whether the connections exist is CheckAWSConnections' question.
-// An empty list is the legacy shape and always passes.
+// a named runtime (bindingRuntime, as with validateAWS), a bounded count, no
+// duplicates, well-formed names, and not combined with the inline aws binding.
+// Whether the connections exist is CheckAWSConnections' question. An empty list
+// is the legacy shape and always passes.
 func validateAWSConnBinding(a AgentConfig) error {
 	if len(a.AWSConnections) == 0 {
 		return nil
 	}
-	if a.Runtime != RuntimeBox {
-		return WithField("aws_connections", errors.New("aws_connections require runtime: box (set it explicitly)"))
+	if !bindingRuntime(a.Runtime) {
+		return WithField("aws_connections", errors.New("aws_connections require runtime: box or host (set it explicitly)"))
 	}
 	if len(a.AWSConnections) > maxBoundAWSConnections {
 		return WithField("aws_connections", fmt.Errorf("aws_connections: at most %d entries, got %d", maxBoundAWSConnections, len(a.AWSConnections)))

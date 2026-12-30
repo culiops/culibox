@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// bindingRuntime says whether a profile with this runtime may hold credential
+// bindings: the box, or the host, where they are the session's default and not
+// a limit (see HostGuardrail). The word must be there: an empty runtime means
+// "the instance default", so nobody has said which tier the credentials are
+// for.
+func bindingRuntime(rt string) bool { return rt == RuntimeBox || rt == RuntimeHost }
+
 // BindingKinds lists the credential bindings the profile declares, in a fixed
 // order: "AWS" (inline or connections), "GitHub", "token". Empty for an
 // unbound profile.

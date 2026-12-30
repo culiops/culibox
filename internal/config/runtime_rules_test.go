@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -20,14 +21,74 @@ func assertRuntimeBoxText(t *testing.T, err error, want string) {
 	}
 }
 
-// TestValidateProfileRulesUnchanged pins TODAY's validation after the rewording (#414 R2): which fields refuse which runtime.
-// The web editor now sends runtime: box in the same save, so the server rules must stay exactly as they were.
+// A project saved as Host keeps its credentials (changes #414): the four bindings take an explicit box or host. An empty runtime is
+// still refused, because it means "the instance default" and nobody has said which tier the credentials are for.
+func TestBindingsNeedAnExplicitRuntime(t *testing.T) {
+	sets := map[string]func(*AgentConfig){
+		"tokens":          func(a *AgentConfig) { a.Tokens = []string{"sentry-corp"} },
+		"github":          func(a *AgentConfig) { a.GitHub = goodGitHub() },
+		"aws_connections": func(a *AgentConfig) { a.AWSConnections = []string{"acme-read"} },
+		"aws":             func(a *AgentConfig) { a.AWS = goodBinding() },
+	}
+	rows := []struct{ binding, runtime, want string }{
+		{"tokens", "box", ""},
+		{"tokens", "host", ""},
+		{"tokens", "", "tokens require runtime: box or host (set it explicitly)"},
+		{"github", "box", ""},
+		{"github", "host", ""},
+		{"github", "", "github binding requires runtime: box or host (set it explicitly)"},
+		{"aws_connections", "box", ""},
+		{"aws_connections", "host", ""},
+		{"aws_connections", "", "aws_connections require runtime: box or host (set it explicitly)"},
+		{"aws", "box", ""},
+		{"aws", "host", ""},
+		{"aws", "", "aws binding requires runtime: box or host (set it explicitly)"},
+	}
+	for _, r := range rows {
+		t.Run(r.binding+"/"+r.runtime, func(t *testing.T) {
+			a := AgentConfig{Name: "p", Bin: "claude", Runtime: r.runtime}
+			sets[r.binding](&a)
+			err := ValidateProfile(a, nil)
+			if r.want == "" {
+				if err != nil {
+					t.Fatalf("runtime %q must be accepted, got %v", r.runtime, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("runtime %q must be refused", r.runtime)
+			}
+			assertRuntimeBoxText(t, err, r.want)
+			// config.json: the instance default does not stand in for the missing word, whichever tier it names.
+			c := Config{BindAddr: "127.0.0.1:8899", DefaultRuntime: RuntimeHost, Agents: []AgentConfig{a}}
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), r.want) {
+				t.Fatalf("Config.Validate under default_runtime: host must refuse with %q, got %v", r.want, err)
+			}
+		})
+	}
+}
+
+// Websites, folders and the private copy stay box-only: letting credentials onto a Host project opens none of them.
+func TestHostProjectWithTokensStillRefusesWebsites(t *testing.T) {
+	a := AgentConfig{Name: "p", Bin: "claude", Runtime: RuntimeHost, Tokens: []string{"sentry-corp"}, EgressAllow: []string{"pypi.org"}}
+	err := ValidateProfile(a, nil)
+	if err == nil {
+		t.Fatal("a Host project with a websites list was accepted")
+	}
+	assertRuntimeBoxText(t, err, "egress_allow and egress_open need runtime: box (set it explicitly)")
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Path != "egress_allow" {
+		t.Fatalf("the refusal names %+v, want egress_allow", fe)
+	}
+}
+
+// TestValidateProfileRulesUnchanged pins the rules that stay box-only (#414 R2): which fields refuse which runtime.
 func TestValidateProfileRulesUnchanged(t *testing.T) {
 	base := func() AgentConfig { return AgentConfig{Name: "p", Bin: "claude"} }
 	fields := []struct {
 		name string
 		set  func(*AgentConfig)
-		// blankRefused: ValidateProfile refuses an empty runtime. The credential and egress rules need an explicit box; the folder
+		// blankRefused: ValidateProfile refuses an empty runtime. The egress rules need an explicit box; the folder
 		// and private copy rules look only at an explicit host here, and the instance default is applied by Config.Validate.
 		blankRefused bool
 		hostWords    string
@@ -35,9 +96,8 @@ func TestValidateProfileRulesUnchanged(t *testing.T) {
 		// (internal/web TestSaveCloneProfileNeedsBoxTier). That is today's split and it stays.
 		cfgBlankOK bool
 	}{
-		{"aws_connections", func(a *AgentConfig) { a.AWSConnections = []string{"acme-read"} }, true, "aws_connections require runtime: box (set it explicitly)", false},
-		{"github", func(a *AgentConfig) { a.GitHub = goodGitHub() }, true, "github binding requires runtime: box (set it explicitly)", false},
 		{"egress_allow", func(a *AgentConfig) { a.EgressAllow = []string{"pypi.org"} }, true, "egress_allow and egress_open need runtime: box (set it explicitly)", false},
+		{"egress_open", func(a *AgentConfig) { a.EgressOpen = true }, true, "egress_allow and egress_open need runtime: box (set it explicitly)", false},
 		{"context_paths", func(a *AgentConfig) { a.ContextPaths = []string{"/srv/data"} }, false, `context_paths needs runtime "box"`, false},
 		{"clone_of", func(a *AgentConfig) { a.CloneOf = "/srv/repo"; a.DefaultCwd = "/home/u/copy" }, false, "clone mode runs only in a box", true},
 	}
@@ -68,11 +128,10 @@ func TestValidateProfileRulesUnchanged(t *testing.T) {
 			if err := ValidateProfile(box, nil); err != nil {
 				t.Fatalf("runtime box must be accepted, got %v", err)
 			}
-			// Under default_runtime: host a missing runtime resolves to host, four of the five refuse it here; the private copy is refused by ProfileManager.Save.
+			// Under default_runtime: host a missing runtime resolves to host, three of the four refuse it here; the private copy is refused by ProfileManager.Save.
 			blank = base()
 			f.set(&blank)
-			c := Config{BindAddr: "127.0.0.1:8899", DefaultRuntime: RuntimeHost, Agents: []AgentConfig{blank},
-				AWSConnections: []AWSConnection{goodConn("acme-read")}}
+			c := Config{BindAddr: "127.0.0.1:8899", DefaultRuntime: RuntimeHost, Agents: []AgentConfig{blank}}
 			err = c.Validate()
 			if !f.cfgBlankOK && err == nil {
 				t.Fatalf("a missing runtime under default_runtime: host must be refused for %s", f.name)
