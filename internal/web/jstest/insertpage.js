@@ -5,7 +5,8 @@
 // currentMaximized, focusedTerminal, terminalTabFor. So do the real pagehost.js (currentPage), mobileshell.js (the phone
 // breakpoint), shelldock.js, shellnest.js, paneview.js, editorref.js (insertGate), insertvisible.js and insertdecision.js. P1's hand-made
 // fakes of the layout hid two of the bugs, so the layout is never faked here: a pane's tabs, its active tab, its view,
-// its docked shells and which pane is maximized are what the real Cell makes of the calls a test makes.
+// its docked shells and which pane is maximized are what the real Cell makes of the calls a test makes. sessionseat.js is real too: a
+// session that is started again goes on in its place, as on the page.
 //
 // What is stood in, and why it cannot matter to "is this terminal on screen": the DOM (fakedom.js plus a document tree,
 // so an element is connected exactly when it hangs under the body), TerminalTab and ViewerTab (the real ones need xterm
@@ -111,13 +112,16 @@ function page(over, opts) {
   load(`
     class TerminalTab {
       constructor(id, name) {
-        this.kind = "terminal"; this.id = id; this.name = name || id; this.el = document.createElement("div");
+        this.kind = "terminal"; this.id = id; this.name = name || id; this.went = []; this.el = document.createElement("div");
         this.el.className = "tab-body"; this.cwd = "/work/" + id; this.disposed = false;
         this.term = { focus: () => __focus(this.id) };
       }
       title() { return this.name; }
       setTitle(n) { this.name = n; }
-      status() { return "connected"; }
+      status() { return this.parked ? "taken over" : "connected"; }
+      take(id, s) { this.went.push("take " + id); this.id = id; this.name = (s && s.name) || id; } // sessionterm.test.js runs the real ones
+      goOn() { this.went.push("on"); }
+      retryNow() { this.went.push("retry"); this.parked = false; }
       sendText(t) { return __send(this.id, t); }
       grabFocus() { __focus(this.id); }
       onShow() {} onHide() {} onAttach() {} fit() {} dispose() { this.disposed = true; }
@@ -132,7 +136,7 @@ function page(over, opts) {
   ctx.__focus = (id) => { st.focused.push(id); };
 
   const before = (opts && opts.before) || [];
-  for (const f of ["mobileshell.js", "shelldock.js", "shellnest.js", "paneview.js", "pagehost.js", "iconmap.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
+  for (const f of ["mobileshell.js", "shelldock.js", "sessionseat.js", "shellnest.js", "paneview.js", "pagehost.js", "iconmap.js", "halfmax.js", ...before, "tabs.js", "editorref.js", "insertvisible.js", "insertdecision.js"]) load(src(f), f);
   // The header and the dock's bar are markup; the tree and the rail follow focus, which is not what is asked here.
   load(`
     Cell.prototype.renderBar = function () {};

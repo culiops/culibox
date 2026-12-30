@@ -112,10 +112,10 @@ test("the token button says that it is not only for this session", () => {
 
 // --- the page ----------------------------------------------------------------
 function page(over) {
-  const out = { toasts: [], opened: [], typed: [], posts: [], closed: [], settings: [], unlock: 0, focus: 0, held: 0, pending: [] };
+  const out = { toasts: [], opened: [], typed: [], posts: [], closed: [], took: [], settings: [], unlock: 0, focus: 0, held: 0, pending: [] };
   const doc = {};
   doc.createElement = (t) => new Node(t, doc);
-  const term = { id: "c1", sendText: (t) => { out.typed.push(t); return true; }, grabFocus: () => { out.focus++; }, term: { scrollToBottom() {} } };
+  const term = { id: "c1", sendText: (t) => { out.typed.push(t); return true; }, grabFocus: () => { out.focus++; }, status: () => "connected", term: { scrollToBottom() {} } };
   const box = Object.assign({
     console, Promise, Set, Map, Object, JSON, Date, document: doc, window: { innerWidth: 1440 },
     showToast: (m, o) => out.toasts.push([m, o]), pendingToast: (m) => { out.pending.push(m); return () => out.pending.push("done"); },
@@ -124,12 +124,12 @@ function page(over) {
     storeFocusField: () => { out.unlock++; }, openSettings: (t) => out.settings.push(t), closeDrawerFor() {},
     renderSSOBody: () => assert.fail("not a sign-in card"), renderStoreBody: () => assert.fail("not a store card"),
     // restartSessionRun's surroundings
-    replyDrafts: new Map(), keptNew: new Set(), keysHeld: () => () => null, keysBack() {}, cells: [], // and what it moves with it, once a kept reply is there (#489)
+    keysHeld: () => () => null, keysBack() {}, seatTook: (ns) => out.took.push(ns.id), // it goes on in the old one's place: sessiontook.test.js
     endedMark: (m, id) => m.add(id), endedByMe: new Set(), restartedByMe: new Set(), ACTION_SLOW_TIMEOUT_MS: 1,
     postSessionAction: async (id, action) => { out.posts.push(id + " " + action); return box.answer(); },
     answer: () => ({ ok: true, status: 201, json: async () => ({ id: "c2", name: "api", signed_in: "token" }) }),
-    refreshSessions: async () => {}, refreshStore: () => { out.unlock += 100; }, closeTerminal: (id) => out.closed.push(id), dockHolding: () => null, mobileActive: () => false,
-    shellDockRename() {}, dockShellBesideParent: () => false, restartNotice: () => "", spawnRefusedNeedsCopy: () => false, spawnRefusedUnavailable: () => false,
+    refreshSessions: async () => {}, refreshStore: () => { out.unlock += 100; }, closeTerminal: (id) => out.closed.push(id), mobileActive: () => false,
+    restartNotice: () => "", spawnRefusedNeedsCopy: () => false, spawnRefusedUnavailable: () => false,
     dkRestartNamed: () => false, spawnRefusedBoxUnavailable: () => false, spawnRefusedNotShared: () => false, actionFailText: (a, st) => a + " failed (" + st + ")",
   }, over);
   box.globalThis = box;
@@ -168,7 +168,7 @@ test("Use the saved token: one request, the new session takes the tab's place, a
   await run;
   assert.deepStrictEqual(p.out.posts, ["c1 use-saved-token"]);
   assert.deepStrictEqual(p.out.pending, ["Restarting api with the saved token…", "done"]);
-  assert.deepStrictEqual([p.out.closed, p.out.opened], [["c1"], ["c2"]]);
+  assert.deepStrictEqual([p.out.took, p.out.opened, p.out.closed], [["c2"], ["c2"], []]);
   assert.deepStrictEqual(p.out.toasts, [["api goes on with the saved token. New Host sessions use it too, until you log in again or press Use my login again in Agent accounts.", undefined]]);
   assert.strictEqual(p.card().querySelectorAll("button")[0].disabled, false);
 });

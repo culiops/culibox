@@ -335,8 +335,8 @@ test("app.js wiring: boot reads the dock states before the grid; a widened windo
   assert.ok(listener.indexOf("dockAllLinkedShells(lastSessions)") > 0, "the breakpoint crossing docks again");
   assert.ok(listener.indexOf("dockAllLinkedShells(") < listener.indexOf("renderGrid()"), "before the grid is laid out");
   const restart = fnSource("app.js", "restartSessionRun");
-  assert.ok(restart.indexOf("shellDockRename(s.id, ns.id)") > 0 && restart.indexOf("shellDockRename(s.id, ns.id)") < restart.indexOf("closeTerminal(s.id)"),
-    "the state moves to the new id before the old tab closes");
+  assert.ok(restart.indexOf("seatTook(ns)") > 0 && restart.indexOf("seatTook(ns)") < restart.lastIndexOf("refreshSessions()") && !restart.includes("closeTerminal"),
+    "what is kept moves to the new id at once, and no tab closes (sessiontook.test.js)");
 });
 
 test("\"+ Shell right\" still sets the side it names", async () => {

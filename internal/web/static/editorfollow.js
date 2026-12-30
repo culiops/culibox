@@ -64,6 +64,11 @@ function editorFollowSet(sid, on) {
   efPaintEmpty();
 }
 
+// editorFollowTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored).
+function editorFollowTook(from, to) {
+  if (efMap) seatMove(efMap, from, to);
+}
+
 // editorFollowSync keeps the subscription for the session the dock shows (Files open on the desktop) when Follow is on for it, and
 // none otherwise. Called from drawerPaint, which runs on every change of session, every session poll and a close; a no-op when
 // nothing moved.

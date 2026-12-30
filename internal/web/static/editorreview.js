@@ -40,6 +40,11 @@ function reviewMarksLoad(sids) {
   editorReviewChanged();
 }
 
+// reviewMarksTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored; drawn by its seatShow).
+function reviewMarksTook(from, to) {
+  if (reviewMarks) seatMoveMap(reviewMarks, from, to);
+}
+
 // reviewMarksOf: the session's marks, {<abs path>: mark}; the same frozen empty object while it has none.
 function reviewMarksOf(sid) {
   return (reviewMarks && sid && reviewMarks.get(sid)) || REVIEW_NONE;

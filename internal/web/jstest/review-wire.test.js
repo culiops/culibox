@@ -64,7 +64,7 @@ test("the script is on the page after editordiff.js and reviewmodel.js, and the 
   const app = stripComments(read("app.js"));
   const i = app.indexOf("lastSessions = sessions;");
   assert.ok(i > 0);
-  assert.match(app.slice(i, i + 600), /reviewMarksLoad\(/, "after the first successful list");
+  assert.match(app.slice(i, i + 800), /reviewMarksLoad\(/, "after the first successful list");
   const js = stripComments(read("editorreview.js"));
   assert.match(js, /loadReviewed\(/);
   assert.match(js, /saveReviewed\(/);

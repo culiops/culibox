@@ -81,6 +81,11 @@ test("keptMembers: the kept shells first, in their order, then the parent's othe
   assert.deepStrictEqual(d.keptMembers(null, "p", null), []);
 });
 
+test("keptMembers: a shell of the session that had the number before is not docked with the one that has it now (#495)", () => {
+  const list = [sess("p", { seat: "p@2" }), sess("s1", { parent_id: "p", parent_seat: "p@1" }), sess("s2", { parent_id: "p", parent_seat: "p@2" }), sess("s3", { parent_id: "p" })];
+  assert.deepStrictEqual(d.keptMembers(st({ ids: ["s1", "s2"] }), "p", list), ["s2", "s3"]);
+});
+
 test("keptMembers: a shell another page or device is showing, that this browser never docked, is left there", () => {
   const list = [sess("p"), sess("s1", { parent_id: "p", attached: true }), sess("s2", { parent_id: "p", attached: true }), sess("s3", { parent_id: "p" })];
   assert.deepStrictEqual(d.keptMembers(null, "p", list), ["s3"], "attached elsewhere and never kept: not taken over");

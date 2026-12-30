@@ -57,7 +57,7 @@ test("a hanging /api/sessions fetch is a failed poll at the deadline, offline 12
   };
   vm.createContext(ctx);
   vm.runInContext(deadline + apiSrc + sysSrc + wrapSrc + cut("async function refreshSessionsRun()", "  const holdList") + "  const holdList = () => false;\n  let sessions;\n" +
-    cut("  try { sessions = await api(", "  // A null/odd body") + "}\n" +
+    cut("  try {\n    sessions = await api(", "  // A null/odd body") + "}\n" +
     "function sessionsFailedAt() { return sys.failSince; }", ctx);
   // wrapSrc ends before the run function; the run function above is only its head + the fetch block.
   const run = ctx.refreshSessions();
@@ -107,4 +107,26 @@ async function refreshSessionsRun() {
   assert.strictEqual(ctx.log.filter((x) => x.startsWith("start")).length, 2, "two fetches for three calls");
   ctx.sessionsTick();
   assert.strictEqual(ctx.log[ctx.log.length - 1], "start3", "idle: a tick polls");
+});
+
+test("a list asked for before a restart the page knows of is asked for once more; the page never sees the old one", async () => {
+  const run = async (...lists) => {
+    const asked = lists.length;
+    const ctx = {
+      SESSIONS_DEADLINE_MS: 1, deadlineSignal: () => null, window: { innerWidth: 1280 }, editing: false, replyFocused: false, storeUnlockFocused: () => false,
+      sessionsLoaded: true, mobileActive: () => false, $: () => null, sysPollFailed() {}, signalAttention() {}, Array,
+      api: async () => { const l = lists.shift(); if (l instanceof Error) throw l; return l; },
+      seatListOld: (l) => l.includes("old"),
+    };
+    vm.createContext(ctx);
+    const head = cut("async function refreshSessionsRun()", "  // A null/odd body");
+    const got = await vm.runInContext(head + "  return sessions;\n}\nrefreshSessionsRun()", ctx);
+    return [got, asked - lists.length];
+  };
+  assert.deepStrictEqual(await run(["new"], ["x"]), [["new"], 1]);
+  assert.deepStrictEqual(await run(["old"], ["new"], ["x"]), [["new"], 2]);
+  assert.deepStrictEqual(await run(["old"], ["old", "again"], ["x"]), [["old", "again"], 2], "once: then the server is right");
+  assert.deepStrictEqual(await run({ error: "odd" }, ["x"]), [{ error: "odd" }, 1], "an odd body goes on to its own check");
+  const [got] = await run(["old"], new Error("down"));
+  assert.ok(!Array.isArray(got), "the second one failed: a failed poll, so the old list is not used");
 });

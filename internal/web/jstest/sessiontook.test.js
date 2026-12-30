@@ -1,0 +1,268 @@
+"use strict";
+// #495: a session that was started again goes on where the old one was: the pane, the tab's place, the front tab, the focus, the sizes, the
+// maximized half, the docked shells, the files. Runs on insertpage.js's page: the REAL sessionseat.js, tabs.js, layout.js, shelldock.js,
+// halfmax.js, and the real Files dock (filespage.js). Stood in: the terminals (their own part is sessionterm.test.js) and the editor.
+const test = require("node:test");
+const assert = require("node:assert");
+const { page } = require("./insertpage.js");
+const { addFiles, fnSource } = require("./filespage.js");
+
+const plain = (o) => JSON.parse(JSON.stringify(o));
+const tick = () => new Promise((r) => setImmediate(r));
+const BEFORE = ["attention.js", "activity.js", "tier.js", "sessionrow.js", "claudemark.js", "shortcuts.js", "deskshell.js", "layout.js"];
+
+function storage() {
+  const m = new Map();
+  return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
+}
+
+const T0 = Date.parse("2026-12-30T08:00:00Z");
+const row = (id, over) => Object.assign({ id, name: id, activity: "working", need: "", claude: true, seat: id + "@1", created: new Date(T0).toISOString() }, over);
+const shell = (id, of, over) => row(id, Object.assign({ claude: false, activity: "idle", parent_id: of, parent_seat: of + "@1" }, over));
+// again: the row of the session that `was` was started again as.
+const again = (was, id, over) => Object.assign({}, was, { id, created: new Date(Date.parse(was.created) + 3600000).toISOString() }, over);
+const A = row("a"), B = row("b"), C = row("c"), AS1 = shell("as1", "a"), AS2 = shell("as2", "a");
+const A2 = again(A, "a2"), B2 = again(B, "b2");
+const of = (s, p) => Object.assign({}, s, { parent_id: p });
+
+// boot: a page loaded on `ls` with the session list `list`, as app.js's restoreBoot does it. poll(list): the next list.
+function boot(ls, list, opts) {
+  const o = opts || {};
+  const p = page({ localStorage: ls, setTimeout: () => 1, clearTimeout() {} }, { before: BEFORE });
+  const files = addFiles(p, { width: 1600 });
+  p.ctx.drawerStorage = () => ls;
+  p.run("TerminalTab.prototype.onShow = function () { this.grabFocus(); };");
+  const poll = (l) => { p.ctx.lastSessions = plain(l); p.run("seatSync(lastSessions)"); };
+  p.run("cap = " + (o.cap || 4));
+  if (o.phone) p.phone();
+  poll(list);
+  p.run("dockRestore(lastSessions); shellDocksRestore(lastSessions); restoreLayout(lastSessions); dockReopen();");
+  const q = JSON.stringify;
+  const w = {
+    p, files, poll, run: p.run,
+    open: (id, x) => p.run("openTerminal(" + q(id) + ", " + q(id) + (x ? ", " + q(x) : "") + ")"),
+    cell: () => p.run("focusedCell"),
+    tab: (id) => p.run("terminalTabFor(" + q(id) + ")"),
+    toggle: (half) => p.run("toggleHalf(focusedCell, " + q(half) + ")"),
+    flush: () => { files.flush(); p.run("saveLayoutNow(); shellDocksSaveNow(); if (typeof dockSaveNow === 'function') dockSaveNow();"); },
+    // What is on the page: each pane's tabs (the front one starred), its docked shells, side and size; the pane in focus; what is maximized.
+    now: () => plain(p.run(`({
+      panes: cells.map((c) => c.tabs.map((t) => (t.kind === "terminal" ? t.id : t.path) + (t === c.activeTab ? "*" : "")).join(" ")),
+      docks: cells.map((c) => (c.dock ? c.dock.ids.join(" ") + " " + c.dock.active + " " + c.dock.placement + " " + c.dock.ratio + (c.dock.hidden ? " hidden" : "") : "")),
+      shown: cells.map((c) => (c._shownShell() || {}).id || ""),
+      focus: cells.indexOf(focusedCell), keys: (focusedTerminal() || {}).id || null,
+      max: maximized ? cells.indexOf(maximized) : null, half: cells.map((c) => halfOf(c) || "").join(","),
+    })`)),
+  };
+  return w;
+}
+const renamed = (o, map) => JSON.parse(Object.entries(map).reduce((s, [a, b]) => s.replace(new RegExp("(?<=[\" ])" + a + "(?=[\" *])", "g"), b), JSON.stringify(o)));
+
+// Three panes: b behind c in the first; a with its shells right of it, 0.6 wide, the second one in front; the third is the focused one or not.
+function three(ls, list, o) {
+  const w = boot(ls || storage(), list || [A, B, C, row("d"), AS1, AS2], o);
+  w.open("b");
+  w.open("a");
+  w.cell().setDockPlacement("right");
+  w.cell().setDockRatio(0.6);
+  w.cell().activateShell("as2");
+  w.open("d");
+  return w;
+}
+
+test("a poll that names the new sessions: every pane, tab, size, dock and the focus stay, under the new numbers", () => {
+  const w = three();
+  const was = w.now();
+  assert.deepStrictEqual(was, { panes: ["b*", "a*", "d*"], docks: ["", "as1 as2 as2 right 0.6", ""], shown: ["", "as2", ""], focus: 2, keys: "d", max: null, half: ",," });
+  const tabs = ["a", "b", "as1", "as2"].map(w.tab);
+  const cells = plain(w.run("cells.map((c, i) => (c.mark = i))"));
+  w.poll([A2, B2, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual(w.now(), renamed(was, { a: "a2", b: "b2" }));
+  assert.deepStrictEqual(plain(w.run("cells.map((c) => c.mark)")), cells, "the panes themselves are the same");
+  assert.ok(["a2", "b2", "as1", "as2"].map(w.tab).every((t, i) => t === tabs[i] && !t.disposed), "and so are the terminals");
+  assert.deepStrictEqual(plain(tabs.map((t) => t.went)), [["take a2", "on"], ["take b2", "on"], [], []], "each goes on once; a shell that kept running is left alone");
+  assert.deepStrictEqual([w.tab("a"), w.tab("b")], [null, null]);
+  // What is stored is under the new numbers too, so a reload shows the same.
+  w.flush();
+});
+
+test("a reload after the restart shows what a page that stayed open shows, also when the page was away during it", () => {
+  for (const away of [false, true]) {
+    const ls = storage();
+    const w = three(ls);
+    const want = renamed(w.now(), { a: "a2", b: "b2" });
+    const list = [A2, B2, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+    if (!away) w.poll(list);
+    w.flush();
+    assert.deepStrictEqual(boot(ls, list).now(), want, away ? "away" : "open");
+  }
+});
+
+test("a pane with tabs behind the front one keeps their order, and the one in front", () => {
+  const w = boot(storage(), [A, B, C], { cap: 1 });
+  for (const id of ["a", "b", "c", "b"]) w.open(id);
+  assert.deepStrictEqual(w.now().panes, ["a b* c"]);
+  w.poll([again(A, "a9"), B, again(C, "c9")]);
+  assert.deepStrictEqual(w.now().panes, ["a9 b* c9"]);
+  w.poll([again(A, "a9"), B2, again(C, "c9")]);
+  assert.deepStrictEqual(w.now().panes, ["a9 b2* c9"]);
+});
+
+test("a docked shell that was started again stays in its dock: its place, in front, hidden or closed", () => {
+  const w = three();
+  w.open("a");
+  const tab = w.tab("as2");
+  w.poll([A, B, C, row("d"), AS1, again(AS2, "as9")]);
+  assert.deepStrictEqual([w.now().docks[1], w.now().shown[1], w.tab("as9") === tab], ["as1 as9 as9 right 0.6", "as9", true]);
+  // The parent and its shell at once.
+  w.poll([A2, B, C, row("d"), of(AS1, "a2"), of(again(AS2, "as10", { created: "2026-12-30T11:00:00Z" }), "a2")]);
+  assert.deepStrictEqual([w.now().panes[1], w.now().docks[1], w.tab("as10") === tab], ["a2*", "as1 as10 as10 right 0.6", true]);
+  // Hidden stays hidden, and a shell the person closed is not docked again by its new number.
+  const x = three();
+  x.open("a");
+  x.run("focusedCell.removeShell('as1', true); focusedCell.hideDock()");
+  const was = x.now();
+  assert.match(was.docks[1], /hidden/);
+  x.poll([A2, B, C, row("d"), of(again(AS1, "as9"), "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual(x.now().docks[1], was.docks[1]);
+  x.run("dockAllLinkedShells(lastSessions)");
+  assert.ok(!x.now().docks[1].includes("as9"), "closed by the person before the restart: " + x.now().docks[1]);
+});
+
+test("a half that fills the pane still does, unless the agent it covers waits for an answer", () => {
+  for (const half of ["agent", "shell"]) for (const waits of [false, true]) {
+    const w = three();
+    w.open("a");
+    w.toggle(half);
+    assert.strictEqual(w.now().half, "," + half + ",");
+    w.poll([again(A, "a2", waits ? { activity: "waiting", need: "resume", attention: "block" } : {}), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+    const covered = half === "shell" && waits;
+    assert.deepStrictEqual([w.now().half, w.now().shown[1]], [covered ? ",," : "," + half + ",", half === "agent" ? "" : "as2"], half + " " + waits);
+    assert.strictEqual(w.tab("a2").el.isConnected, half === "agent" || covered);
+  }
+});
+
+test("Activity over the terminal stays, unless the session waits for an answer", () => {
+  for (const waits of [false, true]) {
+    const w = three();
+    w.run('openPaneView("a", "activity")');
+    w.poll([again(A, "a2", waits ? { activity: "waiting", need: "resume", attention: "block" } : {}), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+    assert.strictEqual(w.run("cells[1].view"), waits ? "terminal" : "activity");
+  }
+});
+
+test("nobody's keyboard moves with a poll: not from a file, not from the pane the person is in, and not into one they are not in", () => {
+  const w = three();
+  w.open("a");
+  w.tab("a").el.focus();
+  const n = w.p.st.focused.length, at = w.p.doc.activeElement;
+  w.poll([A2, B2, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual([w.p.st.focused.length - n, w.p.doc.activeElement === at, w.now().keys], [0, true, "a2"]);
+});
+
+test("the files go along: an edit that is not saved, a file read in the box and All changes are there under the new number", () => {
+  const w = three();
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.files.type("/work/a.go");
+  w.run('dockOpenFile("a", "/tmp/log", { box: "a" })');
+  const edited = w.files.viewers.find((v) => v.path === "/work/a.go"), boxed = w.files.viewers.find((v) => v.path === "/tmp/log");
+  assert.ok(edited && boxed);
+  const tabs = () => plain(w.run("(dockStates.get(drawerState.sessionId) || { tabs: [] }).tabs.map((t) => [t.key, t.box])"));
+  assert.deepStrictEqual(tabs(), [["v:/work/a.go", null], ["b:a:/tmp/log", "a"]]);
+  w.poll([A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual([w.files.sid(), w.files.open, w.files.asks.length], ["a2", true, 0]);
+  assert.deepStrictEqual(tabs(), [["v:/work/a.go", null], ["b:a2:/tmp/log", "a2"]]);
+  assert.deepStrictEqual([w.files.dirty(), edited.disposed, boxed.disposed], [["/work/a.go"], false, true], "the box's file is read again: the old box is gone");
+  assert.strictEqual(w.files.viewers.at(-1).box, "a2");
+});
+
+test("a number that is another session's now: the old terminal goes, and nothing of it is the new one's", () => {
+  const w = three();
+  w.open("a");
+  const was = w.tab("a");
+  const other = row("a", { seat: "a@2", created: "2026-12-30T12:00:00Z" });
+  w.poll([other, B, C, row("d")]);
+  assert.strictEqual(was.disposed, true);
+  assert.strictEqual(w.tab("a"), null);
+  assert.strictEqual(w.run('shellDockOf("a")') || null, null);
+  assert.deepStrictEqual(w.now().panes, ["b*", "d*"]);
+});
+
+test("a page that shows the new session already: the old tab closes, and there is one", () => {
+  const w = three();
+  w.p.ctx.lastSessions = plain([A, B, C, row("d"), AS1, AS2, A2]); // named, and opened, before the seat was read
+  w.open("a2");
+  const was = w.tab("a");
+  w.poll([A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual([was.disposed, w.now().panes.join(" ").split("a2").length - 1, w.tab("a")], [true, 1, null]);
+});
+
+// --- Restart, pressed on this page (app.js restartSessionRun) -------------------------------------------------------
+
+function restarts(w) {
+  w.run("var ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), replyDrafts = new Map(), keysSeq = 0;"
+    + "endedMark = () => {}; restartNotice = () => ''; escOwnedBy = (el) => !!el && el !== document.body && !el.isButton;");
+  for (const n of ["keysHeld", "restartSessionRun"]) w.run(fnSource("app.js", n));
+  let answer = null;
+  w.p.ctx.postSessionAction = () => new Promise((r) => { answer = (ns) => r({ ok: true, json: async () => plain(ns) }); });
+  return async (was, ns, list, listFirst) => {
+    w.p.ctx.refreshSessions = async () => { w.poll(list); };
+    w.p.ctx.__s = plain(was);
+    const done = w.run("restartSessionRun(__s)");
+    await tick();
+    if (listFirst) w.poll(list);
+    answer(ns);
+    await done;
+  };
+}
+
+test("Restart: one terminal, in its place, with the keyboard, whether the answer or a list is here first", async () => {
+  for (const listFirst of [false, true]) {
+    const w = three();
+    w.open("a");
+    const was = w.now(), tab = w.tab("a");
+    await restarts(w)(A, A2, [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")], listFirst);
+    assert.deepStrictEqual(w.now(), renamed(was, { a: "a2" }), listFirst ? "list first" : "answer first");
+    assert.deepStrictEqual([w.tab("a2") === tab, plain(tab.went)], [true, ["take a2", "on"]]);
+    assert.strictEqual(w.p.st.focused.at(-1), "a2");
+  }
+});
+
+test("Restart of a docked shell keeps it docked, in front and with the keyboard", async () => {
+  const w = three();
+  w.open("a");
+  w.cell().activateShell("as2");
+  const was = w.now();
+  await restarts(w)(AS2, again(AS2, "as9"), [A, B, C, row("d"), AS1, again(AS2, "as9")]);
+  assert.deepStrictEqual(w.now(), renamed(was, { as2: "as9" }));
+  assert.strictEqual(w.p.st.focused.at(-1), "as9");
+});
+
+test("Restart pressed on a terminal another page had taken over connects here; a poll does not", async () => {
+  const w = three();
+  w.tab("a").parked = true;
+  w.poll([A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual(plain(w.tab("a2").went), ["take a2", "on"], "goOn leaves it parked (sessionterm.test.js)");
+  const x = three();
+  x.tab("a").parked = true;
+  await restarts(x)(A, A2, [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual(plain(x.tab("a2").went), ["take a2", "on", "retry"]);
+});
+
+test("Restart from a row, with no terminal open, opens the new session", async () => {
+  const w = boot(storage(), [A, B]);
+  w.open("b");
+  await restarts(w)(A, A2, [A2, B]);
+  assert.deepStrictEqual(w.now().panes, ["b*", "a2*"]);
+});
+
+test("the phone: the session on screen goes on there", () => {
+  const w = boot(storage(), [A, B, AS1], { cap: 1, phone: true });
+  w.open("b");
+  w.open("a");
+  const tab = w.tab("a");
+  w.poll([A2, B2, of(AS1, "a2")]);
+  assert.deepStrictEqual([w.tab("a2") === tab, w.now().keys, w.now().panes], [true, "a2", ["b2 a2*"]]);
+});

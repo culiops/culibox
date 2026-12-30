@@ -223,8 +223,10 @@ function shellRuns(s) {
 function keptMembers(st, pid, sessions) {
   const linked = [];
   const busy = new Set();
+  const p = (sessions || []).find((s) => s && s.id === pid);
   for (const s of sessions || []) {
     if (!s || typeof s.id !== "string" || s.parent_id !== pid || !shellRuns(s)) continue;
+    if (p && p.seat && s.parent_seat && p.seat !== s.parent_seat) continue; // that number is another session's now
     linked.push(s.id);
     if (s.attached === true) busy.add(s.id);
   }

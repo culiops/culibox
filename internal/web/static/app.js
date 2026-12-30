@@ -383,6 +383,22 @@ function drawerBack(files, went) {
   if (sid !== here) syncFocusedTree(); else dockTakeKeys();
 }
 
+// drawerRefTook: `f` is what drawerAside returned (null, or true after a reload); a session it names goes on as `to`.
+function drawerRefTook(f, from, to) {
+  if (!f || f === true) return;
+  for (const k of ["sid", "full", "off"]) if (f[k] === from) f[k] = to || null;
+}
+
+// drawerTook: session `from` goes on as `to` (sessionseat.js): the dock that shows it, its Full mode, and the reply being typed to it.
+function drawerTook(from, to) {
+  if (drawerState.sessionId === from) drawerState = { open: drawerState.open, sessionId: to || null, pinned: !!to && !!drawerState.pinned };
+  drawerRefTook(drawerHeld, from, to);
+  if (dockFullAt === from) dockFullAt = to || null;
+  if (dockFullLeft === from) dockFullLeft = to || null;
+  if (dockFullFrom === from) dockFullFrom = to || null;
+  seatMoveMap(replyDrafts, from, to);
+}
+
 // drawerHold: Files stays out of the way until drawerBackLate, or until something is maximized over it, which takes it over
 // (drawerAside). `files`: what a maximize that has just ended had hidden; null: Files as it is now. `off`: drawerAside's.
 function drawerHold(files, off) {
@@ -2645,7 +2661,6 @@ async function restartNeedsCopy(s, refusal) {
 async function restartSessionRun(s, action = "restart") {
   endedMark(endedByMe, s.id, Date.now()); // the old session leaves on purpose
   const typingAt = keysHeld();
-  const draft = replyDrafts.get(s.id); // now: a poll may see the old session gone (pruneKept) before the answer is here
   let res;
   try { res = await postSessionAction(s.id, action, ACTION_SLOW_TIMEOUT_MS); }
   catch (e) { endedByMe.delete(s.id); throw e; }
@@ -2706,19 +2721,14 @@ async function restartSessionRun(s, action = "restart") {
   }
   restartedByMe.add(s.id); // the mark ends when a poll sees this id live again
   const ns = await res.json();
-  const wasDocked = !!dockHolding(s.id) && !mobileActive(window.innerWidth); // a docked shell comes back docked
-  shellDockRename(s.id, ns.id); // a restarted parent keeps its dock's side, size and Hide (#431)
-  const typed = replyDrafts.has(s.id) ? replyDrafts.get(s.id) : draft; // with use-saved-token the session was still there to type in
-  replyDrafts.delete(s.id);
-  if (typed) { replyDrafts.set(ns.id, typed); keptNew.add(ns.id); } // and the reply that was being typed
   const old = terminalTabFor(s.id);
   let at = typingAt(old && old.el);
-  const pane = cells.find((c) => old && c.activeTab === old);
-  if (pane && pane.el.contains(document.activeElement)) document.activeElement.blur(); // or the next tab of the pane gets the keyboard meanwhile
-  closeTerminal(s.id);
+  seatTook(ns); // its tab, its dock and all that was kept for it go on with the new one, in their place (sessionseat.js); or a poll was first
+  const tab = terminalTabFor(ns.id);
+  if (tab && tab.status() === "taken over") tab.retryNow(); // another page had the old one; the new one was asked for here
   await refreshSessions();
-  at = typingAt() || at;
-  if (!(wasDocked && dockShellBesideParent(ns))) openTerminal(ns.id, ns.name);
+  at = typingAt(tab && tab.el) || at;
+  openTerminal(ns.id, ns.name);
   keysBack(at);
   const note = restartNotice(ns);
   if (note) showToast(note);
@@ -3838,16 +3848,12 @@ function keysBack(at) {
   at.focus({ preventScroll: true });
 }
 
-// keptNew: ids a restart has just given. A list that was asked for before that does not name them yet, which is no end.
-const keptNew = new Set();
-
 // pruneKept: what a session was left with (its half-typed reply, what its files, its tree and its Changes list showed) goes when the
 // list no longer names it. A stopped session and an ended one are still named, and keep theirs. An empty list drops nothing: it is what
 // a page has before its first poll.
 function pruneKept() {
   if (!lastSessions.length) return;
   const live = new Set(lastSessions.map((s) => s.id));
-  for (const id of keptNew) if (live.has(id)) keptNew.delete(id); else live.add(id);
   for (const id of [...replyDrafts.keys()]) if (!live.has(id)) replyDrafts.delete(id);
   dockLeftPrune(live);
   ftLeftPrune(live);
@@ -4771,8 +4777,11 @@ async function refreshSessionsRun() {
   // must not tear down the form mid-keystroke.
   const holdList = () => editing || replyFocused || storeUnlockFocused();
   let sessions;
-  try { sessions = await api("/api/sessions", { signal: deadlineSignal(SESSIONS_DEADLINE_MS) }); }
-  catch (e) {
+  try {
+    sessions = await api("/api/sessions", { signal: deadlineSignal(SESSIONS_DEADLINE_MS) });
+    // It was asked for before a restart this page knows of already: once more, or the page would go back to the old session.
+    if (typeof seatListOld === "function" && Array.isArray(sessions) && seatListOld(sessions)) sessions = await api("/api/sessions", { signal: deadlineSignal(SESSIONS_DEADLINE_MS) });
+  } catch (e) {
     // R27: on the desktop, once a list has loaded, a failed poll keeps the last-known rows (the banner says "the list
     // below is from then"; sess-stale marks them). Before the first list, and always on the phone, the "Error: ..." line.
     const keepRows = sessionsLoaded && !mobileActive(window.innerWidth);
@@ -4787,6 +4796,7 @@ async function refreshSessionsRun() {
   sysPollOk();
   lastSessions = sessions;
   sessionsLoaded = true;
+  if (typeof seatSync === "function") seatSync(lastSessions); // before anything below reads what is kept by session id
   noteReturns(lastSessions);
   if (typeof chOnSessions === "function") chOnSessions(lastSessions); // a return that ended moves the Came home count
   if (typeof psOnSessions === "function") psOnSessions(); // a session that ended is a past one

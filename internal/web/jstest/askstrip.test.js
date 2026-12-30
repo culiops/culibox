@@ -499,7 +499,7 @@ test("what a session was left with goes when the list no longer names it: never 
   const p = page();
   const said = [];
   Object.assign(p.box, { dockLeftPrune: (l) => said.push(["dock", ...l]), ftLeftPrune: (l) => said.push(["tree", ...l]), dkcTopsPrune: (l) => said.push(["changes", ...l]) });
-  vm.runInContext("var keptNew = new Set();\n" + fnSrc(read("app.js"), "pruneKept"), p.box);
+  vm.runInContext(fnSrc(read("app.js"), "pruneKept"), p.box);
   for (const id of ["s1", "stopped", "ended", "gone"]) {
     const { input } = composer(p, { ...TURN, id });
     input.value = "for " + id;

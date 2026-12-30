@@ -291,6 +291,17 @@ function ftLeftPrune(live) {
   for (const k of [...ftLefts.keys()]) if (k.startsWith("sess:") && !live.has(k.slice(5))) ftLefts.delete(k);
 }
 
+// ftTook: session `from` goes on as `to` (sessionseat.js): the tree that follows it stays as it is, and so does the one it was left with.
+function ftTook(from, to) {
+  const was = "sess:" + from, key = (k) => (k && to && ftKeySess(k) === was ? "sess:" + to + k.slice(was.length) : k);
+  lastSyncedKey = key(lastSyncedKey);
+  ftFollowKeySeen = key(ftFollowKeySeen);
+  const left = ftLefts.get(was);
+  if (!left) return;
+  ftLefts.delete(was);
+  if (to && !ftLefts.has("sess:" + to)) ftLefts.set("sess:" + to, Object.assign({}, left, { key: key(left.key) }));
+}
+
 // ftFileShown: the dock's file last revealed in the tree (dockreveal.js), null for none.
 function ftFileShown() { return typeof dockRevealLast === "function" ? dockRevealLast() : null; }
 let ftExpanded = new Set();     // absolute dir paths the user has opened; see treestate.js

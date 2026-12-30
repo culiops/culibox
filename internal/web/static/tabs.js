@@ -186,6 +186,53 @@ function shellDockRename(from, to) {
 
 window.addEventListener("pagehide", () => { if (shellDocksDirty.size) shellDocksSaveNow(); });
 
+// --- a session that goes on under a new id (sessionseat.js, #495) -------------
+// tabsTook renames, for each move; tabsTookShow then draws the panes once, connects the tabs to the new sessions and closes the ones that
+// have none: `gone` when the number is another session's now, or the new session has a tab of its own on this page already.
+let tabsTaken = { on: [], gone: [] };
+
+function tabsTook(from, to, s) {
+  if (restoring) seatLayoutTook(bootLayout, from, to); // read before the list was here
+  for (const [pid, st] of [...shellDocks]) shellDockPut(pid, seatDockTook(st, from, to));
+  if (to) shellDockRename(from, to); else shellDockPut(from, null);
+  if (maxInfo) for (const f of [maxInfo.files, maxInfo.pane && maxInfo.pane.files]) drawerRefTook(f, from, to);
+  const tab = terminalTabFor(from);
+  const on = !!tab && !!to && !terminalTabFor(to);
+  for (const c of cells) {
+    if (!to) break;
+    for (const t of c.dockTabs.values()) if (t._dockOf === from) t._dockOf = to;
+    if (on && c.dockTabFor(from) === tab) c.dockTabs = new Map([...c.dockTabs].map(([id, t]) => [t === tab ? to : id, t]));
+  }
+  if (on) tab.take(to, s);
+  if (tab) (on ? tabsTaken.on : tabsTaken.gone).push(tab);
+}
+
+function tabsTookShow() {
+  const { on, gone } = tabsTaken;
+  tabsTaken = { on: [], gone: [] };
+  for (const tab of gone) {
+    const c = cells.find((x) => x.tabs.includes(tab) || x.dockTabFor(tab.id) === tab);
+    if (c && c.tabs.includes(tab)) c.closeTab(tab); else if (c) c.removeShell(tab.id);
+  }
+  for (const tab of on) tab.goOn();
+  for (const c of cells) {
+    if (![...c.tabs, ...c.dockTabs.values()].some((t) => on.includes(t))) continue;
+    if (on.includes(c.activeTab) && tabWaits(c.activeTab)) { // it waits for an answer already: its shell's half and its view do not stay over it
+      if (halfOf(c) === "shell") maxEnd();
+      c.view = "terminal";
+    }
+    c.renderBar();
+    c._syncView();
+    c.syncDockBar();
+    c.syncShells();
+  }
+  if (!on.length) return;
+  syncFocusedTree();
+  renderSteerRail();
+  if (typeof syncSelectedRow === "function") syncSelectedRow();
+  scheduleSaveLayout();
+}
+
 // gridCols → columns/rows the grid uses, derived from the live cell count.
 function gridCols() { return Math.min(Math.max(cells.length, 1), 4); }
 
