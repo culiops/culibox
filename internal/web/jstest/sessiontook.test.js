@@ -678,6 +678,17 @@ test("Restart was pressed here: a shell that another page had before stays there
   assert.deepStrictEqual(["as7", "b2", "as2"].map((id) => [plain(w.tab(id).went), !!w.tab(id).parked]), [[["take as7", "on"], true], [["take b2", "gave way"], true], [[], false]]);
 });
 
+test("Restart was pressed here: shells that kept running on the other page stay there, and so does a session it has started again since", async () => {
+  const w = three();
+  w.poll(THERE); // the other page started a again; the person works there
+  const A3 = again(A2, "a3"), kept = (s) => Object.assign({}, s, { parent_id: "a3" });
+  await restarts(w)(A2, A3, [A3, B, C, row("d"), kept(S1), kept(S2)]);
+  assert.deepStrictEqual(["a3", "as7", "as8"].map((id) => plain(w.tab(id).went).at(-1)), ["retry", "gave way", "gave way"]);
+  const x = three();
+  await restarts(x)(A, A2, [again(A2, "a3", { attached: true }), B, C, row("d"), of(AS1, "a3"), of(AS2, "a3")]);
+  assert.deepStrictEqual(plain(x.tab("a3").went), ["take a2", "on", "take a3", "gave way"]);
+});
+
 test("Resume was pressed here: its terminal is this page's, whoever was faster", async () => {
   const list = [THERE[0], B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
   for (const listFirst of [false, true]) {
