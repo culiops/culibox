@@ -559,8 +559,8 @@ socket, `<data directory>/broker/cli/s`, under the same 103-byte cap. Values
 from the store come through CuliBox, which holds the Keychain key, as for
 sessions. Without a box layer (no colima or Docker), the broker runs for Host
 sessions and `culibox env` only and opens no TCP port. The page's AWS sign-in
-works there, and a write window is refused, because write windows need boxes:
-``write windows need boxes, which do not work on this computer; run `culibox doctor` to see why``.
+works there. The page offers no write window there, and a request for one
+through the API is refused: write windows need boxes.
 
 When a Host session uses this machine's login for a kind (GitHub or AWS),
 CuliBox sets and strips nothing for that kind. So `osxkeychain`, a
@@ -581,8 +581,9 @@ with the default its Host lines show), pick "your login" for the kind, or send
 remotes over HTTPS through the binding, so a push that relies on an SSH key
 needs "your login" too.
 Bindings on Host, and your own login on Host, have not been verified on a
-Mac yet (see the Mac test guide, sections 31 and 47). Neither have
-`culibox env`, the helpers without `node`, and the broker without a box layer.
+Mac yet (see the Mac test guide, sections 31 and 47). `culibox env`, the
+helpers without `node` and the broker without a box layer have not been
+verified on a Mac either.
 
 ### In-place guard
 

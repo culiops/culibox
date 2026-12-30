@@ -1,6 +1,6 @@
 # Static tokens for agents
 
-Some services have no short-lived credential to mint: Grafana service-account tokens, Sentry auth tokens, Atlassian API tokens, a GitHub personal access token. A profile (a project) can bind **static token entries** that you define once, on the Credentials screen. The agent gets a token only for one command at a time, through a small wrapper, `agentbox-env`. In a box, the box's egress is opened to exactly the hosts the entry names. A project with tokens can be saved as Host (`runtime: "host"`) and then opens there; one saved as Box can still be started on Host (from New session, or the API with `host_drops_bindings: true`). On Host the tokens are the default credentials, not a limit: `agentbox-env` fetches each token per command through the broker, and the token is never put in the session's environment, but the agent keeps your full access to this machine, and any process of yours can ask the broker while the session lives. A script outside a session can get them with [`culibox env`](#in-a-script-without-a-session). Egress entries do not apply on Host, and token MCP servers start through the wrapper. Host needs no `node`: the wrapper runs the `culibox` program. On macOS a boxed session goes through the websites list like on Linux (the list and the token wrapper are both verified on a Mac; see [docs/MACOS.md](MACOS.md#every-box)).
+Some services have no short-lived credential to mint: Grafana service-account tokens, Sentry auth tokens, Atlassian API tokens, a GitHub personal access token. A profile (a project) can bind **static token entries** that you define once, on the Credentials screen. The agent gets a token only for one command at a time, through a small wrapper, `agentbox-env`. In a box, the box's egress is opened to exactly the hosts the entry names. A project with tokens can be saved as Host (`runtime: "host"`) and then opens there; one saved as Box can still be started on Host (from New session, or the API with `host_drops_bindings: true`). On Host the tokens are the default credentials, not a limit: `agentbox-env` fetches each token per command through the broker, and the token is never put in the session's environment, but the agent keeps your full access to this machine, and any process of yours can ask the broker while the session lives, and, for a project saved as Host, through `culibox env` at any other time the store is open (a token from a file or an environment variable: whenever CuliBox runs). A script outside a session can get them with [`culibox env`](#in-a-script-without-a-session). Egress entries do not apply on Host, and token MCP servers start through the wrapper. Host needs no `node`: the wrapper runs the `culibox` program. On macOS a boxed session goes through the websites list like on Linux (the list and the token wrapper are both verified on a Mac; see [docs/MACOS.md](MACOS.md#every-box)).
 
 ## What this does and does not protect against
 
@@ -160,7 +160,7 @@ culibox env [-project NAME] [-config PATH] TOKEN [TOKEN...] -- COMMAND [ARGS...]
 
 It asks the running CuliBox for the named tokens and then replaces itself with `COMMAND`. The tokens and their `config_env` are in the environment of that process, and of what it starts. Ctrl-C, the exit code and the process id are the command's own, and so are the signals sent to it. No shell runs in between, so wrap a command that uses `$VAR` in `sh -c '...'`. All tokens or none: nothing runs when one is refused or two set the same variable. Flags go before the first token, and one call takes at most 16 tokens. It prints no value and has no list command; the names are on the project page.
 
-**Signals that the caller ignores.** Of those, only HUP, INT and the terminal stop signals (TSTP, TTIN, TTOU) stay ignored in the command, so `nohup` works. The others do not: TERM has its usual effect again. To ignore TERM, set the trap inside the command:
+**If the program that starts `culibox env` ignores some signals**, only HUP, INT and the terminal stop signals (TSTP, TTIN, TTOU) stay ignored in the command, so `nohup` works. The others do not: TERM has its usual effect again. To ignore TERM, set the trap inside the command:
 
 ```sh
 culibox env example-llm -- sh -c 'trap "" TERM; exec ./report.sh'
@@ -184,7 +184,7 @@ Only a project saved as Host (`runtime: "host"`) gives tokens, and only the ones
 
 **Run it as the user that runs CuliBox.** It does not use a socket that belongs to another user, and root is no exception, so a root cron job gets nothing: run the job as that user. It waits at most 60 s for the reply, on macOS also while a Keychain prompt is on screen.
 
-**Your project files.** `culibox env` gets no token when CuliBox could not read `profiles.json` as it started, until the file is fixed and CuliBox is restarted. A hand edit of `profiles.json` or `config.json` counts after a restart, for `culibox env` too.
+**Your project files.** Outside a session, `culibox env` gets no token when CuliBox could not read `profiles.json` as it started, until the file is fixed and CuliBox is restarted. A hand edit of `profiles.json` or `config.json` counts after a restart, for `culibox env` too.
 
 **Exit codes.**
 
@@ -245,8 +245,8 @@ A key that you moved into CuliBox can still be set in an old place. `agentbox-en
 - **Where it looks:** the startup files of sh, bash, zsh and fish in your home folder; the files they load by a plain path, two levels down; `~/.config/environment.d/*.conf`; `.env`, `.env.local` and `.envrc` in the project's folder; and CuliBox's own environment.
 - **What it shows:** the variable, the file and the line, with **Copy** for the path and line. No value is returned, logged or kept. Only this page's signed-in browser can ask, not a device token.
 - **CuliBox edits none of these files.** You delete the line.
-- **What it says it could not read.** A file it cannot read is named as `could not be read`. Only plain files are read, up to 1 MiB each and 64 files; past a limit the page says there is more than CuliBox reads.
-- **What a clean answer does not mean.** It reads lines and runs nothing. It does not see a variable set by a command, a loop or `env`, an assignment after `{`, `(` or a pipe on the same line, a file loaded through a variable other than `HOME`, or a place outside the list above.
+- **What it says it could not read.** A file it cannot read is named as `could not be read`. Only plain files of up to 1 MiB are read; a larger one is named the same way. Past 64 files the page says there is more than CuliBox reads, and it says so too past 200 lines found or 1024 different paths in load lines.
+- **What a clean answer does not mean.** It reads lines and runs nothing. Among what it does not see: a variable set by a command, a loop or `env`, an assignment after `{`, `(` or a pipe on the same line, a file loaded through a variable other than `HOME`, or a place outside the list above.
 - A variable that a token defined in CuliBox reads its value from is that token's source, not a copy, and is not searched for. GitHub and AWS logins are not looked for.
 
 It looks each time you open the project page. It does not watch the files.
