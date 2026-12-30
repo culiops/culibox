@@ -74,7 +74,7 @@ func (m *Manager) ResumePast(p pastsessions.Place, id string, form *PastChoice, 
 			spec.HostDropsAck = spec.Runtime == config.RuntimeHost
 			return m.spawnResume(spec, plan)
 		}
-		s, _, err := m.restartCounted(it.SessionID, "", actor, &restartPick{id: id, plan: plan, replies: replies})
+		s, _, err := m.restartCounted(it.SessionID, nil, actor, &restartPick{id: id, plan: plan, replies: replies})
 		switch {
 		case errors.Is(err, ErrRestarting):
 			return nil, ErrConversationBusy

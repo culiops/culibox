@@ -73,12 +73,11 @@ function notesLoad(sids) {
 }
 
 // notesTook: session `from` goes on as `to` (sessionseat.js, which has moved what is stored; drawn by its seatShow): its notes, a note box
-// that was open, and whether its sent notes are drawn. The lines were not read back from the open tabs: that is due with the save.
+// that was open, and whether its sent notes are drawn.
 function notesTook(from, to) {
   if (ntStore) {
     seatMoveMap(ntStore, from, to);
-    for (const sid of [from, to]) if (sid) ntDirty.add(sid);
-    ntSchedule();
+    seatDirtyTook(ntDirty, from, to);
   }
   seatMoveMap(ntShowSent, from, to);
   for (const [k, d] of [...ntDrafts]) {

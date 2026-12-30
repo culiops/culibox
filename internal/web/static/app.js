@@ -2728,7 +2728,7 @@ async function restartSessionRun(s, action = "restart") {
   if (tab && tab.status() === "taken over") tab.retryNow(); // another page had the old one; the new one was asked for here
   await refreshSessions();
   at = typingAt(tab && tab.el) || at;
-  openTerminal(ns.id, ns.name);
+  if (!tab || !showAsIs(tab)) openTerminal(ns.id, ns.name);
   keysBack(at);
   const note = restartNotice(ns);
   if (note) showToast(note);

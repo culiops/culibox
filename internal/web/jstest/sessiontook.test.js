@@ -16,6 +16,11 @@ function storage() {
   return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
 }
 
+// What the page says on console.error: seatTry goes on after a part that fails, so a test would pass on a page that did half of it.
+const errors = [];
+test.afterEach(() => { assert.deepEqual(errors.splice(0), []); });
+const said = Object.assign({}, console, { error: (...a) => { errors.push(a.map((x) => (x && x.stack) || String(x)).join(" ")); } });
+
 const T0 = Date.parse("2026-12-30T08:00:00Z");
 const row = (id, over) => Object.assign({ id, name: id, activity: "working", need: "", claude: true, seat: id + "@1", created: new Date(T0).toISOString() }, over);
 const shell = (id, of, over) => row(id, Object.assign({ claude: false, activity: "idle", parent_id: of, parent_seat: of + "@1" }, over));
@@ -28,10 +33,10 @@ const of = (s, p) => Object.assign({}, s, { parent_id: p });
 // boot: a page loaded on `ls` with the session list `list`, as app.js's restoreBoot does it. poll(list): the next list.
 function boot(ls, list, opts) {
   const o = opts || {};
-  const p = page({ localStorage: ls, setTimeout: () => 1, clearTimeout() {} }, { before: BEFORE });
+  const p = page({ console: said, localStorage: ls, setTimeout: () => 1, clearTimeout() {} }, { before: BEFORE });
   const files = addFiles(p, { width: 1600 });
   p.ctx.drawerStorage = () => ls;
-  p.run("TerminalTab.prototype.onShow = function () { this.grabFocus(); };");
+  p.run("TerminalTab.prototype.onShow = function () { this.grabFocus(); }; var replyDrafts = new Map();");
   const poll = (l) => { p.ctx.lastSessions = plain(l); p.run("seatSync(lastSessions)"); };
   p.run("cap = " + (o.cap || 4));
   if (o.phone) p.phone();
@@ -98,6 +103,7 @@ test("a reload after the restart shows what a page that stayed open shows, also 
   }
 });
 
+const ASKS = { activity: "waiting", need: "resume", attention: "block" };
 const stop = (s, over) => Object.assign({}, s, { exited: true, status: "exited", activity: "stopped", stopped: true, need: "" }, over);
 const LIST2 = [A2, B2, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
 
@@ -187,6 +193,110 @@ test("a shell's half that came back gives way when its agent asks for the first 
   y.poll(list(asks));
   y.run("keptAsk()");
   assert.strictEqual(y.now().half, ",shell,");
+});
+
+test("a pane that a page load maximized while the others were stopped gives way to the first question of one of them", () => {
+  const list = (b) => [A2, Object.assign({}, B2, b), C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  const load = (how) => {
+    const ls = storage(), w = three(ls);
+    w.open("a");
+    if (how === "pane") w.run("toggleMax(focusedCell)"); else w.toggle(how);
+    w.flush();
+    return boot(ls, [A, B, C, row("d"), AS1, AS2].map((s) => stop(s)));
+  };
+  const ask = (x, b) => { x.poll(list(b)); x.run("keptAsk()"); return x.now().max; };
+  for (const how of ["pane", "agent", "shell"]) {
+    const x = load(how);
+    assert.strictEqual(ask(x), 1, how);
+    assert.strictEqual(ask(x, ASKS), null, how + ": b2 is on the screen");
+    // The page was loaded while b ran, and did not wait: a question that comes later is said beside the panes, as always.
+    const ls = storage(), z = three(ls);
+    z.open("a");
+    if (how === "pane") z.run("toggleMax(focusedCell)"); else z.toggle(how);
+    z.flush();
+    assert.strictEqual(ask(boot(ls, [A, B, C, row("d"), AS1, AS2]), ASKS), 1, how + ", loaded while it ran");
+    // Made by hand since: the person's own.
+    const y = load(how);
+    ask(y);
+    y.run("maxEnd(true); toggleMax(cells[1])");
+    assert.strictEqual(ask(y, ASKS), 1, how + ", by hand");
+  }
+});
+
+test("Files in Full mode gives way to the first question too, and only to that one", () => {
+  const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.files.full(true);
+  const ask = (a) => { w.poll(list(a)); w.run("keptAsk()"); return [w.files.open, w.files.mode()]; };
+  assert.deepStrictEqual(ask(), [true, "full"]);
+  assert.deepStrictEqual(ask(ASKS), [true, ""], "beside the terminal");
+  w.files.full(true);
+  assert.deepStrictEqual(ask(ASKS), [true, "full"], "by hand");
+});
+
+test("the keyboard is still where the person types after the panes are drawn again", () => {
+  const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  w.open("a");
+  w.toggle("shell");
+  // As in a browser: an element that is moved in the page loses the keyboard.
+  const c = w.run("cells[1]"), doc = w.p.doc, shell = w.tab("as2").el;
+  const put = c.body.replaceChildren.bind(c.body);
+  let moved = 0;
+  c.body.replaceChildren = (...kids) => { if (doc.activeElement === shell) { moved++; doc.activeElement = doc.body; } return put(...kids); };
+  shell.focus = () => { doc.activeElement = shell; };
+  shell.focus();
+  w.poll(list());
+  assert.strictEqual(doc.activeElement, shell, "the names changed");
+  w.poll(list(ASKS));
+  w.run("keptAsk()");
+  assert.deepStrictEqual([w.now().half, moved > 0, doc.activeElement === shell], [",,", true, true]);
+});
+
+test("another page of the browser that only polls stores nothing over what this one has", () => {
+  const ls = storage(), list = [A, B, C, row("d"), AS1, AS2], after = [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  const other = boot(ls, list); // open in the background since before
+  other.open("a");
+  other.flush();
+  const w = three(ls);
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.flush();
+  w.poll(after);
+  w.flush();
+  const kept = [...ls.m];
+  const armed = () => other.run("[unsaved, saveTimer !== null, shellDocksDirty.size, dockUnsaved]");
+  assert.deepStrictEqual(plain(armed()), [false, false, 0, false], "nothing of its own to store");
+  other.poll(after);
+  assert.deepStrictEqual(plain(armed()), [false, false, 0, false], "nor after the list");
+  assert.deepStrictEqual([...ls.m], kept);
+  // A question in it, while nobody looks at it: what it draws for that is not stored either.
+  other.run("toggleHalf(focusedCell, 'shell')");
+  other.flush();
+  other.p.doc.hidden = true;
+  other.poll([Object.assign({}, A2, ASKS), ...after.slice(1)]);
+  other.run("cells[0].activeTab._kept = true; keptAsk()");
+  assert.deepStrictEqual([other.now().half, plain(armed())], ["", [false, false, 0, false]]);
+});
+
+test("what this page had not stored yet is stored under the new number", () => {
+  const ls = storage(), after = [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  const w = three(ls);
+  w.open("a");
+  w.cell().setDockRatio(0.4);
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  assert.strictEqual(w.run("unsaved"), true);
+  w.poll(after);
+  assert.deepStrictEqual(plain(w.run("[unsaved, dockUnsaved, [...shellDocksDirty].sort()]")), [true, true, ["a", "a2"]]); // by a timer, or when the page goes
+  w.flush();
+  const x = boot(ls, after);
+  assert.deepStrictEqual(x.now(), w.now());
+  assert.match(x.now().docks[1], /right 0.4/);
+  assert.match(ls.getItem("agent-box:dockTabs"), /"a2":.*a\.go/);
+  for (const k of ["agent-box:layout", "agent-box:shellDocks", "agent-box:dockTabs"]) assert.doesNotMatch(ls.getItem(k), /"a"/, k);
 });
 
 test("a pane with tabs behind the front one keeps their order, and the one in front", () => {
@@ -304,7 +414,7 @@ test("a page that shows the new session already: the old tab closes, and there i
 // --- Restart, pressed on this page (app.js restartSessionRun) -------------------------------------------------------
 
 function restarts(w) {
-  w.run("var ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), replyDrafts = new Map(), keysSeq = 0;"
+  w.run("var ACTION_SLOW_TIMEOUT_MS = 1, endedByMe = new Map(), restartedByMe = new Set(), keysSeq = 0;"
     + "endedMark = () => {}; restartNotice = () => ''; escOwnedBy = (el) => !!el && el !== document.body && !el.isButton;");
   for (const n of ["keysHeld", "restartSessionRun"]) w.run(fnSource("app.js", n));
   let answer = null;
@@ -330,6 +440,47 @@ test("Restart: one terminal, in its place, with the keyboard, whether the answer
     assert.deepStrictEqual([w.tab("a2") === tab, plain(tab.went)], [true, ["take a2", "on"]]);
     assert.strictEqual(w.p.st.focused.at(-1), "a2");
   }
+});
+
+test("Restart of the agent gives it the keyboard, also when the shell beside it had it", async () => {
+  const w = three();
+  w.open("a");
+  w.cell().activateShell("as2");
+  assert.strictEqual(w.now().keys, "as2");
+  await restarts(w)(A, A2, [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")]);
+  assert.deepStrictEqual([w.now().keys, w.p.st.focused.at(-1)], ["a2", "a2"]);
+});
+
+test("Restart leaves what is on the pane: a half that fills it, and Activity", async () => {
+  const list = [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  for (const listFirst of [false, true]) {
+    for (const half of ["agent", "shell"]) {
+      const w = three();
+      w.open("a");
+      w.toggle(half);
+      const was = w.now();
+      await restarts(w)(A, A2, list, listFirst);
+      assert.deepStrictEqual(w.now(), renamed(was, { a: "a2" }), half);
+      assert.strictEqual(w.p.st.focused.at(-1), half === "agent" ? "a2" : "as2");
+    }
+    const w = three();
+    w.open("a");
+    w.run('openPaneView("a", "activity")');
+    await restarts(w)(A, A2, list, listFirst);
+    assert.strictEqual(w.run("cells[1].view"), "activity");
+    // It waits for an answer: its terminal is what to see.
+    const x = three();
+    x.open("a");
+    x.toggle("shell");
+    await restarts(x)(A, A2, [Object.assign({}, A2, ASKS), ...list.slice(1)], listFirst);
+    assert.deepStrictEqual([x.now().half, x.p.st.focused.at(-1)], [",,", "a2"]);
+  }
+  // Behind another pane that fills the screen: it is opened, as from its row.
+  const y = three();
+  y.open("b");
+  y.run("toggleMax(focusedCell)");
+  await restarts(y)(A, A2, list);
+  assert.deepStrictEqual([y.now().max, y.now().keys], [null, "a2"]);
 });
 
 test("Restart of a docked shell keeps it docked, in front and with the keyboard", async () => {
@@ -364,7 +515,10 @@ test("the phone: the session on screen goes on there", () => {
   const w = boot(storage(), [A, B, AS1], { cap: 1, phone: true });
   w.open("b");
   w.open("a");
-  const tab = w.tab("a");
+  const tab = w.tab("a"), pic = w.run('new ViewerTab("/tmp/shot.png")'); // a file inside the box (viewer-tab.js)
+  Object.assign(pic, { box: "a", id: "view:box:a:/tmp/shot.png" });
+  w.cell().tabs.push(pic);
   w.poll([A2, B2, of(AS1, "a2")]);
-  assert.deepStrictEqual([w.tab("a2") === tab, w.now().keys, w.now().panes], [true, "a2", ["b2 a2*"]]);
+  assert.deepStrictEqual([w.tab("a2") === tab, w.now().keys, w.now().panes], [true, "a2", ["b2 a2* /tmp/shot.png"]]);
+  assert.deepStrictEqual([pic.box, pic.id], ["a2", "view:box:a2:/tmp/shot.png"], "read from the new session's box");
 });

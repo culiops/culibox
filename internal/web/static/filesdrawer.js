@@ -430,7 +430,6 @@ function dockTook(from, to) {
 
 // dockTookShow: the dock under the new names.
 function dockTookShow() {
-  dockSaveSoon();
   if (drawerState.open === "files") dockShow();
   const sid = drawerDotsSid();
   if (sid) drawerLoadChanged(sid);

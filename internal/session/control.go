@@ -155,7 +155,7 @@ const resumeSkippedNote = "the previous conversation is not in this box's home"
 // spawn_env row carries it, while its host_own_login row keeps naming whoever
 // chose the machine login.
 func (m *Manager) Restart(id, actor string) (*Session, error) {
-	return m.restart(id, "", actor)
+	return m.restart(id, nil, actor)
 }
 
 // restartPick is a Restart that a person asked for by picking a past conversation:
@@ -170,12 +170,11 @@ type restartPick struct {
 // errRowMoved refuses a restartPick whose row goes on with another conversation.
 var errRowMoved = errors.New("session: the row is on another conversation")
 
-// restart is Restart; a non-empty parentOverride replaces the session's
-// ParentID in the new session's spec (a shell coming back under its restarted
-// parent) and lifts the ErrParentStopped refusal, which only guards a shell
-// restarted by itself.
-func (m *Manager) restart(id, parentOverride, actor string) (*Session, error) {
-	ns, _, err := m.restartCounted(id, parentOverride, actor, nil)
+// restart is Restart; `under`, when set, is the session the new one belongs to (a
+// shell coming back under its restarted parent). It lifts the ErrParentStopped
+// refusal, which only guards a shell restarted by itself.
+func (m *Manager) restart(id string, under *Session, actor string) (*Session, error) {
+	ns, _, err := m.restartCounted(id, under, actor, nil)
 	return ns, err
 }
 
@@ -185,7 +184,7 @@ type carried struct{ reopened, failed int }
 
 // restartCounted is restart, also answering for the stopped shells it brought back.
 // pick is nil for a plain Restart.
-func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restartPick) (*Session, carried, error) {
+func (m *Manager) restartCounted(id string, under *Session, actor string, pick *restartPick) (*Session, carried, error) {
 	m.mu.Lock()
 	s := m.sessions[id]
 	var bin, acct string
@@ -193,8 +192,8 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	if s != nil {
 		bin = s.Bin // guarded by m.mu: ResolveBins backfills it post-reconcile
 		acct = s.Account
-		blocked = parentOverride == "" && m.restartBlockedLocked(s) != ""
-		unlink = parentOverride == "" && !blocked && m.parentNotLiveLocked(s)
+		blocked = under == nil && m.restartBlockedLocked(s) != ""
+		unlink = under == nil && !blocked && m.parentNotLiveLocked(s)
 	}
 	m.mu.Unlock()
 	if s == nil {
@@ -218,8 +217,9 @@ func (m *Manager) restartCounted(id, parentOverride, actor string, pick *restart
 	s.restarting = true
 	name, sid, nameAuto, endMode := s.name, s.lastConversationLocked(), !s.nameGiven, s.endMode
 	parent, seat := s.ParentID, s.parentSeat
-	if parentOverride != "" {
-		parent, seat = parentOverride, ""
+	if under != nil {
+		// With its seat: it can have been started again itself by now.
+		parent, seat = under.ID, under.seat
 	} else if unlink {
 		// Nothing alive is left to belong to: the shell opens unlinked, as
 		// handleSpawnShell does, so its exit scan of the folder still runs
@@ -394,7 +394,7 @@ func (m *Manager) reopenShells(parent *Session, actor string) (n carried) {
 		if m.shuttingDown.Load() {
 			break
 		}
-		_, err := m.restart(k.id, parent.ID, actor)
+		_, err := m.restart(k.id, parent, actor)
 		switch {
 		case err == nil:
 			n.reopened++

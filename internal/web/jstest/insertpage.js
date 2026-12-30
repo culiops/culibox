@@ -140,6 +140,7 @@ function page(over, opts) {
   // The header and the dock's bar are markup; the tree and the rail follow focus, which is not what is asked here.
   load(`
     Cell.prototype.renderBar = function () {};
+    Cell.prototype._renderDockBar = function () {};
     Cell.prototype._renderDock = function (shell) {
       if (!this._dockEl) {
         this._dockEl = document.createElement("div");

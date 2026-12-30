@@ -119,7 +119,7 @@ function page(over) {
   const box = Object.assign({
     console, Promise, Set, Map, Object, JSON, Date, document: doc, window: { innerWidth: 1440 },
     showToast: (m, o) => out.toasts.push([m, o]), pendingToast: (m) => { out.pending.push(m); return () => out.pending.push("done"); },
-    openTerminal: (id) => out.opened.push(id), terminalTabFor: () => box.term, term,
+    openTerminal: (id) => out.opened.push(id), terminalTabFor: () => box.term, showAsIs: () => false, term,
     svConnected: () => box.connected, connected: true, insertViewState: () => ({}), insertVisible: () => ({ ok: box.visible }), visible: true, svHoldEnter: () => { out.held++; },
     storeFocusField: () => { out.unlock++; }, openSettings: (t) => out.settings.push(t), closeDrawerFor() {},
     renderSSOBody: () => assert.fail("not a sign-in card"), renderStoreBody: () => assert.fail("not a store card"),

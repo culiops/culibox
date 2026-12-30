@@ -330,3 +330,61 @@ func TestLeftSessionThatRunsHasItsOwnSeat(t *testing.T) {
 		t.Fatalf("%q and %q", got["claude-1"].Seat, got["claude-2"].Seat)
 	}
 }
+
+// Its session is started again once more while the shells beside it are still being
+// reopened: the rest of them belong to the last one.
+func TestShellReopenedUnderASessionReplacedMeanwhile(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+		"claude-1": {Agent: "claude", Cwd: t.TempDir(), Created: at},
+		"bash-1":   {Agent: "bash", Cwd: t.TempDir(), Created: at.Add(time.Minute), ParentID: "claude-1", ParentSeat: seatOf("claude-1", at)},
+	})
+	m := newReconcileManager(t, newFakeBackend(), path)
+	if err := m.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	first, sh := m.sessions["claude-1"], m.sessions["bash-1"]
+	m.mu.Unlock()
+	busy := func(on bool) { sh.mu.Lock(); sh.restarting = on; sh.mu.Unlock() }
+	busy(true) // its turn has not come yet
+	ns, err := m.Restart("claude-1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(ns.ID) })
+	busy(false)
+	s, err := m.restart("bash-1", first, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Kill(s.ID) })
+	moved(t, m, s, ns)
+}
+
+// A shell's record written just after its session was replaced names the old one, which
+// is gone or is kept without a row: the next start finds the session by the seat.
+func TestRecordThatMissedTheHandover(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	seat := seatOf("claude-1", at)
+	for _, left := range []string{"claude-0", "claude-1"} {
+		fb := newFakeBackend()
+		fb.seedLive("bash-1")
+		path := writeSidecar(t, t.TempDir(), map[string]sessionMeta{
+			left:       {Agent: "claude", Cwd: "/w", Created: at, Seat: seat, Left: true},
+			"claude-2": {Agent: "claude", Cwd: "/w", Created: at.Add(time.Minute), Seat: seat},
+			"bash-1":   {Agent: "bash", Cwd: "/w", Created: at.Add(time.Second), ParentID: "claude-1", ParentSeat: seat},
+		})
+		m := newReconcileManager(t, fb, path)
+		if err := m.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.Kill("bash-1") })
+		if got := infoByID(m)["bash-1"]; got.ParentID != "claude-2" || got.ParentSeat != seat {
+			t.Fatalf("%s left: the shell is under %q (%q)", left, got.ParentID, got.ParentSeat)
+		}
+		if md := sidecarEntry(t, path, "bash-1"); md.ParentID != "claude-2" {
+			t.Fatalf("%s left: recorded under %q", left, md.ParentID)
+		}
+	}
+}

@@ -221,3 +221,39 @@ test("every key the page stores under is either moved with a session or known to
   }
   assert.deepStrictEqual(unknown, []);
 });
+
+// Two pages of one browser: both see the restart, one after the other, and what is stored has moved once.
+test("notes: a page that lies behind another one of the browser does not store its own list over the other's", () => {
+  const vm = require("node:vm");
+  const m = new Map();
+  const ls = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
+  const page = () => {
+    const timers = [];
+    const ctx = vm.createContext({ console, localStorage: ls, setTimeout: (f) => timers.push(f), clearTimeout: (i) => { timers[i - 1] = null; },
+      window: { addEventListener() {} }, document: {}, lastSessions: [], selBarAddAction() {} });
+    for (const f of ["sessionseat.js", "notesmodel.js", "editornotes.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8"), ctx, { filename: f });
+    const run = (code) => vm.runInContext(code, ctx);
+    return {
+      run, flush: () => { for (const f of timers.splice(0)) if (f) f(); },
+      poll: (l) => { ctx.lastSessions = JSON.parse(JSON.stringify(l)); run("seatSync(lastSessions); notesLoad(lastSessions.map((s) => s.id))"); },
+      texts: (sid) => JSON.parse(run("JSON.stringify(notesFor(" + JSON.stringify(sid) + ").map((n) => n.text))")),
+    };
+  };
+  const note = (id, text) => JSON.stringify({ id, path: "/w/a.go", rel: "a.go", side: "new", line: 3, quote: "x", text, status: "pending", outdated: false, at: 5 });
+  const before = [row("s1", 0)], after = [row("s4", 60, seatOf("s1", 0))];
+  const a = page(), b = page();
+  b.poll(before);
+  a.poll(before);
+  a.run("ntSet('s1', [" + note("n1", "stored") + "])");
+  a.flush();
+  a.run("ntSet('s1', [" + note("n1", "stored") + "," + note("n2", "not stored yet") + "])");
+  a.poll(after);
+  a.flush();
+  const kept = m.get("agent-box:notes");
+  b.poll(after);
+  b.flush();
+  assert.strictEqual(m.get("agent-box:notes"), kept, "the page behind has nothing to say");
+  const c = page();
+  c.poll(after);
+  assert.deepStrictEqual([c.texts("s4"), c.texts("s1")], [["stored", "not stored yet"], []]);
+});

@@ -549,7 +549,7 @@ func TestRowGoesOnBetween(t *testing.T) {
 	ends(t, s)
 	pick := &restartPick{id: s.givenID, plan: resumePlan{Must: true, From: s.place()}}
 	setSID(s, mustSID)
-	if ns, _, err := r.m.restartCounted(s.ID, "", "web", pick); !errors.Is(err, errRowMoved) || ns != nil {
+	if ns, _, err := r.m.restartCounted(s.ID, nil, "web", pick); !errors.Is(err, errRowMoved) || ns != nil {
 		t.Fatalf("err %v", err)
 	}
 	setSID(s, s.givenID)

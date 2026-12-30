@@ -5555,19 +5555,33 @@ func (m *Manager) Reconcile() error {
 	return nil
 }
 
-// dropOrphanParent clears a record's ParentID when the parent has no record at
-// all, alive or dead, or another session has its id: a stranger must never adopt
-// the shell or end it with itself. A parent that is only stopped keeps its children. The cleared link is
-// persisted.
+// dropOrphanParent clears a record's ParentID when the parent has no record at all,
+// alive or dead, or another session has its id: a stranger must never adopt the shell
+// or end it with itself. A parent that is only stopped keeps its children, and the
+// session that is on its seat now takes them: a shell's record can be written just
+// after its session was replaced, and name the old one. A changed link is persisted.
 func (m *Manager) dropOrphanParent(sc *sidecar, id string, md sessionMeta, meta map[string]sessionMeta, aliveSet map[string]bool) sessionMeta {
 	if md.ParentID == "" {
 		return md
 	}
 	pm, ok := meta[md.ParentID]
-	switch {
-	case ok && (md.ParentSeat == "" || md.ParentSeat == metaSeat(pm, md.ParentID)):
+	named := ok && (md.ParentSeat == "" || md.ParentSeat == metaSeat(pm, md.ParentID))
+	if named && !pm.Left {
 		return md
-	case !ok && aliveSet[md.ParentID]:
+	}
+	for pid, pm := range meta {
+		if md.ParentSeat != "" && pid != id && !pm.Left && metaSeat(pm, pid) == md.ParentSeat {
+			md.ParentID = pid
+			if sc != nil {
+				sc.put(id, md)
+			}
+			return md
+		}
+	}
+	if named {
+		return md
+	}
+	if !ok && aliveSet[md.ParentID] {
 		// An alive parent with no record (orphan-adopted, put in the sidecar after
 		// meta was read) still counts, but nothing says which seat it was on.
 		md.ParentSeat = ""

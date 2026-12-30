@@ -151,6 +151,12 @@ function seatMoveMap(m, from, to) {
   return true;
 }
 
+// seatDirtyTook: `dirty` is the Set of the sessions whose things this page changed and has not stored yet. What was stored has moved
+// already (seatStored), perhaps for another page of the browser that has written since: so a page stores only what it had not.
+function seatDirtyTook(dirty, from, to) {
+  if (to && dirty.has(from)) dirty.add(to); // `from` stays: nothing is left stored under it
+}
+
 // seatIdsTook: a list of ids, `from` in its place as `to`, or out of it. The list itself when it does not hold `from`.
 function seatIdsTook(ids, from, to) {
   if (!Array.isArray(ids) || !ids.includes(from)) return ids;
@@ -295,7 +301,8 @@ function seatList(sessions, ns) {
 }
 
 // sessionTook: session `from` goes on as `to` (`s`, its record), in everything the page keeps; `to` "" (and no `s`): what is kept goes.
-// Names only: nothing is drawn, connected or closed before seatShow, when every part of the page has the new one.
+// Names only: nothing is drawn, connected or closed before seatShow, when every part of the page has the new one. And nothing is stored
+// but by seatStored: every page of the browser gets here, and one that lies behind the others would write what it has over theirs.
 function sessionTook(from, to, s) {
   seatStored(seatStorage(), from, to);
   if (typeof drawerTook === "function") seatTry(drawerTook, from, to, s);
@@ -324,6 +331,6 @@ function seatTry(fn, ...args) {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    SEAT_KEY, SEAT_STORES, seatParse, seatText, seatOlder, seatStep, seatMerge, seatMove, seatMoveMap, seatIdsTook, seatDockTook, seatFilesTook, seatLayoutTook, seatStored, seatList,
+    SEAT_KEY, SEAT_STORES, seatParse, seatText, seatOlder, seatStep, seatMerge, seatMove, seatMoveMap, seatDirtyTook, seatIdsTook, seatDockTook, seatFilesTook, seatLayoutTook, seatStored, seatList,
   };
 }
