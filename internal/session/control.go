@@ -209,6 +209,32 @@ func (m *Manager) restart(id string, under *Session, actor string) (*Session, er
 	return ns, err
 }
 
+// restartConsent refuses to start s again when its start relied on the project
+// being saved as Host and that no longer carries it. Such a start gets no
+// acknowledgement of its own, so the gate would refuse it too; asked here, the
+// answer comes before anything is ended or taken from s, and says what to do.
+func (m *Manager) restartConsent(s *Session) error {
+	if !s.hostAckSaved {
+		return nil
+	}
+	if !m.savedAsHost(s.Agent) {
+		return refusal(s.Agent + " is no longer saved as Host, so it does not start there with its credentials by itself. Start it from New session.")
+	}
+	dr, ok := m.launcher.(HostDropsResolver)
+	if !ok {
+		return nil
+	}
+	drops, err := dr.HostDropsFor(s.Agent)
+	if err != nil || len(drops) == 0 {
+		return err
+	}
+	guard, err := dr.HostGuardrailFor(s.Agent)
+	if err != nil {
+		return err
+	}
+	return hostAckRefusal(s.Agent, guard, drops)
+}
+
 // carried counts what reopenShells did with the stopped shells of a restarted
 // stopped session: restarted, failed (the shell stays a stopped row), or waiting (it
 // stays one until it opens by itself).
@@ -262,6 +288,12 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		parent, seat = "", ""
 	}
 	s.mu.Unlock()
+	if err := m.restartConsent(s); err != nil {
+		s.mu.Lock()
+		s.restarting = false
+		s.mu.Unlock()
+		return nil, carried{}, err
+	}
 
 	// Always explicit: "" would fall back to the profile's CURRENT account, and
 	// a resume under another account has the wrong credentials and cannot find
@@ -321,8 +353,10 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
 		// confirmation (and, with node on its PATH, gets its bindings through the
-		// broker again, on a new id's socket). A box session has neither.
-		HostDropsAck: s.Runtime == config.RuntimeHost,
+		// broker again, on a new id's socket). One that relied on the project
+		// being saved as Host confirmed nothing: the gate asks whether it still
+		// is. A box session has neither.
+		HostDropsAck: s.Runtime == config.RuntimeHost && !s.hostAckSaved,
 		// The recorded list is sent as the explicit choice, never as "pick for
 		// me" (D8, #414): a session the server defaulted keeps what it used,
 		// whatever this machine's logins are now, so a restart never flips it.

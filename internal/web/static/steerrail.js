@@ -199,7 +199,7 @@ function policyRow(s) {
     parts.push("held back: " + (what.length ? what.join(", ") : "part of the project's policy") +
       " \u2014 another project shares this box; applies when its sessions end, or on a new session");
   } else if (c.reason === "profile_gone") {
-    parts.push("project removed or no longer boxed: only the binding's own hosts apply");
+    parts.push("project removed: only the binding's own hosts apply");
   }
   if (!parts.length) return null;
   return {

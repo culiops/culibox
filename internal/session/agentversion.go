@@ -215,6 +215,9 @@ func (m *Manager) UpdateAgent(id, actor string) (ns *Session, note string, err e
 	if m.agentUpdate(s, m.versions.now) == "" {
 		return nil, "", ErrNoAgentUpdate
 	}
+	if err := m.restartConsent(s); err != nil { // while the agent still runs
+		return nil, "", err
+	}
 	if !s.answerMu.TryLock() { // a message or an answer is being typed into it
 		return nil, "", ErrAgentBusy
 	}

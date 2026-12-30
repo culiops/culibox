@@ -602,14 +602,14 @@ func TestHostAckStillNeededForDropsOfAProjectSavedOnHost(t *testing.T) {
 			if got := auditOf(h).ackRecords(); len(got) != 0 {
 				t.Fatalf("a refused start wrote %+v", got)
 			}
-			// With the ack it starts, and the row still says where the tier's consent came from.
+			// With the ack it starts, and the save is not credited: it never covers drops.
 			s, err := h.m.Spawn(hostAckSpec(t))
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
-			if got := auditOf(h).ackRecords(); len(got) != 1 || !got[0].Saved || !slices.Equal(got[0].Drops, ctxDrops) {
-				t.Fatalf("ack rows = %+v, want one saved row dropping context paths", got)
+			if got := auditOf(h).ackRecords(); len(got) != 1 || got[0].Saved || !slices.Equal(got[0].Drops, ctxDrops) {
+				t.Fatalf("ack rows = %+v, want one picked-at-start row dropping context paths", got)
 			}
 		})
 	}

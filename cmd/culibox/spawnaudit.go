@@ -29,8 +29,9 @@ func (a spawnAudit) RecordHostOwnLogin(r session.HostOwnLoginRecord) error {
 }
 
 // RecordHostAck writes host_bindings_ack: "<session id> · saved as Host ·
-// keeps: AWS,GitHub · drops: context paths", or "picked at start" when the
-// project is not saved as Host. A list with nothing in it is left out. The
+// keeps: AWS,GitHub", or "picked at start" when the project is not saved as Host
+// or the run drops something ("· drops: context paths"). A list with nothing in
+// it is left out. The
 // session id is escaped and bounded as in spawn_env, so a profile name never
 // forges a field. RecordCred cuts the detail at 200 bytes, so the source comes
 // before the lists, and the drops come last because an option label is free

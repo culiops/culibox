@@ -135,6 +135,7 @@ func (m *Manager) pastEntry(s *Session, sid string) (e pastsessions.Entry, ok bo
 	if !e.Reported {
 		on := s.replyable
 		e.Options, e.Replyable, e.HostOwnLogin, e.HostOwnActor, e.Launch = s.options, &on, s.HostOwnLogin, s.hostOwnActor, launchJSON(s.launch)
+		e.HostAckSaved = s.hostAckSaved
 	}
 	if s.nameGiven {
 		e.Name = s.name

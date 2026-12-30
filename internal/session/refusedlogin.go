@@ -342,6 +342,9 @@ func (m *Manager) UseSavedToken(id, actor string) (ns *Session, signedIn string,
 	if !refused() { // it was a while: the person can have gone on in the session
 		return nil, "", ErrLoginNotRefused
 	}
+	if err := m.restartConsent(s); err != nil { // before anything is set aside or ended
+		return nil, "", err
+	}
 	again := s.signedInAgain(in)
 	if in.Login == launcher.HostLoginUsable && !again { // an ended one gives way to the token by itself
 		if err := m.auditLoginAside(LoginAsideRecord{SessionID: id, Profile: s.Agent, Actor: cmp.Or(actor, "web")}); err != nil {

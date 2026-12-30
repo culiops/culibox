@@ -121,7 +121,8 @@ type SpawnEnvRecord struct {
 // (#427): who, which profile, what the run keeps as its default credentials
 // (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it drops (Drops,
 // short noun phrases from config.HostDrops). Saved says where the consent came
-// from: the profile is saved as Host, else the start picked it.
+// from: true when the profile is saved as Host and the run drops nothing, since
+// the save never covers a drop; else the start picked it.
 type HostAckRecord struct {
 	SessionID, Profile, Actor string
 	Saved                     bool
@@ -184,7 +185,7 @@ var ErrSpawnEnvAudit error = &spawnAuditError{
 // cannot be written (or no auditor is wired): nothing is started. It wraps
 // ErrSpawnAudit and has words of its own: the own-login text would be wrong.
 var ErrHostAckAudit error = &spawnAuditError{
-	msg:  "CuliBox could not record that you confirmed this Host start, so it was not started; retry shortly",
+	msg:  "CuliBox could not record this Host start, so it was not started; retry shortly",
 	base: ErrSpawnAudit,
 }
 

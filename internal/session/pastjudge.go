@@ -322,6 +322,9 @@ func (l *pastLook) ask(it *pastItem) string {
 			return e.Project + " no longer runs on Host"
 		}
 	}
+	if e.HostAckSaved && e.Runtime != config.RuntimeBox && !l.m.savedAsHost(e.Project) {
+		return e.Project + " is no longer saved as Host"
+	}
 	if reach.waits {
 		return pastLocked
 	}

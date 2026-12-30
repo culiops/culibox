@@ -427,6 +427,13 @@ type SavedTierResolver interface {
 	SavedOnHost(agent string) bool
 }
 
+// savedAsHost reports whether agent's project is saved as Host now; false for a
+// launcher that cannot say.
+func (m *Manager) savedAsHost(agent string) bool {
+	sr, ok := m.launcher.(SavedTierResolver)
+	return ok && sr.SavedOnHost(agent)
+}
+
 // BoxOnlyOptionResolver is implemented by launchers that know which box-only
 // option the spawn's merged options turn on (config.BoxOnlyOptionReason): ""
 // when none, else one reason clause. Optional, like HostBlockResolver: a host
@@ -1247,6 +1254,11 @@ type Session struct {
 	HostOwnLogin     []string
 	hostOwnActor     string
 	hostOwnDefaulted bool
+	// hostAckSaved: the Host start relied on the project being saved as Host, so
+	// nobody confirmed it then and no later start of it confirms it either
+	// (restartConsent). False for a start that was acknowledged. Immutable after
+	// publication, like the fields above.
+	hostAckSaved bool
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
@@ -2784,7 +2796,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// then the guardrail and drops.
 	var hostDropped, hostGuard []string
 	var ackKeeps, ackDrops []string // what was agreed to: audited (#427) once every refusal is behind us
-	var savedOnHost bool            // and where that came from, for the row
+	var ackSaved bool               // the start relies on the project being saved as Host
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2818,13 +2830,14 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			}
 			// Read after the guard: a save between the two reads then cannot
 			// pair an earlier "saved as Host" with credentials a Box save added.
-			if sr, ok := m.launcher.(SavedTierResolver); ok {
-				savedOnHost = sr.SavedOnHost(spec.Agent)
-			}
-			if (len(drops) > 0 || (len(guard) > 0 && !savedOnHost)) && !spec.HostDropsAck {
+			saved := m.savedAsHost(spec.Agent)
+			if (len(drops) > 0 || (len(guard) > 0 && !saved)) && !spec.HostDropsAck {
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
 			hostDropped, hostGuard = drops, guard
+			// The save covers the credentials, never a drop: a run that drops
+			// something was agreed to at its start.
+			ackSaved = saved && len(guard) > 0 && len(drops) == 0
 			ackDrops = slices.Clone(drops)
 			for _, g := range guard {
 				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
@@ -2975,6 +2988,20 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			// ErrBoxUnavailable so the UI shows which profile and why.
 			return nil, fmt.Errorf("%w: %w", box.ErrBoxUnavailable, err)
 		}
+	}
+	// The bindings above were read after the gate, and the project can have been
+	// saved in between: what is about to be handed over is checked once more.
+	if dr, ok := m.launcher.(HostDropsResolver); ok && runtime != config.RuntimeBox {
+		guard, err := dr.HostGuardrailFor(spec.Agent)
+		if err != nil {
+			return nil, err
+		}
+		saved := m.savedAsHost(spec.Agent)
+		added := slices.ContainsFunc(guard, func(g string) bool { return !slices.Contains(hostGuard, g) })
+		if added || (len(guard) > 0 && !saved && !spec.HostDropsAck) {
+			return nil, hostAckRefusal(spec.Agent, guard, hostDropped)
+		}
+		ackSaved = ackSaved && saved
 	}
 	// Egress control is a box's: a host process has the host's network, and
 	// its policy must not split the binding hash a host session's files carry.
@@ -4219,7 +4246,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// the Host socket): the acknowledgement of what the run keeps and drops, and a
 	// login on this machine.
 	if len(ackKeeps) > 0 || len(ackDrops) > 0 {
-		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Saved: savedOnHost, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
+		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Saved: ackSaved, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
 			return nil, err
 		}
 	}
@@ -4376,6 +4403,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		sess.hostOwnActor = ownLoginActor
 	}
 	sess.hostOwnDefaulted = defaulted
+	sess.hostAckSaved = ackSaved
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
@@ -4442,7 +4470,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if sc != nil {
 		sc.handOver(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, HostAckSaved: ackSaved, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: link, Seat: sess.seat, ParentSeat: linkSeat, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven}, gone, shells)
 	}
@@ -5839,6 +5867,7 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 			sess.refused = &refusedSignIn{in: *md.RefusedSignIn, at: time.Now()}
 		}
 		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
+		sess.hostAckSaved = md.HostAckSaved
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost
