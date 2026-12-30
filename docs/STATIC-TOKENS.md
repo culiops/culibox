@@ -158,7 +158,13 @@ When you create the token on GitHub, make it a fine-grained one: only the repos 
 culibox env [-project NAME] [-config PATH] TOKEN [TOKEN...] -- COMMAND [ARGS...]
 ```
 
-It asks the running CuliBox for the named tokens and then replaces itself with `COMMAND`. The tokens and their `config_env` are in the environment of that process, and of what it starts. Signals, Ctrl-C, `nohup`, the exit code and the process id are the command's own. No shell runs in between, so wrap a command that uses `$VAR` in `sh -c '...'`. All tokens or none: nothing runs when one is refused or two set the same variable. Flags go before the first token, and one call takes at most 16 tokens. It prints no value and has no list command; the names are on the project page.
+It asks the running CuliBox for the named tokens and then replaces itself with `COMMAND`. The tokens and their `config_env` are in the environment of that process, and of what it starts. Ctrl-C, the exit code and the process id are the command's own, and so are the signals sent to it. No shell runs in between, so wrap a command that uses `$VAR` in `sh -c '...'`. All tokens or none: nothing runs when one is refused or two set the same variable. Flags go before the first token, and one call takes at most 16 tokens. It prints no value and has no list command; the names are on the project page.
+
+**Signals that the caller ignores.** Of those, only HUP, INT and the terminal stop signals (TSTP, TTIN, TTOU) stay ignored in the command, so `nohup` works. The others do not: TERM has its usual effect again. To ignore TERM, set the trap inside the command:
+
+```sh
+culibox env example-llm -- sh -c 'trap "" TERM; exec ./report.sh'
+```
 
 It does not make a token safer: any program running as you can run it, an agent on Host included (see [Security](SECURITY.md#host-credentials)).
 
@@ -174,7 +180,11 @@ Only a project saved as Host (`runtime: "host"`) gives tokens, and only the ones
 
 **Inside a Host session** that has credentials, `culibox env` uses that session's credentials, as `agentbox-env` does, and refuses `-project`. That keeps an agent from taking another project's token by accident. It is not a barrier.
 
-**It needs CuliBox to run.** It reads the same config as `culibox serve` to find it: if you start CuliBox with `-config` or `CULIBOX_HOME`, give the script the same. It does not use a socket that belongs to another user. It works without Docker.
+**It needs CuliBox to run.** It reads the same config as `culibox serve` to find it: if you start CuliBox with `-config` or `CULIBOX_HOME`, give the script the same. It works without Docker.
+
+**Run it as the user that runs CuliBox.** It does not use a socket that belongs to another user, and root is no exception, so a root cron job gets nothing: run the job as that user. It waits at most 60 s for the reply, on macOS also while a Keychain prompt is on screen.
+
+**Your project files.** `culibox env` gets no token when CuliBox could not read `profiles.json` as it started, until the file is fixed and CuliBox is restarted. A hand edit of `profiles.json` or `config.json` counts after a restart, for `culibox env` too.
 
 **Exit codes.**
 
