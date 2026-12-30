@@ -20,6 +20,20 @@ type LeftoverSource struct {
 	Getenv func(string) string
 }
 
+// envSourced is every variable that a token defined in this CuliBox reads its
+// value from, whichever project binds the token.
+func (m *ProfileManager) envSourced() map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]bool{}
+	for _, t := range m.tokens {
+		if t.Value.Type == "env" {
+			out[t.Value.Var] = true
+		}
+	}
+	return out
+}
+
 // leftoversRoute splits <profile>/leftovers. A profile name has no "/", so it
 // cannot be mistaken for one.
 func leftoversRoute(p string) (profile string, ok bool) {
@@ -64,12 +78,12 @@ func (s *Server) handleLeftovers(w http.ResponseWriter, r *http.Request, profile
 			writeErr(w, http.StatusInternalServerError, "could not tell which variables this project's tokens set")
 			return
 		}
+		// A variable some token reads its value from is a source, not a copy to
+		// remove: the page's advice must never break a token.
+		sources := s.Profiles.envSourced()
 		for _, t := range tokens {
 			for _, n := range t.Env {
-				// A token that reads its value from the variable it sets has its
-				// source there, not a copy to remove. Another token's stored
-				// value for the same variable is still looked for.
-				if t.Value.Type != "env" || t.Value.Var != n {
+				if !sources[n] {
 					names = append(names, n)
 				}
 			}

@@ -28,6 +28,7 @@ const (
 	// maxLoads bounds the distinct paths that source lines name. One that names
 	// no file is not one of maxFiles, and a project's file can hold any number.
 	maxLoads = 1024
+	maxPath  = 4096 // longer names no file: it is only what a line says
 )
 
 // Finding is one line that gives a variable a value. It never holds the value.
@@ -43,7 +44,7 @@ type Result struct {
 	Found  []Finding `json:"found"`
 	Server []string  `json:"server"` // names set in CuliBox's own environment
 	Unread []string  `json:"unread"`
-	Capped bool      `json:"capped"` // more files than a limit
+	Capped bool      `json:"capped"` // more files or findings than a limit
 }
 
 // Options says where to look. A Home or Project that is not an absolute path is
@@ -60,7 +61,7 @@ const (
 	fishSyntax
 	fishVars // fish's file of universal variables
 	envdSyntax
-	dotenvSyntax // the project's .env: a shell line, with spaces allowed round "="
+	dotenvSyntax // the project's .env: one assignment a line, spaces allowed round "="
 )
 
 // file is one file to read. base is the folder a relative load starts from: the
@@ -95,6 +96,9 @@ type finder struct {
 //
 // The names are the caller's: the web route passes the variables of a project's
 // ticked tokens, not those of a GitHub owner's token.
+//
+// It can also name a line that sets nothing: each line is read on its own, so
+// one inside a heredoc or a string over several lines is taken for code.
 func Find(names []string, o Options) Result {
 	f := &finder{o: o, names: map[string]bool{}, loads: map[string]bool{}, res: Result{Found: []Finding{}, Server: []string{}, Unread: []string{}}}
 	for _, n := range names {
@@ -180,8 +184,10 @@ func (f *finder) list(dir, suffix string) []string {
 	return out
 }
 
+// missing says there is no file of that name. A name too long to be one is such
+// a name too, and is not repeated in the answer.
 func missing(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 func (f *finder) unread(path string) {
@@ -255,7 +261,7 @@ func (f *finder) scan(l file, text string) {
 		case l.syntax == envdSyntax && strings.HasPrefix(strings.TrimSpace(line), ";"):
 			// A comment in environment.d, not the end of a command.
 		case l.syntax == dotenvSyntax:
-			f.line(l, n, joinAssignment(line))
+			f.dotenvLine(l, n, line)
 		default:
 			f.line(l, n, line)
 		}
@@ -263,11 +269,15 @@ func (f *finder) scan(l file, text string) {
 }
 
 func (f *finder) found(name, path string, line int) {
-	if !f.names[name] || len(f.res.Found) == maxFound {
+	if !f.names[name] {
 		return
 	}
 	hit := Finding{Name: name, File: f.short(path), Path: path, Line: line}
-	if !slices.Contains(f.res.Found, hit) {
+	switch {
+	case slices.Contains(f.res.Found, hit):
+	case len(f.res.Found) == maxFound:
+		f.res.Capped = true
+	default:
 		f.res.Found = append(f.res.Found, hit)
 	}
 }
@@ -430,9 +440,40 @@ func (f *finder) assign(l file, n int, w word) {
 }
 
 // gives reports whether value gives name something: not nothing, and not only
-// what name already holds.
+// what name already holds, with or without an empty default.
 func gives(name string, value word) bool {
-	return value.open || value.text != "" && value.text != "$"+name && value.text != "${"+name+"}"
+	return value.open || !slices.Contains([]string{"", "$" + name, "${" + name + "}", "${" + name + ":-}", "${" + name + "-}"}, value.text)
+}
+
+// dotenvLine takes one line of a .env: one assignment, or after export several.
+// What reads such a file does not split a line into commands, so a ";" or "&&"
+// is part of the value. A load is taken as in a shell file, which may be what
+// reads it.
+func (f *finder) dotenvLine(l file, n int, line string) {
+	line = strings.TrimLeft(joinAssignment(line), " \t\r")
+	first := oneWord(line)
+	rest := line[len(first.raw):]
+	args := words(rest)
+	if end := slices.IndexFunc(args, word.operator); end >= 0 {
+		args = args[:end]
+	}
+	switch {
+	case first.raw == "source" || first.raw == ".":
+		if len(args) > 0 {
+			f.load(l, args[0].text)
+		}
+	case first.raw == "export":
+		for _, a := range args {
+			f.assign(l, n, a)
+		}
+	case assignment.MatchString(first.raw):
+		name, value, _ := strings.Cut(first.text, "=")
+		// oneWord stops where a shell would end the command; the value goes on.
+		goesOn := rest != "" && strings.IndexByte(";&|", rest[0]) >= 0
+		if goesOn || gives(name, word{text: value, open: first.open}) {
+			f.found(name, l.path, n)
+		}
+	}
 }
 
 // fishSet takes the words after fish's set: flags, the name, the values.
@@ -473,6 +514,9 @@ func (f *finder) load(from file, path string) {
 		// Not filepath.Join: it takes ".." away by the letters, which after a
 		// link names another file than the shell opens.
 		path = from.base + "/" + strings.TrimPrefix(path, "./")
+	}
+	if len(path) > maxPath {
+		return
 	}
 	if f.loads[path] {
 		return

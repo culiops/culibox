@@ -140,6 +140,10 @@ func TestFindLineForms(t *testing.T) {
 		{"itself braced", sh, "export API_KEY=${API_KEY}", false},
 		{"itself quoted", sh, `export API_KEY="$API_KEY"`, false},
 		{"itself braced and quoted", sh, `export API_KEY="${API_KEY}"`, false},
+		{"itself or empty", sh, "export API_KEY=${API_KEY:-}", false},
+		{"itself or empty, no colon", sh, "export API_KEY=${API_KEY-}", false},
+		{"itself or empty, quoted", sh, `export API_KEY="${API_KEY:-}"`, false},
+		{"itself or a default", sh, "export API_KEY=${API_KEY:-" + v + "}", true},
 		{"export without a value", sh, "export API_KEY", false},
 		{"a longer name", sh, "export MY_API_KEY=" + v, false},
 		{"a shorter name", sh, "export API_KEY_2=" + v, false},
@@ -229,6 +233,45 @@ func TestFindTakesSpacesRoundTheSignInDotenvFiles(t *testing.T) {
 			same(t, name+": "+c.line, at(g.find("API_KEY")), want)
 		}
 	}
+}
+
+// A .env line is one assignment: what reads it does not split it into commands.
+func TestFindReadsADotenvLineAsOneAssignment(t *testing.T) {
+	v := fake
+	for _, c := range []struct {
+		line  string
+		found bool
+	}{
+		{"OTHER=a;API_KEY=" + v, false},
+		{"OTHER=a && API_KEY=" + v, false},
+		{"OTHER=a || API_KEY=" + v, false},
+		{"OTHER=a; export API_KEY=" + v, false},
+		{"OTHER=a API_KEY=" + v, false},
+		{"then API_KEY=" + v, false},
+		{"export A=1; API_KEY=" + v, false},
+		{"API_KEY=a;" + v, true},
+		{"API_KEY=;" + v, true},
+		{"API_KEY = &" + v, true},
+		{"API_KEY=$API_KEY;" + v, true},
+		{"export A=1 API_KEY=" + v, true},
+		{"export API_KEY=" + v + " B=2", true},
+		{"API_KEY=${API_KEY:-}", false},
+	} {
+		g := newRig(t)
+		p := g.write(g.inProject(".env"), c.line+"\n")
+		var want []string
+		if c.found {
+			want = []string{"API_KEY " + p + ":1"}
+		}
+		same(t, c.line, at(g.find("API_KEY")), want)
+	}
+}
+
+func TestFindFollowsALoadInADotenvFile(t *testing.T) {
+	g := newRig(t)
+	p := g.write(g.inProject("more"), "true; API_KEY="+fake+"\n")
+	g.write(g.inProject(".env"), ". ./more\n")
+	same(t, "found", at(g.find("API_KEY")), []string{"API_KEY " + p + ":1"})
 }
 
 func TestFindTakesSpacesRoundTheSignNowhereElse(t *testing.T) {
@@ -524,12 +567,40 @@ func TestFindStopsAtTheLoadLimit(t *testing.T) {
 	}
 }
 
-func TestFindStopsAtTheFindingLimit(t *testing.T) {
+// A path too long to name a file is what a file says, not a file: it is not
+// repeated in the answer.
+func TestFindDropsAPathTooLongToBeOne(t *testing.T) {
 	g := newRig(t)
-	g.write(".zshrc", strings.Repeat("API_KEY="+fake+"\n", 201))
+	g.write(".zshrc", ". ~/"+strings.Repeat("a", 300)+"\n"+ // one name too long
+		". "+strings.Repeat("a/", 2100)+"x\n") // the whole path too long
 	res := g.find("API_KEY")
-	if len(res.Found) != 200 || res.Capped {
-		t.Errorf("%d findings, capped %v; want 200 and false", len(res.Found), res.Capped)
+	same(t, "unread", res.Unread, nil)
+
+	// Nor does it cost a load of the limit. Five files, each under 1 MiB.
+	for part, rel := range []string{".profile", ".bash_profile", ".bash_login", ".bashrc", ".zshrc"} {
+		var rc strings.Builder
+		for i := range 205 {
+			fmt.Fprintf(&rc, ". /%s%d-%d\n", strings.Repeat("a/", 2100), part, i)
+		}
+		g.write(rel, rc.String())
+	}
+	if res := g.find("API_KEY"); res.Capped || len(res.Unread) != 0 {
+		t.Errorf("capped %v, %d unread", res.Capped, len(res.Unread))
+	}
+}
+
+func TestFindStopsAtTheFindingLimit(t *testing.T) {
+	for _, c := range []struct {
+		lines  int
+		capped bool
+	}{{200, false}, {201, true}} {
+		g := newRig(t)
+		// The second name on each line is the same finding, not one more.
+		g.write(".zshrc", strings.Repeat("API_KEY="+fake+" API_KEY="+fake+"\n", c.lines))
+		res := g.find("API_KEY")
+		if len(res.Found) != 200 || res.Capped != c.capped {
+			t.Errorf("%d lines: %d findings, capped %v; want 200 and %v", c.lines, len(res.Found), res.Capped, c.capped)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -138,26 +139,25 @@ func TestLeftoversOfAHostProject(t *testing.T) {
 	}
 }
 
-// A token that reads its value from the variable it sets has its source there:
-// removing that "copy" would take the key away.
-func TestLeftoversLeaveOutATokensOwnSource(t *testing.T) {
+// A variable that a token reads its value from is that token's source: removing
+// that "copy" would take a key away, whichever project binds the token.
+func TestLeftoversLeaveOutWhatATokenReadsItsValueFrom(t *testing.T) {
 	g := newLeftoverRig(t)
 	env := func(v string) config.KeyRef { return config.KeyRef{Type: "env", Var: v} }
 	stored := config.KeyRef{Type: "store"}
-	g.s.Leftovers.TokensFor = func(string) (tokens, pats []config.StaticToken, err error) {
-		return []config.StaticToken{
-			{Name: "own", Value: env("OWN_KEY"), Env: []string{"OWN_KEY", "ALIAS_KEY"}},
-			{Name: "renamed", Value: env("SOURCE_KEY"), Env: []string{"RENAMED_KEY"}},
-			// The same variable from two tokens, in both orders.
-			{Name: "a-env", Value: env("A_KEY"), Env: []string{"A_KEY"}},
-			{Name: "a-stored", Value: stored, Env: []string{"A_KEY"}},
-			{Name: "b-stored", Value: stored, Env: []string{"B_KEY"}},
-			{Name: "b-env", Value: env("B_KEY"), Env: []string{"B_KEY"}},
-		}, nil, nil
+	bound := []config.StaticToken{
+		{Name: "own", Value: env("OWN_KEY"), Env: []string{"OWN_KEY", "ALIAS_KEY"}},
+		{Name: "renamed", Value: env("SOURCE_KEY"), Env: []string{"RENAMED_KEY"}},
+		// Stored values for variables that other tokens read.
+		{Name: "stored", Value: stored, Env: []string{"SOURCE_KEY", "UNBOUND_KEY", "PLAIN_KEY"}},
 	}
+	g.s.Leftovers.TokensFor = func(string) (tokens, pats []config.StaticToken, err error) { return bound, nil, nil }
+	// What is defined: the bound ones, and one that no project here binds.
+	g.s.Profiles.SetStaticTokens(append(slices.Clone(bound),
+		config.StaticToken{Name: "unbound", Value: env("UNBOUND_KEY"), Env: []string{"ELSE_KEY"}}))
 	g.s.Leftovers.Getenv = func(string) string { return leftoverValue }
 	var rc strings.Builder
-	for _, n := range []string{"OWN_KEY", "ALIAS_KEY", "RENAMED_KEY", "A_KEY", "B_KEY"} {
+	for _, n := range []string{"OWN_KEY", "ALIAS_KEY", "RENAMED_KEY", "SOURCE_KEY", "UNBOUND_KEY", "PLAIN_KEY"} {
 		rc.WriteString(n + "=" + leftoverValue + "\n")
 	}
 	g.write(t, filepath.Join(g.home, ".zshrc"), rc.String())
@@ -173,7 +173,7 @@ func TestLeftoversLeaveOutATokensOwnSource(t *testing.T) {
 	for _, f := range got.Found {
 		found = append(found, f.Name)
 	}
-	want := []string{"ALIAS_KEY", "RENAMED_KEY", "A_KEY", "B_KEY"}
+	want := []string{"ALIAS_KEY", "RENAMED_KEY", "PLAIN_KEY"}
 	if !reflect.DeepEqual(found, want) || !reflect.DeepEqual(got.Server, want) {
 		t.Errorf("found %q, server %q, want both %q", found, got.Server, want)
 	}
