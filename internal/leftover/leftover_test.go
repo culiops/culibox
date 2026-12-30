@@ -337,7 +337,7 @@ func TestFindReadsEachFileOnce(t *testing.T) {
 
 // Review Focus 5: what is not a plain file of a sane size is named, at once.
 func TestFindNamesWhatItCannotRead(t *testing.T) {
-	for name, make := range map[string]func(path string) error{
+	for name, put := range map[string]func(path string) error{
 		"a pipe":      func(p string) error { return syscall.Mkfifo(p, 0o600) },
 		"a directory": func(p string) error { return os.Mkdir(p, 0o700) },
 		"a device":    func(p string) error { return os.Symlink("/dev/zero", p) },
@@ -355,11 +355,11 @@ func TestFindNamesWhatItCannotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t)
 			path := g.inProject(".env")
-			if err := make(path); err != nil {
+			if err := put(path); err != nil {
 				t.Fatal(err)
 			}
 			g.write(g.inProject(".envrc"), "source .env\nAPI_KEY="+fake+"\n")
-			done := make_(g)
+			done := findAside(g)
 			select {
 			case res := <-done:
 				same(t, "unread", res.Unread, []string{path})
@@ -371,8 +371,8 @@ func TestFindNamesWhatItCannotRead(t *testing.T) {
 	}
 }
 
-// make_ runs Find beside the test, which waits for it with a deadline.
-func make_(g *rig) <-chan Result {
+// findAside runs Find beside the test, which waits for it with a deadline.
+func findAside(g *rig) <-chan Result {
 	done := make(chan Result, 1)
 	go func() {
 		done <- Find([]string{"API_KEY"}, Options{Home: g.home, Project: g.project})
@@ -418,7 +418,7 @@ func TestFindDoesNotWaitForAPipeWhereAFolderBelongs(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case res := <-make_(g):
+	case res := <-findAside(g):
 		same(t, "unread", res.Unread, []string{"~/.config/environment.d"})
 	case <-time.After(time.Second):
 		t.Fatal("no answer within 1 s")
@@ -449,6 +449,26 @@ func TestFindStopsAtTheFileLimit(t *testing.T) {
 		res := g.find("API_KEY")
 		if res.Capped != c.capped || len(res.Found) != 64 {
 			t.Errorf("%d files: capped %v with %d findings, want %v with 64", c.files, res.Capped, len(res.Found), c.capped)
+		}
+	}
+}
+
+// A source line that names no file costs no file of the limit, so the paths
+// that source lines name have a limit of their own.
+func TestFindStopsAtTheLoadLimit(t *testing.T) {
+	for _, c := range []struct {
+		paths  int
+		capped bool
+	}{{1024, false}, {1025, true}} {
+		g := newRig(t)
+		var rc strings.Builder
+		for i := range c.paths {
+			// Named twice: a path counts once.
+			fmt.Fprintf(&rc, ". ~/gone%d; . ~/gone%d\n", i, i)
+		}
+		g.write(".zshrc", rc.String())
+		if res := g.find("API_KEY"); res.Capped != c.capped {
+			t.Errorf("%d paths: capped %v, want %v", c.paths, res.Capped, c.capped)
 		}
 	}
 }

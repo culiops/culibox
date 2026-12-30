@@ -25,6 +25,9 @@ const (
 	maxFiles = 64
 	maxFound = 200
 	maxDepth = 2 // loads followed from a startup file
+	// maxLoads bounds the distinct paths that source lines name. One that names
+	// no file is not one of maxFiles, and a project's file can hold any number.
+	maxLoads = 1024
 )
 
 // Finding is one line that gives a variable a value. It never holds the value.
@@ -40,7 +43,7 @@ type Result struct {
 	Found  []Finding `json:"found"`
 	Server []string  `json:"server"` // names set in CuliBox's own environment
 	Unread []string  `json:"unread"`
-	Capped bool      `json:"capped"` // more files than the limit
+	Capped bool      `json:"capped"` // more files than a limit
 }
 
 // Options says where to look. A Home or Project that is not an absolute path is
@@ -72,13 +75,14 @@ type finder struct {
 	res   Result
 	seen  []os.FileInfo // every file taken, so that each is read once
 	files int
-	next  []file // loaded by the files of the level being read
+	next  []file          // loaded by the files of the level being read
+	loads map[string]bool // every path a source line named
 }
 
 // Find reports where each of names is given a value. With no names it opens
 // nothing.
 func Find(names []string, o Options) Result {
-	f := &finder{o: o, names: map[string]bool{}, res: Result{Found: []Finding{}, Server: []string{}, Unread: []string{}}}
+	f := &finder{o: o, names: map[string]bool{}, loads: map[string]bool{}, res: Result{Found: []Finding{}, Server: []string{}, Unread: []string{}}}
 	for _, n := range names {
 		if f.names[n] {
 			continue
@@ -437,6 +441,14 @@ func (f *finder) load(from file, path string) {
 		// link names another file than the shell opens.
 		path = from.base + "/" + strings.TrimPrefix(path, "./")
 	}
+	if f.loads[path] {
+		return
+	}
+	if len(f.loads) == maxLoads {
+		f.res.Capped = true
+		return
+	}
+	f.loads[path] = true
 	syn := shSyntax
 	if from.syntax == fishSyntax || strings.HasSuffix(path, ".fish") {
 		syn = fishSyntax
