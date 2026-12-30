@@ -254,6 +254,24 @@ test("Files that stands over the panes for want of room gives way to the first q
   assert.strictEqual(ask(ASKS)[0], false);
 });
 
+test("a first question that was answered before Files gave way is over: the next one is an ordinary one", () => {
+  const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  w.files.width = 700;
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.run("positionDrawer()");
+  const ask = (a) => { w.poll(list(a)); w.run("keptAsk()"); return w.run("cells[1].view"); };
+  ask();
+  w.files.viewers.at(-1).focusReader();
+  ask(ASKS);
+  ask({}); // answered in another window
+  w.p.doc.activeElement = w.p.doc.body;
+  w.files.open = false;
+  w.run('openPaneView("a2", "activity")');
+  assert.deepStrictEqual([ask({}), ask(ASKS)], ["activity", "activity"]);
+});
+
 test("the keyboard is still where the person types after the panes are drawn again", () => {
   const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
   w.open("a");
@@ -303,7 +321,7 @@ test("a page that is not in use stores nothing for a question it draws: not its 
   const before = [A, B, C, row("d"), AS1, AS2], after = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
   const armed = (w) => plain(w.run("[unsaved, saveTimer !== null, shellDocksDirty.size, dockUnsaved, dockSaveTimer !== null]"));
   const quiet = [false, false, 0, false, false];
-  for (const how of ["behind", "in another window"]) {
+  for (const how of ["behind", "in another window", "scrolled"]) {
     const ls = storage(), other = three(ls);
     other.open("a");
     other.files.open = true;
@@ -316,13 +334,14 @@ test("a page that is not in use stores nothing for a question it draws: not its 
     w.files.show("/work/new.go");
     w.flush();
     if (how === "behind") other.p.doc.hidden = true; else other.p.doc.hasFocus = () => false;
+    if (how === "scrolled") other.run("dockUnsaved = true; markLayoutUnsaved()"); // written when the page goes, by no timer before that
     for (const x of [w, other]) x.poll(after());
     w.flush();
     const kept = [...ls.m];
     other.poll(after(ASKS));
     other.run("keptAsk()");
     assert.deepStrictEqual([other.now().half, other.files.open], [",,", true], how + ": the question is on its screen, Files is back");
-    assert.deepStrictEqual(armed(other), quiet, how);
+    assert.deepStrictEqual(armed(other), how === "scrolled" ? [true, false, 0, true, false] : quiet, how);
     other.files.flush();
     assert.deepStrictEqual([...ls.m], kept, how);
   }
@@ -566,6 +585,21 @@ test("Restart under Files in Full mode gives the keyboard to nothing that is cov
     const row = await filesAfter(make, "row");
     assert.strictEqual(row[5], "/work/a.go", "the file has it");
     assert.deepStrictEqual(await filesAfter(make, "restart"), row, make.name);
+  }
+  // What is under Files stays: Activity, or a half that filled the pane.
+  for (const under of ["activity", "agent", "shell"]) {
+    const x = three();
+    x.open("a");
+    if (under !== "activity") x.toggle(under);
+    x.files.open = true;
+    x.files.show("/work/a.go");
+    if (under === "activity") x.run('openPaneView("a", "activity")');
+    x.files.full(true);
+    const was = [x.run("cells[1].view"), x.now().half];
+    await restarts(x)(A, A2, listD(A2));
+    x.files.flush();
+    assert.deepStrictEqual([x.run("cells[1].view"), x.now().half, x.files.mode()], [...was, "full"], under);
+    assert.notStrictEqual(x.p.doc.activeElement, x.tab("a2").el, under + ": nobody types at a covered terminal");
   }
   // A shell in a pane of its own, asked for by name: Files does not stay over it.
   const w = three();

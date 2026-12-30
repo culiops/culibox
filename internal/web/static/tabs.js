@@ -180,7 +180,7 @@ function shellDocksRestore(sessions) {
 function shellDocksTook(from, to) {
   for (const [pid, st] of shellDocks) shellDocks.set(pid, seatDockTook(st, from, to));
   seatMoveMap(shellDocks, from, to);
-  seatDirtyTook(shellDocksDirty, from, to);
+  seatDirtyTook(shellDocksDirty, from, to, SHELL_DOCKS_KEY);
   shellDocksSaveSoon();
 }
 
@@ -236,11 +236,10 @@ function tabsShowTaken(on, gone) {
 // layoutStands: what `fn` draws is no change of the person's, so it is no reason to store the grid or the open files: the page may lie
 // behind another one of the browser (`unsaved`, above).
 function layoutStands(fn) {
-  const had = unsaved;
+  const had = unsaved, armed = saveTimer;
   if (typeof dockStands === "function") dockStands(fn); else fn();
-  if (had) return;
-  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-  unsaved = false;
+  if (!armed && saveTimer) { clearTimeout(saveTimer); saveTimer = null; } // what was there to store without a timer (a scroll) waits for pagehide, as before
+  if (!had) unsaved = false;
 }
 
 // keysStay: `fn` draws panes again for something nobody pressed. An element that is moved in the page loses the keyboard, and what the
@@ -256,14 +255,15 @@ function keysStay(fn) {
 // maximized while this one was stopped (maxRestore). Runs on every list. Only the first one: what the person makes after it stays. A page
 // that is not the one in use stores none of it.
 function keptAsk() {
+  for (const c of cells) for (const t of c.tabs) if (t._kept === "late" && !tabWaits(t)) t._kept = false; // answered elsewhere
   const asks = cells.filter((c) => c.activeTab && c.activeTab._kept && tabWaits(c.activeTab));
   if (!asks.length) return;
   const give = () => {
     for (const c of asks) {
-      // A forced Full closes, so not under someone's typing: this stays to be done until they stop.
+      // A forced Full closes, so not under someone's hands: this stays to be done until the keyboard leaves it.
       const dr = document.getElementById("drawer");
       const typing = c === focusedCell && !!dr && dr.dataset.forced === "1" && filesHasKeys();
-      c.activeTab._kept = typing;
+      c.activeTab._kept = typing && "late";
       if (halfOf(c) === "shell") maxEnd();
       else if (maximized && maximized !== c && c.activeTab._under) maxEnd(true);
       if (!typing) filesOff(c, c.activeTab.id);
@@ -2703,8 +2703,8 @@ function applyCap(n) {
 }
 
 // showAsIs: a session that has just been started again by hand is in front of a pane on the screen already: the pane gets the focus and the
-// keyboard, and everything on it stays, a half that fills it and Activity too. False when it has to be opened, or waits for an answer, or
-// Files covers the panes: openTerminal knows who gets the keyboard then, and what Files does.
+// keyboard, and everything on it stays, a half that fills it and Activity too. Under Files in Full mode the file has the keyboard, as
+// after a press on the row. False when it has to be opened, or waits for an answer, or is a shell that Files covers.
 function showAsIs(tab) {
   const c = cells.find((x) => x.activeTab === tab);
   const max = currentMaximized();
@@ -2712,11 +2712,12 @@ function showAsIs(tab) {
   if (typeof mobileActive === "function" && mobileActive(window.innerWidth)) return false;
   if (typeof currentPage === "function" && currentPage()) return false;
   const dock = document.getElementById("drawer");
-  if (dock && !dock.hidden && dock.dataset.max === "1") return false;
+  if (dock && !dock.hidden && dock.dataset.max === "1" && shellParentId(tab.id)) return false;
   if (typeof seenRelease === "function") seenRelease(tab.id); // as openTerminal does
   if (halfOf(c) !== "shell") c._dockFocus = false; // the agent was asked for, not the shell beside it
   setFocusedCell(c);
   c._focusShown();
+  if (typeof dockTakeKeys === "function") dockTakeKeys();
   drawerBackLate(true); // edits that waited for this session are back
   return true;
 }

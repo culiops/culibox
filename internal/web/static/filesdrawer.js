@@ -666,11 +666,10 @@ function dockSaveSoon() {
 
 // dockStands: nothing `fn` does to the dock is a reason to store it (tabs.js layoutStands).
 function dockStands(fn) {
-  const had = dockUnsaved;
+  const had = dockUnsaved, armed = dockSaveTimer;
   fn();
-  if (had) return;
-  if (dockSaveTimer) { clearTimeout(dockSaveTimer); dockSaveTimer = null; }
-  dockUnsaved = false;
+  if (!armed && dockSaveTimer) { clearTimeout(dockSaveTimer); dockSaveTimer = null; }
+  if (!had) dockUnsaved = false;
 }
 
 // dockSaveNow writes the tabs of every session, and whether the dock is open, under

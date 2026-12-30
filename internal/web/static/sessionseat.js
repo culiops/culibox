@@ -138,7 +138,7 @@ function seatMerge(stored, mem) {
 // seatMove: `o` is an object keyed by session id. True when it changed.
 function seatMove(o, from, to) {
   if (!o || typeof o !== "object" || !Object.prototype.hasOwnProperty.call(o, from)) return false;
-  if (!to || !Object.prototype.hasOwnProperty.call(o, to)) { if (to) o[to] = o[from]; } else seatLost = true;
+  if (!to || !Object.prototype.hasOwnProperty.call(o, to)) { if (to) o[to] = o[from]; } else seatDropped = true;
   delete o[from];
   return true;
 }
@@ -156,15 +156,16 @@ function seatMoveMap(m, from, to) {
 //
 //
 // But a page hears of the new number a few seconds after another one, and what it stores in between comes under the old number again,
-// beside what has moved: the move then drops it (seatLost). So a page that has stored it does so once more.
-function seatDirtyTook(dirty, from, to) {
-  const lost = seatLost && seatKept.has(dirty) && seatKept.get(dirty).has(from);
+// beside what has moved: the move then drops it (seatLost). So a page that has stored it does so once more. `key`: where it is stored.
+function seatDirtyTook(dirty, from, to, key) {
+  const lost = seatLost.has(key) && seatKept.has(dirty) && seatKept.get(dirty).has(from);
   if (to && (lost || dirty.has(from))) dirty.add(to); // `from` stays: nothing is left stored under it
 }
 
 // seatSaved: this page is storing what it changed (`dirty`, before it is cleared).
 const seatKept = new Map(); // dirty Set -> Set of the ids this page has stored
-let seatLost = false;       // the move that is being made found something stored under both ids
+let seatLost = new Set();   // the keys where the move that is being made found something under both ids
+let seatDropped = false;    // seatMove has just dropped one
 function seatSaved(dirty) {
   if (!seatKept.has(dirty)) seatKept.set(dirty, new Set());
   for (const id of dirty) seatKept.get(dirty).add(id);
@@ -259,12 +260,15 @@ function seatEachTook(o, fn, from, to) {
 
 // seatStored moves what is stored. Written only where something changed.
 function seatStored(storage, from, to) {
+  seatLost = new Set();
   for (const s of SEAT_STORES) {
+    seatDropped = false;
     try {
       const raw = storage.getItem(s.key);
       if (!raw || !raw.includes(from)) continue;
       const o = JSON.parse(raw);
       if (s.took(o, from, to)) storage.setItem(s.key, JSON.stringify(o));
+      if (seatDropped) seatLost.add(s.key);
     } catch (_) { /* storage off or full, or not this page's text: what reads it says what it makes of it */ }
   }
 }
@@ -317,7 +321,6 @@ function seatList(sessions, ns) {
 // Names only: nothing is drawn, connected or closed before seatShow, when every part of the page has the new one. And nothing is stored
 // but by seatStored: every page of the browser gets here, and one that lies behind the others would write what it has over theirs.
 function sessionTook(from, to, s) {
-  seatLost = false;
   seatStored(seatStorage(), from, to);
   if (typeof drawerTook === "function") seatTry(drawerTook, from, to, s);
   if (typeof dockTook === "function") seatTry(dockTook, from, to, s);

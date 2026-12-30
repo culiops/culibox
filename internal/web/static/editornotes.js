@@ -77,7 +77,7 @@ function notesLoad(sids) {
 function notesTook(from, to) {
   if (ntStore) {
     seatMoveMap(ntStore, from, to);
-    seatDirtyTook(ntDirty, from, to);
+    seatDirtyTook(ntDirty, from, to, NOTES_KEY);
     if (ntDirty.size && ntTimer === null) ntSchedule();
   }
   seatMoveMap(ntShowSent, from, to);

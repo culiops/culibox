@@ -279,8 +279,10 @@ test("notes: one stored under the old number after another page has moved them i
   assert.deepStrictEqual(read(), ["first", "typed in between"]);
   // The next restart, with nothing in between: b's change stays.
   b.poll(at("s7", 90));
-  b.run("ntSet('s7', [" + note("n3", "of the other page") + "])");
+  b.run("ntSet('s7', [" + note("n3", "of the other page, about s4") + "])");
   b.flush();
+  // Something else that is stored under both numbers is no reason to store the notes again.
+  m.set("agent-box:shellDocks", JSON.stringify({ s: { s4: {}, s7: {} } }));
   const kept = m.get("agent-box:notes");
   a.poll(at("s7", 90));
   a.flush();
