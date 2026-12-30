@@ -216,6 +216,33 @@ func TestLeftoversLookOnlyForAHostProjectWithTokens(t *testing.T) {
 	}
 }
 
+// A project folder whose disk does not answer is not opened, not even through a
+// line of a startup file, and it is named: silence would read as clean.
+func TestLeftoversNameAProjectFolderThatDoesNotAnswer(t *testing.T) {
+	g := newLeftoverRig(t)
+	sourced := filepath.Join(g.project, "env.sh")
+	g.write(t, filepath.Join(g.home, ".zshrc"), "export OPENAI_API_KEY="+leftoverValue+"\nsource "+sourced+"\n")
+	g.write(t, filepath.Join(g.project, ".env"), "OPENAI_KEY="+leftoverValue+"\n")
+	g.write(t, sourced, "export OPENAI_KEY="+leftoverValue+"\n")
+	hungFolder(t, g.project)
+	w := g.send("GET", "hosty", nil)
+	var got struct {
+		Found  []struct{ Name, File string }
+		Server []string
+		Unread []string
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// What does not lie in the folder is still looked at.
+	if len(got.Found) != 1 || got.Found[0].File != "~/.zshrc" || !slices.Equal(got.Server, []string{"TELEGRAM_TOKEN"}) {
+		t.Errorf("found %+v, server %q, want the line of ~/.zshrc alone", got.Found, got.Server)
+	}
+	if !slices.Equal(got.Unread, []string{g.project}) {
+		t.Errorf("unread %q, want the project folder", got.Unread)
+	}
+}
+
 func TestLeftoversNeedThisPagesBrowser(t *testing.T) {
 	g := newLeftoverRig(t)
 	for name, edit := range map[string]func(*http.Request){

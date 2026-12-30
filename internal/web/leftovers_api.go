@@ -1,11 +1,14 @@
 package web
 
 import (
+	"errors"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/leftover"
 )
@@ -96,6 +99,16 @@ func (s *Server) handleLeftovers(w http.ResponseWriter, r *http.Request, profile
 			folder = abs
 		}
 	}
+	o := leftover.Options{Home: s.Home, Project: folder, Getenv: s.Leftovers.Getenv}
+	// A folder on a network mount that stopped answering would hold this request,
+	// and one more for each view of the page: it is looked at first, with a time
+	// limit, and then left alone.
+	if len(names) > 0 && folder != "" {
+		_, err := box.ListFolder(box.ToolReads, folder, func() (os.FileInfo, error) { return os.Stat(folder) })
+		if errors.Is(err, box.ErrFolderNoAnswer) {
+			o.Project, o.NoAnswer = "", folder
+		}
+	}
 	// With no names, Find opens nothing.
-	writeJSON(w, http.StatusOK, leftover.Find(names, leftover.Options{Home: s.Home, Project: folder, Getenv: s.Leftovers.Getenv}))
+	writeJSON(w, http.StatusOK, leftover.Find(names, o))
 }

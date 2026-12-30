@@ -51,7 +51,10 @@ type Result struct {
 // not looked in: it would mean the daemon's own working folder.
 type Options struct {
 	Home, Project string
-	Getenv        func(string) string
+	// NoAnswer is a folder whose disk gave no answer: nothing at or under it is
+	// opened, so that the call ends, and it is named in Unread.
+	NoAnswer string
+	Getenv   func(string) string
 }
 
 type syntax int
@@ -113,6 +116,9 @@ func Find(names []string, o Options) Result {
 	if len(f.names) == 0 {
 		return f.res
 	}
+	if o.NoAnswer != "" {
+		f.unread(o.NoAnswer)
+	}
 	f.startupFiles()
 	// A level at a time, so that a file is read at its nearest distance from a
 	// startup file.
@@ -161,6 +167,9 @@ func (f *finder) startupFiles() {
 // list is the files of dir that end in suffix, by name. A hidden one is not
 // loaded by what reads these folders.
 func (f *finder) list(dir, suffix string) []string {
+	if f.noAnswer(dir) {
+		return nil
+	}
 	// O_NONBLOCK: a pipe put where the folder belongs must not hold the request.
 	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -182,6 +191,19 @@ func (f *finder) list(dir, suffix string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// noAnswer says that path lies in Options.NoAnswer, by its name alone: a look
+// at the disk is what must not happen. A link that leads there from elsewhere is
+// not seen.
+func (f *finder) noAnswer(path string) bool {
+	dir := strings.TrimRight(f.o.NoAnswer, "/")
+	if f.o.NoAnswer == "" {
+		return false
+	}
+	return slices.ContainsFunc([]string{path, filepath.Clean(path)}, func(p string) bool {
+		return p == dir || strings.HasPrefix(p, dir+"/")
+	})
 }
 
 // missing says there is no file of that name. A name too long to be one is such
@@ -208,6 +230,9 @@ func (f *finder) short(path string) string {
 
 // read takes one file, unless it was taken before or the limit is reached.
 func (f *finder) read(l file) {
+	if f.noAnswer(l.path) {
+		return // the folder is named already
+	}
 	info, err := os.Stat(l.path)
 	if err != nil && missing(err) {
 		return
