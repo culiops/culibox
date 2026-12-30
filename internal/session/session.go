@@ -4157,6 +4157,8 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	var hostDir string
 	if runtime != config.RuntimeBox && bs.Any() {
 		// hostBound holds here (the refusals above), and so does brk != nil.
+		// Before anything is looked up on it (gh, a token's MCP server).
+		env = withDefaultPath(env)
 		// Before PATH gets the shim dir: the real gh can never be our own shim.
 		realGH := launcher.SessionLookPath(env, "gh")
 		var err error
@@ -4189,9 +4191,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if len(argv) == 0 {
 				return nil, fmt.Errorf("session: launcher produced empty argv")
 			}
-			if env == nil {
-				env = []string{} // fail closed, as after the first run
-			}
+			env = withDefaultPath(env) // never nil: fail closed, as after the first run
 		}
 		// Strip before adding, as for a box: whatever the profile or daemon
 		// env says about AWS, GitHub or a token entry must neither bypass the
@@ -4207,11 +4207,6 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			}
 		}
 		sessionPath := envValue(env, "PATH")
-		if sessionPath == "" {
-			// An empty entry in a PATH is the current folder, so a file of the
-			// project would be a command of the session. The launcher's default.
-			sessionPath = "/usr/local/bin:/usr/bin:/bin"
-		}
 		env = withoutEnv(env, strip)
 		env = append(env, henv...)
 		env = append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
@@ -4575,6 +4570,21 @@ func tokenServers(bs config.Bindings, drops []bundle.Drop) ([]bundle.EntryServer
 		entries = append(entries, bundle.EntryServer{Server: e.MCP.Server, Entry: e.Name, Command: e.MCP.Command, Args: args})
 	}
 	return entries, drops
+}
+
+// hostDefaultPath is the PATH of a bound Host session whose env has none: the
+// launcher's own default. A variable, so a test can name a folder it planted.
+var hostDefaultPath = "/usr/local/bin:/usr/bin:/bin"
+
+// withDefaultPath is env with hostDefaultPath when it has no PATH, or an empty
+// one. The shim dir goes before the PATH, and an empty entry after it is the
+// current folder: a file of the project would be a command of the session. Never
+// nil.
+func withDefaultPath(env []string) []string {
+	if envValue(env, "PATH") != "" {
+		return env
+	}
+	return append(withoutEnv(env, []string{"PATH"}), "PATH="+hostDefaultPath)
 }
 
 // hostAgentFlags is what a bound Host session's agent is handed that depends

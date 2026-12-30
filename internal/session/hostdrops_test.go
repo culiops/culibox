@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 )
@@ -268,6 +269,32 @@ func (h *dropsHarness) noBoxSideEffects(t *testing.T) {
 	}
 	if h.eg.spawnCalls() != 0 || h.boxes.prepares != 0 || h.boxes.wraps != 0 {
 		t.Fatalf("egress=%d prepares=%d wraps=%d for a host spawn", h.eg.spawnCalls(), h.boxes.prepares, h.boxes.wraps)
+	}
+}
+
+// An unbound Host session has nothing to ask the broker for: no token, no socket
+// and no files of its own, and nothing of the broker in its env.
+func TestHostUnboundSpawnMakesNoBrokerCall(t *testing.T) {
+	h := newDropsHarness(t, dropsLauncher{tieredLauncher: tieredLauncher{argv: envDumpArgv, runtime: config.RuntimeHost}})
+	h.hooks.order = &callLog{}
+	s, err := h.m.Spawn(hostSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	names := envOfHostProcess(t, s)
+	for _, bad := range []string{"AGENTBOX_BROKER", brokerTokenEnv, broker.HostDirEnv, broker.GHRealEnv} {
+		if slices.Contains(names, bad) {
+			t.Errorf("an unbound Host process has %s", bad)
+		}
+	}
+	h.noBoxSideEffects(t)
+	nonces, tokens, _ := h.hooks.calls()
+	h.hooks.mu.Lock()
+	checks := h.hooks.checkCalls
+	h.hooks.mu.Unlock()
+	if got := h.hooks.order.got(); nonces+tokens+checks != 0 || len(got) != 0 {
+		t.Errorf("an unbound Host spawn called the broker: nonce=%d token=%d checkGitHub=%d, and %q", nonces, tokens, checks, got)
 	}
 }
 

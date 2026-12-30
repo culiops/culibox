@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 )
@@ -220,20 +221,45 @@ func TestHostBoundSpawnNeedsNoNode(t *testing.T) {
 	}
 }
 
-// A session whose env has no PATH gets the usual folders after its shims. An
-// empty entry in a PATH is the current folder: the project's own files would be
-// commands of the session.
+// A session whose env has no PATH, or an empty one, gets the usual folders after
+// its shims. An empty entry in a PATH is the current folder: the project's own
+// files would be commands of the session. What CuliBox looks up for the session
+// (the real gh, a token's MCP server) is looked up in those folders too.
 func TestHostBoundSpawnWithoutAPath(t *testing.T) {
-	l, _ := hostBoundLauncher(t, []string{"/bin/sh", "-c", "env; echo ENDOFENV; sleep 30"})
-	l.path = ""
-	h := newDropsHarness(t, l)
-	s, err := h.m.Spawn(hostAckSpec(t))
-	if err != nil {
-		t.Fatal(err)
+	if want := "/usr/local/bin:/usr/bin:/bin"; hostDefaultPath != want {
+		t.Fatalf("hostDefaultPath = %q, want %q", hostDefaultPath, want)
 	}
-	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
-	if got, want := envOfHostProcessKV(t, s)["PATH"], h.hooks.hostDirFor(s.ID)+"/bin:/usr/local/bin:/usr/bin:/bin"; got != want {
-		t.Fatalf("PATH = %q, want %q", got, want)
+	for name, extraEnv := range map[string][]string{"none": nil, "empty": {"PATH="}} {
+		t.Run(name, func(t *testing.T) {
+			l, usual := hostBoundLauncher(t, []string{"/bin/sh", "-c", "env; echo ENDOFENV; sleep 30"}, extraEnv...)
+			l.path = ""
+			if err := os.WriteFile(filepath.Join(usual, "mcp-grafana"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			old := hostDefaultPath
+			hostDefaultPath = usual // never this machine's own folders
+			t.Cleanup(func() { hostDefaultPath = old })
+
+			h := newDropsHarness(t, l)
+			s, err := h.m.Spawn(hostAckSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			env, gh := envOfHostProcessKV(t, s), filepath.Join(usual, "gh")
+			if want := h.hooks.hostDirFor(s.ID) + "/bin:" + usual; env["PATH"] != want {
+				t.Errorf("PATH = %q, want %q", env["PATH"], want)
+			}
+			if calls, _, _ := h.hooks.hostState(); len(calls) != 1 || calls[0].realGH != gh {
+				t.Errorf("%d HostFor calls, want one with the real gh %s", len(calls), gh)
+			}
+			if got := env[broker.GHRealEnv]; got != gh {
+				t.Errorf("%s = %q, want %q: the gh shim says gh is not installed", broker.GHRealEnv, got, gh)
+			}
+			if doc, _ := h.hooks.hostMCPDoc(s.ID); len(s.BundleDrops) != 0 || !strings.Contains(doc, `"mcp-grafana"`) {
+				t.Errorf("drops = %+v mcp.json = %q, want the token's MCP server kept", s.BundleDrops, doc)
+			}
+		})
 	}
 }
 

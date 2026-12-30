@@ -21,7 +21,13 @@ import (
 // broker socket, <state>/broker/h/<12 hex>/ (dir 0700, files 0600, shims and
 // subdirs 0700). CuliBox never writes anywhere else for it: only this dir and
 // the session's env (#360 D2). Paths written into aws-config, the git helper and
-// the shims are single-quoted, since a data dir may hold spaces.
+// the shims are single-quoted for the shell, since a data dir may hold spaces.
+//
+// aws-config has a parser of its own before the shell. The quotes cover a space,
+// a quote, a $ or a backslash in the data dir's path there. They do not cover a
+// # or a ; after a space or tab: the Go SDK (Terraform) takes the rest of the
+// line for a comment, the aws CLI does not. Nor a newline: neither gets the
+// command then.
 //
 // A box runs its credential helpers as node scripts, and its image has node. A
 // Host session cannot count on node, so its shims run the same helpers from the
