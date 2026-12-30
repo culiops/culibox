@@ -236,6 +236,24 @@ test("Files in Full mode gives way to the first question too, and only to that o
   assert.deepStrictEqual(ask(ASKS), [true, "full"], "by hand");
 });
 
+test("Files that stands over the panes for want of room gives way to the first question when the person stops typing in it", () => {
+  const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  w.files.width = 700;
+  w.open("a");
+  w.files.open = true;
+  w.files.show("/work/a.go");
+  w.run("positionDrawer()");
+  const ask = (a) => { w.poll(list(a)); w.run("keptAsk()"); return [w.files.open, w.files.mode()]; };
+  const over = ask();
+  assert.strictEqual(over[0], true);
+  assert.match(over[1], /forced/);
+  w.files.viewers.at(-1).focusReader();
+  assert.strictEqual(w.run("filesHasKeys()"), true);
+  assert.deepStrictEqual([ask(ASKS), ask(ASKS)], [over, over], "not under their hands");
+  w.p.doc.activeElement = w.p.doc.body;
+  assert.strictEqual(ask(ASKS)[0], false);
+});
+
 test("the keyboard is still where the person types after the panes are drawn again", () => {
   const w = three(), list = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
   w.open("a");
@@ -279,6 +297,52 @@ test("another page of the browser that only polls stores nothing over what this 
   other.poll([Object.assign({}, A2, ASKS), ...after.slice(1)]);
   other.run("cells[0].activeTab._kept = true; keptAsk()");
   assert.deepStrictEqual([other.now().half, plain(armed())], ["", [false, false, 0, false]]);
+});
+
+test("a page that is not in use stores nothing for a question it draws: not its panes, not its files", () => {
+  const before = [A, B, C, row("d"), AS1, AS2], after = (a) => [Object.assign({}, A2, a), B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  const armed = (w) => plain(w.run("[unsaved, saveTimer !== null, shellDocksDirty.size, dockUnsaved, dockSaveTimer !== null]"));
+  const quiet = [false, false, 0, false, false];
+  for (const how of ["behind", "in another window"]) {
+    const ls = storage(), other = three(ls);
+    other.open("a");
+    other.files.open = true;
+    other.files.show("/work/old.go");
+    other.toggle("shell"); // Files goes out of the way
+    other.flush();
+    const w = boot(ls, before); // the one in use
+    w.run("maxEnd(true)");
+    w.files.open = true;
+    w.files.show("/work/new.go");
+    w.flush();
+    if (how === "behind") other.p.doc.hidden = true; else other.p.doc.hasFocus = () => false;
+    for (const x of [w, other]) x.poll(after());
+    w.flush();
+    const kept = [...ls.m];
+    other.poll(after(ASKS));
+    other.run("keptAsk()");
+    assert.deepStrictEqual([other.now().half, other.files.open], [",,", true], how + ": the question is on its screen, Files is back");
+    assert.deepStrictEqual(armed(other), quiet, how);
+    other.files.flush();
+    assert.deepStrictEqual([...ls.m], kept, how);
+  }
+});
+
+test("a change stored under the old number, after another page has moved it, is not lost", () => {
+  const before = [A, B, C, row("d"), AS1, AS2], after = [A2, B, C, row("d"), of(AS1, "a2"), of(AS2, "a2")];
+  for (const between of [0, 2]) {
+    const ls = storage(), w = three(ls);
+    w.open("a");
+    w.flush();
+    const other = boot(ls, before);
+    other.poll(after); // it hears of the new number first
+    w.run("cells[1]").setDockRatio(0.3);
+    w.flush();
+    for (let i = 0; i < between; i++) w.poll(before); // asked for before the restart
+    w.poll(after);
+    w.flush();
+    assert.match(boot(ls, after).now().docks[1], /right 0.3/, String(between));
+  }
 });
 
 test("what this page had not stored yet is stored under the new number", () => {
@@ -420,7 +484,7 @@ function restarts(w) {
   let answer = null;
   w.p.ctx.postSessionAction = () => new Promise((r) => { answer = (ns) => r({ ok: true, json: async () => plain(ns) }); });
   return async (was, ns, list, listFirst) => {
-    w.p.ctx.refreshSessions = async () => { w.poll(list); };
+    w.p.ctx.refreshSessions = async () => { w.poll(list); w.files.flush(); await tick(); }; // a request: what waited for a timer has run
     w.p.ctx.__s = plain(was);
     const done = w.run("restartSessionRun(__s)");
     await tick();
@@ -481,6 +545,55 @@ test("Restart leaves what is on the pane: a half that fills it, and Activity", a
   y.run("toggleMax(focusedCell)");
   await restarts(y)(A, A2, list);
   assert.deepStrictEqual([y.now().max, y.now().keys], [null, "a2"]);
+});
+
+// What Restart does with Files is what a press on the session's row does.
+const listD = (a, d) => [a, B, C, Object.assign(row("d"), d), of(AS1, a.id), of(AS2, a.id)];
+const filesAfter = async (make, how) => {
+  const w = three();
+  make(w);
+  if (how === "restart") await restarts(w)(A, A2, listD(A2));
+  else { w.poll(listD(A2)); w.open("a2"); }
+  w.files.flush();
+  const at = w.p.doc.activeElement, v = w.files.viewers.find((x) => x.el === at);
+  return [w.files.open, w.files.mode(), w.files.sid(), w.run("!!drawerHeld"), w.files.asks.length, v ? v.path : at === w.tab("a2").el ? "a2" : "", w.p.st.focused.at(-1)];
+};
+
+test("Restart under Files in Full mode gives the keyboard to nothing that is covered", async () => {
+  const full = (w) => { w.open("a"); w.files.open = true; w.files.show("/work/a.go"); w.files.full(true); };
+  const forced = (w) => { w.files.width = 700; w.open("a"); w.files.open = true; w.files.show("/work/a.go"); w.run("positionDrawer()"); };
+  for (const make of [full, forced]) {
+    const row = await filesAfter(make, "row");
+    assert.strictEqual(row[5], "/work/a.go", "the file has it");
+    assert.deepStrictEqual(await filesAfter(make, "restart"), row, make.name);
+  }
+  // A shell in a pane of its own, asked for by name: Files does not stay over it.
+  const w = three();
+  w.run('openTerminal("as2", "as2", { newPane: true })');
+  w.files.open = true;
+  w.files.show("/work/s.go");
+  w.files.full(true);
+  const n = again(AS2, "as9");
+  await restarts(w)(AS2, n, [A, B, C, row("d"), AS1, n]);
+  assert.deepStrictEqual([w.files.mode(), w.now().keys, w.p.st.focused.at(-1)], ["", "as9", "as9"]);
+});
+
+test("Restart brings back Files that went out of the way with edits of that session", async () => {
+  const held = (w) => {
+    w.files.width = 700;
+    w.open("a");
+    w.files.open = true;
+    w.files.show("/work/a.go");
+    w.files.type("/work/a.go");
+    w.run("positionDrawer()");
+    w.poll(listD(A, ASKS));
+    w.open("d");
+    assert.deepStrictEqual([w.files.open, w.run("!!drawerHeld")], [false, true]);
+    w.poll(listD(A));
+  };
+  const row = await filesAfter(held, "row");
+  assert.deepStrictEqual([row[0], row[4]], [true, 0]);
+  assert.deepStrictEqual(await filesAfter(held, "restart"), row);
 });
 
 test("Restart of a docked shell keeps it docked, in front and with the keyboard", async () => {

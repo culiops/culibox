@@ -223,7 +223,7 @@ test("every key the page stores under is either moved with a session or known to
 });
 
 // Two pages of one browser: both see the restart, one after the other, and what is stored has moved once.
-test("notes: a page that lies behind another one of the browser does not store its own list over the other's", () => {
+function notesPages() {
   const vm = require("node:vm");
   const m = new Map();
   const ls = { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); } };
@@ -239,7 +239,12 @@ test("notes: a page that lies behind another one of the browser does not store i
       texts: (sid) => JSON.parse(run("JSON.stringify(notesFor(" + JSON.stringify(sid) + ").map((n) => n.text))")),
     };
   };
-  const note = (id, text) => JSON.stringify({ id, path: "/w/a.go", rel: "a.go", side: "new", line: 3, quote: "x", text, status: "pending", outdated: false, at: 5 });
+  return { m, page };
+}
+const note = (id, text) => JSON.stringify({ id, path: "/w/a.go", rel: "a.go", side: "new", line: 3, quote: "x", text, status: "pending", outdated: false, at: 5 });
+
+test("notes: a page that lies behind another one of the browser does not store its own list over the other's", () => {
+  const { m, page } = notesPages();
   const before = [row("s1", 0)], after = [row("s4", 60, seatOf("s1", 0))];
   const a = page(), b = page();
   b.poll(before);
@@ -256,4 +261,28 @@ test("notes: a page that lies behind another one of the browser does not store i
   const c = page();
   c.poll(after);
   assert.deepStrictEqual([c.texts("s4"), c.texts("s1")], [["stored", "not stored yet"], []]);
+});
+
+test("notes: one stored under the old number after another page has moved them is kept, and only then does it count as changed", () => {
+  const { m, page } = notesPages();
+  const at = (id, min) => [row(id, min, seatOf("s1", 0))];
+  const a = page(), b = page();
+  for (const p of [a, b]) p.poll([row("s1", 0)]);
+  a.run("ntSet('s1', [" + note("n1", "first") + "])");
+  a.flush();
+  b.poll(at("s4", 60)); // hears of it first
+  a.run("ntSet('s1', [" + note("n1", "first") + "," + note("n2", "typed in between") + "])");
+  a.flush();
+  a.poll(at("s4", 60));
+  a.flush();
+  const read = () => { const c = page(); c.poll([row("s4", 60, seatOf("s1", 0))]); return c.texts("s4"); };
+  assert.deepStrictEqual(read(), ["first", "typed in between"]);
+  // The next restart, with nothing in between: b's change stays.
+  b.poll(at("s7", 90));
+  b.run("ntSet('s7', [" + note("n3", "of the other page") + "])");
+  b.flush();
+  const kept = m.get("agent-box:notes");
+  a.poll(at("s7", 90));
+  a.flush();
+  assert.strictEqual(m.get("agent-box:notes"), kept);
 });

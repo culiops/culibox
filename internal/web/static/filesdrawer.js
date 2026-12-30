@@ -664,6 +664,15 @@ function dockSaveSoon() {
   dockSaveTimer = setTimeout(dockSaveNow, DOCK_SAVE_MS);
 }
 
+// dockStands: nothing `fn` does to the dock is a reason to store it (tabs.js layoutStands).
+function dockStands(fn) {
+  const had = dockUnsaved;
+  fn();
+  if (had) return;
+  if (dockSaveTimer) { clearTimeout(dockSaveTimer); dockSaveTimer = null; }
+  dockUnsaved = false;
+}
+
 // dockSaveNow writes the tabs of every session, and whether the dock is open, under
 // DOCK_TABS_KEY. Never before dockRestore has read what was there (see dockLoaded).
 function dockSaveNow() {

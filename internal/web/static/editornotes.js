@@ -78,6 +78,7 @@ function notesTook(from, to) {
   if (ntStore) {
     seatMoveMap(ntStore, from, to);
     seatDirtyTook(ntDirty, from, to);
+    if (ntDirty.size && ntTimer === null) ntSchedule();
   }
   seatMoveMap(ntShowSent, from, to);
   for (const [k, d] of [...ntDrafts]) {
@@ -152,6 +153,7 @@ function ntFlush() {
   if (ntTimer !== null) { clearTimeout(ntTimer); ntTimer = null; }
   const st = ntStorage();
   if (st && ntStore) for (const sid of ntDirty) saveNotes(st, sid, ntRaw(sid));
+  if (typeof seatSaved === "function") seatSaved(ntDirty);
   ntDirty.clear();
 }
 

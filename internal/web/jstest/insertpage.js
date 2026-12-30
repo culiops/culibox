@@ -64,7 +64,7 @@ function makeNodeClass(doc) {
 // opts.before: more files to load just ahead of tabs.js (layout.js, for a test that saves and restores the grid: tabs.js
 // reads the stored layout as it loads). Pass a `localStorage` and the timers in `over` for that.
 function page(over, opts) {
-  const doc = { hidden: false, activeElement: null };
+  const doc = { hidden: false, activeElement: null, hasFocus: () => true };
   const DNode = makeNodeClass(doc);
   doc.body = new DNode("body");
   doc.createElement = (t) => new DNode(t);
