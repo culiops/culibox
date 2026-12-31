@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -160,6 +161,9 @@ func TestHelperChildEnv(t *testing.T) {
 		env := append(brokerEnv(f), "HOME=/h", "PATH="+os.Getenv("PATH"))
 		out, stderr, code := runToEnd(t, run.command([]string{filepath.Join(envScriptDir(t), "agentbox-env.js"), "T", "--", "env"}, env...), "", "")
 		got := strings.Split(strings.TrimSpace(out), "\n")
+		if runtime.GOOS == "darwin" && !run.program { // macOS puts it into node's own env; the script runs in a box, which is Linux
+			got = slices.DeleteFunc(got, func(kv string) bool { return strings.HasPrefix(kv, "__CF_USER_TEXT_ENCODING=") })
+		}
 		want := append(env, "V=v")
 		// Only names are printed: what is there by mistake is this machine's own env.
 		names := func(in, notIn []string) (out []string) {
