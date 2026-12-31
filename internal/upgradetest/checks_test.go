@@ -351,3 +351,33 @@ func TestAllowRulesAllowTheLibraryFolders(t *testing.T) {
 		}
 	}
 }
+
+func TestLostDBRowsTakesANewStartMark(t *testing.T) {
+	rows := func(mark string, ids ...int64) map[string][]map[string]any {
+		m := map[string][]map[string]any{}
+		if mark != "" {
+			m["start_mark"] = []map[string]any{{"id": int64(1), "mark": mark}}
+		}
+		for _, id := range ids {
+			m["cred_audit"] = append(m["cred_audit"], map[string]any{"id": id})
+		}
+		return m
+	}
+	before := rows("a", 1, 2)
+	for name, tc := range map[string]struct {
+		after map[string][]map[string]any
+		lost  int
+	}{
+		"a new mark":          {rows("b", 1, 2, 3), 0},
+		"no mark":             {rows("", 1, 2), 1},
+		"an audit row less":   {rows("b", 2), 1},
+		"no mark, a row less": {rows("", 1), 2},
+	} {
+		if got := lostDBRows(before, tc.after); len(got) != tc.lost {
+			t.Errorf("%s: %v, want %d lost", name, got, tc.lost)
+		}
+	}
+	if len(before["start_mark"]) != 1 {
+		t.Error("the rows before were changed")
+	}
+}

@@ -130,7 +130,7 @@ func testPinnedRoot(t *testing.T, prev, cur string) {
 		t.Errorf("unexpected change: %s", v)
 	}
 	checkBackup(t, before, after, "r", "r", root, f, nil)
-	if miss := missingDBRows(f.AuditDB, auditDBRows(t, filepath.Join(root, "audit.db"))); len(miss) > 0 {
+	if miss := lostDBRows(f.AuditDB, auditDBRows(t, filepath.Join(root, "audit.db"))); len(miss) > 0 {
 		t.Errorf("audit.db rows lost in the upgrade: %v", miss)
 	} else {
 		t.Logf("PASS every audit.db row vN-1 wrote is still in audit.db")
@@ -227,7 +227,7 @@ func testDefaultRoot(t *testing.T, prev, cur string) {
 	if moved && before[legacyRel].Mode != after[newRel].Mode {
 		t.Errorf("the moved root's mode is %v, the legacy root's was %v", after[newRel].Mode, before[legacyRel].Mode)
 	}
-	if miss := missingDBRows(f.AuditDB, auditDBRows(t, filepath.Join(root, "audit.db"))); len(miss) > 0 {
+	if miss := lostDBRows(f.AuditDB, auditDBRows(t, filepath.Join(root, "audit.db"))); len(miss) > 0 {
 		t.Errorf("audit.db rows lost in the upgrade: %v", miss)
 	} else {
 		t.Logf("PASS every audit.db row vN-1 wrote is still in audit.db")

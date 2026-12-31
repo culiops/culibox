@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -603,6 +604,20 @@ func missingDBRows(before, after map[string][]map[string]any) []string {
 	}
 	sort.Strings(miss)
 	return miss
+}
+
+// lostDBRows is missingDBRows for a store that a server has started on since:
+// start_mark holds one row, the mark of the last start, and every start writes
+// it anew (internal/broker/restarthold.go). It must be there, not be the same.
+func lostDBRows(before, after map[string][]map[string]any) []string {
+	const mark = "start_mark"
+	var lost []string
+	if len(after[mark]) < len(before[mark]) {
+		lost = append(lost, mark+": no mark of the last start")
+	}
+	before = maps.Clone(before)
+	delete(before, mark)
+	return append(lost, missingDBRows(before, after)...)
 }
 
 func copyFile(src, dst string) error {

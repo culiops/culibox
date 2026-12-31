@@ -33,6 +33,7 @@ type Env struct {
 
 // Vars is the explicit environment: nothing is inherited except PATH (abduco)
 // and USER, so a CULIBOX_HOME or CLAUDE_* in the caller's shell cannot leak in.
+// Docker is out of reach: the PATH has the real CLI on it.
 // It panics on a HOME outside tempPrefix: the test must never run a binary on
 // the real user's data.
 func (e Env) Vars() []string {
@@ -52,6 +53,7 @@ func (e Env) Vars() []string {
 		"LANG=C.UTF-8",
 		"SHELL=/bin/sh",
 		"TMPDIR=/tmp",
+		"DOCKER_HOST=unix:///nonexistent/docker.sock", // see fakeDocker: for a docker that is run by its bare name
 	}
 	if e.RootEnv != "" {
 		v = append(v, "AGENT_BOX_HOME="+e.RootEnv)
