@@ -34,10 +34,16 @@ func (s *Server) statusLinkAddress(r *http.Request) string {
 	if u := s.connAddress(r); u != "" {
 		return u
 	}
+	// A name the page itself has over http, and any other name of that port, has no
+	// https. A page on https puts its own address in the link and does not ask here.
+	at, port, _ := net.SplitHostPort(r.Host)
+	if at == "localhost" || net.ParseIP(at) != nil {
+		port = ""
+	}
 	for _, h := range s.AllowedHosts {
-		name := h
-		if n, _, err := net.SplitHostPort(h); err == nil {
-			name = n
+		name, p := h, ""
+		if n, q, err := net.SplitHostPort(h); err == nil {
+			name, p = n, q
 		}
 		scheme := "https://"
 		if ip := net.ParseIP(strings.Trim(name, "[]")); ip != nil {
@@ -45,8 +51,8 @@ func (s *Server) statusLinkAddress(r *http.Request) string {
 				continue
 			}
 			scheme = "http://"
-		} else if strings.EqualFold(name, "localhost") || strings.EqualFold(h, r.Host) {
-			continue // r.Host: a page on https puts its own address in the link and does not ask for this one
+		} else if strings.EqualFold(name, "localhost") || strings.EqualFold(h, r.Host) || port != "" && p == port {
+			continue
 		}
 		if u, err := servers.CleanURL(scheme + h); err == nil {
 			return u

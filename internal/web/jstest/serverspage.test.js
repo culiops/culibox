@@ -35,6 +35,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
     api: async (url, o) => {
       const method = (o && o.method) || "GET", sent = o && o.body ? JSON.parse(o.body) : undefined;
       p.calls.push([method, url, sent]);
+      if (p.hold && p.hold[method]) await new Promise((r) => { p.hold[method].push(r); });
       if (p.fail[method + " " + url]) throw p.fail[method + " " + url];
       if (url === "/api/servers") {
         if (method === "POST") p.servers = [...p.servers, { id: "n" + p.servers.length, ...sent, added: "2026-12-29T09:00:00Z" }];
@@ -253,12 +254,13 @@ test("Rename: the row asks for a name, Save keeps it here, and focus comes back 
   assert.strictEqual(input.value, "PROD");
   assert.strictEqual(input.placeholder, "PROD");
   assert.strictEqual(input.selected, true);
+  assert.strictEqual(input.maxLength, 40);
   assert.strictEqual(p.doc.activeElement, input);
   assert.match(p.$(".sp-rename").textContent, /Only this CuliBox shows this name\. Leave it empty for the name that machine gives: PROD\./);
   assert.strictEqual(p.$$(".sp-srv").length, 2, "the other row stays");
   input.value = " prd-3 ";
   await p.press("Save");
-  assert.deepStrictEqual(p.calls.filter((c) => c[0] === "PATCH"), [["PATCH", "/api/servers", { id: "a", label: " prd-3 " }]]);
+  assert.deepStrictEqual(p.calls.filter((c) => c[0] === "PATCH"), [["PATCH", "/api/servers", { id: "a", label: "prd-3" }]]);
   assert.strictEqual(p.$(".sp-rename"), null);
   assert.strictEqual(p.$$(".sp-srv")[0].querySelector(".sp-name").textContent, "prd-3");
   assert.strictEqual(p.reloads, 1, "the sidebar reads the list");
@@ -293,7 +295,6 @@ test("Rename: a tick, or another part of the page, never loses what is being typ
   await p.press("Rename");
   const input = p.$(".sp-rename-in");
   input.value = "half a na";
-  input.oninput();
   p.box.serversPageTick();
   assert.strictEqual(p.$(".sp-rename-in"), input);
   p.box.serversPageAdd();
@@ -314,11 +315,95 @@ test("Rename that fails keeps the text and says why; a server another tab remove
   assert.match(p.$(".sp-rename .sp-err").textContent, /^Could not change the list/);
   assert.strictEqual(p.$(".sp-rename-in").value, "x");
   assert.strictEqual(p.btn("Save").disabled, false);
+  p.box.serversPageAdd();
+  await flush();
+  assert.match(p.$(".sp-rename .sp-err").textContent, /^Could not change the list/, "a repaint keeps the error");
   p.fail["PATCH /api/servers"] = p.refuse("not_found", "That server is not in the list.", 404);
   await p.press("Save");
   assert.strictEqual(p.$(".sp-rename"), null);
   assert.strictEqual(p.$$(".sp-srv").length, 1);
+  assert.match(p.say(), /That server is not in the list\./);
+  assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Remove b");
   assert.strictEqual(p.reloads, 1);
+});
+
+test("Rename: Save with the name that machine gives keeps following it", async () => {
+  const p = await page({ servers: [row("a", { name: "PROD", label: "prd-3" })] });
+  await p.press("Rename");
+  p.$(".sp-rename-in").value = " PROD ";
+  await p.press("Save");
+  assert.deepStrictEqual(p.calls.at(-1), ["PATCH", "/api/servers", { id: "a", label: "" }]);
+});
+
+test("Rename on its way: one request, and Cancel, Escape and typing wait for the answer", async () => {
+  const p = await page({ servers: [row("a")] });
+  p.hold = { PATCH: [] };
+  await p.press("Rename");
+  const input = p.$(".sp-rename-in");
+  input.value = "x";
+  await p.press("Save");
+  p.$(".sp-rename").onsubmit({ preventDefault() {} });
+  input.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  await flush();
+  assert.strictEqual(p.hold.PATCH.length, 1);
+  assert.deepStrictEqual([p.btn("Save").disabled, p.btn("Cancel").disabled, input.readOnly, p.$(".sp-rename-in")], [true, true, true, input]);
+  p.hold.PATCH[0]();
+  await flush();
+  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.strictEqual(p.$(".sp-name").textContent, "x");
+});
+
+test("Rename answered late: the page that was left stays empty, and the name typed for another row stays", async () => {
+  const left = await page({ servers: [row("a")] });
+  left.hold = { PATCH: [] };
+  await left.press("Rename");
+  await left.press("Save");
+  left.box.serversPageLeave();
+  left.hold.PATCH[0]();
+  await flush();
+  assert.strictEqual(left.say(), "");
+
+  for (const fails of [false, true]) {
+    const p = await page({ servers: [row("a"), row("b")] });
+    p.hold = { PATCH: [] };
+    await p.press("Rename");
+    p.$(".sp-rename-in").value = "x";
+    await p.press("Save");
+    await p.press("Rename"); // b's: a's row is the one with the field
+    const input = p.$(".sp-rename-in");
+    input.value = "half a na";
+    if (fails) p.fail["PATCH /api/servers"] = p.refuse("failed", "Disk full.", 500);
+    p.hold.PATCH[0]();
+    await flush();
+    assert.strictEqual(p.$(".sp-rename-in"), input);
+    assert.strictEqual(input.value, "half a na");
+    assert.strictEqual(p.doc.activeElement, input, "the focus stays where the person types");
+    assert.strictEqual(/Could not rename a: Disk full\./.test(p.say()), fails);
+    assert.strictEqual(p.$(".sp-name").textContent, fails ? "a" : "x");
+  }
+});
+
+test("Add and Remove that end while a name is typed leave the focus in its field", async () => {
+  const p = await page({ servers: [row("a"), row("b"), row("c")] });
+  p.held = [];
+  await p.add(LINK());
+  await p.press("Rename");
+  const input = p.$(".sp-rename-in");
+  p.held[0]({ ok: true, status: status() });
+  await flush();
+  assert.strictEqual(p.$$(".sp-srv").length, 4);
+  assert.strictEqual(p.doc.activeElement, input);
+
+  const q = await page({ servers: [row("a"), row("b")] });
+  q.hold = { DELETE: [] };
+  await q.press("Remove");
+  await q.press("Remove");
+  await q.press("Rename"); // b's
+  q.hold.DELETE[0]();
+  await flush();
+  assert.strictEqual(q.doc.activeElement, q.$(".sp-rename-in"));
+  await q.press("Cancel");
+  assert.strictEqual(q.doc.activeElement.getAttribute("aria-label"), "Rename b");
 });
 
 test("an address that cannot go in a link makes no key", async () => {

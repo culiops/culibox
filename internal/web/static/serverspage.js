@@ -93,9 +93,14 @@ function spRow(page, o) {
   return li;
 }
 
+// spTyping: a name is being typed. What ends meanwhile (Add, Remove, a save of another row) leaves the focus there.
+function spTyping(page) {
+  return !!page.edit && document.activeElement === page.edit.input;
+}
+
 // spFocus: focus follows the button that was pressed, once its row is on the page again.
-function spFocus(page) {
-  const el = page.focusEl;
+function spFocus(page, typing) {
+  const el = typing || spTyping(page) ? page.edit.input : page.focusEl;
   page.focusEl = null;
   if (el) el.focus();
 }
@@ -107,14 +112,14 @@ function spNext(list, id) {
 }
 
 function spServerRow(page, s) {
-  if (page.edit && page.edit.id === s.id) return spEditRow(page, s);
+  if (page.edit && page.edit.id === s.id) return page.edit.li;
   const dot = spEl("span", "srv-dot"), name = spEl("span", "sp-name"), state = spEl("span", "sp-state");
   dot.setAttribute("aria-hidden", "true");
   const text = spEl("div", "sp-text");
   text.append(name, spEl("span", "sp-url", s.url));
   const rename = spBtn("Rename", "sp-ren", () => {
     page.armed = "";
-    page.edit = { id: s.id, text: srvLook(s).name, busy: false, err: "" };
+    page.edit = spEditRow(page, s);
     spPaintList(page);
     spPaintLinks(page);
     page.edit.input.focus();
@@ -129,54 +134,69 @@ function spServerRow(page, s) {
   return row;
 }
 
-// spEditRow: a server's row while its name is typed. The text is in page.edit, so a repaint of the list keeps it.
+// spEditRow: a server's row while its name is typed. One element for as long as it is open (page.edit), so a repaint of the list
+// keeps the text and the error.
 function spEditRow(page, s) {
-  const edit = page.edit, own = srvLook(s).own, li = spEl("li", "sp-row sp-srv is-edit"), form = spEl("form", "sp-rename"), line = spEl("div", "sp-line");
-  const input = edit.input = spField("sp-rename-in", "sp-rename-in"), err = edit.line = spAlert("");
-  const help = spEl("p", "sp-help", "Only this CuliBox shows this name. Leave it empty for the name that machine gives: " + own + ".");
-  const done = () => { page.edit = null; page.renamed = s.id; spPaintList(page); };
+  const look = srvLook(s), li = spEl("li", "sp-row sp-srv is-edit"), form = spEl("form", "sp-rename"), line = spEl("div", "sp-line");
+  const input = spField("sp-rename-in", "sp-rename-in"), err = spAlert("");
+  const help = spEl("p", "sp-help", "Only this CuliBox shows this name. Leave it empty for the name that machine gives: " + look.own + ".");
+  const edit = { id: s.id, own: look.own, li, input, err, busy: false };
+  const cancel = () => {
+    if (edit.busy) return; // the name may be saved already
+    page.edit = null;
+    page.renamed = s.id;
+    spPaintList(page);
+  };
   err.id = "sp-rename-err";
   help.id = "sp-rename-help";
-  input.value = edit.text;
-  input.placeholder = own;
+  input.value = look.name;
+  input.placeholder = look.own;
   input.maxLength = 40;
-  input.setAttribute("aria-label", "Name for " + own);
+  input.setAttribute("aria-label", "Name for " + look.own);
   input.setAttribute("aria-describedby", err.id + " " + help.id);
-  input.oninput = () => { edit.text = input.value; };
   input.onkeydown = (e) => {
     if (e.key !== "Escape") return;
     e.preventDefault();
     e.stopPropagation(); // not Settings' own Escape
-    done();
+    cancel();
   };
   edit.save = spBtn("Save", "pri", () => spRename(page, s, edit));
-  edit.save.disabled = edit.busy;
-  line.append(input, edit.save, spBtn("Cancel", "", done));
+  edit.cancel = spBtn("Cancel", "", cancel);
+  line.append(input, edit.save, edit.cancel);
   form.append(line, err, help);
   form.onsubmit = (e) => { e.preventDefault(); spRename(page, s, edit); };
   li.append(form);
-  return li;
+  return edit;
 }
 
 async function spRename(page, s, edit) {
   if (edit.busy) return;
-  edit.busy = edit.save.disabled = true;
-  spFail(edit.line, edit.input, "");
-  let why = "";
+  const wait = (on) => { edit.busy = edit.save.disabled = edit.cancel.disabled = edit.input.readOnly = on; };
+  const text = edit.input.value.trim(), next = spNext(page.servers, s.id);
+  wait(true);
+  page.listErr = "";
+  spFail(edit.err, edit.input, "");
+  let why = "", gone = false;
   try {
-    spTake(page, await spSend("/api/servers", "PATCH", { id: s.id, label: edit.input.value }));
+    // The name that machine gives is no name of the person's own: the row goes on following it.
+    spTake(page, await spSend("/api/servers", "PATCH", { id: s.id, label: text === edit.own ? "" : text }));
     srvReload();
   } catch (e) {
-    if (e.code === "not_found") spForget(page, s); else why = e.message;
+    why = e.message;
+    gone = e.code === "not_found";
+    if (gone) spForget(page, s);
   }
-  edit.busy = false;
+  wait(false);
   if (spPage !== page) return;
-  if (why && page.edit === edit) {
-    edit.save.disabled = false;
-    spFail(edit.line, edit.input, why);
-    return;
+  const open = page.edit === edit; // else another row was opened meanwhile
+  if (why && open && !gone) { spFail(edit.err, edit.input, why); return; }
+  page.listErr = why && !gone ? "Could not rename " + srvLook(s).name + ": " + why : why;
+  if (open) {
+    page.edit = null;
+    if (!gone) page.renamed = s.id;
+    else if (next) page.focus = next;
+    else page.focusEl = spAddButton(page);
   }
-  if (page.edit === edit) { page.edit = null; page.renamed = s.id; }
   spPaintList(page);
 }
 
@@ -187,7 +207,8 @@ function spForget(page, s) {
 }
 
 function spPaintList(page) {
-  const box = page.parts.list, kids = [];
+  const box = page.parts.list, kids = [], typing = spTyping(page);
+  if (page.edit && page.focus === page.edit.id) page.focus = ""; // that row has no Remove now
   page.rows = [];
   if (page.listErr) kids.push(spAlert(page.listErr));
   if (page.unusable) {
@@ -205,7 +226,7 @@ function spPaintList(page) {
   }
   box.replaceChildren(...kids);
   serversPageTick();
-  spFocus(page);
+  spFocus(page, typing);
 }
 
 // serversPageTick: a server answered. The rows' words change in place, so a button keeps its focus.
@@ -301,7 +322,7 @@ async function spAdd(page, form) {
   if (gone()) return;
   if (why) { spFail(form.err, form.input, why); return; }
   spCloseForm(page);
-  spAddButton(page).focus();
+  if (!spTyping(page)) spAddButton(page).focus();
 }
 
 // spTryAdd: read the link, ask that machine once, save it. "" is done, else the sentence for the field.
