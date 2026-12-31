@@ -377,7 +377,7 @@ test("guard confirms leaving while dirty and goes when clean", () => {
 
 // --- the host switch ---------------------------------------------------------------
 
-test("host removals list every bound kind in order", () => {
+test("host removals list every box-only kind in order", () => {
   const doc = {
     name: "p", bin: "claude", runtime: "box",
     context_paths: ["/srv/a", "/srv/b"], egress_allow: ["x.example.com"], egress_open: true,
@@ -385,11 +385,8 @@ test("host removals list every bound kind in order", () => {
     aws: { source_profile: "s", role_arn: "arn:aws:iam::1:role/r", region: "eu-west-1", label: "old-aws" },
     aws_connections: ["prod-read", "staging-read"],
   };
+  // The credentials are not listed: a Host project keeps them.
   assert.deepStrictEqual(pfvHostRemovals(doc), [
-    { kind: "AWS connections", names: ["prod-read", "staging-read"] },
-    { kind: "Old-style AWS", names: ["old-aws"] },
-    { kind: "GitHub", names: ["culiops", "other"] },
-    { kind: "Tokens", names: ["grafana-prod"] },
     { kind: "Folders it can read", names: ["/srv/a", "/srv/b"] },
     { kind: "Websites", names: ["x.example.com"] },
     { kind: "Websites", names: [] },
@@ -398,13 +395,13 @@ test("host removals list every bound kind in order", () => {
 
 test("host removals name only the kinds the profile has", () => {
   assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude" }), []);
-  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", tokens: ["t"], egress_open: false }), [{ kind: "Tokens", names: ["t"] }]);
-  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", aws: { source_profile: "s", region: "r" } }), [{ kind: "Old-style AWS", names: [] }]);
-  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", github: { owners: [] } }), [{ kind: "GitHub", names: [] }]);
+  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", tokens: ["t"], egress_allow: ["a.example.com"], egress_open: false }),
+    [{ kind: "Websites", names: ["a.example.com"] }]);
+  assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", tokens: ["t"], aws_connections: ["c"], aws: { source_profile: "s" }, github: { owners: [] } }), []);
   assert.deepStrictEqual(pfvHostRemovals(null), []);
 });
 
-test("toHost removes them and sets runtime host", () => {
+test("toHost removes them, keeps the credentials and sets runtime host", () => {
   const doc = {
     name: "p", bin: "claude", runtime: "box", account: "work", default_cwd: "/home/you/w", options: { model: "m" },
     base: "clean", args: ["-x"], env: { A: "1" }, secrets: ["S"], replyable: true, imports_off: true, rev: "r7",
@@ -418,6 +415,7 @@ test("toHost removes them and sets runtime host", () => {
   assert.deepStrictEqual(out, {
     name: "p", bin: "claude", runtime: "host", account: "work", default_cwd: "/home/you/w", options: { model: "m" },
     base: "clean", args: ["-x"], env: { A: "1" }, secrets: ["S"], replyable: true, imports_off: true, rev: "r7",
+    tokens: ["t"], github: { owners: [{ owner: "o", app: "a" }] }, aws: { source_profile: "s" }, aws_connections: ["c"],
   });
   assert.deepStrictEqual(pfvHostRemovals(out), []);
   assert.strictEqual(pfvToHost({ name: "q", bin: "claude" }).runtime, "host");
@@ -425,7 +423,7 @@ test("toHost removes them and sets runtime host", () => {
 
 test("a Box only lock is something the host switch removes", () => {
   const locked = { name: "p", bin: "claude", runtime: "box", box_only: true, tokens: ["t"] };
-  assert.deepStrictEqual(pfvHostRemovals(locked), [{ kind: "Tokens", names: ["t"] }, { kind: "Never run on Host", names: [] }]);
+  assert.deepStrictEqual(pfvHostRemovals(locked), [{ kind: "Never run on Host", names: [] }]);
   assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", box_only: true }), [{ kind: "Never run on Host", names: [] }]);
   assert.deepStrictEqual(pfvHostRemovals({ name: "p", bin: "claude", box_only: false }), []);
   const out = pfvToHost(locked);
@@ -639,10 +637,6 @@ const refusals = {
     { field: "egress_allow[0]", error: 'egress_allow[0] "*.x": wildcard must be *. followed by a normalised host of at least two labels' },
   ],
   needsBox: [
-    { field: "aws", error: "aws binding requires runtime: box (set it explicitly)", kind: "Old-style AWS" },
-    { field: "aws_connections", error: 'profile "p": aws_connections require runtime: box (set it explicitly)', kind: "AWS connections" },
-    { field: "tokens", error: "tokens require runtime: box (set it explicitly)", kind: "Tokens" },
-    { field: "github", error: "github binding requires runtime: box (set it explicitly)", kind: "GitHub" },
     { field: "context_paths", error: 'context_paths needs runtime "box"; host sessions can already read any path', kind: "Folders it can read" },
     { field: "egress_allow", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Websites" },
     { field: "egress_open", error: "egress_allow and egress_open need runtime: box (set it explicitly)", kind: "Websites" },
@@ -671,7 +665,6 @@ test("save error words a domain the host check refuses, and leaves any other egr
 
 test("save error words a box-only setting refused on host with the read view's name for it", () => {
   const all = {
-    aws: { source_profile: "s" }, aws_connections: ["c"], github: { owners: [] }, tokens: ["t"],
     context_paths: ["/srv/a"], egress_allow: ["x.example.com"], egress_open: true,
   };
   const kinds = pfvHostRemovals(all).map((x) => x.kind);
@@ -682,6 +675,15 @@ test("save error words a box-only setting refused on host with the read view's n
   }
   // A private copy has its own approved sentence.
   for (const r of refusals.privateCopyOnHost) assert.strictEqual(textOf(r), pfvHostRefusal({ clone_of: "/x" }), r.error);
+});
+
+test("a credential refusal that allows box or host keeps the server's own sentence", () => {
+  for (const [field, error] of [
+    ["tokens", "tokens require runtime: box or host (set it explicitly)"],
+    ["aws_connections", "aws_connections require runtime: box or host (set it explicitly)"],
+    ["github", "github binding requires runtime: box or host (set it explicitly)"],
+    ["aws", "aws binding requires runtime: box or host (set it explicitly)"],
+  ]) assert.strictEqual(textOf({ field, error }), error);
 });
 
 test("no known refusal class shows a key, an underscore, an index or a quote", () => {
@@ -854,15 +856,17 @@ test("copy list: what only apps may read on GitHub follows the owners, and is no
   assert.strictEqual(cloud(noOwner, { app_permissions: { vulnerability_alerts: "read" } }).rows.length, 4);
 });
 
-test("copy list leaves out a block that has nothing to copy, and a host copy gets only its agent and Advanced", () => {
+test("copy list leaves out a block that has nothing to copy, and a host copy lists its credentials, its agent and Advanced: no folders, no websites", () => {
   const bareIn = copyIn({ name: "x", editable: true, source: "runtime", runtime: "box", bin: "claude", claude: true }, { name: "x", bin: "claude", runtime: "box" });
   // With bundling on, the CLAUDE.md imports are a row of Also reachable (the read view's, so the copy lists it too).
   assert.deepStrictEqual(pfvCopyList(pfvDetailView(bareIn)).map((i) => i.id), ["reachable", "agent", "network", "advanced"]);
   const bare = pfvCopyList(pfvDetailView(Object.assign(bareIn, { bundleImports: false })));
   assert.deepStrictEqual(bare.map((i) => i.id), ["agent", "network", "advanced"]);
-  // The tier it will have, not the source's: a host copy cannot hold the cloud blocks.
+  // The tier it will have, not the source's: a host copy keeps the credentials (pfvToHost) and none of what only a box has.
   const host = pfvCopyList(pfvDetailView(copyIn(Object.assign({}, copyView, { runtime: "host" }), Object.assign({}, aws, { runtime: "host" }))));
-  assert.deepStrictEqual(host.map((i) => i.id), ["agent", "advanced"]);
+  assert.deepStrictEqual(host.map((i) => i.id), ["cloud", "agent", "advanced"]);
+  const box = pfvCopyList(pfvDetailView(copyIn(copyView, aws)));
+  assert.deepStrictEqual(host[0], box.find((i) => i.id === "cloud"), "the same rows as the box copy's");
   assert.deepStrictEqual(pfvCopyList(null), []);
 });
 

@@ -12,19 +12,18 @@ func goodBinding() *AWSBinding {
 		Region: "ap-southeast-1", S3Read: []string{"example-tfstate"}, Label: "sandbox"}
 }
 
-func TestProfileWithAWSBindingMustBeBoxed(t *testing.T) {
+func TestProfileWithAWSBindingMustNameItsRuntime(t *testing.T) {
 	p := AgentConfig{Name: "c", Bin: "claude", Runtime: RuntimeHost, AWS: goodBinding()}
-	err := ValidateProfile(p, nil)
-	if err == nil || !strings.Contains(err.Error(), "box") {
-		t.Fatalf("host-tier binding must be refused, got %v", err)
+	if err := ValidateProfile(p, nil); err != nil {
+		t.Fatalf("a project saved as Host may hold AWS, got %v", err)
 	}
-	assertRuntimeBoxText(t, err, "aws binding requires runtime: box (set it explicitly)")
-	// An empty runtime means "the instance default", which may be host.
+	// An empty runtime means "the instance default": nobody has said which tier the binding is for.
 	p.Runtime = ""
-	err = ValidateProfile(p, nil)
-	if err == nil || !strings.Contains(err.Error(), "runtime: box") {
-		t.Fatalf("empty runtime with a binding must be refused, got %v", err)
+	err := ValidateProfile(p, nil)
+	if err == nil {
+		t.Fatal("empty runtime with a binding must be refused")
 	}
+	assertRuntimeBoxText(t, err, "aws binding requires runtime: box or host (set it explicitly)")
 	p.Runtime = RuntimeBox
 	if err := ValidateProfile(p, nil); err != nil {
 		t.Fatal(err)
@@ -50,13 +49,13 @@ func TestConfigValidateChecksAgentAWSBinding(t *testing.T) {
 	}
 	hostTier := good
 	hostTier.Runtime = RuntimeHost
-	if err := cfg(hostTier).Validate(); err == nil || !strings.Contains(err.Error(), `agent "c"`) {
-		t.Fatalf("host-tier binding in config.json must be refused, got %v", err)
+	if err := cfg(hostTier).Validate(); err != nil {
+		t.Fatalf("host-tier binding in config.json must be accepted, got %v", err)
 	}
 	implicit := good
 	implicit.Runtime = ""
-	if err := cfg(implicit).Validate(); err == nil {
-		t.Fatal("empty runtime with a binding in config.json must be refused")
+	if err := cfg(implicit).Validate(); err == nil || !strings.Contains(err.Error(), `agent "c"`) {
+		t.Fatalf("empty runtime with a binding in config.json must be refused, got %v", err)
 	}
 	bad := good
 	bad.AWS = goodBinding()

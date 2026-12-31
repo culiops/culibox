@@ -47,7 +47,7 @@ function tierBadge(session, boxRuntime) {
 
 // spawnRuntimeDefault decides which tier the New-session form (and the phone's seg, and one-click) opens on. It is the one
 // preselect rule (#414: tierPreselect, via tierOpensOn), so the cards, the project page, the seg and one-click never disagree: Host only for a profile saved as Host
-// that has no drops, no guardrail and no clone setup for this folder; anything else is "box" (a clone session is a box session, the seg
+// that has no drops and no clone setup for this folder (its credentials do not count: they stay on Host); anything else is "box" (a clone session is a box session, the seg
 // has no clone). Same fail-loud posture as the badge: anything unrecognised resolves to box, never host. Empty when there is no box layer,
 // so the hidden row sends no tier at all and the server keeps resolving it.
 //

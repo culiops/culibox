@@ -78,16 +78,16 @@ func TestProfileRefusalsNameTheirField(t *testing.T) {
 		{"option outside its choices", ok(AgentConfig{Options: map[string]any{"model": "c"}}), "options.model"},
 		{"option env that is a secret", ok(AgentConfig{Options: map[string]any{"model": "a"}, Secrets: []string{"MODEL"}}), "options.model"},
 
-		{"inline aws on the host", ok(AgentConfig{Runtime: RuntimeHost, AWS: &AWSBinding{}}), "aws"},
+		{"inline aws with no runtime", ok(AgentConfig{AWS: &AWSBinding{}}), "aws"},
 		{"inline aws that is not valid", box(ok(AgentConfig{AWS: &AWSBinding{}})), "aws"},
 
-		{"aws_connections on the host", ok(AgentConfig{Runtime: RuntimeHost, AWSConnections: []string{"a"}}), "aws_connections"},
+		{"aws_connections with no runtime", ok(AgentConfig{AWSConnections: []string{"a"}}), "aws_connections"},
 		{"aws_connections name", box(ok(AgentConfig{AWSConnections: []string{"a", "Not A Name"}})), "aws_connections[1]"},
 		{"aws_connections twice", box(ok(AgentConfig{AWSConnections: []string{"a", "a"}})), "aws_connections[1]"},
 		{"aws and aws_connections", box(ok(AgentConfig{AWSConnections: []string{"a"}, AWS: &AWSBinding{
 			SourceProfile: "sandbox-admin", RoleARN: "arn:aws:iam::123456789012:role/agentbox-agent", Region: "ap-southeast-1", S3Read: []string{"culishop-tfstate"}}})), "aws_connections"},
 
-		{"github on the host", ok(AgentConfig{Runtime: RuntimeHost, GitHub: &GitHubBinding{}}), "github"},
+		{"github with no runtime", ok(AgentConfig{GitHub: &GitHubBinding{}}), "github"},
 		{"github without owners", box(ok(AgentConfig{GitHub: &GitHubBinding{}})), "github.owners"},
 		{"github owner login", ghOwner(GitHubOwner{Owner: "-no", App: "x", Repos: []string{"r"}}), "github.owners[0].owner"},
 		{"github owner without app or token", ghOwner(GitHubOwner{Owner: "acme", Repos: []string{"r"}}), "github.owners[0].app"},
@@ -99,7 +99,7 @@ func TestProfileRefusalsNameTheirField(t *testing.T) {
 		{"github permission that cannot be written", box(ok(AgentConfig{GitHub: &GitHubBinding{
 			Owners: []GitHubOwner{{Owner: "acme", App: "x", Repos: []string{"r"}}}, Permissions: map[string]string{"actions": "write"}}})), "github.permissions"},
 
-		{"tokens on the host", ok(AgentConfig{Runtime: RuntimeHost, Tokens: []string{"a"}}), "tokens"},
+		{"tokens with no runtime", ok(AgentConfig{Tokens: []string{"a"}}), "tokens"},
 		{"tokens name", box(ok(AgentConfig{Tokens: []string{"a", "Not A Name"}})), "tokens[1]"},
 
 		{"egress_allow on the host", ok(AgentConfig{Runtime: RuntimeHost, EgressAllow: []string{"example.com"}}), "egress_allow"},

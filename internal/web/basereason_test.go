@@ -8,9 +8,10 @@ import (
 	"github.com/culiops/culibox/internal/awsprobe"
 )
 
-// The reason texts are written out in three places: awsprobe.ReasonText (the
-// source of truth), the BASE_REASON table in the box's agentbox-env.js and the
-// one in the UI's sessionrow.js. A drifted copy would show a different sentence
+// The reason texts are written out in four places: awsprobe.ReasonText (the
+// source of truth), the BASE_REASON table in the box's agentbox-env.js, the one
+// in the UI's sessionrow.js and hosthelper's, which its own test holds to the
+// box's. A drifted copy would show a different sentence
 // on different surfaces, so each literal is checked against the Go function.
 func TestBaseReasonLiteralsMatchReasonText(t *testing.T) {
 	reasons := []awsprobe.Reason{

@@ -58,9 +58,10 @@ func longestBoxSock(stateRoot string) string {
 type presenterKey struct{}
 
 type presenter struct {
-	box    string // the per-box listener's box
-	host   string // the per-session listener's Host session id
-	shared bool   // the shared socket
+	box     string // the per-box listener's box
+	host    string // the per-session listener's Host session id
+	shared  bool   // the shared socket
+	command bool   // the command's socket (command.go)
 }
 
 func withBox(ctx context.Context, name string) context.Context {
@@ -74,7 +75,8 @@ func withShared(ctx context.Context) context.Context {
 // presenterOf is who presented the request: a box (its per-box listener), a
 // Host session (its own host listener), the shared socket, or none of them (a
 // plain listener: darwin, which identifies the box by the request's source
-// address instead).
+// address instead). The command's socket is none of them too: Handler asks
+// fromCommand first, and nothing that asks here is served on it.
 func presenterOf(ctx context.Context) (box string, host string, shared bool) {
 	p, _ := ctx.Value(presenterKey{}).(presenter)
 	return p.box, p.host, p.shared
@@ -105,6 +107,8 @@ func BaseContext(l net.Listener) context.Context {
 		return withHost(context.Background(), v.sid)
 	case *sharedListener:
 		return withShared(context.Background())
+	case *commandListener:
+		return withCommand(context.Background())
 	}
 	return context.Background()
 }

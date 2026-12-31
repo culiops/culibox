@@ -13,9 +13,11 @@ test("the form opens on the tier the selected profile declares", () => {
   assert.equal(spawnRuntimeDefault({ runtime: "box" }, "runc"), "box");
 });
 
-test("spawnRuntimeDefault is tierPreselect: host only for a saved Host with no drops, guardrail or clone", () => {
+test("spawnRuntimeDefault is tierPreselect: host only for a saved Host with no drops or clone", () => {
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host" }, "runc"), "host");
-  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "box");
+  // The phone's seg and one-click take this: a saved tier that is not known is not Host.
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", saved_tier_unknown: true }, "runc"), "box");
+  assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "host");
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host", host_drops: ["context paths"] }, "runc"), "box");
   assert.strictEqual(spawnRuntimeDefault({ runtime: "host", clone_of: "/home/u/r", default_cwd: "/home/u/c" }, "runc", "/home/u/c", "/home/u"), "box");
   // cwd defaults to the profile's own folder, and ~ expands against home
@@ -250,9 +252,9 @@ test("profileFitsAsSeg: zero profiles is also the select (nothing to segment)", 
   assert.equal(profileFitsAsSeg(0), false);
 });
 
-test("spawnRuntimeDefault: a profile whose Host run drops settings or keeps bindings opens on box, host or not (#359, #360)", () => {
+test("spawnRuntimeDefault: a profile whose Host run drops settings opens on box; bindings alone do not move it (#359)", () => {
   const drops = ["context paths"];
-  assert.equal(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "box");
+  assert.equal(spawnRuntimeDefault({ runtime: "host", host_guardrail: ["AWS binding"] }, "runc"), "host");
   assert.equal(spawnRuntimeDefault({ runtime: "host", host_guardrail: [] }, "runc"), "host");
   assert.equal(spawnRuntimeDefault({ runtime: "host", host_drops: drops }, "runc"), "box");
   assert.equal(spawnRuntimeDefault({ runtime: "box", host_drops: drops }, "runc"), "box");

@@ -209,7 +209,7 @@ function page(over, o) {
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-apps.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-leftover.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "appsmodel.js", "unattmodel.js", "unattended.js", "appsskills.js", "appsenable.js", "appsgithub.js", "pfv-apps.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -1502,6 +1502,36 @@ test("Allow for apps posts what the problem names; the cards and the project are
   assert.deepStrictEqual(allowed(t), [["/api/projects/infra-prod/apps/cost-watch/allow-github", { rev: "rev-of-the-entry" }]]);
   assert.strictEqual(btn(cardOf(t, "cost-watch"), "Allow for apps"), undefined);
   assert.strictEqual(t.run("pfvState.doc.rev"), "r7", "the page holds the project as it is now, so its next Save is taken");
+});
+
+test("a block opened and typed in while the project is read again after a press keeps its text; the list row is fresh all the same", async () => {
+  for (const opened of [true, false]) {
+    let answer, held = null;
+    const t = await show({ appsList: list(card({ problems: [GH_MISSING] })) });
+    const fresh = async () => { t.box.profiles = [row({ note: "fresh" })]; return true; };
+    t.box.loadProfiles = fresh;
+    t.box.refreshProfilesQuiet = fresh;
+    const api = t.box.api;
+    t.box.api = (p, opt) => (p === "/api/profiles/infra-prod" && !(opt && opt.method) ? (held = new Promise((r) => { answer = () => r(Object.assign(GH_DOC(), { rev: "r7" })); })) : api(p, opt));
+    btn(cardOf(t, "cost-watch"), "Allow for apps").click();
+    await tick(8);
+    assert.ok(held, "the project's read is out");
+    if (opened) {
+      btn(block(t, "access"), "Edit").click();
+      assert.strictEqual(t.box.pfvAddRow("access", { kind: "domain" }), true);
+      const site = t.els["pfv-in"].all((n) => n.dataset.pfvField === "domain:0")[0];
+      site.value = "api.example.com";
+      site.oninput();
+    }
+    answer();
+    await tick(8);
+    assert.strictEqual(t.run("pfappProject('infra-prod').note"), "fresh", "opened: " + opened);
+    if (opened) {
+      assert.strictEqual(t.run("pfvState.openBlock"), "access");
+      assert.strictEqual(t.run("pfvState.edits.access.values.domains[0].host"), "api.example.com");
+      assert.strictEqual(t.run("pfvState.doc.rev"), "r1", "its Save is refused as changed elsewhere, with Reload");
+    } else assert.strictEqual(t.run("pfvState.doc.rev"), "r7");
+  }
 });
 
 test("Allow for apps on a project that was changed meanwhile: the reason is on the card, and the cards are read again", async () => {

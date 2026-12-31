@@ -3,6 +3,7 @@
 package upgradetest
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -30,12 +31,15 @@ func TestServeEnvIsExplicit(t *testing.T) {
 		return k
 	}
 	vars := Env{Home: "/tmp/abupX/h"}.Vars()
-	if got, want := strings.Join(keys(vars), ","), "HOME,LANG,PATH,SHELL,TMPDIR,USER"; got != want {
+	if got, want := strings.Join(keys(vars), ","), "DOCKER_HOST,HOME,LANG,PATH,SHELL,TMPDIR,USER"; got != want {
 		t.Fatalf("keys %s, want %s", got, want)
 	}
 	for _, v := range vars {
 		if strings.HasPrefix(v, "HOME=") && v != "HOME=/tmp/abupX/h" {
 			t.Fatalf("HOME is %q", v)
+		}
+		if strings.HasPrefix(v, "DOCKER_HOST=") && v != "DOCKER_HOST=unix:///nonexistent/docker.sock" {
+			t.Fatalf("a serve could reach Docker: %q", v)
 		}
 	}
 	vars = Env{Home: "/tmp/abupX/h", RootEnv: "/tmp/abupX/h/r"}.Vars()
@@ -53,6 +57,27 @@ func TestServeEnvIsExplicit(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("AGENT_BOX_HOME set %d times", n)
+	}
+}
+
+func TestServesRunAFakeDocker(t *testing.T) {
+	root, fake := t.TempDir(), t.TempDir()
+	WriteFakes(t, fake)
+	WriteConfig(t, root, "1", fake)
+	var cfg struct {
+		DockerBin string `json:"docker_bin"`
+	}
+	b, err := os.ReadFile(filepath.Join(root, "config.json"))
+	if err != nil || json.Unmarshal(b, &cfg) != nil {
+		t.Fatalf("%s: %v", b, err)
+	}
+	if cfg.DockerBin != filepath.Join(fake, "docker") {
+		t.Fatalf("docker_bin is %q, want the fake one", cfg.DockerBin)
+	}
+	for arg, want := range map[string]string{"info": "[\"name=seccomp,profile=builtin\"]\n", "ps": "", "rm": ""} {
+		if out, err := exec.Command(cfg.DockerBin, arg).CombinedOutput(); err != nil || string(out) != want {
+			t.Errorf("docker %s = %q, %v; want %q", arg, out, err, want)
+		}
 	}
 }
 

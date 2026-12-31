@@ -104,9 +104,9 @@ func TestSSOLoginRunnerFailureOffersTheCommand(t *testing.T) {
 	}
 }
 
-// A plain Host session (HostBroker false: unbound, or started without node)
-// still has no card; see TestElevationAppliesToAHostBrokerSession for one
-// that does (#360).
+// A plain Host session (HostBroker false: unbound, or started by an older
+// release without node) still has no card; see
+// TestElevationAppliesToAHostBrokerSession for one that does (#360).
 func TestElevationOnlyAppliesToLiveBoxedBoundSessions(t *testing.T) {
 	host := boundSess("h-1")
 	host.Runtime = config.RuntimeHost
@@ -332,6 +332,7 @@ func hostBroker(t *testing.T, views map[string]broker.SessionView) *broker.Broke
 	b := broker.New([]byte(strings.Repeat("s", 32)),
 		func(id string) (broker.SessionView, bool) { v, ok := views[id]; return v, ok }, &guardMinter{}, audit)
 	b.SetPolicyReader(guardReader(t, false))
+	b.SetClaimCheck(func(string) error { return nil }) // no box uses the folder
 	return b
 }
 

@@ -18,6 +18,7 @@ import (
 //
 //	credential: a=provider b=entry c=subject d=account_id e=role_arn f=outcome n1=elevated n2=repos n3=1 for sso_direct
 //	            an app's own role: n3=2, c=the serial number of its certificate
+//	            a command outside a session: n3=3, d=the project its token is of
 //	approval:   a=action   b=entry c=account_id d=profile e=reason f=cred n1=minutes
 //	egress:     a=host     b=outcome            n1=port n2=bytes_down n3=suppressed
 //	cred:       a=action b=kind c=name d=actor e=detail (shown for a profile or library row only)
@@ -120,7 +121,8 @@ func partsOrNil(parts []Part, masked string) []Part {
 }
 
 // credentialParts: "aws culipulse-prod · role agent-ops · elevated",
-// "github culiops · 3 repos", "token datadog-read", "MCP linear".
+// "github culiops · 3 repos", "token datadog-read", "openai given to a command in
+// web", "token openai asked for by a command in web", "MCP linear".
 func credentialParts(r rawRow) []Part {
 	switch r.a {
 	case "github":
@@ -130,7 +132,15 @@ func credentialParts(r rawRow) []Part {
 		}
 		return p
 	case "static":
-		return labelled("token", first(r.b, r.c))
+		token := first(r.b, r.c)
+		if r.n3 != 3 || token == "" {
+			return labelled("token", token)
+		}
+		// A command's: no session on the row says where it went, or who asked.
+		if r.f == "fetched" {
+			return []Part{ident(token), txt(" given to a command in "), ident(r.d)}
+		}
+		return []Part{txt("token "), ident(token), txt(" asked for by a command in "), ident(r.d)}
 	case providerMCP: // a refused MCP stream; its exchanges are mcp_audit rows
 		return labelled("MCP", r.b)
 	}
@@ -941,14 +951,20 @@ func sessionIDAndRest(detail string) (id, rest string, ok bool) {
 	return id, rest, true
 }
 
-// hostAckParts: "Started <id> on Host with its AWS and GitHub bindings as
-// defaults; dropped context paths", from "<id> · keeps: AWS,GitHub · drops:
-// context paths". It words the acknowledgement of a start, not a click: a
-// Restart of a Host session writes it too.
+// hostAckParts: "Started <id> on Host with its credentials: AWS and GitHub;
+// dropped context paths (picked at start)", from "<id> · picked at start ·
+// keeps: AWS,GitHub · drops: context paths". The source is "saved as
+// Host" or "picked at start"; a row written before it was kept has none and reads
+// without. It words the acknowledgement of a start, not a click: a Restart of a
+// Host session writes it too.
 func hostAckParts(r rawRow) []Part {
 	id, rest, ok := sessionIDAndRest(r.e)
 	if !ok {
 		return nil
+	}
+	source := ""
+	if s, lists, found := strings.Cut(rest, " · "); found && (s == "saved as Host" || s == "picked at start") {
+		source, rest = s, lists
 	}
 	var keeps, drops string
 	if k, found := strings.CutPrefix(rest, "keeps: "); found {
@@ -961,10 +977,19 @@ func hostAckParts(r rawRow) []Part {
 	p := []Part{txt("Started "), ident(id), txt(" on Host")}
 	if keeps != "" {
 		kinds := strings.Split(keeps, ",")
-		p = append(p, txt(" with its "+joinWords(kinds)+" "+plural(int64(len(kinds)), "binding", "bindings")+" as defaults"))
+		// The row's kind is "token"; in this list, beside "credentials", it reads "tokens".
+		for i, k := range kinds {
+			if k == "token" {
+				kinds[i] = "tokens"
+			}
+		}
+		p = append(p, txt(" with its credentials: "+joinWords(kinds)))
 	}
 	if drops != "" {
 		p = append(p, txt("; dropped "+strings.ReplaceAll(drops, ",", ", ")))
+	}
+	if source != "" {
+		p = append(p, txt(" ("+source+")"))
 	}
 	return mergeText(p)
 }

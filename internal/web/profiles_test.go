@@ -1244,6 +1244,49 @@ func TestNormalProfilesFileStillSpawnsConfigSeed(t *testing.T) {
 	}
 }
 
+// While profiles.json cannot be read, the view of a project that config.json has
+// on Host says its saved tier is not known, so that the page does not preselect
+// Host for it.
+func TestViewSaysTheSavedTierIsUnknown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		file    string
+		unknown bool
+	}{
+		"a file that reads": {`[]`, false},
+		"a damaged file":    {`[{`, true},
+		"a newer file":      {`{"version": 2, "profiles": []}`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "profiles.json")
+			if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			st, _, err := store.OpenOrReadOnly(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seed := func(name, runtime string) config.AgentConfig {
+				return config.AgentConfig{Name: name, Bin: "claude", Runtime: runtime}
+			}
+			pm := NewProfileManager([]config.AgentConfig{seed("h", config.RuntimeHost), seed("b", config.RuntimeBox), seed("none", "")},
+				nil, config.RuntimeHost, nil, st, func([]config.AgentConfig) {})
+			views := map[string]ProfileView{}
+			for _, v := range pm.Views() {
+				views[v.Name] = v
+			}
+			for profile, want := range map[string]bool{"h": tc.unknown, "b": false, "none": false} {
+				b, err := json.Marshal(views[profile])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(string(b), `"saved_tier_unknown":true`); got != want {
+					t.Errorf("%s: saved_tier_unknown = %v, want %v", profile, got, want)
+				}
+			}
+		})
+	}
+}
+
 // #342: a profile that carries only the legacy bypass bool is offered the
 // Permission mode enum (blank), and the view names the legacy key for the UI.
 func TestViewLegacyProfileOffersPermissionMode(t *testing.T) {

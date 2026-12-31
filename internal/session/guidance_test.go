@@ -184,8 +184,8 @@ func TestCredGuidance(t *testing.T) {
 // #360 (D5): a Host session is told about its credentials only when they
 // really are in place, with one extra line saying it is on the host.
 func TestHostNoteOnlyWhenCredsReady(t *testing.T) {
-	t.Run("bound, node present", func(t *testing.T) {
-		h := newHostFlagHarness(t, true, nil)
+	t.Run("bound", func(t *testing.T) {
+		h := newHostFlagHarness(t, nil)
 		s, args := spawnHostFlags(t, h)
 		want := hostCredGuidance(s.Bindings(), nil)
 		if !strings.HasSuffix(want, hostNoPushLine(contentsOf(s.Bindings()))) {
@@ -196,19 +196,6 @@ func TestHostNoteOnlyWhenCredsReady(t *testing.T) {
 		}
 		if n := strings.Count(strings.Join(args, "\n"), "--append-system-prompt"); n != 1 {
 			t.Fatalf("%d notes in %q", n, args)
-		}
-	})
-	t.Run("bound, node missing: no bindings, no note", func(t *testing.T) {
-		h := newHostFlagHarness(t, false, nil, "mcp-grafana")
-		s, args := spawnHostFlags(t, h)
-		if s.HostBroker || slices.Contains(args, "--append-system-prompt") || slices.Contains(args, "--mcp-config") {
-			t.Fatalf("host broker=%v args=%q, want a plain Host run", s.HostBroker, args)
-		}
-		if _, ok := h.hooks.hostMCPDoc(s.ID); ok {
-			t.Fatal("an mcp.json was written for a session without bindings")
-		}
-		if *h.builds != 1 {
-			t.Fatalf("Build ran %d times for a session with nothing to add", *h.builds)
 		}
 	})
 	t.Run("box: the note is as before, with no Host line", func(t *testing.T) {
@@ -555,7 +542,7 @@ func TestStartNoteSaysHowToShowAPage(t *testing.T) {
 			t.Errorf("%s: the note has it %d times: %q", name, strings.Count(note, want), note)
 		}
 	}
-	h := newHostFlagHarness(t, true, nil, "mcp-grafana")
+	h := newHostFlagHarness(t, nil, "mcp-grafana")
 	if _, args := spawnHostFlags(t, h); strings.Contains(strings.Join(args, "\n"), "data-choice") {
 		t.Errorf("a Host session is told about pages in a box: %q", args)
 	}

@@ -338,10 +338,10 @@ Know which folders are copies before you delete anything. `cat "${R:?}/clone-dir
 
 It stops the service and removes the unit (only a unit CuliBox wrote). If you start CuliBox by hand, press Ctrl-C in its terminal. `culibox service status` exits 3 when there is no service, even while a `culibox serve` you started by hand still runs, so check the processes instead:
 
-    pgrep -u "$(id -u)" -x culibox
+    pgrep -u "$(id -u)" -a -x culibox
     pgrep -u "$(id -u)" -x abduco
 
-Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service. The unit file is under your systemd user manager's `XDG_CONFIG_HOME` when it has one, which can differ from your shell's, so ask systemd where it is, and check that the path printed ends in `systemd/user/culibox-serve.service`:
+Both should print nothing for your instance. Read what follows `culibox` on each line. `culibox serve`, or `culibox` with only flags, is a CuliBox still running (check that it is not one you keep, then stop it). `culibox host-helper …` is not: it belongs to an open Host session (an `agentbox-env` command, a `gh` call, a token MCP server), so go back to step 2 and end that session. Any other word, such as `box setup`, `clone fetch` or `upgrade`, is a command still at work: let it finish. An `abduco` line is a session still alive (go back to step 2); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do what `uninstall` does by hand, again only for your instance's service. The unit file is under your systemd user manager's `XDG_CONFIG_HOME` when it has one, which can differ from your shell's, so ask systemd where it is, and check that the path printed ends in `systemd/user/culibox-serve.service`:
 
     U="$(systemctl --user show -p FragmentPath --value culibox-serve.service)"
     ls -l -- "${U:?}"

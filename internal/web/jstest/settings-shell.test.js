@@ -483,7 +483,7 @@ test("settingsHeadSpec carries the approved copy", () => {
   const { settingsHeadSpec } = require("../static/settingshead.js");
   assert.deepStrictEqual(settingsHeadSpec("creds", INFO), {
     title: "Credentials",
-    desc: "Cloud accounts and tokens a project can use in a box. Projects pick from this list.",
+    desc: "Cloud accounts and tokens a project can use. Projects pick from this list.",
     action: { id: "set-act-creds", label: "Add credential", menu: true },
   });
   assert.deepStrictEqual(settingsHeadSpec("tokens", INFO), {

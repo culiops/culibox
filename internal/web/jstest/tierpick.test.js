@@ -131,6 +131,19 @@ test("tierPreselect: a host profile with host_drops opens on Box; a clone still 
   assert.strictEqual(tierPreselect({ profile: hostp, cwd: "/home/u/x", home }), "host");
 });
 
+// While profiles.json cannot be read a project config.json has on Host is not known to be saved as Host: no Start preselects it.
+test("a project whose saved tier is unknown opens on Box, and Host is one click away", () => {
+  const unknown = { runtime: "host", host_guardrail: ["token binding"], saved_tier_unknown: true };
+  assert.strictEqual(tierPreselect({ profile: unknown, cwd: "/home/u/x", home }), "box");
+  const m = tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "", short });
+  assert.strictEqual(m.pick, "box");
+  assert.strictEqual(m.dflt, "box");
+  assert.strictEqual(m.cards[2].disabled, false);
+  assert.strictEqual(tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "host", short }).pick, "host");
+  // A git folder: the private copy, as for a project that is not saved as Host.
+  assert.strictEqual(tierModel({ profile: unknown, cwd: "/home/u/x", home, picked: "", short, git: { repo: "/home/u/x" } }).pick, "clone");
+});
+
 test("tierModel: Host stays pickable with host_drops, and its Left out line is there only then (#359)", () => {
   const m = tierModel({ profile: dropper, cwd: "/home/u/x", home, picked: "", short });
   assert.strictEqual(m.pick, "box");
@@ -142,17 +155,22 @@ test("tierModel: Host stays pickable with host_drops, and its Left out line is t
   assert.strictEqual(tierModel({ profile: hostp, cwd: "/home/u/x", home, picked: "", short }).host.leftOut, "");
 });
 
-test("tierModel: a guarded profile opens on Box and Host stays one click away (#360)", () => {
+test("tierModel: a Host profile with bindings opens on Host, and Box stays one click away", () => {
   const m = tierModel({ profile: guarded, cwd: "/home/u/x", home, picked: "", short });
-  assert.strictEqual(m.pick, "box", "Host is one click away, never the default");
-  assert.strictEqual(m.cards[2].disabled, false);
-  assert.strictEqual(tierModel({ profile: guarded, cwd: "/home/u/x", home, picked: "host", short }).pick, "host");
+  assert.strictEqual(m.pick, "host");
+  assert.strictEqual(m.dflt, "host");
+  assert.strictEqual(m.cards[0].disabled, false);
+  assert.strictEqual(tierModel({ profile: guarded, cwd: "/home/u/x", home, picked: "box", short }).pick, "box");
   const both = tierModel({ profile: { ...guarded, host_drops: ["context paths"] }, cwd: "/home/u/x", home, picked: "", short });
   assert.strictEqual(both.host.leftOut, "Left out on Host: context paths.");
 });
 
-test("tierPreselect: a host profile with a guardrail opens on Box too (#360)", () => {
-  assert.strictEqual(tierPreselect({ profile: guarded, cwd: "/home/u/x", home }), "box");
+test("tierPreselect: a host profile with a guardrail opens on Host; one that also drops something opens on Box", () => {
+  assert.strictEqual(tierPreselect({ profile: guarded, cwd: "/home/u/x", home }), "host");
+  assert.strictEqual(tierPreselect({ profile: { runtime: "host", host_guardrail: ["token binding"] }, cwd: "/home/u/x", home }), "host");
+  assert.strictEqual(tierPreselect({ profile: { runtime: "host", host_drops: ["context paths"] }, cwd: "/home/u/x", home }), "box");
+  assert.strictEqual(tierPreselect({ profile: { ...guarded, host_drops: ["context paths"] }, cwd: "/home/u/x", home }), "box");
+  assert.strictEqual(tierPreselect({ profile: { ...guarded, runtime: "box" }, cwd: "/home/u/x", home }), "box");
 });
 
 test("tierModel: the Left out line has no logins tail (#359)", () => {
@@ -1487,11 +1505,11 @@ test("a folder inside the profile's own copy: the clone card is on and converts 
 
 test("Host is preselected only for a profile saved as Host, git folder or not", () => {
   for (const git of [null, gitRepo]) {
-    for (const p of [plain, clone, dropper, guarded]) {
+    for (const p of [plain, clone, dropper]) {
       const m = tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short, git, cloneUnavailable: "off" });
       assert.notStrictEqual(m.pick, "host", JSON.stringify({ p, git }));
     }
-    assert.strictEqual(tierModel({ profile: hostp, cwd: "/home/u/repo", home, picked: "", short, git }).pick, "host");
+    for (const p of [hostp, guarded]) assert.strictEqual(tierModel({ profile: p, cwd: "/home/u/repo", home, picked: "", short, git }).pick, "host", p.name);
   }
 });
 
@@ -1654,7 +1672,7 @@ const OPENS_ON = [
   { n: "plain", p: { name: "p" }, cwd: "/home/u/x", git: null, want: "box" },
   { n: "host", p: { name: "h", runtime: "host" }, cwd: "/home/u/x", git: null, want: "host" },
   { n: "dropper", p: dropper, cwd: "/home/u/x", git: null, want: "box" },
-  { n: "guarded", p: guarded, cwd: "/home/u/x", git: null, want: "box" },
+  { n: "guarded", p: guarded, cwd: "/home/u/x", git: null, want: "host" },
   { n: "clone at its dir", p: clone, cwd: "/home/u/clones/repo", git: null, want: "clone" },
   { n: "clone at its repo", p: clone, cwd: "~/repo", git: GIT, want: "clone" },
   { n: "legacy host on a git folder", p: { name: "h", runtime: "host" }, cwd: "/home/u/r", git: GIT, want: "host" },

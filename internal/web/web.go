@@ -397,6 +397,10 @@ type Server struct {
 	// AuditRetentionDays above.
 	KeepHosts KeepHostsSource
 
+	// Leftovers is what GET /api/profiles/{name}/leftovers asks to find old
+	// copies of a Host project's keys. Nil → the route answers 404.
+	Leftovers *LeftoverSource
+
 	// OwnLogins lists the credential kinds this machine already has its own
 	// login for ("github", "aws"), for /api/meta's own_logins. Nil means none.
 	OwnLogins func() []string
@@ -654,7 +658,14 @@ func (s *Server) Handler() http.Handler {
 		// shape, never a source profile or a role); [] when none are defined.
 		meta["aws_connections"] = []AWSConnectionMeta{}
 		if s.Profiles != nil {
-			meta["aws_connections"] = s.Profiles.AWSConnectionMetaList()
+			conns := s.Profiles.AWSConnectionMetaList()
+			// No box layer, so no write window opens: none is write capable.
+			if boxRuntime == "" && s.BoxUnavailableReason != "" {
+				for i := range conns {
+					conns[i].WriteCapable = false
+				}
+			}
+			meta["aws_connections"] = conns
 		}
 		// The configured secret sources, in order: type and file path only, so the
 		// profile page can say where a secret name is looked up. Never a name, a

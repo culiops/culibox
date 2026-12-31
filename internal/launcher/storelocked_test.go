@@ -105,7 +105,7 @@ func TestBuildUnresolvedSecretSaysWhy(t *testing.T) {
 	if !errors.Is(err, ErrSecretUnresolved) {
 		t.Fatalf("err = %v, want ErrSecretUnresolved", err)
 	}
-	for _, want := range []string{`"MY_TOKEN"`, "Stored value", `{"type": "store"}`, "secret_sources", "restart CuliBox", "run in a Box", "service token"} {
+	for _, want := range []string{`"MY_TOKEN"`, "Stored value", `{"type": "store"}`, "secret_sources", "restart CuliBox", "or set the profile to run in a Box or on Host and give it a service token instead"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("stored-outside refusal should say %q: %v", want, err)
 		}
@@ -126,9 +126,15 @@ func TestBuildUnresolvedSecretSaysWhy(t *testing.T) {
 		t.Fatalf("err = %v, want ErrSecretUnresolved", err)
 	}
 
-	// A Box profile can take a service token as it is.
-	box := []config.AgentConfig{{Name: "c", Bin: "/usr/bin/claude", Base: "clean", Runtime: config.RuntimeBox, Secrets: []string{"MY_TOKEN"}}}
-	if err := New(box, storedOutsideResolver{}, nil).unresolvedSecret("MY_TOKEN", true); strings.Contains(err.Error(), "run in a Box") {
-		t.Errorf("a Box profile is not told to run in a Box: %v", err)
+	// A profile saved as Box or as Host can take a service token as it is.
+	for _, tier := range []string{config.RuntimeBox, config.RuntimeHost} {
+		saved := []config.AgentConfig{{Name: "c", Bin: "/usr/bin/claude", Base: "clean", Runtime: tier, Secrets: []string{"MY_TOKEN"}}}
+		_, _, err = New(saved, storedOutsideResolver{}, nil).Build(SpawnSpec{Agent: "c", Runtime: config.RuntimeHost})
+		if !errors.Is(err, ErrSecretUnresolved) {
+			t.Fatalf("%s: err = %v, want ErrSecretUnresolved", tier, err)
+		}
+		if !strings.HasSuffix(err.Error(), ", or give the profile a service token instead") {
+			t.Errorf("a profile saved as %s is not told to change where it opens: %v", tier, err)
+		}
 	}
 }

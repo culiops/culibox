@@ -102,7 +102,7 @@ const SCRIPTS = ["fsops.js", "profileview.js", "accounts.js", "envrows.js", "wor
 // app.js's editor, cut out by name.
 const APP_FNS = ["buildSeg", "renderPfRuntime", "syncPfHostLock", "selectedProfileName", "renderProfileList", "renderGhOwners", "readGhRows", "renderGhPerms", "paintPfGhApps", "pfGhAppsToggle",
   "readGhPerms", "syncGhWriteWarn", "renderStPicker", "readStTicked", "renderAwscPicker", "readAwscTicked", "paintPfAws", "closePfAwsConfirm",
-  "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfSaveError", "pfMovedNote", "saveProfile",
+  "syncPfAwsAck", "fillForm", "syncEditorActions", "pfMode", "syncPfMode", "pfDeskLock", "paintPfMerge", "readForm", "pfKeepsOnHost", "pfSaveError", "pfMovedNote", "saveProfile",
   "pfKeepAsk", "optCustomBlock", "paintPfKeep", "pfContextVMSync", "pfFormSig", "pfFormIsDirty", "pfPhoneAddFolder", "pfPhoneOpenLibrary", "ghField", "renderLibPicker", "drawLibPicker", "libPhoneRefresh", "drawLibRow", "pfLibBase", "drawLibTokens", "syncLibBlock", "syncPfLibHost"];
 
 // editorPage: the editor over a fake page. o.profiles: the /api/profiles rows; o.stored: name -> the GET /api/profiles/<name> doc;

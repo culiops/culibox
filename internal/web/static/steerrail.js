@@ -199,7 +199,7 @@ function policyRow(s) {
     parts.push("held back: " + (what.length ? what.join(", ") : "part of the project's policy") +
       " \u2014 another project shares this box; applies when its sessions end, or on a new session");
   } else if (c.reason === "profile_gone") {
-    parts.push("project removed or no longer boxed: only the binding's own hosts apply");
+    parts.push("project removed: only the binding's own hosts apply");
   }
   if (!parts.length) return null;
   return {
@@ -298,7 +298,7 @@ function shadowRow(s) {
   return lines.length ? { k: "tools", v: lines.join("; "), wrap: true } : null;
 }
 
-// hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings, and its bindings when node was missing (Info.host_dropped, #359, #360).
+// hostDroppedRow: the Access tab's row for a host session that ran without what its profile's box setup carries: context paths and box-only settings (Info.host_dropped, #359), and in a session an older CuliBox started without node, its bindings (#360).
 // The list is joined as prose (tier.js tierJoinWords). null when nothing was dropped, like dropsRow.
 function hostDroppedRow(s) {
   const d = s && Array.isArray(s.host_dropped) ? s.host_dropped.map(String).filter(Boolean) : [];

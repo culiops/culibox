@@ -13,7 +13,7 @@ import (
 	"github.com/culiops/culibox/internal/hostmatch"
 )
 
-// AWSBinding gives a boxed profile AWS access through the credential broker.
+// AWSBinding gives a profile AWS access through the credential broker.
 // Every field shapes the scope, so all of them go into Hash and therefore into
 // the box key: two sessions share a box only when their scopes are identical.
 type AWSBinding struct {
@@ -216,14 +216,14 @@ func (b AWSBinding) Clone() *AWSBinding {
 
 // validateAWS is the one check for an agent's binding, shared by ValidateProfile
 // (runtime profiles) and Config.Validate (config.json agents). The runtime must
-// be named "box": an empty runtime means "the instance default", and a host
-// default (PROD) would save the profile and then refuse every spawn.
+// be named, "box" or "host" (bindingRuntime): an empty one means "the instance
+// default".
 func validateAWS(a AgentConfig) error {
 	if a.AWS == nil {
 		return nil
 	}
-	if a.Runtime != RuntimeBox {
-		return WithField("aws", errors.New("aws binding requires runtime: box (set it explicitly)"))
+	if !bindingRuntime(a.Runtime) {
+		return WithField("aws", errors.New("aws binding requires runtime: box or host (set it explicitly)"))
 	}
 	return WithField("aws", a.AWS.Validate())
 }

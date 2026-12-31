@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -99,6 +101,85 @@ func TestUsageListsAllowUnverifiedImage(t *testing.T) {
 		if !strings.Contains(usage, line) {
 			t.Errorf("usage does not contain %q", line)
 		}
+	}
+}
+
+// `culibox env`: flags come before the first token, and everything after the
+// first "--" is the command's, untouched.
+func TestParseArgsEnv(t *testing.T) {
+	for _, c := range []struct {
+		argv []string
+		want cliArgs
+		env  envArgs
+	}{
+		{[]string{"env", "openai", "--", "true"},
+			cliArgs{Cmd: "env"}, envArgs{Names: []string{"openai"}, Command: []string{"true"}}},
+		{[]string{"env", "-project", "marketing", "-config", "/c.json", "openai", "gh", "--", "./run.sh", "-v"},
+			cliArgs{Cmd: "env", ConfigPath: "/c.json", ConfigSet: true},
+			envArgs{Project: "marketing", Names: []string{"openai", "gh"}, Command: []string{"./run.sh", "-v"}}},
+		{[]string{"env", "--config=/c.json", "--project=marketing", "openai", "--", "true"},
+			cliArgs{Cmd: "env", ConfigPath: "/c.json", ConfigSet: true},
+			envArgs{Project: "marketing", Names: []string{"openai"}, Command: []string{"true"}}},
+		// The command's own "--" and flags named like env's are its own.
+		{[]string{"env", "openai", "--", "git", "log", "--", "-project", "-config", "--"},
+			cliArgs{Cmd: "env"},
+			envArgs{Names: []string{"openai"}, Command: []string{"git", "log", "--", "-project", "-config", "--"}}},
+		// Tokens named like the flags, without a dash, are tokens.
+		{[]string{"env", "project", "config", "--", "true"},
+			cliArgs{Cmd: "env"}, envArgs{Names: []string{"project", "config"}, Command: []string{"true"}}},
+	} {
+		got, err := parseArgs(c.argv)
+		if err != nil || got.Env == nil {
+			t.Errorf("parseArgs(%q) = %+v,%v", c.argv, got, err)
+			continue
+		}
+		env := *got.Env
+		got.Env = nil
+		if got != c.want || !reflect.DeepEqual(env, c.env) {
+			t.Errorf("parseArgs(%q) = %+v %+v, want %+v %+v", c.argv, got, env, c.want, c.env)
+		}
+	}
+	for _, bad := range [][]string{
+		{"env"},
+		{"env", "openai"},
+		{"env", "openai", "true"}, // no "--"
+		{"env", "--", "true"},     // no token
+		{"env", "-project", "marketing", "--", "true"}, // no token
+		{"env", "openai", "--"},                        // no command
+		{"env", "openai", "--", ""},
+		{"env", "openai", "openai", "--", "true"},                // repeated
+		{"env", "openai", "-project", "marketing", "--", "true"}, // a flag after the first token
+		{"env", "openai", "-config", "--", "true"},               // the same
+		{"env", "OPENAI_API_KEY", "--", "true"},                  // a variable's name, not a token's
+		{"env", "-rebuild", "openai", "--", "true"},              // another command's flag
+		{"env", "-project", "--", "true"},                        // -project without a value
+		{"env", "-project", "", "openai", "--", "true"},          // an empty one would mean the folder's
+		{"doctor", "-project", "marketing"},                      // -project is env's alone
+		{"serve", "-project", "marketing"},
+	} {
+		if got, err := parseArgs(bad); err == nil {
+			t.Errorf("parseArgs(%q) = %+v: want error", bad, got)
+		}
+	}
+}
+
+func TestParseArgsEnvTokenLimit(t *testing.T) {
+	argv := []string{"env"}
+	for i := range 16 {
+		argv = append(argv, "t"+strconv.Itoa(i))
+	}
+	if got, err := parseArgs(append(argv, "--", "true")); err != nil || len(got.Env.Names) != 16 {
+		t.Errorf("16 tokens: %v", err)
+	}
+	if _, err := parseArgs(append(argv, "t16", "--", "true")); err == nil || err.Error() != "at most 16 tokens at a time" {
+		t.Errorf("17 tokens: %v", err)
+	}
+}
+
+func TestUsageListsEnv(t *testing.T) {
+	const line = "  culibox env [-project <name>] [-config <path>] <token> [<token>...] -- <command> [args...]   run a command with a Host project's tokens in its environment\n"
+	if !strings.Contains(usage, line) {
+		t.Errorf("usage does not contain %q", line)
 	}
 }
 

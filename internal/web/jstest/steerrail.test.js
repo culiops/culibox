@@ -333,7 +333,7 @@ test("policyRow: a hold says what the box holds back and why", () => {
   assert.strictEqual(r.v, "held back: pypi.org, open \u2014 another project shares this box; applies when its sessions end, or on a new session");
   assert.strictEqual(r.chip, undefined);
   const g = policyRow({ egress_change: { at: "2026-11-24T09:05:00Z", removed: ["pypi.org"], open: false, reason: "profile_gone" } });
-  assert.ok(g.v.endsWith("project removed or no longer boxed: only the binding's own hosts apply"), g.v);
+  assert.ok(g.v.endsWith("project removed: only the binding's own hosts apply"), g.v);
 });
 
 // #485: a Host session has no box that left things out, and its Library entries read in New session's words.

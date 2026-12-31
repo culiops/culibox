@@ -6,7 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { pfvReadView, pfvDetailView, pfvWebsitesLine, pfvLoginLine, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable } = require("../static/profileview.js");
+const { pfvReadView, pfvDetailView, pfvStaysHost, pfvWebsitesLine, pfvLoginLine, pfvMoreSummary, pfvAdvancedCount, pfvAdvancedItems, pfvUnavailable } = require("../static/profileview.js");
 const { reachModel } = require("../static/spawnpreview.js");
 const { notHomeLabel, notHomeTitle } = require("../static/workhome.js");
 
@@ -124,6 +124,21 @@ test("Access rows and Websites wording", () => withHome(() => {
   }
   assert.strictEqual(pfvWebsitesLine({ egress_allow: ["a.io"] }), "Any public website (a list starts once it holds credentials)");
   assert.strictEqual(pfvWebsitesLine({ tokens: ["t"], network: "open" }), "any public website", "the list row's posture says the same");
+  // On Host no list limits anything, so none is named, with credentials or without.
+  for (const v of [{}, { tokens: ["t"] }, { tokens: ["t"], egress_allow: ["a.io"] }]) assert.strictEqual(pfvWebsitesLine(v, true), "Any public website", JSON.stringify(v));
+  // Only a project saved as Host that New session opens there: not one that names no tier, not one a box-only item keeps on Box.
+  assert.strictEqual(pfvStaysHost({ runtime: "host" }, { runtime: "host" }), true);
+  assert.strictEqual(pfvStaysHost({ runtime: "host" }, { runtime: "host", tokens: ["t"] }), true);
+  for (const [v, d] of [[{ runtime: "host" }, {}], [{ runtime: "host" }, { runtime: "" }], [{ runtime: "box" }, { runtime: "box" }], [{ runtime: "host", host_drops: ["X (box only)"] }, { runtime: "host" }], [null, null]]) {
+    assert.strictEqual(pfvStaysHost(v, d), false, JSON.stringify([v, d]));
+  }
+  // Nor one whose saved tier is not known (profiles.json cannot be read): New session opens it on Box.
+  assert.strictEqual(pfvStaysHost({ runtime: "host", saved_tier_unknown: true }, { runtime: "host", tokens: ["t"] }), false);
+  // There a token's hosts are what it is for: nothing on Host holds it to them. Kept on Box by something else, they limit it again.
+  const tokenScope = (over) => byId(pfvReadView(hostIn({ view: { ...hostView, tokens: ["sentry-staging"], ...over }, doc: { ...hostDoc, tokens: ["sentry-staging"] } })), "access")
+    .rows.find((r) => r.kind === "Tokens").items[0].scope;
+  assert.strictEqual(tokenScope(), "for sentry.io");
+  assert.strictEqual(tokenScope({ host_drops: ["DOCKER_HOST (box only)"] }), "reaches sentry.io");
   const access = byId(pfvReadView(WORK_INPUTS), "access");
   assert.deepStrictEqual(access.rows.map((r) => r.kind), ["Cloud", "Tokens", "Websites", "Folders it can read"]);
   assert.deepStrictEqual(access.rows.map((r) => (r.line !== undefined ? [r.line] : r.items.map((it) => [it.text, it.tag, it.scope].filter(Boolean).join(" | ")))), [
@@ -803,8 +818,9 @@ test("the Folder block's second line is what New session opens on, whatever else
   assert.strictEqual(opens(pfvReadView(awsIn({ view: { ...awsOpsView, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
   assert.strictEqual(opens(pfvReadView(awsIn({ doc: { ...awsOpsDoc, clone_of: "/home/you/work/payments-api" } }))), "New session opens on: Box · clone (automatic)");
   assert.strictEqual(opens(pfvReadView(hostIn())), "New session opens on: Host");
-  // A Host project the rule keeps on Box (credentials) says Box, as New session does.
-  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_guardrail: ["token t"] } }))), "New session opens on: Box · in place (automatic)");
+  // Credentials do not move a Host project; a Host run that drops something does. The line says what New session does.
+  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_guardrail: ["token t"] } }))), "New session opens on: Host");
+  assert.strictEqual(opens(pfvReadView(hostIn({ view: { ...hostView, host_drops: ["context paths"] } }))), "New session opens on: Box · in place (automatic)");
   const daemon = byId(pfvReadView(awsIn({ boxDaemonReason: "Docker is not running" })), "folder");
   assert.strictEqual(daemon.tone, "error");
   assert.strictEqual(daemon.toneAt, 2);

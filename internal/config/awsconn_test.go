@@ -92,19 +92,20 @@ func TestValidateAWSConnBinding(t *testing.T) {
 	if err := validateAWSConnBinding(AgentConfig{Runtime: ""}); err != nil {
 		t.Errorf("no names is always fine: %v", err)
 	}
-	for _, rt := range []string{"", RuntimeHost} {
-		a := ok
-		a.Runtime = rt
-		err := validateAWSConnBinding(a)
-		if err == nil || !strings.Contains(err.Error(), "runtime: box") {
-			t.Errorf("runtime %q must be refused, got %v", rt, err)
-		}
-		if err != nil {
-			assertRuntimeBoxText(t, err, "aws_connections require runtime: box (set it explicitly)")
-		}
-		if err := ValidateAWSConnBinding(a); err == nil {
-			t.Errorf("exported wrapper must refuse runtime %q", rt)
-		}
+	onHost := ok
+	onHost.Runtime = RuntimeHost
+	if err := ValidateAWSConnBinding(onHost); err != nil {
+		t.Errorf("a project saved as Host may hold connections, got %v", err)
+	}
+	blank := ok
+	blank.Runtime = ""
+	if err := validateAWSConnBinding(blank); err == nil {
+		t.Error("an empty runtime must be refused")
+	} else {
+		assertRuntimeBoxText(t, err, "aws_connections require runtime: box or host (set it explicitly)")
+	}
+	if err := ValidateAWSConnBinding(blank); err == nil {
+		t.Error("exported wrapper must refuse an empty runtime")
 	}
 	many := ok
 	many.AWSConnections = nil
@@ -140,8 +141,8 @@ func TestValidateAWSConnBinding(t *testing.T) {
 	}
 	hostRt := ok
 	hostRt.Runtime = RuntimeHost
-	if err := ValidateProfile(hostRt, nil); err == nil {
-		t.Error("ValidateProfile must refuse connections on the host tier")
+	if err := ValidateProfile(hostRt, nil); err != nil {
+		t.Errorf("ValidateProfile must accept connections on the host tier, got %v", err)
 	}
 }
 

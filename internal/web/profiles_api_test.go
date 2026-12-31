@@ -99,8 +99,8 @@ func TestProfileAWSBindingRoundTripsThroughTheAPI(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	s.handleProfiles(rec, httptest.NewRequest("POST", "/api/profiles", strings.NewReader(body(""))))
-	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "runtime: box") {
-		t.Fatalf("empty runtime with a binding: code %d body %s, want 400 naming runtime: box", rec.Code, rec.Body)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), "runtime: box or host") {
+		t.Fatalf("empty runtime with a binding: code %d body %s, want 400 naming runtime: box or host", rec.Code, rec.Body)
 	}
 
 	rec = httptest.NewRecorder()
@@ -148,8 +148,8 @@ func TestSaveOnAProfileThatStoresNoRuntime(t *testing.T) {
 		}
 		// What a Cloud and tokens save sent before the page wrote the tier: refused, whatever the list says.
 		rec := putProfile(t, s, "p", `{"name":"p","bin":"claude","tokens":["sentry-corp"]}`)
-		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "runtime: box") {
-			t.Fatalf("a binding with no explicit runtime: code %d body %s, want 400 naming runtime: box", rec.Code, rec.Body)
+		if rec.Code != 400 || !strings.Contains(rec.Body.String(), "runtime: box or host") {
+			t.Fatalf("a binding with no explicit runtime: code %d body %s, want 400 naming runtime: box or host", rec.Code, rec.Body)
 		}
 		rec = putProfile(t, s, "p", `{"name":"p","bin":"claude","runtime":"box","tokens":["sentry-corp"]}`)
 		if !savedClean(rec) {
@@ -787,8 +787,24 @@ func TestSaveWarningsUnresolvedSecret(t *testing.T) {
 	if w := secretStoredOutsideWarning("GONE", true); !strings.Contains(w, `{"type": "store"}`) || !strings.Contains(w, "Stored value") || !strings.Contains(w, "restart CuliBox") {
 		t.Fatalf("stored-outside warning should name the store source, the Stored value and the restart: %q", w)
 	}
-	if w := secretStoredOutsideWarning("GONE", false); !strings.Contains(w, "run in a Box") {
-		t.Fatalf("a non-Box profile is told a service token needs the Box tier: %q", w)
+	const toBoxOrHost = "or set the profile to run in a Box or on Host and give it a service token instead"
+	if w := secretStoredOutsideWarning("GONE", false); !strings.Contains(w, toBoxOrHost) {
+		t.Errorf("a project with no stored tier is told a service token needs one: %q", w)
+	}
+	// Box and Host both take a service token as they are (changes #414); only a
+	// project with no stored tier has to be given one first.
+	s.SecretStoredOutside = func(name string) bool { return name == "GONE" }
+	for runtime, taken := range map[string]bool{"box": true, "host": true, "": false} {
+		rec = put(s, `{"name":"u1","bin":"claude","runtime":"`+runtime+`","secrets":["GONE"]}`)
+		out.Warnings = nil
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || len(out.Warnings) != 1 {
+			t.Fatalf("runtime %q: code %d body %s, want one warning", runtime, rec.Code, rec.Body)
+		}
+		long := strings.Contains(out.Warnings[0], toBoxOrHost)
+		short := strings.Contains(out.Warnings[0], "or give the profile a service token instead")
+		if short != taken || long == taken {
+			t.Errorf("runtime %q: warning %q", runtime, out.Warnings[0])
+		}
 	}
 	s.SecretStoredOutside = nil
 	s.SecretCheck = nil
@@ -825,9 +841,9 @@ func TestSaveRefusalCarriesFieldPath(t *testing.T) {
 			field: "context_paths[1]",
 		},
 		{
-			name:  "aws_connections on the host tier",
-			body:  `{"name":"p","bin":"claude","runtime":"host","aws_connections":["acme-read"]}`,
-			want:  `profile "p": aws_connections require runtime: box (set it explicitly)`,
+			name:  "aws_connections with no runtime",
+			body:  `{"name":"p","bin":"claude","aws_connections":["acme-read"]}`,
+			want:  `profile "p": aws_connections require runtime: box or host (set it explicitly)`,
 			field: "aws_connections",
 		},
 		{
@@ -970,6 +986,32 @@ func savedClean(rec *httptest.ResponseRecorder) bool {
 	rev, _ := got["rev"].(string)
 	_, warned := got["warnings"]
 	return rev != "" && !warned
+}
+
+// A project saved as Host keeps its credentials (changes #414): the save is taken, and the list shows it as a Host
+// project that holds them as a guardrail, with no network posture of its own.
+func TestSaveHostProjectWithToken(t *testing.T) {
+	pm := NewProfileManager(nil, nil, "", nil, newFakeStore(), func([]config.AgentConfig) {})
+	pm.SetStaticTokens([]config.StaticToken{{Name: "sentry-corp", Value: config.KeyRef{Type: "env", Var: "S"},
+		Env: []string{"SENTRY_ACCESS_TOKEN"}, Egress: []config.TokenEgress{{Host: "sentry.corp.example"}}}})
+	s := &Server{Profiles: pm}
+	if rec := postProfile(s, `{"name":"p","bin":"claude"}`); rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	rec := putProfile(t, s, "p", `{"name":"p","bin":"claude","runtime":"host","tokens":["sentry-corp"]}`)
+	if !savedClean(rec) {
+		t.Fatalf("a Host project with a token: code %d body %s, want 200 and a rev", rec.Code, rec.Body)
+	}
+	row := listProfilesByName(t, s)["p"]
+	if got := row["runtime"]; got != "host" {
+		t.Errorf("runtime = %v, want host", got)
+	}
+	if got, want := row["host_guardrail"], []any{"token binding"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("host_guardrail = %v, want %v", got, want)
+	}
+	if got, present := row["network"]; present && got != "" {
+		t.Errorf("network = %v, want empty", got)
+	}
 }
 
 // #359: a profile lists what a host run would drop in host_drops and is not

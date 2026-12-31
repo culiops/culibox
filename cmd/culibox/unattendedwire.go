@@ -46,6 +46,10 @@ type unattendedDeps struct {
 	broker  *brokerService
 	conns   func() []config.AWSConnection // web.ProfileManager.AWSBindings
 	audit   unattendedAudit
+	// noLayer: there is no box layer, so no app can run here; next is what to do
+	// about it (nil, or "", when nothing says).
+	noLayer bool
+	next    func() (string, string)
 
 	// Tests only: the keys, AWS, and the clock.
 	keys   unattended.Keys
@@ -104,6 +108,7 @@ func startUnattended(d unattendedDeps) *unattendedWire {
 		Keys:       d.keys,
 		Dir:        d.dataDir,
 		Enabled:    func() bool { return d.cfg.AppsUnattended },
+		CannotRun:  d.cannotRun,
 		Conns:      d.conns,
 		Apps:       w.apps,
 		LiveRoles:  w.liveRoles,
@@ -226,6 +231,22 @@ func (s unattendedSigner) Target(project, connection, app string, actions []stri
 		return own, nil
 	}
 	return t, nil
+}
+
+// cannotRun is why no app can run here, nil when one can. The next step is read
+// at each refusal, as for a Box session.
+func (d unattendedDeps) cannotRun() error {
+	if !d.noLayer {
+		return nil
+	}
+	next := ""
+	if d.next != nil {
+		next, _ = d.next()
+	}
+	if next == "" {
+		next = "CuliBox could not set up boxes when it started. Run `culibox doctor` to see why."
+	}
+	return fmt.Errorf("%w: %s", unattended.ErrNoBoxes, next)
 }
 
 // account reads AWS with the read role of a connection, in a session made the

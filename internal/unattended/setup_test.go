@@ -1045,6 +1045,36 @@ func TestSettingOff(t *testing.T) {
 	}
 }
 
+// Where no app can run (CuliBox has no boxes there), Set up, the check and the
+// turning on are refused with that reason before anything reads AWS: a person must not
+// add trust for apps that will never run. Turning off still works.
+func TestNoCheckNorTurnOnWhereAppsCannotRun(t *testing.T) {
+	g := onRig(t)
+	why := fmt.Errorf("%w: %s", ErrNoBoxes, "Docker was not found.")
+	g.s.d.CannotRun = func() error { return why }
+	read := g.s.d.Account
+	g.s.d.Account = func(ctx context.Context, c config.AWSConnection) (AccountReader, error) {
+		t.Error("AWS was read")
+		return read(ctx, c)
+	}
+	_, checkErr := g.s.Check(bg, "sandbox", "")
+	_, startErr := g.s.Start("sandbox", "web")
+	// And a first Set up makes no key, and so no file to apply in AWS.
+	fresh := newRig(t)
+	fresh.s.d.CannotRun = g.s.d.CannotRun
+	if _, err := fresh.s.Start("sandbox", "web"); !errors.Is(err, ErrNoBoxes) || len(fresh.secrets()) != 0 {
+		t.Errorf("a first Set up: %v, %d keys", err, len(fresh.secrets()))
+	}
+	for what, err := range map[string]error{"start": startErr, "check": checkErr, "on": g.s.TurnOn(bg, "sandbox", "x", nil, "web")} {
+		if !errors.Is(err, ErrNoBoxes) || !strings.HasSuffix(err.Error(), ": Docker was not found.") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if err := g.s.TurnOff("sandbox", "web"); err != nil {
+		t.Errorf("turn off: %v", err)
+	}
+}
+
 func TestStartRefused(t *testing.T) {
 	g := newRig(t)
 	g.conns = append(g.conns, config.AWSConnection{Name: "person", AWSBinding: config.AWSBinding{Mode: "sso_direct", Region: rigRegion, RoleARN: iamARN + "role/r"}})

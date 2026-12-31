@@ -418,6 +418,54 @@ type HostDropsResolver interface {
 	HostGuardrailFor(agent string) ([]string, error)
 }
 
+// SavedTierResolver is implemented by launchers that know the tier a profile is
+// saved with: SavedOnHost is true when that is "host", and the save is then the
+// acknowledgement for the credentials a Host run keeps. Optional, like
+// HostBlockResolver: without it every Host start with bindings needs
+// HostDropsAck.
+type SavedTierResolver interface {
+	SavedOnHost(agent string) bool
+}
+
+// savedAsHost reports whether agent's project is saved as Host now; false for a
+// launcher that cannot say.
+func (m *Manager) savedAsHost(agent string) bool {
+	sr, ok := m.launcher.(SavedTierResolver)
+	return ok && sr.SavedOnHost(agent)
+}
+
+// UnreadProfilesResolver is implemented by launchers that know that
+// profiles.json could not be read. SavedOnHost is false for every project then,
+// and a refusal must not claim that one was saved as Box. SavedTierUnknown is
+// true for a project that config.json has on Host.
+type UnreadProfilesResolver interface {
+	ProfilesUnread() bool
+	SavedTierUnknown(agent string) bool
+}
+
+// unknownSaved is why agent's project is not taken as saved as Host when it is
+// not known what it is saved as; "" when the projects were read. It names the
+// file only: the browser gets it, and CuliBox's log has the path.
+func (m *Manager) unknownSaved(agent string) string {
+	if ur, ok := m.launcher.(UnreadProfilesResolver); !ok || !ur.ProfilesUnread() {
+		return ""
+	}
+	return "CuliBox could not read profiles.json, so it cannot tell whether " + agent + " is still saved as Host"
+}
+
+// unknownSavedRefusal refuses a start or a Restart for why (unknownSaved), with
+// what there is to do about it. Without boxes New session has no card to pick
+// Host on.
+func (m *Manager) unknownSavedRefusal(why string) error {
+	m.mu.Lock()
+	boxes := m.boxes
+	m.mu.Unlock()
+	if boxes == nil {
+		return refusal(why + ". Fix the file and restart CuliBox.")
+	}
+	return refusal(why + ". Fix the file and restart CuliBox, or start it from New session and pick Host.")
+}
+
 // BoxOnlyOptionResolver is implemented by launchers that know which box-only
 // option the spawn's merged options turn on (config.BoxOnlyOptionReason): ""
 // when none, else one reason clause. Optional, like HostBlockResolver: a host
@@ -1074,10 +1122,10 @@ type Info struct {
 	LibrarySkills []LibrarySkill `json:"library_skills,omitempty"`
 	// HostDropped is what this host session runs without because the host has
 	// no box layer: the profile's context paths and box-only settings
-	// (config.HostDrops), and its bindings when node was not on the session's
-	// PATH (with that reason as one item), as noun phrases. Host sessions of such
-	// a profile only; absent otherwise, so every other session's wire shape is
-	// unchanged.
+	// (config.HostDrops), as noun phrases. A session of an older release may also
+	// have its bindings here: up to v0.87 they needed a node on the session's
+	// PATH. Host sessions of such a profile only; absent otherwise, so every other
+	// session's wire shape is unchanged.
 	HostDropped []string `json:"host_dropped,omitempty"`
 	// HostOwnLogin is what this host session takes from the machine's own
 	// login instead of its profile's binding (#375): "github" and/or "aws".
@@ -1238,6 +1286,18 @@ type Session struct {
 	HostOwnLogin     []string
 	hostOwnActor     string
 	hostOwnDefaulted bool
+	// hostAckSaved: the Host start relied on the project being saved as Host, so
+	// nobody confirmed it then and no later start of it confirms it either
+	// (restartConsent). False for a start that was acknowledged. Immutable after
+	// publication, like the fields above.
+	hostAckSaved bool
+	// hostAckKinds is the credential kinds ("AWS", "GitHub", "token") covered by
+	// the acknowledgement of this Host session: all that a later start may carry
+	// it to. A start that carried one keeps to what it covered, also where the
+	// saved tier let it have more. Empty and not nil when it covers none; nil is
+	// not known (a Box session, a record from before). Immutable after
+	// publication.
+	hostAckKinds []string
 	// Login marks a session that exists only to sign an account in (#384). It
 	// runs in the account's own login folder, and a Restart or a reattach keeps
 	// it a login session. Immutable after publication.
@@ -2718,16 +2778,23 @@ func (m *Manager) spawnResume(spec launcher.SpawnSpec, plan resumePlan) (*Sessio
 	return s, err
 }
 
+// spawnRefusal is why the launcher refuses every start now, nil when it does
+// not or cannot say.
+func (m *Manager) spawnRefusal() error {
+	if r, ok := m.launcher.(interface{ SpawnRefusal() error }); ok {
+		return r.SpawnRefusal()
+	}
+	return nil
+}
+
 // spawn is Spawn's body; st times the phases it runs and learns the session id
 // and the tier once they are known. plan is what it demands of spec.Resume.
 func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan) (*Session, error) {
 	// Every start funnels through here (the API, Restart, a clone, a shell), so
 	// this is where a launcher that cannot vouch for its profiles stops them all
 	// before anything is prepared (#291).
-	if r, ok := m.launcher.(interface{ SpawnRefusal() error }); ok {
-		if err := r.SpawnRefusal(); err != nil {
-			return nil, err
-		}
+	if err := m.spawnRefusal(); err != nil {
+		return nil, err
 	}
 	if spec.ParentID != "" { // the seat too, when only the id was given: the parent can be replaced before the end of this
 		m.mu.Lock()
@@ -2768,11 +2835,15 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	// than "could not start session". The bindings reach a host run through the
 	// broker as its default credentials, a guardrail and not a limit (#360);
 	// everything else a box setup carries (context paths, box-only settings) is
-	// DROPPED on the host. Both only with the caller's say-so (HostDropsAck): a
-	// spawn that has not given it is refused with the list. Gate order: lock,
-	// the spawn's own box-only option, then the guardrail and drops.
+	// DROPPED on the host. Both only with the user's say-so, and a spawn without
+	// it is refused with the list. For the bindings, a project saved as Host is
+	// that say-so; for one saved as Box, and always for the drops, it is the
+	// caller's HostDropsAck. Gate order: lock, the spawn's own box-only option,
+	// then the guardrail and drops.
 	var hostDropped, hostGuard []string
-	var ackKeeps, ackDrops []string // what the caller confirmed: audited (#427) once every refusal is behind us
+	var ackKeeps, ackDrops []string // what was agreed to: audited (#427) once every refusal is behind us
+	var ackSaved bool               // the start relies on the project being saved as Host
+	var hostKinds []string          // Session.hostAckKinds
 	if runtime != config.RuntimeBox {
 		if hr, ok := m.launcher.(HostBlockResolver); ok {
 			reason, err := hr.HostBlockFor(spec.Agent)
@@ -2804,13 +2875,33 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			if err != nil {
 				return nil, err
 			}
-			if (len(drops) > 0 || len(guard) > 0) && !spec.HostDropsAck {
+			// Read after the guard: a save between the two reads then cannot
+			// pair an earlier "saved as Host" with credentials a Box save added.
+			saved := m.savedAsHost(spec.Agent)
+			if (len(drops) > 0 || (len(guard) > 0 && !saved)) && !spec.HostDropsAck {
+				// Not known, the project is not said to be saved as anything, and the
+				// refusal names the file.
+				if ur, ok := m.launcher.(UnreadProfilesResolver); ok && ur.SavedTierUnknown(spec.Agent) {
+					return nil, m.unknownSavedRefusal(m.unknownSaved(spec.Agent))
+				}
 				return nil, hostAckRefusal(spec.Agent, guard, drops)
 			}
+			if !saved && addsKinds(guard, plan.Acked) {
+				return nil, hostKindsRefusal(spec.Agent)
+			}
 			hostDropped, hostGuard = drops, guard
+			// The save covers the credentials, never a drop: a run that drops
+			// something was agreed to at its start.
+			ackSaved = saved && len(guard) > 0 && len(drops) == 0
 			ackDrops = slices.Clone(drops)
 			for _, g := range guard {
 				ackKeeps = append(ackKeeps, strings.TrimSuffix(g, " binding"))
+			}
+			hostKinds = append([]string{}, ackKeeps...) // none is a list too, not "not known"
+			if plan.Acked != nil {
+				// A carried acknowledgement covers no more than it did, whatever
+				// the saved tier lets this start have.
+				hostKinds = slices.DeleteFunc(hostKinds, func(k string) bool { return !slices.Contains(plan.Acked, k) })
 			}
 		}
 	}
@@ -2958,6 +3049,30 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 			// ErrBoxUnavailable so the UI shows which profile and why.
 			return nil, fmt.Errorf("%w: %w", box.ErrBoxUnavailable, err)
 		}
+	}
+	// The bindings above were read after the gate, and the project can have been
+	// saved in between: what is about to be handed over is checked once more. The
+	// consent is for what the gate saw (hostGuard), whatever the project has by
+	// now: a save that also removed the credentials must not lift the check.
+	if dr, ok := m.launcher.(HostDropsResolver); ok && runtime != config.RuntimeBox {
+		guard, err := dr.HostGuardrailFor(spec.Agent)
+		if err != nil {
+			return nil, err
+		}
+		saved := m.savedAsHost(spec.Agent)
+		added := slices.ContainsFunc(guard, func(g string) bool { return !slices.Contains(hostGuard, g) })
+		if len(hostGuard) > 0 && !saved && !spec.HostDropsAck {
+			return nil, hostAckRefusal(spec.Agent, hostGuard, hostDropped)
+		}
+		if !saved && addsKinds(hostGuard, plan.Acked) {
+			return nil, hostKindsRefusal(spec.Agent)
+		}
+		if added {
+			return nil, hostAckRefusal(spec.Agent, guard, hostDropped)
+		}
+		// Only a start that had its own acknowledgement stops relying on the
+		// save: one that relied on it was refused above.
+		ackSaved = ackSaved && (saved || !spec.HostDropsAck)
 	}
 	// Egress control is a box's: a host process has the host's network, and
 	// its policy must not split the binding hash a host session's files carry.
@@ -4086,71 +4201,60 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	var hostDir string
 	if runtime != config.RuntimeBox && bs.Any() {
 		// hostBound holds here (the refusals above), and so does brk != nil.
-		// The credential helpers are node scripts: look for node on the PATH
-		// the session itself will have, never install it (D7). Without it the
-		// run goes ahead without its bindings, and says why.
-		if launcher.SessionLookPath(env, "node") == "" {
-			hostDropped = append([]string{hostNodeMissingItem(ownLoginGuard(hostGuard, own))}, hostDropped...)
-			log.Printf("session %s: profile %q runs on Host without its %s: node was not found on this session's PATH; CuliBox's credential helpers need it",
-				id, spec.Agent, bindingNames(bs))
-			binding, awsConns, ghBinding, tokens, pats = nil, nil, nil, nil, nil
-			bs = config.Bindings{}
-		} else {
-			// Before PATH gets the shim dir: the real gh can never be our own shim.
-			realGH := launcher.SessionLookPath(env, "gh")
-			var err error
-			if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, true, &watched); err != nil {
+		// Before anything is looked up on it (gh, a token's MCP server).
+		env = withDefaultPath(env)
+		// Before PATH gets the shim dir: the real gh can never be our own shim.
+		realGH := launcher.SessionLookPath(env, "gh")
+		var err error
+		if baseAccess, ssoInfo, err = bindingPrechecks(brk, bs, id, spec.Agent, true, &watched); err != nil {
+			return nil, err
+		}
+		nonce = brk.NewNonce()
+		henv, dir, err := brk.HostFor(id, bs, baseAccess, realGH)
+		if err != nil {
+			// The user chose a bound profile: refuse rather than start it
+			// without its bindings. The reason (a socket path over the OS
+			// limit names the path) is shown as is.
+			return nil, profileRefusal(spec.Agent, fmt.Sprintf("cannot prepare its %s access on Host: %v", bindingNames(bs), err))
+		}
+		heldHost, hostDir = true, dir
+		// The note and the MCP config name the dir, which exists only now,
+		// after the launcher (a box's flags are known before it): with
+		// something to add, the launcher runs again with them, and its env
+		// replaces the first run's.
+		flags, drops, ferr := hostAgentFlags(brk, id, dir, bin, bs, own, env, bundleDrops)
+		if ferr != nil {
+			return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, ferr)
+		}
+		bundleDrops = drops
+		if len(flags) > 0 {
+			spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
+			if argv, env, envNames, err = m.build(spec); err != nil {
 				return nil, err
 			}
-			nonce = brk.NewNonce()
-			henv, dir, err := brk.HostFor(id, bs, baseAccess, realGH)
-			if err != nil {
-				// The user chose a bound profile: refuse rather than start it
-				// without its bindings. The reason (a socket path over the OS
-				// limit names the path) is shown as is.
-				return nil, profileRefusal(spec.Agent, fmt.Sprintf("cannot prepare its %s access on Host: %v", bindingNames(bs), err))
+			if len(argv) == 0 {
+				return nil, fmt.Errorf("session: launcher produced empty argv")
 			}
-			heldHost, hostDir = true, dir
-			// The note and the MCP config name the dir, which exists only now,
-			// after the launcher (a box's flags are known before it): with
-			// something to add, the launcher runs again with them, and its env
-			// replaces the first run's.
-			flags, drops, ferr := hostAgentFlags(brk, id, dir, bin, bs, own, env, bundleDrops)
-			if ferr != nil {
-				return nil, fmt.Errorf("spawn %s: preparing token MCP servers: %w", spec.Agent, ferr)
-			}
-			bundleDrops = drops
-			if len(flags) > 0 {
-				spec.ExtraArgs = append(slices.Clip(spec.ExtraArgs), flags...)
-				if argv, env, envNames, err = m.build(spec); err != nil {
-					return nil, err
-				}
-				if len(argv) == 0 {
-					return nil, fmt.Errorf("session: launcher produced empty argv")
-				}
-				if env == nil {
-					env = []string{} // fail closed, as after the first run
-				}
-			}
-			// Strip before adding, as for a box: whatever the profile or daemon
-			// env says about AWS, GitHub or a token entry must neither bypass the
-			// broker nor shadow one of its values. Every name set below is set
-			// exactly once.
-			strip := append(slices.Clone(brk.HostStripEnv(bs, slices.Contains(own, launcher.OwnLoginAWS))), brokerTokenEnv, "PATH") // never append into the hooks' own slice
-			for _, e := range bs.Tokens {
-				strip = append(strip, e.Names()...)
-			}
-			for _, kv := range henv {
-				if i := strings.IndexByte(kv, '='); i > 0 {
-					strip = append(strip, kv[:i])
-				}
-			}
-			sessionPath := envValue(env, "PATH")
-			env = withoutEnv(env, strip)
-			env = append(env, henv...)
-			env = append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
-			env = append(env, "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+sessionPath)
+			env = withDefaultPath(env) // never nil: fail closed, as after the first run
 		}
+		// Strip before adding, as for a box: whatever the profile or daemon
+		// env says about AWS, GitHub or a token entry must neither bypass the
+		// broker nor shadow one of its values. Every name set below is set
+		// exactly once.
+		strip := append(slices.Clone(brk.HostStripEnv(bs, slices.Contains(own, launcher.OwnLoginAWS))), brokerTokenEnv, "PATH") // never append into the hooks' own slice
+		for _, e := range bs.Tokens {
+			strip = append(strip, e.Names()...)
+		}
+		for _, kv := range henv {
+			if i := strings.IndexByte(kv, '='); i > 0 {
+				strip = append(strip, kv[:i])
+			}
+		}
+		sessionPath := envValue(env, "PATH")
+		env = withoutEnv(env, strip)
+		env = append(env, henv...)
+		env = append(env, brokerTokenEnv+"="+brk.Token(id, nonce))
+		env = append(env, "PATH="+filepath.Join(dir, "bin")+string(os.PathListSeparator)+sessionPath)
 	}
 
 	if runtime != config.RuntimeBox {
@@ -4199,10 +4303,10 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	}
 	// #427: the answers that unlock a Host start are rows before the process
 	// exists, and a failed write refuses the start (the deferred cleanup releases
-	// the Host socket): the confirmation of what the run keeps and drops, and a
+	// the Host socket): the acknowledgement of what the run keeps and drops, and a
 	// login on this machine.
 	if len(ackKeeps) > 0 || len(ackDrops) > 0 {
-		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
+		if err := m.auditHostAck(HostAckRecord{SessionID: id, Profile: spec.Agent, Actor: ownActor, Saved: ackSaved, Keeps: ackKeeps, Drops: ackDrops}); err != nil {
 			return nil, err
 		}
 	}
@@ -4359,6 +4463,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 		sess.hostOwnActor = ownLoginActor
 	}
 	sess.hostOwnDefaulted = defaulted
+	sess.hostAckSaved, sess.hostAckKinds = ackSaved, hostKinds
 	sess.Login = spec.Login && !acct.IsDefault && runtime != config.RuntimeBox
 	sess.HostBroker, sess.HostDir = heldHost, hostDir // published: the session now owns the Host socket and dir
 	sess.BrokerNonce = nonce
@@ -4425,7 +4530,7 @@ func (m *Manager) spawn(spec launcher.SpawnSpec, st *spawnTimer, plan resumePlan
 	if sc != nil {
 		sc.handOver(id, sessionMeta{Agent: spec.Agent, Bin: bin, Name: name, Cwd: spec.Cwd, Workspace: wsPath, TranscriptKey: transcriptKey, Created: created, Runtime: runtime, Box: boxName,
 			Replyable: replyable, Submitted: boolPtr(submitted), Options: opts,
-			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
+			Account: recAcct, StateAccount: stateAcct, AccountToken: sess.accountToken, HostSignIn: sess.hostSignIn, ConfigDir: cfgDir, AWS: binding, AWSConns: awsConns, GitHub: ghBinding, Tokens: tokens, PATs: pats, EgressAllow: egressAllow, EgressOpen: egressOpen, EgressLive: liveMeta, BrokerNonce: nonce, EgressNonce: enonce, BundleDrops: bundleDrops, LibrarySkills: hostLib.skills, HostDropped: slices.Clone(hostDropped), HostOwnLogin: slices.Clone(own), HostOwnActor: sess.hostOwnActor, HostOwnLoginDefaulted: sess.hostOwnDefaulted, HostAckSaved: ackSaved, HostAckKinds: hostKinds, Login: sess.Login, HostBroker: heldHost, Clone: cloneInfo.copy(), Exclusive: exclusive,
 			ContextPaths: slices.Clone(ctxPaths), ToolFolders: tools.folderPaths(), Tools: tools.versions(), CloneOf: sess.CloneOf, WorkspaceRoot: wsRoot, LockedFiles: slices.Clone(lockedFiles),
 			BaseAccess: maps.Clone(baseAccess), SSODirect: maps.Clone(ssoInfo), ParentID: link, Seat: sess.seat, ParentSeat: linkSeat, CostComplete: costComplete, ClaudeSessionID: chatID, ClaudeSessionIDs: chatIDs, Library: libGrants, Launch: launch, GivenSessionID: givenID, NameGiven: nameGiven}, gone, shells)
 	}
@@ -4511,6 +4616,21 @@ func tokenServers(bs config.Bindings, drops []bundle.Drop) ([]bundle.EntryServer
 	return entries, drops
 }
 
+// hostDefaultPath is the PATH of a bound Host session whose env has none: the
+// launcher's own default. A variable, so a test can name a folder it planted.
+var hostDefaultPath = "/usr/local/bin:/usr/bin:/bin"
+
+// withDefaultPath is env with hostDefaultPath when it has no PATH, or an empty
+// one. The shim dir goes before the PATH, and an empty entry after it is the
+// current folder: a file of the project would be a command of the session. Never
+// nil.
+func withDefaultPath(env []string) []string {
+	if envValue(env, "PATH") != "" {
+		return env
+	}
+	return append(withoutEnv(env, []string{"PATH"}), "PATH="+hostDefaultPath)
+}
+
 // hostAgentFlags is what a bound Host session's agent is handed that depends
 // on its host dir (#360): the session's own mcp.json when a token entry
 // declares an MCP server whose command is on the session PATH (D6), and the
@@ -4587,15 +4707,19 @@ func bindingKinds(bs config.Bindings) []string {
 	return k
 }
 
-// hostNodeMissingItem is the HostDropped item for a Host run that went without
-// its bindings because node is missing (D7): the bindings (guard, from
-// config.HostGuardrail) and the reason in one item, so they are named once.
-func hostNodeMissingItem(guard []string) string {
-	kinds := make([]string, len(guard))
-	for i, g := range guard {
-		kinds[i] = strings.TrimSuffix(g, " binding")
-	}
-	return config.BindingPhrase(kinds) + " (node was not found on this session's PATH; CuliBox's credential helpers need it)"
+// addsKinds reports whether guard (config.HostGuardrail) has a credential kind
+// that acked, the kinds an earlier start was let through with, lacks. A nil
+// acked is not known, and nothing is compared.
+func addsKinds(guard, acked []string) bool {
+	return acked != nil && slices.ContainsFunc(guard, func(g string) bool {
+		return !slices.Contains(acked, strings.TrimSuffix(g, " binding"))
+	})
+}
+
+// hostKindsRefusal refuses to carry a session's acknowledgement to credentials
+// it was not given for. A person reads it, so it names where to pick Host again.
+func hostKindsRefusal(agent string) error {
+	return refusal(agent + " now has credentials this session did not start with. Start it from New session to pick Host again.")
 }
 
 // hostAckRefusal is the refusal of a host spawn that has not confirmed what the
@@ -5822,6 +5946,8 @@ func (m *Manager) applyMetaLocked(sess *Session, id string, md sessionMeta, bin 
 			sess.refused = &refusedSignIn{in: *md.RefusedSignIn, at: time.Now()}
 		}
 		sess.hostOwnDefaulted = md.HostOwnLoginDefaulted && len(md.HostOwnLogin) > 0
+		sess.hostAckSaved = md.HostAckSaved
+		sess.hostAckKinds = slices.Clone(md.HostAckKinds)
 		sess.Login = md.Login
 	}
 	sess.HostBroker = md.HostBroker && runtime == config.RuntimeHost

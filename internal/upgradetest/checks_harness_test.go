@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -125,6 +127,31 @@ func AllowRules(rootRel string, rewrite func(string) string) []Rule {
 		CheckNew: mark,
 		Check:    func(_, a *Entry) error { return mark(a) },
 	})
+	// Host sessions without Docker: the broker starts there too, and its first start
+	// makes its folder, the folder of the socket of `culibox env` and its secret. None
+	// of them changes after that. The socket itself is removed at a stop.
+	for _, made := range []struct {
+		name, typ string
+		mode      fs.FileMode
+		size      int64 // of a file
+	}{
+		{name: "broker", typ: "dir", mode: 0o700},
+		{name: "broker/cli", typ: "dir", mode: 0o700},
+		{name: "broker.secret", typ: "file", mode: 0o600, size: 32},
+	} {
+		rules = append(rules, Rule{
+			Pattern:  p(made.name),
+			Why:      "the broker without Docker: made at its first start",
+			AllowNew: true,
+			CheckNew: func(a *Entry) error {
+				if a.Type != made.typ || a.Mode.Perm() != made.mode || made.typ == "file" && a.Size != made.size {
+					return fmt.Errorf("%s is %q mode %v of %d bytes, want a %s with mode %v", made.name, a.Type, a.Mode.Perm(), a.Size, made.typ, made.mode)
+				}
+				return nil
+			},
+			Check: func(b, a *Entry) error { return fmt.Errorf("%s changed (%s -> %s)", made.name, b, a) },
+		})
+	}
 	// Library slice 2 (B5): the first start of a build with the trimmed
 	// bundle records once which of the host's skills, MCP servers and plugins
 	// no longer come along (names only, host-only); the default account's
@@ -577,6 +604,20 @@ func missingDBRows(before, after map[string][]map[string]any) []string {
 	}
 	sort.Strings(miss)
 	return miss
+}
+
+// lostDBRows is missingDBRows for a store that a server has started on since:
+// start_mark holds one row, the mark of the last start, and every start writes
+// it anew (internal/broker/restarthold.go). It must be there, not be the same.
+func lostDBRows(before, after map[string][]map[string]any) []string {
+	const mark = "start_mark"
+	var lost []string
+	if len(after[mark]) < len(before[mark]) {
+		lost = append(lost, mark+": no mark of the last start")
+	}
+	before = maps.Clone(before)
+	delete(before, mark)
+	return append(lost, missingDBRows(before, after)...)
 }
 
 func copyFile(src, dst string) error {

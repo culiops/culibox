@@ -60,12 +60,13 @@ type Fixture struct {
 
 // WriteFakes writes the fake agent binaries into dir (outside HOME):
 // upg-agent sleeps, claude exits at once, upg-secret writes the store value it
-// was given to secret.out.
+// was given to secret.out. docker is fakeDocker.
 func WriteFakes(t *testing.T, dir string) {
 	t.Helper()
 	fakes := map[string]string{
 		"upg-agent":  "#!/bin/sh\nexec sleep 600\n",
 		"claude":     "#!/bin/sh\nexit 0\n",
+		"docker":     fakeDocker,
 		"upg-secret": "#!/bin/sh\nprintf 'UPG_ONE=%s\\n' \"$UPG_ONE\" >\"$(dirname \"$0\")/secret.out\"\nexec sleep 30\n",
 	}
 	for name, body := range fakes {
@@ -73,13 +74,20 @@ func WriteFakes(t *testing.T, dir string) {
 	}
 }
 
-// WriteConfig writes root/config.json: host tier by default, analytics on,
-// the store as a secret source, and the upg-secret agent that reads UPG_ONE.
+// fakeDocker is the docker CLI of every serve of this test: a daemon with seccomp
+// on, which creating the store asks for, and nothing on it. Never the real one: a
+// serve here has no label of its own, so on a machine that runs CuliBox it would
+// take the boxes there for its own and remove them as it starts.
+const fakeDocker = "#!/bin/sh\n[ \"$1\" = info ] && echo '[\"name=seccomp,profile=builtin\"]'\nexit 0\n"
+
+// WriteConfig writes root/config.json: host tier by default, fakeDocker, analytics
+// on, the store as a secret source, and the upg-secret agent that reads UPG_ONE.
 func WriteConfig(t *testing.T, root, port, fake string) {
 	t.Helper()
 	cfg := map[string]any{
 		"bind_addr":       "127.0.0.1:" + port,
 		"default_runtime": "host",
+		"docker_bin":      filepath.Join(fake, "docker"),
 		"analytics":       map[string]any{"enabled": true},
 		"secret_sources":  []any{map[string]any{"type": "store"}},
 		"agents": []any{

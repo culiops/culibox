@@ -6507,11 +6507,11 @@ function syncEditorActions() {
   // After the lock loop above, which re-enabled the imports checkbox too.
   paintPfImports();
   // After the lock loop above, which re-enabled every .fld: the credential blocks close on the lock only. A Host project is offered
-  // them, and the save that adds one moves it to Box (readForm, pfAutoBox).
+  // them and keeps what it is given (readForm, pfKeepsOnHost).
   const aws = awsFieldsState(st.locked);
   // A profile binds AWS inline or by named connections, never both: an inline
   // binding closes the picker until it is converted or removed (awscExclusiveState).
-  // The picker closes on the lock only, like the other credential blocks: a Host project is offered it (the save moves it to Box).
+  // The picker closes on the lock only, like the other credential blocks: a Host project is offered it too.
   const inline = awsInlineToSend(pfInlineAws, pfAwsRemoved);
   const excl = awscExclusiveState(readAwscTicked().length, inline ? inline.role_arn : "");
   for (const id of ["pf-aws-convert", "pf-aws-remove", "pf-aws-undo", "pf-aws-confirm-go", "pf-aws-confirm-cancel"]) {
@@ -6548,8 +6548,8 @@ function syncEditorActions() {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
   }
-  // The Network block (websites, open access) is on for a Host project too, like the credential blocks: a save that adds a website
-  // moves the project to Box (readForm, pfAutoBox; #414 D2). Locked like the rest.
+  // The Network block (websites, open access) is on for a Host project too, but a save that adds a website moves the project to Box
+  // (readForm, pfAutoBox; #414 D2). Locked like the rest.
   for (const f of $("pf-net-block").querySelectorAll(".fld, input[type=checkbox]")) {
     f.classList.toggle("off", aws.disabled);
     f.disabled = aws.disabled;
@@ -6812,16 +6812,22 @@ function readForm() {
   if (pfLoaded && pfLoaded.box_only === true) p.box_only = true;
   // The tier is always sent as shown (see runtimeToSend): a blank would let the
   // instance default decide, and on a host-default instance that turns a profile
-  // the editor lit as "box" into a host one. The server's own message answers an
-  // AWS binding saved on the host tier. It is read last, from the whole profile:
+  // the editor lit as "box" into a host one. It is read last, from the whole profile:
   // with no box layer, whether a blank is kept depends on whether p holds a token,
   // egress, a readable folder or a private copy, and those keys are set above.
   const rt = runtimeToSend(segValue($("pf-runtime")), pfStoredRuntime, !metaLoaded || !!boxRuntime, p);
   if (rt) p.runtime = rt;
-  // A Host or tier-less project that holds credentials, folders it can read, websites or a private copy is sent as Box in this same
-  // save (#414 D2, profileform.js pfAutoBox): the server refuses those without an explicit box, and the phone's blocks are on for a Host
-  // project. The seg keeps the pick it shows (runtimeToSend); saveProfile says when the save moved it.
-  return pfAutoBox(p).doc;
+  // A Host or tier-less project that holds folders it can read, websites or a private copy is sent as Box in this same save (#414 D2,
+  // profileform.js pfAutoBox), and so is one that holds credentials nobody chose Host for (pfKeepsOnHost): the server refuses those as
+  // they are, and the phone's blocks are on for a Host project. The seg keeps the pick it shows (runtimeToSend); saveProfile says when
+  // the save moved it.
+  return pfAutoBox(p, pfKeepsOnHost(p.runtime)).doc;
+}
+// pfKeepsOnHost: the form's credentials may stay on Host when `tier` is sent (profileform.js pfHostKeeps): the project is stored as Host,
+// or the user picked Host here, on a project stored as Box or on a draft. Every Host save asks (saveProfile), so that pick is answered
+// before anything is written. A project that names no tier only reads Host, from the instance's default: nobody picked it.
+function pfKeepsOnHost(tier) {
+  return pfHostKeeps(tier, pfStoredRuntime, pfStoredRuntime === "box" || !selectedProfileName());
 }
 // --- the first credential keeps the websites (#414 D9, keephosts.js), as the project page's Access block asks it ----------------
 // pfKeep: the question's state for the form on screen ({state: "loading" | "ready" | "failed", model, ticked}), null until the form's
@@ -6830,8 +6836,8 @@ function readForm() {
 let pfKeep = null;
 let pfKeepSig = "";
 // pfKeepAsk: the state when `draft` (readForm's) is the saved project's first binding and cuts its network (keepTrigger: not with open
-// access to websites), else null. The ask goes out the first time, once per load of the form: removing the binding and adding it again
-// does not ask again (profilepage.js pfvKeepSync). A draft that is not saved yet (New, Duplicate) has no box history to ask about.
+// access to websites, nor for a draft that stays on Host), else null. The ask goes out the first time, once per load of the form:
+// removing the binding and adding it again does not ask again (profilepage.js pfvKeepSync). A draft that is not saved yet (New, Duplicate) has no box history to ask about.
 function pfKeepAsk(draft) {
   const name = selectedProfileName();
   if (!name || !pfLoaded || !keepTrigger(pfLoaded, draft)) return null;
@@ -6851,12 +6857,14 @@ function pfKeepAsk(draft) {
 // paintPfKeep: the question in #pf-keep, under AWS connections, and Save following it: hidden while the question lists websites (its
 // "Save with N websites" and "Save without them" are the save then), off while it is asked (bounded, keepFetch). With no box history
 // it is the title and one line, and Save stays; a failed ask is one muted line, and Save stays. Save's caption follows what it writes
-// (readForm): a Host project given a box-only item is saved as Box and asks nothing (#414 D2), so it reads "Save", not "Save…". The last
+// (readForm): a Host project given a website is saved as Box and asks nothing (#414 D2), so it reads "Save", not "Save…". It also shows
+// #pf-host-creds, the project page's line (pfv-cloud.js PFC_HOST_CREDS_LINE), while what it writes leaves a credential on Host. The last
 // step of syncEditorActions, which has set Save's own state by then, and the per-edit pass (the .ped input and change listener).
 function paintPfKeep() {
   const slot = $("pf-keep");
   if (!slot) return;
   const draft = readForm();
+  $("pf-host-creds").hidden = draft.runtime !== "host" || pfCredsPhrase(draft) === "";
   // Not while a save is running: withPending owns the label then.
   if ($("pf-save").getAttribute("aria-busy") !== "true") $("pf-save").textContent = saveLabel(draft.runtime === "host" ? "host" : "box");
   const k = pfKeepAsk(draft);
@@ -6917,9 +6925,9 @@ async function saveProfile(keep) {
   const k = keepHosts ? null : pfKeepAsk(readForm());
   if (k && (k.state === "loading" || (k.state === "ready" && k.model.state === "list"))) return;
   let p = readForm();
-  // The save moves a Host project to Box (readForm, pfAutoBox): the line after it names what the user's own edit holds, before the
-  // kept websites join it (the project page's rule).
-  const moved = segValue($("pf-runtime")) === "host" && p.runtime === "box" ? pfMovedLine(pfBoxReasons(p)) : "";
+  // The save moves the project to Box (readForm, pfAutoBox): the line after it names what the user's own edit holds that could not stay
+  // on Host, before the kept websites join it (the project page's rule).
+  const moved = segValue($("pf-runtime")) === "host" && p.runtime === "box" ? pfMovedLine(pfBoxReasons(p, pfKeepsOnHost("host"))) : "";
   // The websites the question kept go into egress_allow in this same save.
   if (keepHosts && keepHosts.length) p = keepMerge(p, keepHosts);
   setDialogError("settings-modal", "");
@@ -6945,9 +6953,9 @@ async function saveProfile(keep) {
   const target = saveTarget(selectedProfile, p.name, profiles.map((x) => x.name));
   if (target.error) { pfSaveError(target.error); return; }
   // Containment is the one field whose consequence is worth naming before it is
-  // written. box needs no question; host gives up the whole point of the box. Asked about what the save writes: a Host pick that
-  // the save moves to Box (pfAutoBox) asks nothing.
-  const ask = containmentConfirm(p.runtime === "host" ? "host" : "box", p.name);
+  // written. box needs no question; host gives up the whole point of the box, and the question names the credentials that come along.
+  // Asked about what the save writes: a Host pick that the save moves to Box (pfAutoBox) asks nothing.
+  const ask = containmentConfirm(p.runtime === "host" ? "host" : "box", p.name, pfCredsPhrase(p));
   if (ask && !(await askConfirm(ask))) return;
   // From here the save is the slow part (PUT, refetch, fill), so the button
   // shows "Saving…" if it runs long and a second click is ignored. Validation
@@ -8743,9 +8751,11 @@ function firstStartProfile() {
 }
 
 // firstStartTier: the tier New session opens on, for Welcome step 1: the effective runtime of that profile
-// ("box" after init, "host" on a zero-config instance); "" before profiles load.
+// ("box" after init, "host" on a zero-config instance); "" before profiles load. One whose saved tier is not known opens on Box
+// (tierPreselect).
 function firstStartTier() {
   const p = firstStartProfile();
+  if (p && p.saved_tier_unknown) return "box";
   return p && typeof p.runtime === "string" ? p.runtime : "";
 }
 

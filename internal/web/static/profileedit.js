@@ -42,9 +42,9 @@
 //                replies and imports keep the stored value while the row is not usable
 //
 // runtime belongs to runs alone, but the page (pfvSaveBlock) also merges runs, with the tier it
-// shows, into every save that does not carry the Folder block (its tier): the server wants an explicit box
-// for credentials, egress and readable folders, and a profile with no runtime reads as the
-// instance default (spec 9 rule 1).
+// shows, into every save that does not carry the Folder block (its tier): the server wants a tier named, box or
+// host, for credentials, and box named for egress and readable folders, and a profile with no runtime reads as
+// the instance default (spec 9 rule 1).
 //
 // An option is written only when the values name it, and only by the block that
 // owns it: the Agent block owns model and effort, Advanced owns every other key,
@@ -68,9 +68,10 @@ const PFE_AGENT_OPTIONS = ["model", "effort", "effortLevel", "permission_mode", 
 const PFE_WORKSPACE_KEYS = ["default_cwd", "clone_of", "clone_share", "clone_no_auto_return", "clone_merge_home", "ack_merge_home"];
 
 // What a box gives that the host tier cannot hold: the server refuses each of
-// these on host (config/aws.go, awsconn.go, clone.go, the egress checks). `library` is not one (#485): the list never changes with
-// the tier, skills load on Host and the other kinds wait for a box session.
-const PFE_BOX_ONLY = ["aws_connections", "aws", "github", "tokens", "context_paths", "egress_allow", "egress_open"];
+// these on host (config/contextpaths.go, the egress checks). The credentials are not among them: on Host they are the project's
+// default. `library` is not one either (#485): the list never changes with the tier, skills load on Host and the other kinds wait
+// for a box session.
+const PFE_BOX_ONLY = ["context_paths", "egress_allow", "egress_open"];
 
 // The first key of each path the server's save refusals name (config.FieldError),
 // and the block of the project page that edits it (spec §8: Folder, Access, Claude login, More settings). `options.<key>` and
@@ -89,7 +90,6 @@ const PFE_FIELD_BLOCK = new Map([
 // What the host switch and its refusal call each box-only setting: the read view's
 // words, keyed by the profile field the server names.
 const PFE_HOST_KIND = new Map([
-  ["aws", "Old-style AWS"], ["aws_connections", "AWS connections"], ["github", "GitHub"], ["tokens", "Tokens"],
   ["context_paths", "Folders it can read"], ["egress_allow", "Websites"], ["egress_open", "Websites"],
   ["box_only", "Never run on Host"],
 ]);
@@ -125,8 +125,9 @@ const PFE_BAD_DOMAIN = "Not a valid website. Use a lowercase name like api.examp
 const PFE_DOMAIN_FIELD = /^egress_allow\[\d+\]$/;
 const PFE_NOT_A_HOST = /\bnormalised\b/;
 // A box-only setting on the host tier: "requires/require/needs/need runtime: box",
-// ErrContextNeedsBox's `needs runtime "box"`, and the clone refusal.
-const PFE_NEEDS_BOX = /\b(?:requires?|needs?) runtime[:\s]+"?box\b|\bruns only in a box\b/;
+// ErrContextNeedsBox's `needs runtime "box"`, and the clone refusal. A credential's "runtime: box or host (set it explicitly)" is
+// not one: Host is open to it.
+const PFE_NEEDS_BOX = /\b(?:requires?|needs?) runtime[:\s]+"?box\b(?! or host\b)|\bruns only in a box\b/;
 // The lock beside runtime host (config.go: `box_only cannot be combined with runtime "host"; remove one`). The page's own
 // sentence for it is profilepage.js's PFV_BOX_ONLY_HOST; profileedit.js loads first and the node tests load it alone, so the
 // words are repeated here (profilepage.test.js pins them equal).
@@ -374,20 +375,11 @@ function pfvGuard(o) {
 
 // pfvHostRemovals: what the server refuses on the host tier and the switch
 // therefore removes, as the confirm lists it: kind words in the read view's own
-// terms, in this order, only the kinds the profile has. names are credential and
-// folder names and hosts, never values.
+// terms, in this order, only the kinds the profile has. names are folder names
+// and hosts. The credentials are not listed: they stay.
 function pfvHostRemovals(doc) {
   const d = doc && typeof doc === "object" ? doc : {};
   const out = [];
-  const conns = pfeNames(d.aws_connections);
-  if (conns.length) out.push({ kind: PFE_HOST_KIND.get("aws_connections"), names: conns });
-  if (d.aws && typeof d.aws === "object") out.push({ kind: PFE_HOST_KIND.get("aws"), names: pfeNames([d.aws.label]) });
-  if (d.github && typeof d.github === "object") {
-    const owners = Array.isArray(d.github.owners) ? d.github.owners : [];
-    out.push({ kind: PFE_HOST_KIND.get("github"), names: pfeNames(owners.map((o) => o && o.owner)) });
-  }
-  const tokens = pfeNames(d.tokens);
-  if (tokens.length) out.push({ kind: PFE_HOST_KIND.get("tokens"), names: tokens });
   const folders = pfeNames(d.context_paths);
   if (folders.length) out.push({ kind: PFE_HOST_KIND.get("context_paths"), names: folders });
   const domains = pfeNames(d.egress_allow);
@@ -458,15 +450,14 @@ function pfvDuplicateDoc(src, name, o) {
 
 // What a copy lists, in the sections' order (the mockup's dup state): where it runs and the folder are the page's own inputs.
 const PFE_COPY_BLOCKS = ["cloud", "reachable", "agent", "network", "advanced"];
-// The sections that describe what a box gets: a copy that runs on this machine gets none of them.
-const PFE_BOX_BLOCKS = ["cloud", "reachable", "network"];
+// The sections that only a box has: a copy that runs on this machine gets none of them. Its credentials are not one: they come along.
+const PFE_BOX_BLOCKS = ["reachable", "network"];
 
 // pfvCopyList: the "This copy will also get" list from the sections (profileview.js pfvDetailView) of the profile as it will be created:
 // one item {id, label, lines, rows, note, count} per block that has something to say, in the read view's own words
 // (the rows of reachModel, the agent line, the network sentence); what only apps may read on GitHub follows its owners. A cloud
 // or folder block with no row is left out: nothing is copied. Advanced is a count ("None set", "3 set") with its rows when there
-// are any. A host copy lists its agent and Advanced only: the sections describe the box ones on every profile, and a copy that
-// runs on this machine gets none of them.
+// are any. A host copy lists the credentials it keeps (pfvToHost), its agent and Advanced: folders and websites are a box's.
 function pfvCopyList(model) {
   const blocks = model && Array.isArray(model.blocks) ? model.blocks : [];
   const out = [];

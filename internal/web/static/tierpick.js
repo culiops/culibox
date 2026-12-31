@@ -176,13 +176,15 @@ function tierCloneState(o) {
 }
 
 // tierPreselect: the card the profile and workspace point at, before any fallback (spec §5): a clone profile whose repo
-// (or clone dir) is the workspace, else a profile saved as host, else in place. A host profile whose Host run drops box settings or has bindings as its guardrail opens on Box
-// (#359, #360): Host is one click away, and never what a stray Enter starts. Never a "last used" tier.
+// (or clone dir) is the workspace, else a profile saved as host, else in place. A host profile whose Host run drops box settings
+// opens on Box (#359): Host is one click away, and never what a stray Enter starts. Bindings do not move it: saving it as Host was
+// the acknowledgement. While the saved tier is not known (saved_tier_unknown: profiles.json cannot be read) nobody gave it, so it
+// opens on Box too. Never a "last used" tier.
 // o = {profile, cwd, home}.
 function tierPreselect(o) {
   const p = o.profile || {};
   if (p.clone_of && (tierSamePath(o.cwd, p.clone_of, o.home) || tierSamePath(o.cwd, p.default_cwd, o.home))) return "clone";
-  if (p.runtime === "host" && tierHostDrops(p).length === 0 && tierHostGuardrail(p).length === 0) return "host";
+  if (p.runtime === "host" && p.saved_tier_unknown !== true && tierHostDrops(p).length === 0) return "host";
   return "box";
 }
 

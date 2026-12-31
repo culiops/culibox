@@ -95,6 +95,9 @@ var uidemoHealth func(*health.Options)
 var uidemoScanBases func() []string
 
 func main() {
+	if code, handled := hostHelper(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	args, err := parseArgs(os.Args[1:])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "culibox: %v\n%s", err, usage)
@@ -103,6 +106,11 @@ func main() {
 	if args.Cmd == "version" {
 		fmt.Print(versionLine())
 		return
+	}
+	// Before the data root can move and the config is read: env moves and writes
+	// nothing, and in a session it reads no config at all.
+	if args.Cmd == "env" {
+		os.Exit(envFromProcess(args))
 	}
 	// The daemon keeps its last log lines for the bug-report bundle. Installed
 	// before anything logs so a startup error is captured; the one-shot
@@ -940,28 +948,31 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		h.hostRun = ch.review.hostRunNotes
 	}
 
-	// Credential broker (M3a): it starts only with a box layer, so on an
-	// instance without one a bound profile is refused on either tier, Host
-	// included (pinned by TestHostBoundSpawnRefusedWithoutBroker). Before
-	// Reconcile so reattached sessions find the hooks.
+	// Credential broker (M3a). With or without a box layer: without one it serves
+	// Host sessions and `culibox env` alone, and a Box spawn is still refused for
+	// want of boxes. Before Reconcile so reattached sessions find the hooks.
 	var brokerSvc *brokerService
-	if layer != nil {
-		svc, err := startBrokerWithStore(dataDir, layer.stateRoot, runtime.GOOS, cfg.BrokerPortOrDefault(),
-			mgr.Get, web.ManagerService{M: mgr}.Get, cfg.GitHubApps, cfg.StaticTokens, vstore, layer.addrs, layer.relayKey)
-		switch {
-		case errors.Is(err, errBrokerListen):
-			log.Printf("%v (profiles with an AWS binding will refuse to spawn)", err)
-		case err != nil:
-			log.Fatalf("%v", err)
-		default:
-			brokerSvc = svc
-			live.tokens, live.gh = svc.Tokens, svc.GitHub
-			mgr.SetBroker(svc.Hooks)
-			// The Library's remote-server route and its token source, now
-			// that the broker and the token set exist (R20, R34).
-			wireLibraryBroker(svc, libStore, libSvc, vstore, &libTokens, mcpPinnedClient)
-			log.Printf("credential broker listening on %s", svc.Hooks.EP.BoxURL)
+	// How the page is shown sessions: a write window needs the box layer
+	// (wireElevation), so without one none is offered.
+	sessionsView := web.ManagerService{M: mgr, NoWriteWindows: boxes == nil}
+	brokerRoot, addrs, relayKey, hostOnly := brokerPlace(layer, dataDir, runtime.GOOS)
+	brokerUp, err := startBrokerWithStore(dataDir, brokerRoot, runtime.GOOS, cfg.BrokerPortOrDefault(),
+		mgr.Get, sessionsView.Get, cfg.GitHubApps, cfg.StaticTokens, vstore, addrs, relayKey, hostOnly)
+	switch {
+	case err != nil:
+		line, fatal := brokerFailed(err, hostOnly)
+		if fatal {
+			log.Fatal(line)
 		}
+		log.Print(line)
+	default:
+		brokerSvc = brokerUp
+		live.tokens, live.gh = brokerUp.Tokens, brokerUp.GitHub
+		mgr.SetBroker(brokerUp.Hooks)
+		// The Library's remote-server route and its token source, now
+		// that the broker and the token set exist (R20, R34).
+		wireLibraryBroker(brokerUp, libStore, libSvc, vstore, &libTokens, mcpPinnedClient)
+		log.Print(brokerListening(brokerUp.Hooks))
 	}
 
 	// Egress control: on both OSes every box reaches the network only through
@@ -1098,6 +1109,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// A newer profiles.json may hold overrides of the config seeds; with it
 	// unreadable, no spawn can be trusted to match what the user saved (#291).
 	lnch.SetProfilesGate(launcher.ProfilesNewerGate(parseErr))
+	// A file this build cannot parse at all leaves config.json's projects as
+	// they were before the user changed them: none counts as saved as Host, so a
+	// Host start with credentials takes the person's pick. Without boxes New
+	// session has no card to pick on: such a start is refused until the file is
+	// fixed.
+	lnch.SetProfilesUnread(parseErr)
 	// applyProfiles also re-reads running sessions' egress policy (#95); the
 	// first call, here, follows the restore above.
 	pm := web.NewProfileManager(agents, cfg.Options, cfg.DefaultRuntime, protected, st, applyProfiles(lnch, mgr))
@@ -1164,7 +1181,8 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	// project manager holds the host's connections (live.Apply). It installs
 	// the project delete guard before the server takes a request. The web API
 	// (slice F1) gets the engine and its deps through appsWeb, below.
-	unattendedSvc := startUnattended(unattendedDeps{cfg: cfg, dataDir: dataDir, broker: brokerSvc, conns: pm.AWSBindings, audit: storeAudit})
+	unattendedSvc := startUnattended(unattendedDeps{cfg: cfg, dataDir: dataDir, broker: brokerSvc, conns: pm.AWSBindings, audit: storeAudit,
+		noLayer: layer == nil, next: nextStepFunc(boxNext)})
 	appsEng := startApps(appsDeps{
 		cfg: cfg, dataDir: dataDir, layer: layer, egress: egressSvc, broker: brokerSvc,
 		projects: pm, unattended: unattendedSvc,
@@ -1179,7 +1197,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if rateLimitsFile == "" {
 		rateLimitsFile = filepath.Join(home, ".claude", "abtop-rate-limits.json")
 	}
-	api := &web.API{Sessions: web.ManagerService{M: mgr}, Past: web.ManagerService{M: mgr}, DefaultCwd: defaultCwd, Home: home,
+	api := &web.API{Sessions: sessionsView, Past: sessionsView, DefaultCwd: defaultCwd, Home: home,
 		Handback:       flagged,
 		OptionsDropped: lnch.DroppedOptions,
 		ProfileCwd: func(name string) string {
@@ -1196,31 +1214,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			status.Egress = egressSvc.Stats // nil otherwise: no egress object in the reply
 		}
 		stopBroker = brokerSvc.Stop
-		if boxes != nil {
-			es := elevationService{brk: brokerSvc.Hooks.B, get: mgr.Get, list: mgr.List, blocker: boxes.GrantBlocker, claim: boxes.ClaimForGrant,
-				hosts: newHostFolders()}
-			if brokerSvc.SSO != nil { // a nil *Runner must stay a nil interface
-				es.runner = brokerSvc.SSO
-			}
-			brokerSvc.Hooks.B.SetClaimCheck(es.claimCheck)
-			// #325: an elevatable session's folder is shared until it holds write
-			// credentials. Before the API serves: no boxed spawn can run earlier,
-			// and without the hook exclusive boxes refuse every other spawn.
-			boxes.SetWriteHold(es.writeHold)
-			// #360: a broker-served Host session's window closes its folder
-			// too. Host sessions reattached at boot are held as adopted boxes.
-			es.seedHostFolders(time.Now())
-			// #331: the guardrail cache is in memory; check the surviving
-			// sessions' write roles in the background, so their grant panel
-			// shows the real state instead of "not checked" for long.
-			es.seedGuardrails()
-			boxes.SetHostHolds(es.hostHolds)
-			api.Elevation = es
-			status.Elevation = brokerSvc.Hooks.B.Elevation
-			status.SSO = es.ssoStatus
-			status.SignIn = es.signInByConn
-			status.Grant = es.grantContext
-		}
+		// `culibox env` is answered from here on. Not where the broker starts: the
+		// launcher then holds config.json's projects alone, so a command below a
+		// stored Box project could have been given the tokens of one above it.
+		brokerSvc.Hooks.B.SetCommandSource(commandSource(lnch, profilesPath, parseErr))
+		wireElevation(api, &status, brokerSvc, boxes, mgr.Get, mgr.List, nextStepFunc(boxNext))
 		api.AWS = status
 		api.Activity = brokerSvc.Activity
 	}
@@ -1268,6 +1266,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		Servers:          servers.NewService(dataDir, web.ServersAudit(storeAudit), time.Now),
 		Password:         login.Secret,
 		Profiles:         pm,
+		Leftovers:        &web.LeftoverSource{TokensFor: lnch.TokensFor, Getenv: os.Getenv},
 		Home:             home,
 		DataDir:          dataDir,
 		Roots:            wsRoots,

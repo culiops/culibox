@@ -56,6 +56,8 @@ func TestSpawnAuditNewRows(t *testing.T) {
 		Keeps: []string{"AWS", "GitHub"}, Drops: []string{"context paths"}}))
 	must(a.RecordHostAck(session.HostAckRecord{SessionID: "work-4", Profile: "work", Actor: "bearer", Drops: []string{"context paths", `"x" option`}}))
 	must(a.RecordHostAck(session.HostAckRecord{SessionID: "work-5", Profile: "work", Actor: "web", Keeps: []string{"token"}}))
+	must(a.RecordHostAck(session.HostAckRecord{SessionID: "s1", Profile: "work", Actor: "web", Saved: true, Keeps: []string{"AWS", "GitHub"}}))
+	must(a.RecordHostAck(session.HostAckRecord{SessionID: "s1", Profile: "work", Actor: "web", Keeps: []string{"token"}, Drops: []string{"context paths"}}))
 	must(a.RecordHostLogin(session.HostLoginRecord{SessionID: "claude-2", Profile: "claude", Account: "work", Actor: "web"}))
 	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "web", Branches: 2, Uncommitted: 3}))
 	must(a.RecordSessionEndNotHome(session.SessionEndRecord{SessionID: "w-9", Profile: "w", Actor: "cli", Branches: 1, Uncommitted: 40, UncommittedCut: true}))
@@ -64,9 +66,11 @@ func TestSpawnAuditNewRows(t *testing.T) {
 	must(a.RecordResume(session.ResumeRecord{SessionID: "w-9", Profile: "w", Actor: "web", Place: "host:my account", AgentSessionID: "aaaa-1"}))
 	a.LoginAsideOver()
 	want := []broker.CredEvent{
-		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-3 · keeps: AWS,GitHub · drops: context paths"},
-		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "bearer", Detail: `work-4 · drops: context paths,"x" option`},
-		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-5 · keeps: token"},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-3 · picked at start · keeps: AWS,GitHub · drops: context paths"},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "bearer", Detail: `work-4 · picked at start · drops: context paths,"x" option`},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "work-5 · picked at start · keeps: token"},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "s1 · saved as Host · keeps: AWS,GitHub"},
+		{Action: "host_bindings_ack", Kind: "session", Name: "work", Actor: "web", Detail: "s1 · picked at start · keeps: token · drops: context paths"},
 		{Action: "host_login", Kind: "session", Name: "claude", Actor: "web", Detail: "claude-2 · account work"},
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "web", Detail: "w-9 · 2 branches not home, 3 files not committed"},
 		{Action: "session_end_not_home", Kind: "session", Name: "w", Actor: "cli", Detail: "w-9 · 1 branch not home, 40+ files not committed"},

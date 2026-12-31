@@ -162,6 +162,7 @@ func setup(t *testing.T, sessions map[string]SessionView) (*Broker, *fakeMinter,
 	// the check. A test that needs no reader calls b.SetPolicyReader(nil).
 	b.SetPolicyReader((&fakeReader{docs: []string{guardrailDoc(t)}}).reader())
 	b.SetApprovals(&fakeApprovals{})
+	b.SetClaimCheck(func(string) error { return nil }) // no other box uses the folder
 	return b, fm, rec, &now
 }
 

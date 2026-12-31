@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1067,5 +1068,29 @@ func TestSetReplyable(t *testing.T) {
 	}
 	if e, _ := s.Get(BoxPlace("0123456789ab"), "aaaa-2"); e.Replyable != nil {
 		t.Error("a reported conversation has a replies choice")
+	}
+}
+
+// An empty list of kinds says the start had none; an absent one says nothing. The
+// file keeps them apart.
+func TestHostAckKindsKeepEmptyApartFromAbsent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "past-sessions.json")
+	st := Open(path)
+	for n, kinds := range [][]string{{}, nil, {"token"}} {
+		e := entry("host:default", fmt.Sprintf("a0f83e12-b6b6-4d79-b028-%012d", n), n)
+		e.HostAckKinds = kinds
+		if !st.Put(e) {
+			t.Fatal("not put")
+		}
+	}
+	if err := st.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	back := Open(path)
+	for n, want := range [][]string{{}, nil, {"token"}} {
+		e, ok := back.Get("host:default", fmt.Sprintf("a0f83e12-b6b6-4d79-b028-%012d", n))
+		if !ok || (e.HostAckKinds == nil) != (want == nil) || !slices.Equal(e.HostAckKinds, want) {
+			t.Fatalf("entry %d: %#v %v, want %#v", n, e.HostAckKinds, ok, want)
+		}
 	}
 }

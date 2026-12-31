@@ -117,12 +117,15 @@ type SpawnEnvRecord struct {
 	AccountToken                    bool
 }
 
-// HostAckRecord is what a Host start that confirmed its bindings and drops asks
-// to have audited (#427): who, which profile, what the run keeps as its default
-// credentials (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it
-// drops (Drops, short noun phrases from config.HostDrops).
+// HostAckRecord is what a Host start with bindings or drops asks to have audited
+// (#427): who, which profile, what the run keeps as its default credentials
+// (Keeps, the binding kinds: "AWS", "GitHub", "token") and what it drops (Drops,
+// short noun phrases from config.HostDrops). Saved says where the consent came
+// from: true when the profile is saved as Host and the run drops nothing, since
+// the save never covers a drop; else the start picked it.
 type HostAckRecord struct {
 	SessionID, Profile, Actor string
+	Saved                     bool
 	Keeps, Drops              []string
 }
 
@@ -178,11 +181,11 @@ var ErrSpawnEnvAudit error = &spawnAuditError{
 	base: ErrSpawnAudit,
 }
 
-// ErrHostAckAudit refuses a Host start whose confirmation (host_bindings_ack)
+// ErrHostAckAudit refuses a Host start whose acknowledgement (host_bindings_ack)
 // cannot be written (or no auditor is wired): nothing is started. It wraps
 // ErrSpawnAudit and has words of its own: the own-login text would be wrong.
 var ErrHostAckAudit error = &spawnAuditError{
-	msg:  "CuliBox could not record that you confirmed this Host start, so it was not started; retry shortly",
+	msg:  "CuliBox could not record this Host start, so it was not started; retry shortly",
 	base: ErrSpawnAudit,
 }
 
@@ -302,19 +305,4 @@ func (m *Manager) auditSpawnEnv(r SpawnEnvRecord) error {
 	}
 	log.Printf("session %s: spawn_env audit: %v; starting it anyway (env names only)", r.SessionID, err)
 	return nil
-}
-
-// ownLoginGuard is the Host guardrail without the kinds the user took from this
-// machine's own login: they never went through a binding, so the node-missing
-// item must not name them.
-func ownLoginGuard(guard, own []string) []string {
-	var out []string
-	for _, g := range guard {
-		if g == "GitHub binding" && slices.Contains(own, launcher.OwnLoginGitHub) ||
-			g == "AWS binding" && slices.Contains(own, launcher.OwnLoginAWS) {
-			continue
-		}
-		out = append(out, g)
-	}
-	return out
 }

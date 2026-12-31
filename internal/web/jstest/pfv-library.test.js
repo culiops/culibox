@@ -172,7 +172,7 @@ function page(over) {
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
   // The page's disabled-with-reason helper (credentials.js), as source: the real function, not a copy.
   new vm.Script(credFn("setDisabledReason"), { filename: "credentials.js:setDisabledReason" }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
+  for (const f of ["accessmodel.js", "librarymodel.js", "libraryfolders.js", "librarytools.js", "librarypage.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-leftover.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-library.js", "pfv-new.js"]) {
     new vm.Script(read(f), { filename: f }).runInContext(ctx);
   }
   return { box, els, calls, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -758,9 +758,9 @@ test("switching to Host: no pick is listed as removed, and Box to Host and back 
   const picks = [{ kind: "mcp", name: "grafana", tokens: ["grafana"] }, { kind: "skill", name: "pre-flight" }, { kind: "plugin", name: "deploy-tools" },
     { kind: "folder", name: "scripts" }, { kind: "tool", name: "jq" }];
   const d = doc({ tokens: ["grafana"], library: plain(picks) });
-  assert.deepStrictEqual(pfvHostRemovals(d), [{ kind: "Tokens", names: ["grafana"] }]);
+  assert.deepStrictEqual(pfvHostRemovals(d), []);
   const host = pfvToHost(d);
-  assert.deepStrictEqual([host.runtime, host.tokens, host.library], ["host", undefined, picks]);
+  assert.deepStrictEqual([host.runtime, host.tokens, host.library], ["host", ["grafana"], picks]);
   const back = pfvMergeBlock(host, "runs", { tier: "box", boxAvailable: true });
   assert.deepStrictEqual([back.runtime, back.library], ["box", picks]);
   assert.deepStrictEqual(pfvDuplicateDoc(host, "copy", { tier: "host" }).library, picks);

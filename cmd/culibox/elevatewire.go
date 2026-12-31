@@ -60,6 +60,72 @@ type boxCheck func(ctx context.Context, cwd, self string) (box.GrantBlock, error
 
 var _ web.ElevationService = elevationService{}
 
+// wireElevation puts write elevation and the page's AWS sign-in on the API and
+// its status reply. boxes is nil on a machine without a box layer: the sign-in
+// works there, for Host sessions, and there are no write windows. next is what
+// to do to get a box layer (nil, or "", when nothing says), for the refusal.
+func wireElevation(api *web.API, status *web.AWSStatusAdapter, b *brokerService, boxes *box.Manager,
+	get func(id string) (*session.Session, bool), list func() []session.Info, next func() (string, string)) {
+	es := elevationService{brk: b.Hooks.B, get: get, list: list}
+	if b.SSO != nil { // a nil *Runner must stay a nil interface
+		es.runner = b.SSO
+	}
+	if boxes == nil {
+		api.Elevation = windowlessElevation{es, next}
+	} else {
+		es.blocker, es.claim, es.hosts = boxes.GrantBlocker, boxes.ClaimForGrant, newHostFolders()
+		b.Hooks.B.SetClaimCheck(es.claimCheck)
+		// #325: an elevatable session's folder is shared until it holds write
+		// credentials. Before the API serves: no boxed spawn can run earlier,
+		// and without the hook exclusive boxes refuse every other spawn.
+		boxes.SetWriteHold(es.writeHold)
+		// #360: a broker-served Host session's window closes its folder
+		// too. Host sessions reattached at boot are held as adopted boxes.
+		es.seedHostFolders(time.Now())
+		// #331: the guardrail cache is in memory; check the surviving
+		// sessions' write roles in the background, so their grant panel
+		// shows the real state instead of "not checked" for long.
+		es.seedGuardrails()
+		boxes.SetHostHolds(es.hostHolds)
+		api.Elevation = es
+		status.Elevation = b.Hooks.B.Elevation
+		status.Grant = es.grantContext
+	}
+	status.SSO = es.ssoStatus
+	status.SignIn = es.signInByConn
+}
+
+// windowlessElevation is the service of a machine without a box layer. A write
+// window needs it: the box layer is what holds the folder and looks at its boxes.
+// The broker would refuse too (no claim check is installed), but not in words
+// that tell the user what to do.
+type windowlessElevation struct {
+	elevationService
+	next func() (string, string) // the box layer's next step, asked at each refusal
+}
+
+const noWindowsMsg = "write windows need boxes, which do not work on this computer; run `culibox doctor` to see why"
+
+// why is the refusal. It reads the next step each time: a Docker installed since
+// boot asks for a restart, not for an install.
+func (e windowlessElevation) why() string {
+	if e.next != nil {
+		if step, _ := e.next(); step != "" {
+			return "write windows need boxes: " + step
+		}
+	}
+	return noWindowsMsg
+}
+
+func (e windowlessElevation) Grant(id string, req broker.ElevateRequest) (broker.ElevationView, error) {
+	if _, ok := e.bound(id); !ok {
+		return broker.ElevationView{}, web.ErrElevationUnknown
+	}
+	why := e.why()
+	e.brk.RefuseElevation(id, req.Cred, why)
+	return broker.ElevationView{}, fmt.Errorf("%w: %s", broker.ErrElevateRefused, why)
+}
+
 // bound is the session with that id when it is a live session with an AWS
 // binding (inline or named connections), boxed or broker-served on Host (see
 // boundOrExited): the only kind elevation and the sign-in card apply to.
@@ -81,8 +147,8 @@ func (e elevationService) isExited(s *session.Session) bool {
 // boundOrExited is bound without the liveness test: a session with an AWS
 // binding (inline or named connections) that may already have exited but is
 // still listed. It is boxed, or a Host session whose bindings the broker
-// serves (D8, #360); a Host session without them (plain, or started without
-// node) has no card.
+// serves (D8, #360); a Host session without them (plain, or one an older
+// release started without node) has no card.
 func (e elevationService) boundOrExited(id string) (*session.Session, bool) {
 	s, ok := e.get(id)
 	if !ok || s == nil || (s.AWS == nil && len(s.AWSConns) == 0) || !brokerTier(s) {

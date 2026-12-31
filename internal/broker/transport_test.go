@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -621,5 +622,64 @@ func TestListenDarwinNamesAProcessOnItsPort(t *testing.T) {
 	}
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Errorf("error lost its cause: %v", err)
+	}
+}
+
+// A machine without a box layer: the Host sessions' sockets and the command's,
+// nothing a box could reach, and no TCP port, on macOS either (Listen would
+// refuse there without a relay key; this takes none).
+func TestListenHostOnly(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			root := shortDir(t)
+			ep, err := ListenHostOnly(goos, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ep.Listener != nil || ep.Boxes != nil || ep.BoxURL != "" {
+				t.Fatalf("something for boxes opened: listener %v, box sockets %v, url %q", ep.Listener, ep.Boxes, ep.BoxURL)
+			}
+			if ep.Hosts == nil || ep.Command == nil {
+				t.Fatalf("Hosts %v, Command %v, want both", ep.Hosts, ep.Command)
+			}
+			if !ep.NoWindows {
+				t.Error("without a box layer no write window opens; the listings must say so")
+			}
+			defer func() {
+				ep.Hosts.Close()
+				_ = ep.Command.Close()
+			}()
+			ents, err := os.ReadDir(filepath.Join(root, "broker"))
+			if err != nil || len(ents) != 1 || ents[0].Name() != "cli" {
+				t.Fatalf("the broker's folder holds %v (%v), want the command's alone", ents, err)
+			}
+			sock := filepath.Join(root, CommandSockRel)
+			if fi, err := os.Stat(sock); err != nil || fi.Mode()&os.ModeSocket == 0 || fi.Mode().Perm() != 0o600 {
+				t.Fatalf("the command's socket: %v %v", fi, err)
+			}
+			if fi, err := os.Stat(filepath.Dir(sock)); err != nil || fi.Mode().Perm() != 0o700 {
+				t.Fatalf("its folder: %v %v", fi, err)
+			}
+
+			ep.Hosts.Start(func(net.Listener) {})
+			h := Hooks{StateRoot: root, EP: ep, Program: "/usr/local/bin/culibox"}
+			bs := awsOnly(*binding())
+			env, dir, err := h.HostFor("claude-1", bs, nil, "")
+			if err != nil || !slices.Contains(env, "AGENTBOX_BROKER=unix://"+dir+"/s") {
+				t.Fatalf("HostFor: %v, env %v", err, env)
+			}
+			h.ReleaseHost("claude-1", true)
+			if mounts, env, err := h.BoxFor(bs, nil); err == nil || mounts != nil || env != nil {
+				t.Fatalf("BoxFor = %v, %v, %v; want a refusal", mounts, env, err)
+			}
+		})
+	}
+}
+
+// The sockets are bound by path: a relative state root would put them wherever
+// the daemon happens to run.
+func TestListenHostOnlyRefusesARelativeStateRoot(t *testing.T) {
+	if ep, err := ListenHostOnly("linux", "data"); err == nil || ep.Hosts != nil || ep.Command != nil {
+		t.Fatalf("ListenHostOnly(relative) = %+v, %v", ep, err)
 	}
 }

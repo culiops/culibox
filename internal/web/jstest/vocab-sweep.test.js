@@ -174,6 +174,7 @@ const ALLOW = [
   ["monacolang.js", ".profile", "the .profile dotfile, a file name"],
   ["pfv-apps.js", "/api/profiles/", WHY_API],
   ["pfv-cloud.js", "/api/profiles/", WHY_API],
+  ["pfv-leftover.js", "/api/profiles/", WHY_API],
   ["pfv-new.js", "/api/profiles", WHY_API],
   ["profileedit.js", "unknown profile block", "a thrown developer error naming the code's own 'profile block' (an identifier), never shown"],
   ["profileform.js", "/api/profiles/", WHY_API],

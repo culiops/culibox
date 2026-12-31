@@ -926,6 +926,7 @@ func TestUnattendedGuardsWindows(t *testing.T) {
 	restart := func() {
 		b := broker.New(make([]byte, 32), func(string) (broker.SessionView, bool) { return view, true }, plainMinter{}, audit)
 		b.SetPolicyReader(func(context.Context, aws.Credentials, string, string) (broker.PolicyDocsAPI, error) { return docs, nil })
+		b.SetClaimCheck(func(string) error { return nil })
 		g.d.broker = &brokerService{Hooks: broker.Hooks{B: b}, Minter: noMinter{}}
 		g.start()
 	}

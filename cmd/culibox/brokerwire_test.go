@@ -241,6 +241,8 @@ func TestBrokerLookupCarriesExclusive(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "shared") {
 		t.Errorf("non-exclusive session: %v", err)
 	}
+	// What serve's wiring installs (wireElevation); without it nothing is granted.
+	svc.Hooks.B.SetClaimCheck(func(string) error { return nil })
 	// The service broker mints with the real STS minter, which cannot mint the
 	// read role here, so a window cannot get past the guardrail check (#392):
 	// the refusal is the check's own (unverified), which proves the grant got

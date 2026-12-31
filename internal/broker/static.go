@@ -140,15 +140,25 @@ func (b *Broker) storeLockedReply(w http.ResponseWriter, base Row, sid string) {
 // fixed path-free message per kind to the box (boxUnavailableMsg). The session is NOT flagged store-locked: there is
 // no passphrase to type. It reports whether err was such a failure.
 func (b *Broker) storeUnavailableReply(w http.ResponseWriter, base Row, err error) bool {
+	kind, unavailable := b.recordUnavailable(base, err)
+	if unavailable {
+		replyErr(w, http.StatusServiceUnavailable, boxUnavailableMsg(kind))
+	}
+	return unavailable
+}
+
+// recordUnavailable is the row of storeUnavailableReply without its reply, for
+// `culibox env`, which tells the user in other words. It returns which failure it
+// was, and whether err was one.
+func (b *Broker) recordUnavailable(base Row, err error) (secretstore.UnavailableKind, bool) {
 	var ue *secretstore.UnavailableError
 	if !errors.As(err, &ue) {
-		return false
+		return "", false
 	}
 	row := base
 	row.Outcome, row.Error = OutcomeStoreUnavailable, sanitizeN(ue.Error(), maxUnavailableLen)
 	b.recordDenied(row)
-	replyErr(w, http.StatusServiceUnavailable, boxUnavailableMsg(ue.Kind))
-	return true
+	return ue.Kind, true
 }
 
 func writeStaticToken(w http.ResponseWriter, value string, e config.StaticToken) {

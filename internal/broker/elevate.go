@@ -88,7 +88,8 @@ type elevation struct {
 type refusedKey struct{ sid, cred string }
 
 // SetClaimCheck installs the grant-time check that no other box uses the
-// session's workspace (spec correction 8). Set before the broker serves.
+// session's workspace (spec correction 8). Until it is set Elevate grants
+// nothing: a caller that does not wire it gets a refusal, not an unchecked window.
 func (b *Broker) SetClaimCheck(f func(sessionID string) error) { b.claimCheck = f }
 
 // credLabel maps a caller's credential kind onto the fixed labels; anything
@@ -375,10 +376,11 @@ func (b *Broker) Elevate(sid string, req ElevateRequest) (ElevationView, error) 
 	if conflict != "" {
 		return refuse(conflict)
 	}
-	if b.claimCheck != nil { // outside mu: it may take other locks
-		if err := b.claimCheck(sid); err != nil {
-			return refuse(err.Error())
-		}
+	if b.claimCheck == nil {
+		return refuse("no check of the folder's other boxes is installed, so no write window can be granted")
+	}
+	if err := b.claimCheck(sid); err != nil { // outside mu: it may take other locks
+		return refuse(err.Error())
 	}
 
 	// The guardrail check (#331, #392): a window is granted only on a current

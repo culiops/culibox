@@ -581,6 +581,17 @@ test("Check draws what it found; Turn on waits for every tick, posts what was on
   assert.strictEqual(t.run("unattRowNode")("sandbox").querySelector(".unatt-state").textContent, "Runs without you: on");
 });
 
+// Where CuliBox has no boxes, the server refuses Set up: its words are on the dialog, and no file is.
+test("a refused Set up: the reason stays over the state that is read again", async () => {
+  const t = await show(off({ file: undefined }));
+  const why = "Apps run in boxes, and boxes are not available: Docker was not found.";
+  t.box.answer = (m) => { if (m === "POST") throw refusal(409, { error: why, code: "refused" }); return off({ file: undefined }); };
+  await press(t, "Set up");
+  assert.deepStrictEqual(posts(t), [["/api/unattended/sandbox/start", {}]]);
+  assert.deepStrictEqual(texts(t.body, ".dlg-err"), [why]);
+  assert.strictEqual(all(t.body, ".unatt-file").length, 0);
+});
+
 test("not_ready: the new list replaces the old one, nothing is posted by itself, and the next press posts the new list", async () => {
   const t = await show(view());
   t.box.answer = () => passed();

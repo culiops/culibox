@@ -70,9 +70,10 @@ type SpawnSpec struct {
 	// profile's box setup carries (config.HostDrops: context paths, box-only
 	// settings) and has its bindings as the default credentials, not a limit
 	// (config.HostGuardrail). Applied by the session layer's Spawn, which refuses a
-	// host spawn of such a profile without it; Build never reads it. It does not
-	// lift a box_only lock, and it is never persisted: a restart of a host
-	// session sets it itself.
+	// host spawn without it when something is dropped, or when there are bindings
+	// and the profile is not saved as Host (SavedOnHost); Build never reads it. It
+	// does not lift a box_only lock, and it is never persisted: a restart of a
+	// host session sets it itself.
 	HostDropsAck bool
 	// HostOwnLogin names the credential kinds (OwnLoginGitHub, OwnLoginAWS) a
 	// host run takes from this machine's own login instead of the profile's
@@ -302,6 +303,8 @@ type AgentLauncher struct {
 	boxGate func() error
 	// profilesGate, when set, refuses every spawn (see ErrProfilesNewer).
 	profilesGate func() error
+	// profilesUnread: profiles.json could not be read (SetProfilesUnread).
+	profilesUnread bool
 	// login caches DefaultHostLogin's answer.
 	login loginCache
 	// recent is the spawns' last login checks.
@@ -373,13 +376,13 @@ type storedOutside interface {
 }
 
 // unresolvedSecret is the refusal for a declared secret that resolved to
-// nothing: ErrSecretUnresolved, with the store's case spelled out. A service
-// token binds only a profile whose runtime is set to box (config
-// validateTokens), so any other profile is told to set it.
-func (l *AgentLauncher) unresolvedSecret(name string, boxProfile bool) error {
+// nothing: ErrSecretUnresolved, with the store's case spelled out. tierStored
+// says the profile's stored runtime is box or host: a service token binds only
+// then (config validateTokens), so a profile with none is told to set one.
+func (l *AgentLauncher) unresolvedSecret(name string, tierStored bool) error {
 	token := "or give the profile a service token instead"
-	if !boxProfile {
-		token = "or set the profile to run in a Box and give it a service token instead"
+	if !tierStored {
+		token = "or set the profile to run in a Box or on Host and give it a service token instead"
 	}
 	if so, ok := l.secrets.(storedOutside); ok && so.StoredOutsideSources(name) {
 		return fmt.Errorf(`%w: %q is a Stored value, but the credential store is not one of the configured secret_sources. Add {"type": "store"} to secret_sources in config.json and restart CuliBox, %s`, ErrSecretUnresolved, name, token)
@@ -709,15 +712,20 @@ func (l *AgentLauncher) EgressFor(agent string) ([]string, bool) {
 }
 
 // LiveEgressFor is EgressFor for a session already running (#95): ok is false
-// when the profile no longer exists or now names another tier than the box,
-// and the session then fails closed. A profile that names no tier on an
-// instance whose default is host still answers (its sessions were boxed per
-// spawn): egress_allow and egress_open need an explicit runtime: box, so its
-// policy is empty either way, and it must not read as removed.
+// when the profile no longer exists, and the session then fails closed. A
+// profile saved as Host is not removed: a Box session of it has the empty
+// websites list the project has. Any stored tier but box is answered closed,
+// Host or a word a hand-edited profiles.json holds: websites are a Box project's
+// alone. A profile that names no tier on an instance whose default is host
+// answers its own (its sessions were boxed per spawn): egress_allow and
+// egress_open need an explicit runtime: box, so its policy is empty too.
 func (l *AgentLauncher) LiveEgressFor(agent string) (allow []string, open, ok bool) {
 	cfg, found := l.agent(agent)
-	if !found || (cfg.Runtime != "" && l.tierOf(cfg) != config.RuntimeBox) {
+	if !found {
 		return nil, false, false
+	}
+	if cfg.Runtime != "" && cfg.Runtime != config.RuntimeBox {
+		return nil, false, true
 	}
 	return slices.Clone(cfg.EgressAllow), cfg.EgressOpen, true
 }
@@ -759,6 +767,33 @@ func (l *AgentLauncher) SetProfilesGate(gate func() error) {
 	l.mu.Lock()
 	l.profilesGate = gate
 	l.mu.Unlock()
+}
+
+// SetProfilesUnread records that profiles.json could not be read, for any
+// reason (parseErr; nil records nothing). The launcher then holds config.json's
+// projects as they were before the user changed them, so none of them counts as
+// saved as Host (SavedOnHost). Call once at boot.
+func (l *AgentLauncher) SetProfilesUnread(parseErr error) {
+	if parseErr == nil {
+		return
+	}
+	l.mu.Lock()
+	l.profilesUnread = true
+	l.mu.Unlock()
+}
+
+// ProfilesUnread reports whether profiles.json could not be read.
+func (l *AgentLauncher) ProfilesUnread() bool {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.profilesUnread
+}
+
+// SavedTierUnknown reports whether config.json has the profile on Host while
+// profiles.json could not be read: what it is saved as is then not known.
+func (l *AgentLauncher) SavedTierUnknown(agent string) bool {
+	cfg, ok := l.agent(agent)
+	return ok && cfg.Runtime == config.RuntimeHost && l.ProfilesUnread()
 }
 
 // SpawnRefusal is why no spawn can start now, or nil. The session manager asks
@@ -862,13 +897,19 @@ func (l *AgentLauncher) TokensFor(agent string) (tokens, pats []config.StaticTok
 	if !ok {
 		return nil, nil, nil
 	}
+	return l.tokensOf(cfg)
+}
+
+// tokensOf is TokensFor for a profile already read, so a caller that decided
+// something about it (CommandProject) gets the tokens of that same version.
+func (l *AgentLauncher) tokensOf(cfg config.AgentConfig) (tokens, pats []config.StaticToken, err error) {
 	l.mu.RLock()
 	entries := l.tokens
 	l.mu.RUnlock()
 	find := func(n string) (config.StaticToken, error) {
 		e, ok := config.TokenByName(entries, n)
 		if !ok {
-			return config.StaticToken{}, fmt.Errorf("profile %q names token entry %q, which is not defined in static_tokens", agent, n)
+			return config.StaticToken{}, tokenGoneError{cfg.Name, n}
 		}
 		return e, nil
 	}
@@ -895,6 +936,14 @@ func (l *AgentLauncher) TokensFor(agent string) (tokens, pats []config.StaticTok
 	slices.SortFunc(tokens, byName)
 	slices.SortFunc(pats, byName)
 	return tokens, pats, nil
+}
+
+// tokenGoneError is a token entry that a profile names and nobody defines. A type
+// of its own because a command is told so in other words (CommandProject).
+type tokenGoneError struct{ profile, token string }
+
+func (e tokenGoneError) Error() string {
+	return fmt.Sprintf("profile %q names token entry %q, which is not defined in static_tokens", e.profile, e.token)
 }
 
 // CloneFor returns a copy of the profile's clone spec, or nil, nil for a profile
@@ -930,6 +979,18 @@ func (l *AgentLauncher) HostDropsFor(agent string) ([]string, error) {
 		return nil, fmt.Errorf("%w %q", ErrUnknownAgent, agent)
 	}
 	return config.HostDrops(cfg, l.optionDefs), nil
+}
+
+// SavedOnHost reports whether the profile is saved with runtime: host, which is
+// the acknowledgement for the credentials a Host run of it keeps. The stored
+// word only, never the instance default: a profile that names no tier was never
+// saved as Host. False for an unknown profile, and for all of them while the
+// projects could not be read (SetProfilesUnread): a start with credentials then
+// takes the person's pick, and without boxes, where New session has no card to
+// pick on, it is refused until the file is fixed.
+func (l *AgentLauncher) SavedOnHost(agent string) bool {
+	cfg, ok := l.agent(agent)
+	return ok && cfg.Runtime == config.RuntimeHost && !l.ProfilesUnread()
 }
 
 // HostGuardrailFor returns config.HostGuardrail for the profile: the bindings a
@@ -1165,7 +1226,7 @@ func (l *AgentLauncher) build(spec SpawnSpec, names *SpawnEnvNames) ([]string, [
 			return nil, nil, fmt.Errorf("launcher: resolving secret %q for agent %q: %w", name, cfg.Name, err)
 		}
 		if !ok {
-			return nil, nil, l.unresolvedSecret(name, cfg.Runtime == config.RuntimeBox)
+			return nil, nil, l.unresolvedSecret(name, cfg.Runtime == config.RuntimeBox || cfg.Runtime == config.RuntimeHost)
 		}
 		env[name] = v
 		names.Secrets = append(names.Secrets, name)

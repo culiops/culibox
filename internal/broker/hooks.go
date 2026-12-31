@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -16,6 +17,9 @@ type Hooks struct {
 	B         *Broker
 	StateRoot string
 	EP        Endpoint
+	// Program is the absolute path of the running culibox, which a Host
+	// session's credential helpers run (HostFor). A box runs node scripts instead.
+	Program string
 }
 
 // NewNonce is a fresh per-spawn secret for a token.
@@ -29,6 +33,9 @@ func (h Hooks) Token(id, nonce string) string { return h.B.Token(id, nonce) }
 // AWS), which aws.json carries per connection. The box's own broker socket is
 // not here: AcquireBox hands it out once the box's name is known.
 func (h Hooks) BoxFor(bs config.Bindings, base map[string]awsprobe.Result) ([]box.Mount, []string, error) {
+	if h.EP.BoxURL == "" { // ListenHostOnly: a box would be pointed at nothing
+		return nil, nil, errors.New("broker: there is no box layer, so a box cannot reach the broker")
+	}
 	dir, err := EnsureBindingDirWith(h.StateRoot, bs, base)
 	if err != nil {
 		return nil, nil, err
@@ -93,7 +100,21 @@ func (h Hooks) WriteAWSListing(bs config.Bindings, base map[string]awsprobe.Resu
 	if len(names) == 0 {
 		return WriteAWSListing(h.StateRoot, bs, base)
 	}
-	return writeAWSListingHosts(h.StateRoot, bs, base, names)
+	return writeAWSListingHosts(h.StateRoot, bs, h.listedConns(bs.AWSConns), base, names)
+}
+
+// listedConns is conns as a Host session's listing shows them. Without a box
+// layer no write window opens, so none is shown as write capable: an agent would
+// ask the user for what the page does not offer.
+func (h Hooks) listedConns(conns []config.AWSConnection) []config.AWSConnection {
+	if !h.EP.NoWindows {
+		return conns
+	}
+	shown := slices.Clone(conns)
+	for i := range shown {
+		shown[i].Elevate = nil
+	}
+	return shown
 }
 
 // WriteSessionMCP writes a session's MCP config file into its binding dir and

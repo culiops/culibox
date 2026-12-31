@@ -14,12 +14,20 @@ import (
 // product resolves paths, so a test comparing the path it made with the one the
 // product reports would fail there for no product reason.
 func TestMain(m *testing.M) {
+	if os.Getenv(mainVar) != "" { // a child that is the program (runMain)
+		os.Unsetenv(mainVar)
+		main()
+		os.Exit(0)
+	}
 	if real, err := filepath.EvalSymlinks(os.TempDir()); err == nil && real != os.TempDir() {
 		os.Setenv("TMPDIR", real)
 	}
 	// No test reaches Sigstore or api.github.com (#356): the provenance check is a
 	// stub that passes. A test that cares replaces it with stubProvenance.
 	imageProvenance = func(context.Context, string, string) error { return nil }
+	// culibox env replaces its process with the command. In the test process that
+	// would end the run, and could end it as a pass.
+	envExec = refuseExec
 	// The real store runs at a low scrypt work factor (#450): scrypt at age's
 	// default costs seconds per wrap, and the slowest init tests wrap several times.
 	secretstore.SetWorkFactorForTest(10)

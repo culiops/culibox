@@ -59,6 +59,7 @@ var (
 	ErrLost         = errors.New("the apps of this connection are approved for their own AWS roles, but CuliBox has no setup for it any more")
 	ErrTurningOn    = errors.New("running without a sign-in is being turned on for this connection: try again in a moment")
 	ErrWindowOpen   = errors.New("a write window is open in this account: wait until it ends, or end it, then turn this on")
+	ErrNoBoxes      = errors.New("apps run in boxes, and boxes are not available")
 )
 
 // Why a step gets no role. They are wrapped with the reason in words.
@@ -104,6 +105,9 @@ type Deps struct {
 	Keys    Keys
 	Dir     string      // the data folder
 	Enabled func() bool // the setting apps_unattended; nil = off
+	// CannotRun is why no app can run on this machine, so that Start, Check and
+	// TurnOn refuse; nil (or a nil answer) = apps can run.
+	CannotRun func() error
 	// Conns are the AWS connections as they are now, and every binding that a
 	// project holds itself, with an empty name: its write role counts too.
 	Conns func() []config.AWSConnection
@@ -613,8 +617,8 @@ func (st State) file(c config.AWSConnection, apps []AppsOn, ca *CA) (string, err
 // Start makes the id and the key, and gives the file. Asked again, it answers
 // with what is there.
 func (s *Setup) Start(connection, actor string) (View, error) {
-	if !s.d.Enabled() {
-		return View{}, ErrSettingOff
+	if err := s.offered(); err != nil {
+		return View{}, err
 	}
 	if err := s.start(connection, actor); err != nil {
 		return View{}, err
@@ -844,6 +848,19 @@ func (p plan) digest(f found) string {
 // notes is what the person should know beside the list.
 func (p plan) notes(f found) []string { return slices.Concat(p.full, f.Notes) }
 
+// offered is why Start, Check and TurnOn are refused before they look at
+// anything: the setting is off, or apps cannot run here, and then no trust for
+// them belongs in AWS.
+func (s *Setup) offered() error {
+	if !s.d.Enabled() {
+		return ErrSettingOff
+	}
+	if s.d.CannotRun != nil {
+		return s.d.CannotRun()
+	}
+	return nil
+}
+
 // Check finds what the file made, compares every object with the file, and
 // opens one session for each role. It changes no approval, and only notes the time
 // when all is as approved. pasted is the file's
@@ -854,8 +871,8 @@ func (p plan) notes(f found) []string { return slices.Concat(p.full, f.Notes) }
 // A wait here would hold the page without saying why, and could not know when to
 // stop.
 func (s *Setup) Check(ctx context.Context, connection, pasted string) (Report, error) {
-	if !s.d.Enabled() {
-		return Report{}, ErrSettingOff
+	if err := s.offered(); err != nil {
+		return Report{}, err
 	}
 	p, err := s.plan(connection, s.key())
 	if err != nil {
@@ -1009,8 +1026,8 @@ func (s *Setup) trySession(ctx context.Context, p plan, f found, role AppRole) *
 // audit row, the state "turning on" (which holds the state before), the
 // approvals in one write, the state "on".
 func (s *Setup) TurnOn(ctx context.Context, connection, shownDigest string, acceptUnpinned []string, actor string) error {
-	if !s.d.Enabled() {
-		return ErrSettingOff
+	if err := s.offered(); err != nil {
+		return err
 	}
 	p, err := s.plan(connection, s.key())
 	if err != nil {

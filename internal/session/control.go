@@ -112,6 +112,10 @@ type resumePlan struct {
 	// Over answers, right before the new session is listed and with m.mu held, the
 	// ended sessions it takes the place of, the newest first (handOverLocked). nil: none.
 	Over func() []*Session
+	// Acked is the credential kinds covered by the acknowledgement this start
+	// carries from an earlier session (Session.hostAckKinds): it covers no other
+	// kind. nil: it carries none, or they are not known.
+	Acked []string
 }
 
 // demands reports whether a person picked the conversation to resume: such a
@@ -209,6 +213,48 @@ func (m *Manager) restart(id string, under *Session, actor string) (*Session, er
 	return ns, err
 }
 
+// restartConsent refuses to start s again when the project no longer carries what
+// its start was let through with: it relied on the project being saved as Host,
+// or the project has a credential kind not covered by the acknowledgement. The
+// gate would refuse such a start too; asked here, the answer comes before
+// anything is ended or taken from s, and says what to do. A deleted project is
+// said to be unknown. A record that says neither is from before: nil.
+func (m *Manager) restartConsent(s *Session) error {
+	dr, ok := m.launcher.(HostDropsResolver)
+	if !ok || s.Runtime != config.RuntimeHost || (!s.hostAckSaved && s.hostAckKinds == nil) {
+		return nil
+	}
+	// Where no start at all can go ahead, that is the answer: what follows would
+	// send the person to fix a file or to New session, and neither helps (#291).
+	if err := m.spawnRefusal(); err != nil {
+		return err
+	}
+	guard, err := dr.HostGuardrailFor(s.Agent)
+	if err != nil {
+		return err
+	}
+	saved := m.savedAsHost(s.Agent)
+	switch {
+	case !s.hostAckSaved:
+		// Saved as Host, the risk was taken in the project, whatever it gains.
+		if !saved && addsKinds(guard, s.hostAckKinds) {
+			return hostKindsRefusal(s.Agent)
+		}
+		return nil
+	case !saved:
+		if why := m.unknownSaved(s.Agent); why != "" {
+			return m.unknownSavedRefusal(why)
+		}
+		return refusal(s.Agent + " is no longer saved as Host, so it does not start there with its credentials by itself. Start it from New session.")
+	}
+	drops, err := dr.HostDropsFor(s.Agent)
+	if err != nil || len(drops) == 0 {
+		return err
+	}
+	return refusal(s.Agent + " now runs on Host without its " + config.JoinKinds(drops) +
+		", which you have not agreed to for this session. Start it from New session.")
+}
+
 // carried counts what reopenShells did with the stopped shells of a restarted
 // stopped session: restarted, failed (the shell stays a stopped row), or waiting (it
 // stays one until it opens by itself).
@@ -262,6 +308,12 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		parent, seat = "", ""
 	}
 	s.mu.Unlock()
+	if err := m.restartConsent(s); err != nil {
+		s.mu.Lock()
+		s.restarting = false
+		s.mu.Unlock()
+		return nil, carried{}, err
+	}
 
 	// Always explicit: "" would fall back to the profile's CURRENT account, and
 	// a resume under another account has the wrong credentials and cannot find
@@ -315,14 +367,19 @@ func (m *Manager) restartCounted(id string, under *Session, actor string, pick *
 		plan, replies = pick.plan, pick.replies
 	}
 	plan.Over = func() []*Session { return []*Session{s} }
+	if !s.hostAckSaved {
+		plan.Acked = s.hostAckKinds // the acknowledgement carried below
+	}
 	ns, err := m.spawnResume(launcher.SpawnSpec{
 		Agent: s.Agent, Name: name, NameAuto: nameAuto, Cwd: s.Cwd, Runtime: s.Runtime, Options: opts, Account: acct,
 		Resume: resume, ParentID: parent, ParentSeat: seat, Clone: clone, Replyable: replies,
 		// A host session was started with its drops and its bindings' guardrail
 		// confirmed; the restart is that same session, so it carries the
-		// confirmation (and, with node on its PATH, gets its bindings through the
-		// broker again, on a new id's socket). A box session has neither.
-		HostDropsAck: s.Runtime == config.RuntimeHost,
+		// confirmation (and gets its bindings through the broker again, on a new
+		// id's socket). One that relied on the project being saved as Host
+		// confirmed nothing: the gate asks whether it still is. A box session has
+		// neither.
+		HostDropsAck: s.Runtime == config.RuntimeHost && !s.hostAckSaved,
 		// The recorded list is sent as the explicit choice, never as "pick for
 		// me" (D8, #414): a session the server defaulted keeps what it used,
 		// whatever this machine's logins are now, so a restart never flips it.

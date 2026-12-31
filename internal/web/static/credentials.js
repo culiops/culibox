@@ -367,7 +367,7 @@ const CRED_MAX_BOUND_CONNS = 16;
 
 // credUseChoices: every profile as {name, ok, why}, by name, for the "Use in project…" picker. A profile that cannot take the
 // connection is listed with the first reason it cannot (it is not hidden: "where is my profile?" has an answer). `profiles` is
-// GET /api/profiles; `source` is config | builtin | runtime. A Host project is fine: the save moves it to Box (credBindBody).
+// GET /api/profiles; `source` is config | builtin | runtime. A Host project is fine: it may hold one (credBindBody).
 function credUseChoices(profiles, entry) {
   const conn = entry && entry.name;
   const why = (p) => {
@@ -386,7 +386,11 @@ function credUseChoices(profiles, entry) {
 }
 
 // credAutoBox: profileform.js's pfAutoBox, a page global (loaded after this file) or its export under node; the doc it gives back.
-const credAutoBox = (doc) => (typeof pfAutoBox === "function" ? pfAutoBox : require("./profileform.js").pfAutoBox)(doc).doc;
+const credAutoBox = (doc, hostKeeps) => (typeof pfAutoBox === "function" ? pfAutoBox : require("./profileform.js").pfAutoBox)(doc, hostKeeps).doc;
+
+// credHostKeeps: this panel never asks the "Save as host" question, so only a project stored as Host keeps the connection there. One that
+// names no tier does not, also where the instance's default is Host.
+const credHostKeeps = (doc) => !!doc && doc.runtime === "host";
 
 // credBindBody: the save body that adds `conn` to the stored profile `doc` (GET /api/profiles/<name>): the doc as it is, with no
 // rev or schema (the caller adds the page's), the connection once at the end, and the Box tier written when the doc names none
@@ -399,19 +403,19 @@ function credBindBody(doc, conn) {
   const list = Array.isArray(doc.aws_connections) ? doc.aws_connections.slice() : [];
   if (!list.includes(conn)) list.push(conn);
   out.aws_connections = list;
-  // The server wants an explicit box for a connection: a Host or tier-less project is saved as Box in this same body (#414).
-  return credAutoBox(out);
+  // The server wants the tier named for a connection: a project that names none is saved as Box in this same body (#414).
+  return credAutoBox(out, credHostKeeps(doc));
 }
 
 // credUseLine: the access the profile's sessions get, said before the save. Role and account of the connection, a write window
-// on request (its elevate role), a full-access acknowledgement, PROD.
+// on request (its elevate role; a box asks for one, so none is offered without boxes), a full-access acknowledgement, PROD.
 function credUseLine(entry, profile) {
   const e = entry || {};
   const parts = [];
   if (e.account_id) parts.push("account " + e.account_id);
   parts.push(e.mode === "sso_direct" ? CRED_SSO_DIRECT_LABEL : credRoleName(e.role_arn));
   let line = "Sessions of " + profile + " started from now on can use " + e.name + " (" + parts.join(", ") + ")";
-  if (e.elevate) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
+  if (e.elevate && !(typeof pfNoBoxes === "function" && pfNoBoxes())) line += " \u00b7 write windows on request (" + credRoleName(e.elevate.role_arn) + ")";
   if (e.full_access === true) line += " \u00b7 full access";
   if (e.prod) line += " \u00b7 PROD";
   return line;
@@ -3863,8 +3867,8 @@ function credUseKeepBound(p) {
 
 // credUseKeepStart: the pick was made. When the project holds no credential yet, read it and ask which websites its box reached
 // (keephosts.js): adding the connection would cut its network to the built-in list. st.keep is the question's state (loading,
-// ready, failed, skip); a pick of a project that is bound already, or an egress_open one, has none. A failed ask never blocks
-// the add. Draws the panel in place when the answer is in.
+// ready, failed, skip); a pick of a project that is bound already, an egress_open one, or one that opens on Host has none. A failed
+// ask never blocks the add. Draws the panel in place when the answer is in.
 function credUseKeepStart(st) {
   st.keep = null;
   const name = st.pick;
@@ -3876,7 +3880,7 @@ function credUseKeepStart(st) {
     try {
       const doc = await api("/api/profiles/" + encodeURIComponent(name));
       const body = credBindBody(doc, st.conn);
-      if (!body || !keepTrigger(doc, body)) { k.state = "skip"; return; }
+      if (!body || !keepTrigger(doc, body, row)) { k.state = "skip"; return; }
       delete body.rev;
       delete body.schema;
       const model = keepModel(await keepFetch(name, body));
@@ -3902,11 +3906,16 @@ async function credUseAdd(st, hosts) {
   credUsePaint();
   const path = "/api/profiles/" + encodeURIComponent(profile);
   let saved = false;
-  let moved = "";
+  let then = "";
   try {
     const doc = await api(path);
+    const row = (st.profiles || []).find((p) => p.name === profile);
     let body = credBindBody(doc, st.conn);
-    if (body && Array.isArray(hosts) && hosts.length) body = keepMerge(body, hosts);
+    // The websites are for the list a box gets: a project that opens on Host by now has none. One saved as Host that something else opens
+    // on Box (pfHostLock) gets them, and is saved as Box with them: the server takes websites on no other tier.
+    if (body && (body.runtime === "box" || pfHostLock(row).length > 0) && Array.isArray(hosts) && hosts.length) {
+      body = credAutoBox(keepMerge(body, hosts), credHostKeeps(doc));
+    }
     if (!body) {
       st.msg = profile + " has an old-style AWS setting; move it to a connection first.";
     } else if ((doc.aws_connections || []).includes(st.conn)) {
@@ -3914,9 +3923,13 @@ async function credUseAdd(st, hosts) {
     } else {
       await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
       saved = true;
-      // The tier the project's list row showed (the effective one) was not Box: the save moved it, so say so (profileform.js).
-      const row = (st.profiles || []).find((p) => p.name === profile);
-      if (row && row.runtime !== "box") moved = pfMovedLine(pfBoxReasons(body));
+      if (body.runtime === "host") {
+        // It stays on Host: say what that means for the connection, unless something else opens it on Box anyway (pfHostLock).
+        if (pfHostLock(row).length === 0) then = profile + " opens on Host, where credentials are the default, not a limit.";
+      } else if (row && row.runtime !== "box" && pfHostLock(row).length === 0) {
+        // New session opened the project on Host (its list row, and nothing that kept it on Box): the save moved it, so say so (profileform.js).
+        then = pfMovedLine(pfBoxReasons(body, credHostKeeps(doc)));
+      }
     }
   } catch (e) {
     st.msg = staleSave(e) ? profile + " changed meanwhile. Try again." : (e && e.message) || "Something went wrong";
@@ -3927,7 +3940,7 @@ async function credUseAdd(st, hosts) {
     return;
   }
   st.done = true;
-  st.msg = "Added " + st.conn + " to " + profile + "." + (moved ? " " + moved : "");
+  st.msg = "Added " + st.conn + " to " + profile + "." + (then ? " " + then : "");
   if (credUse === st) credUsePaint();
   // The one full repaint: the row's Used by cell says the profile now.
   await loadCredentials();
@@ -4459,7 +4472,7 @@ function credTokensEmpty() {
       h.appendChild(b);
     }
   }
-  sec.append(h, credEl("p", "hint", "No tokens yet. Add a Sentry, Grafana, Datadog, PagerDuty or GitHub token, or your own, and the box gets it as an environment variable."));
+  sec.append(h, credEl("p", "hint", "No tokens yet. Add a Sentry, Grafana, Datadog, PagerDuty or GitHub token, or your own, and the agent gets it as an environment variable."));
   return sec;
 }
 

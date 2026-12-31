@@ -152,6 +152,13 @@ type sessionMeta struct {
 	// sent no host_own_login (D8, #414), not the caller's pick. Records from
 	// before lack it and read false.
 	HostOwnLoginDefaulted bool `json:"host_own_login_defaulted,omitempty"`
+	// HostAckSaved is Session.hostAckSaved. Records from before lack it and read
+	// false: every one of their Host starts was acknowledged at the start.
+	HostAckSaved bool `json:"host_ack_saved,omitempty"`
+	// HostAckKinds is Session.hostAckKinds, the kinds covered by the
+	// acknowledgement. omitzero: an empty list is kept, and only a record that
+	// does not know has none.
+	HostAckKinds []string `json:"host_ack_kinds,omitzero"`
 	// Login marks a session that only signs an account in (#384), so a Restart
 	// and a reattach keep it one. Records from before lack it and read false.
 	Login bool `json:"login,omitempty"`

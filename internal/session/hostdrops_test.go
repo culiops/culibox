@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/broker"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/launcher"
 )
@@ -24,7 +25,7 @@ type dropsLauncher struct {
 	hostBlock string   // HostBlockFor's answer
 	drops     []string // HostDropsFor's answer
 	guardrail []string // HostGuardrailFor's answer
-	path      string   // Build's PATH ("" = none, so node is never found)
+	path      string   // Build's PATH ("" = none)
 	extraEnv  []string // more of Build's env, after PATH
 	boxOpt    string   // BoxOnlyOptionFor's answer
 	bound     bool     // AWS + GitHub + token bindings, context paths, egress
@@ -118,33 +119,10 @@ var _ HostDropsResolver = (*launcher.AgentLauncher)(nil)
 var (
 	threeGuard = []string{"AWS binding", "GitHub binding", "token binding"}
 	ctxDrops   = []string{"context paths"}
-	// nodeDropped is HostDropped when node is not on the session PATH: the
-	// bindings with the reason (one item, so they are named once), then the drops.
-	nodeDropped = []string{nodeMissingItem, "context paths"}
 )
 
-const nodeMissingItem = "AWS, GitHub and token bindings (node was not found on this session's PATH; CuliBox's credential helpers need it)"
-
-// The node item names the bindings once, whatever their number.
-func TestHostNodeMissingItemNamesBindingsOnce(t *testing.T) {
-	const why = " (node was not found on this session's PATH; CuliBox's credential helpers need it)"
-	for _, tc := range []struct {
-		guard []string
-		want  string
-	}{
-		{[]string{"AWS binding"}, "an AWS binding" + why},
-		{[]string{"token binding"}, "a token binding" + why},
-		{[]string{"AWS binding", "GitHub binding"}, "AWS and GitHub bindings" + why},
-		{threeGuard, nodeMissingItem},
-	} {
-		if got := hostNodeMissingItem(tc.guard); got != tc.want {
-			t.Errorf("hostNodeMissingItem(%q) = %q, want %q", tc.guard, got, tc.want)
-		}
-	}
-}
-
-// boundDropsLauncher's Build env has no PATH, so a Host run finds no node and
-// drops the bindings (see hostbroker_test.go for a Host run that keeps them).
+// boundDropsLauncher is the bound profile with something a Host run drops too
+// (its context paths). hostbroker_test.go has the one with bindings alone.
 func boundDropsLauncher(argv []string, tier string) dropsLauncher {
 	return dropsLauncher{tieredLauncher: tieredLauncher{argv: argv, runtime: tier}, bound: true, drops: ctxDrops, guardrail: threeGuard}
 }
@@ -249,9 +227,9 @@ func TestHostSpawnWithDropsNeedsAck(t *testing.T) {
 	h.untouched(t)
 }
 
-// Without node on the session PATH the Host run drops the bindings, as before
-// #360, and says why.
-func TestHostSpawnWithAckDropsBindings(t *testing.T) {
+// A confirmed Host run keeps the bindings and drops what only a box can hold,
+// and says which.
+func TestHostSpawnWithAckKeepsBindingsAndNamesTheDrops(t *testing.T) {
 	h := newDropsHarness(t, boundDropsLauncher(envDumpArgv, config.RuntimeBox))
 	spec := hostSpec(t)
 	spec.HostDropsAck = true
@@ -262,7 +240,7 @@ func TestHostSpawnWithAckDropsBindings(t *testing.T) {
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
 
 	names := envOfHostProcess(t, s)
-	for _, bad := range []string{brokerTokenEnv, "GH_REPO", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", config.ContextPathsEnv} {
+	for _, bad := range []string{"GH_REPO", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NO_PROXY", config.ContextPathsEnv} {
 		if slices.Contains(names, bad) {
 			t.Fatalf("host process has %s in its env: %v", bad, names)
 		}
@@ -270,36 +248,53 @@ func TestHostSpawnWithAckDropsBindings(t *testing.T) {
 	h.noBoxSideEffects(t)
 
 	in := s.Info()
-	if in.AWS != nil || in.GitHub != nil || len(in.Tokens) != 0 || len(in.AWSConnections) != 0 || len(in.ContextPaths) != 0 || in.Egress != "" {
-		t.Fatalf("host session carries bindings: %+v", in)
+	if !in.HostBroker || in.AWS == nil || in.GitHub == nil || len(in.Tokens) == 0 || len(in.ContextPaths) != 0 || in.Egress != "" {
+		t.Fatalf("host session: %+v", in)
 	}
-	if s.BrokerNonce != "" || s.EgressNonce != "" || s.Bindings().Any() {
-		t.Fatalf("host session holds broker state: nonce=%q egress=%q bindings=%+v", s.BrokerNonce, s.EgressNonce, s.Bindings())
-	}
-	if !slices.Equal(in.HostDropped, nodeDropped) {
-		t.Fatalf("Info.HostDropped = %q, want %q", in.HostDropped, nodeDropped)
+	if !slices.Equal(in.HostDropped, ctxDrops) {
+		t.Fatalf("Info.HostDropped = %q, want %q", in.HostDropped, ctxDrops)
 	}
 	md := sidecarEntry(t, h.path, s.ID)
-	if !slices.Equal(md.HostDropped, nodeDropped) {
-		t.Fatalf("sidecar host_dropped = %q, want %q", md.HostDropped, nodeDropped)
-	}
-	if md.AWS != nil || md.GitHub != nil || len(md.Tokens) != 0 || len(md.ContextPaths) != 0 || md.BrokerNonce != "" || md.HostBroker {
-		t.Fatalf("sidecar carries bindings: %+v", md)
-	}
-	if s.HostBroker || in.HostBroker {
-		t.Fatal("a Host session without node is marked as having its bindings")
+	if !slices.Equal(md.HostDropped, ctxDrops) || !md.HostBroker || len(md.ContextPaths) != 0 {
+		t.Fatalf("sidecar: dropped=%q host_broker=%v context=%v", md.HostDropped, md.HostBroker, md.ContextPaths)
 	}
 }
 
-// noBoxSideEffects is untouched for a session that exists: the broker, the egress and
-// the box layer were never asked for anything.
+// noBoxSideEffects is untouched for a session that exists: nothing was asked for
+// a box, of the broker, the egress or the box layer.
 func (h *dropsHarness) noBoxSideEffects(t *testing.T) {
 	t.Helper()
-	if n, tk, bf := h.hooks.calls(); n+tk+bf != 0 {
-		t.Fatalf("broker called for a host spawn: nonce=%d token=%d boxFor=%d", n, tk, bf)
+	if _, _, bf := h.hooks.calls(); bf != 0 {
+		t.Fatalf("a box's files were asked for a host spawn: boxFor=%d", bf)
 	}
 	if h.eg.spawnCalls() != 0 || h.boxes.prepares != 0 || h.boxes.wraps != 0 {
 		t.Fatalf("egress=%d prepares=%d wraps=%d for a host spawn", h.eg.spawnCalls(), h.boxes.prepares, h.boxes.wraps)
+	}
+}
+
+// An unbound Host session has nothing to ask the broker for: no token, no socket
+// and no files of its own, and nothing of the broker in its env.
+func TestHostUnboundSpawnMakesNoBrokerCall(t *testing.T) {
+	h := newDropsHarness(t, dropsLauncher{tieredLauncher: tieredLauncher{argv: envDumpArgv, runtime: config.RuntimeHost}})
+	h.hooks.order = &callLog{}
+	s, err := h.m.Spawn(hostSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	names := envOfHostProcess(t, s)
+	for _, bad := range []string{"AGENTBOX_BROKER", brokerTokenEnv, broker.HostDirEnv, broker.GHRealEnv} {
+		if slices.Contains(names, bad) {
+			t.Errorf("an unbound Host process has %s", bad)
+		}
+	}
+	h.noBoxSideEffects(t)
+	nonces, tokens, _ := h.hooks.calls()
+	h.hooks.mu.Lock()
+	checks := h.hooks.checkCalls
+	h.hooks.mu.Unlock()
+	if got := h.hooks.order.got(); nonces+tokens+checks != 0 || len(got) != 0 {
+		t.Errorf("an unbound Host spawn called the broker: nonce=%d token=%d checkGitHub=%d, and %q", nonces, tokens, checks, got)
 	}
 }
 
@@ -404,7 +399,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 	spec := hostSpec(t)
 	spec.HostDropsAck = true
 	old := exitedSession(t, h.m, spec)
-	if !slices.Equal(old.HostDropped, nodeDropped) {
+	if !slices.Equal(old.HostDropped, ctxDrops) {
 		t.Fatalf("old HostDropped = %q", old.HostDropped)
 	}
 	ns, err := h.m.Restart(old.ID, "")
@@ -412,7 +407,7 @@ func TestRestartHostSessionOfBoundProfile(t *testing.T) {
 		t.Fatalf("a host session of a bound profile did not restart: %v", err)
 	}
 	t.Cleanup(func() { _ = h.m.Kill(ns.ID) })
-	if ns.Runtime != config.RuntimeHost || !slices.Equal(ns.HostDropped, nodeDropped) || ns.Bindings().Any() {
+	if ns.Runtime != config.RuntimeHost || !slices.Equal(ns.HostDropped, ctxDrops) || !ns.HostBroker || ns.Bindings().Hash() != old.Bindings().Hash() {
 		t.Fatalf("restarted: runtime=%s dropped=%q bindings=%+v", ns.Runtime, ns.HostDropped, ns.Bindings())
 	}
 	h.noBoxSideEffects(t)
@@ -432,8 +427,16 @@ func TestRestartBoxSessionStaysBox(t *testing.T) {
 }
 
 // The sidecar record survives a daemon restart: the host card still says what
-// it runs without.
+// it runs without, also in the words of an older release: up to v0.87 a session
+// without node on its PATH started without its bindings, and it still runs so.
 func TestSidecarRestoresHostDropped(t *testing.T) {
+	const nodeItem = "AWS, GitHub and token bindings (node was not found on this session's PATH; CuliBox's credential helpers need it)"
+	for name, recorded := range map[string][]string{"now": ctxDrops, "v0.87": {nodeItem, "context paths"}} {
+		t.Run(name, func(t *testing.T) { sidecarRestoresHostDropped(t, recorded) })
+	}
+}
+
+func sidecarRestoresHostDropped(t *testing.T, recorded []string) {
 	l := boundDropsLauncher([]string{"sh", "-c", "sleep 30"}, config.RuntimeBox)
 	h := newDropsHarness(t, l)
 	fb := newFakeBackend()
@@ -445,6 +448,16 @@ func TestSidecarRestoresHostDropped(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+	if !slices.Equal(s.HostDropped, recorded) {
+		sc, err := openSidecar(h.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md := sc.all()[s.ID]
+		md.HostDropped, md.HostBroker, md.BrokerNonce = recorded, false, ""
+		md.AWS, md.GitHub, md.Tokens, md.PATs = nil, nil, nil, nil
+		sc.put(s.ID, md)
+	}
 	fb.seedLive(s.ID)
 	m2 := NewManager(l, fb, 1<<16, time.Minute)
 	if err := m2.SetSidecarPath(h.path); err != nil {
@@ -458,7 +471,7 @@ func TestSidecarRestoresHostDropped(t *testing.T) {
 	if !ok {
 		t.Fatal("session not restored")
 	}
-	if !slices.Equal(r.HostDropped, nodeDropped) || !slices.Equal(r.Info().HostDropped, nodeDropped) {
+	if !slices.Equal(r.HostDropped, recorded) || !slices.Equal(r.Info().HostDropped, recorded) {
 		t.Fatalf("restored HostDropped = %q", r.Info().HostDropped)
 	}
 }
@@ -505,5 +518,178 @@ func TestHostSpawnBackstopsHoldWithoutDropsResolver(t *testing.T) {
 	}
 	if n, tk, bf := hooks.calls(); n+tk+bf != 0 {
 		t.Fatalf("refused spawn called the broker")
+	}
+}
+
+// savedLauncher is dropsLauncher for a launcher that also knows the profile's
+// stored tier (SavedTierResolver): saved says the profile is saved as Host.
+type savedLauncher struct {
+	dropsLauncher
+	saved bool
+}
+
+func (l savedLauncher) SavedOnHost(string) bool { return l.saved }
+
+var (
+	_ SavedTierResolver = savedLauncher{}
+	_ SavedTierResolver = (*launcher.AgentLauncher)(nil)
+)
+
+// tokenHost is a profile with a token binding and, saved, stored as Host.
+func tokenHost(saved bool, drops []string) savedLauncher {
+	return savedLauncher{saved: saved, dropsLauncher: dropsLauncher{
+		tieredLauncher: tieredLauncher{argv: []string{"sh", "-c", "sleep 30"}, runtime: config.RuntimeHost},
+		guardrail:      []string{"token binding"}, drops: drops,
+	}}
+}
+
+// ackAtWrite calls on as each host_bindings_ack row is written.
+type ackAtWrite struct {
+	*fakeSpawnAudit
+	on func()
+}
+
+func (a ackAtWrite) RecordHostAck(r HostAckRecord) error {
+	a.on()
+	return a.fakeSpawnAudit.RecordHostAck(r)
+}
+
+// H2 (changes #414): the project saved as Host is the acknowledgement for its
+// credentials. The start is still audited, before the process exists, whether it
+// named a tier or not.
+func TestHostAckNotNeededForAProjectSavedOnHost(t *testing.T) {
+	for _, tier := range []string{config.RuntimeHost, ""} {
+		t.Run("runtime="+tier, func(t *testing.T) {
+			h := newDropsHarness(t, tokenHost(true, nil))
+			fb := newFakeBackend()
+			h.m.backend = fb
+			fa := &fakeSpawnAudit{}
+			started := -1
+			h.m.SetSpawnAudit(ackAtWrite{fa, func() {
+				fb.mu.Lock()
+				defer fb.mu.Unlock()
+				started = len(fb.created)
+			}})
+			spec := hostSpec(t)
+			spec.Runtime = tier
+			s, err := h.m.Spawn(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			got := fa.ackRecords()
+			if len(got) != 1 || got[0].SessionID != s.ID || !got[0].Saved || !slices.Equal(got[0].Keeps, []string{"token"}) || len(got[0].Drops) != 0 {
+				t.Fatalf("ack rows = %+v, want one saved row keeping token", got)
+			}
+			if started != 0 {
+				t.Fatalf("%d processes existed when the ack row was written, want 0", started)
+			}
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			if len(fb.created) != 1 {
+				t.Fatalf("processes started = %q, want one", fb.created)
+			}
+		})
+	}
+}
+
+// What a Host run drops is never covered by the saved tier.
+func TestHostAckStillNeededForDropsOfAProjectSavedOnHost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		guard []string
+		want  string
+	}{
+		{"with credentials", []string{"token binding"}, `profile "p" runs on Host with a token binding as the default credentials, not a limit, and without its context paths; confirm to start it there (host_drops_bindings: true)`},
+		{"drops alone", nil, `profile "p": on the host this profile runs without its context paths; confirm to start it there (host_drops_bindings: true)`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := tokenHost(true, ctxDrops)
+			l.guardrail = tc.guard
+			h := ownLoginHarness(t, l)
+			_, err := h.m.Spawn(hostSpec(t))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("err = %v\nwant  %q", err, tc.want)
+			}
+			h.untouched(t)
+			if got := auditOf(h).ackRecords(); len(got) != 0 {
+				t.Fatalf("a refused start wrote %+v", got)
+			}
+			// With the ack it starts, and the save is not credited: it never covers drops.
+			s, err := h.m.Spawn(hostAckSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if got := auditOf(h).ackRecords(); len(got) != 1 || got[0].Saved || !slices.Equal(got[0].Drops, ctxDrops) {
+				t.Fatalf("ack rows = %+v, want one picked-at-start row dropping context paths", got)
+			}
+		})
+	}
+}
+
+// Host picked for a project that is not saved as Host needs the ack, as before:
+// with the launcher saying so, or with a launcher that cannot say.
+func TestHostAckNeededWhenHostIsPickedAtStart(t *testing.T) {
+	const want = `profile "p" runs on Host with a token binding as the default credentials, not a limit; confirm to start it there (host_drops_bindings: true)`
+	for name, l := range map[string]launcher.Builder{
+		"not saved on Host":                  tokenHost(false, nil),
+		"launcher without SavedTierResolver": tokenHost(true, nil).dropsLauncher,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := ownLoginHarness(t, l)
+			_, err := h.m.Spawn(hostSpec(t))
+			if err == nil || err.Error() != want {
+				t.Fatalf("err = %v\nwant  %q", err, want)
+			}
+			h.untouched(t)
+			s, err := h.m.Spawn(hostAckSpec(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = h.m.Kill(s.ID) })
+			if got := auditOf(h).ackRecords(); len(got) != 1 || got[0].Saved || !slices.Equal(got[0].Keeps, []string{"token"}) {
+				t.Fatalf("ack rows = %+v, want one picked-at-start row keeping token", got)
+			}
+		})
+	}
+}
+
+// Without the row there is no start, the saved tier or not.
+func TestHostAckRowNeededForAProjectSavedOnHost(t *testing.T) {
+	for name, set := range map[string]func(h *dropsHarness){
+		"write fails": func(h *dropsHarness) { h.m.SetSpawnAudit(&fakeSpawnAudit{ackErr: errors.New("disk full")}) },
+		"no auditor":  func(h *dropsHarness) { h.m.SetSpawnAudit(nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newDropsHarness(t, tokenHost(true, nil))
+			fb := newFakeBackend()
+			h.m.backend = fb
+			set(h)
+			_, err := h.m.Spawn(hostSpec(t))
+			if !errors.Is(err, ErrHostAckAudit) {
+				t.Fatalf("err = %v, want ErrHostAckAudit", err)
+			}
+			fb.mu.Lock()
+			defer fb.mu.Unlock()
+			if len(fb.created) != 0 || len(h.m.List()) != 0 {
+				t.Fatalf("something started: processes %q, %d sessions", fb.created, len(h.m.List()))
+			}
+		})
+	}
+}
+
+// The lock and a box-only option still refuse before the saved tier counts.
+func TestHostSavedTierLiftsNoOtherRefusal(t *testing.T) {
+	locked := tokenHost(true, nil)
+	locked.hostBlock = "this project is set to never run on Host"
+	option := tokenHost(true, nil)
+	option.boxOpt = `the "Skip the critical-rm prompt" option is on`
+	for want, l := range map[string]savedLauncher{locked.hostBlock: locked, option.boxOpt: option} {
+		h := ownLoginHarness(t, l)
+		if _, err := h.m.Spawn(hostSpec(t)); !errors.Is(err, box.ErrUnboxableWorkspace) || err.Error() != `profile "p": `+want {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+		h.untouched(t)
 	}
 }

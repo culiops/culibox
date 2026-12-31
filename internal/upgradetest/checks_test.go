@@ -290,6 +290,46 @@ func TestAllowRulesAllowTheAppsStore(t *testing.T) {
 	}
 }
 
+func TestAllowRulesAllowTheBrokerWithoutDocker(t *testing.T) {
+	rules := DiffOptions{Rules: AllowRules("r", nil)}
+	dir := func(mode fs.FileMode) Entry { return Entry{Type: "dir", Mode: mode} }
+	secret := func(mode fs.FileMode, size int64, sum string) Entry {
+		return Entry{Type: "file", Mode: mode, Size: size, SHA256: sum}
+	}
+	made := Snapshot{
+		"r/broker":        dir(0o700),
+		"r/broker/cli":    dir(0o700),
+		"r/broker.secret": secret(0o600, 32, "a"),
+	}
+	if got := Diff(Snapshot{}, made, rules); len(got) != 0 {
+		t.Errorf("what the broker makes was reported: %v", got)
+	}
+	for name, snap := range map[string]Snapshot{
+		"an open broker folder":    {"r/broker": dir(0o755)},
+		"a file named broker":      {"r/broker": secret(0o700, 32, "a")},
+		"an open cli folder":       {"r/broker/cli": dir(0o750)},
+		"an open secret":           {"r/broker.secret": secret(0o644, 32, "a")},
+		"a short secret":           {"r/broker.secret": secret(0o600, 16, "a")},
+		"a folder for the secret":  {"r/broker.secret": dir(0o600)},
+		"another file in broker":   {"r/broker/other": secret(0o600, 32, "a")},
+		"another folder in broker": {"r/broker/binding-x": dir(0o700)},
+		"a file in cli":            {"r/broker/cli/x": secret(0o600, 32, "a")},
+	} {
+		if got := Diff(Snapshot{}, snap, rules); len(got) == 0 {
+			t.Errorf("%s was allowed", name)
+		}
+	}
+	// A secret or a folder that was there is left as it was.
+	for name, after := range map[string]Snapshot{
+		"the secret rewritten": {"r/broker": dir(0o700), "r/broker/cli": dir(0o700), "r/broker.secret": secret(0o600, 32, "b")},
+		"the folder opened":    {"r/broker": dir(0o755), "r/broker/cli": dir(0o700), "r/broker.secret": secret(0o600, 32, "a")},
+	} {
+		if got := Diff(made, after, rules); len(got) != 1 {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
 func TestAllowRulesAllowTheLibraryFolders(t *testing.T) {
 	rules := DiffOptions{Rules: AllowRules("r", nil)}
 	after := Snapshot{
@@ -309,5 +349,35 @@ func TestAllowRulesAllowTheLibraryFolders(t *testing.T) {
 		if got := Diff(Snapshot{}, snap, rules); len(got) == 0 {
 			t.Errorf("%s was allowed", name)
 		}
+	}
+}
+
+func TestLostDBRowsTakesANewStartMark(t *testing.T) {
+	rows := func(mark string, ids ...int64) map[string][]map[string]any {
+		m := map[string][]map[string]any{}
+		if mark != "" {
+			m["start_mark"] = []map[string]any{{"id": int64(1), "mark": mark}}
+		}
+		for _, id := range ids {
+			m["cred_audit"] = append(m["cred_audit"], map[string]any{"id": id})
+		}
+		return m
+	}
+	before := rows("a", 1, 2)
+	for name, tc := range map[string]struct {
+		after map[string][]map[string]any
+		lost  int
+	}{
+		"a new mark":          {rows("b", 1, 2, 3), 0},
+		"no mark":             {rows("", 1, 2), 1},
+		"an audit row less":   {rows("b", 2), 1},
+		"no mark, a row less": {rows("", 1), 2},
+	} {
+		if got := lostDBRows(before, tc.after); len(got) != tc.lost {
+			t.Errorf("%s: %v, want %d lost", name, got, tc.lost)
+		}
+	}
+	if len(before["start_mark"]) != 1 {
+		t.Error("the rows before were changed")
 	}
 }

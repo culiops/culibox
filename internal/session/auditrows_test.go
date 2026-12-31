@@ -99,6 +99,10 @@ func TestHostAckRefusedWhenTheRowCannotBeWritten(t *testing.T) {
 			if !errors.Is(err, ErrSpawnAudit) || err.Error() == ErrSpawnAudit.Error() {
 				t.Fatalf("err = %v, want its own words wrapping ErrSpawnAudit", err)
 			}
+			// True for a start a saved project agreed to, as for one confirmed now.
+			if want := "CuliBox could not record this Host start, so it was not started; retry shortly"; err.Error() != want {
+				t.Fatalf("err = %q, want %q", err, want)
+			}
 			if n := len(h.m.List()); n != 0 {
 				t.Fatalf("%d sessions after a refused start", n)
 			}

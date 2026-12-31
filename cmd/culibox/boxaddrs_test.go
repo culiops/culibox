@@ -158,7 +158,7 @@ func TestStartBrokerDarwinBindsTokensToTheBoxAddress(t *testing.T) {
 
 	dir := shortRoot(t)
 	svc, err := startBrokerWithStore(dir, dir, "darwin", 0, get, info, nil, []config.StaticToken{kept}, nil,
-		boxaddr.New(context.Background(), lookup, time.Now), testRelayKey)
+		boxaddr.New(context.Background(), lookup, time.Now), testRelayKey, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestStartBrokerDarwinBindsTokensToTheBoxAddress(t *testing.T) {
 	}
 
 	dir2 := shortRoot(t)
-	svc2, err := startBrokerWithStore(dir2, dir2, "darwin", 0, get, info, nil, []config.StaticToken{kept}, nil, nil, testRelayKey)
+	svc2, err := startBrokerWithStore(dir2, dir2, "darwin", 0, get, info, nil, []config.StaticToken{kept}, nil, nil, testRelayKey, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,13 +186,13 @@ func TestStartBrokerDarwinBindsTokensToTheBoxAddress(t *testing.T) {
 }
 
 // #114: on macOS the broker does not open without the relay key; the failure
-// wraps errBrokerListen, which the daemon logs (profiles with an AWS binding
-// then refuse to spawn) instead of exiting.
+// wraps errBrokerListen, which the daemon logs (a session with credentials
+// then does not start) instead of exiting.
 func TestStartBrokerDarwinRefusesWithoutARelayKey(t *testing.T) {
 	dir := shortRoot(t)
 	_, err := startBrokerWithStore(dir, dir, "darwin", 0,
 		func(string) (*session.Session, bool) { return nil, false },
-		func(string) (session.Info, bool) { return session.Info{}, false }, nil, nil, nil, nil, proxyline.Key{})
+		func(string) (session.Info, bool) { return session.Info{}, false }, nil, nil, nil, nil, proxyline.Key{}, false)
 	if !errors.Is(err, errBrokerListen) {
 		t.Fatalf("err = %v, want errBrokerListen", err)
 	}

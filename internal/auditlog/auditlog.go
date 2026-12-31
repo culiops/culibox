@@ -164,8 +164,9 @@ type table struct {
 
 var (
 	tCredential = table{srcCredential, "credential_audit",
-		"session_id, provider, entry, CASE mode WHEN 'unattended' THEN source_identity ELSE subject END, account_id, role_arn, outcome, elevated, repos, " +
-			"CASE mode WHEN 'sso_direct' THEN 1 WHEN 'unattended' THEN 2 ELSE 0 END", true, ""}
+		"session_id, provider, entry, CASE mode WHEN 'unattended' THEN source_identity ELSE subject END, " +
+			"CASE tier WHEN 'command' THEN profile ELSE account_id END, role_arn, outcome, elevated, repos, " +
+			"CASE WHEN tier = 'command' THEN 3 WHEN mode = 'sso_direct' THEN 1 WHEN mode = 'unattended' THEN 2 ELSE 0 END", true, ""}
 	tApproval = table{srcApproval, "approval_audit",
 		"session_id, action, entry, account_id, profile, reason, cred, minutes, 0, 0", true, ""}
 	tEgress = table{srcEgress, "egress_audit",

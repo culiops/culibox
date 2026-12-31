@@ -139,12 +139,12 @@ type AgentConfig struct {
 	Box        BoxConfig         `json:"box,omitempty"`         // legacy; refused on save, ignored on load (see BoxConfig)
 	DefaultCwd string            `json:"default_cwd,omitempty"` // optional default working dir; pre-fills the spawn form's workspace
 	Account    string            `json:"account,omitempty"`     // agent account; "" = default (~/.claude)
-	AWS        *AWSBinding       `json:"aws,omitempty"`         // credential-broker AWS access; boxed profiles only
-	GitHub     *GitHubBinding    `json:"github,omitempty"`      // credential-broker GitHub access (installation tokens carry the binding's permissions, read-only by default); boxed profiles only
-	// AWSConnections names host aws_connections entries this profile's boxes may
+	AWS        *AWSBinding       `json:"aws,omitempty"`         // credential-broker AWS access; on Host the default, not a limit (HostGuardrail)
+	GitHub     *GitHubBinding    `json:"github,omitempty"`      // credential-broker GitHub access (installation tokens carry the binding's permissions, read-only by default); on Host the default, not a limit
+	// AWSConnections names host aws_connections entries this profile's sessions may
 	// mint credentials for (several at once); exclusive with the inline AWS binding.
 	AWSConnections []string `json:"aws_connections,omitempty"`
-	Tokens         []string `json:"tokens,omitempty"`      // static_tokens entries (by name) this profile's boxes may fetch; boxed profiles only
+	Tokens         []string `json:"tokens,omitempty"`      // static_tokens entries (by name) this profile's sessions may fetch; on Host the default, not a limit
 	CloneOf        string   `json:"clone_of,omitempty"`    // host repo this boxed profile clones into default_cwd (clone mode)
 	CloneShare     []string `json:"clone_share,omitempty"` // read-only host paths (relative to clone_of) shared into the clone
 	// CloneNoAutoReturn turns off bringing the clone's work home automatically;

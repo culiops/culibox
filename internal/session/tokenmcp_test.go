@@ -364,11 +364,11 @@ type hostFlagHarness struct {
 	builds *int
 }
 
-// newHostFlagHarness is a bound Host profile with node on its PATH (or not)
-// and the given commands installed beside it.
-func newHostFlagHarness(t *testing.T, node bool, lead []string, cmds ...string) *hostFlagHarness {
+// newHostFlagHarness is a bound Host profile with a gh and the given commands on
+// its PATH.
+func newHostFlagHarness(t *testing.T, lead []string, cmds ...string) *hostFlagHarness {
 	t.Helper()
-	tools := sessionTools(t, node, true)
+	tools := sessionTools(t, true)
 	for _, c := range cmds {
 		if err := os.WriteFile(filepath.Join(tools, c), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -422,7 +422,7 @@ func spawnHostFlagsSpec(t *testing.T, h *hostFlagHarness, spec launcher.SpawnSpe
 }
 
 func TestHostTokenMCPAppendsConfig(t *testing.T) {
-	h := newHostFlagHarness(t, true, []string{"--mcp-config", "profile.json"}, "mcp-grafana")
+	h := newHostFlagHarness(t, []string{"--mcp-config", "profile.json"}, "mcp-grafana")
 	s, args := spawnHostFlags(t, h)
 	dir := h.hooks.hostDirFor(s.ID)
 	want := []string{"--mcp-config", "profile.json", "--mcp-config", dir + "/mcp.json"}
@@ -463,7 +463,7 @@ func TestHostTokenMCPAppendsConfig(t *testing.T) {
 }
 
 func TestHostTokenMCPMissingCommandDropped(t *testing.T) {
-	h := newHostFlagHarness(t, true, nil) // mcp-grafana is not installed
+	h := newHostFlagHarness(t, nil) // mcp-grafana is not installed
 	s, args := spawnHostFlags(t, h)
 	if slices.Contains(args, "--mcp-config") || slices.Contains(args, "--strict-mcp-config") {
 		t.Fatalf("args = %q, want no MCP config for a server whose command is missing", args)
@@ -482,7 +482,7 @@ func TestHostTokenMCPMissingCommandDropped(t *testing.T) {
 }
 
 func TestHostTokenMCPWriteFailureRefusesTheStart(t *testing.T) {
-	h := newHostFlagHarness(t, true, nil, "mcp-grafana")
+	h := newHostFlagHarness(t, nil, "mcp-grafana")
 	h.hooks.hostMCPErr = errors.New("disk full")
 	_, err := h.m.Spawn(hostAckSpec(t))
 	if err == nil || !strings.Contains(err.Error(), "preparing token MCP servers: disk full") {

@@ -111,9 +111,9 @@ type Row struct {
 	// row), config.AWSModeSSODirect for the permission set's own credentials,
 	// ModeUnattended for an app's own role.
 	Mode string `json:"mode,omitempty"`
-	// Tier is the kind of session the row belongs to: TierBox or TierHost; ""
-	// when unknown (a row written before the column existed, or a token that
-	// named no session).
+	// Tier is the kind of session the row belongs to: TierBox or TierHost, or
+	// TierCommand for a command outside any session; "" when unknown (a row
+	// written before the column existed, or a token that named no session).
 	Tier string `json:"tier,omitempty"`
 	// FullAccess is set on a minted row whose credential left under a full-access
 	// acknowledgement (#374): the bounded verdict the gate gave. Empty otherwise,
@@ -135,6 +135,9 @@ const ModeUnattended = "unattended"
 const (
 	TierBox  = "box"
 	TierHost = "host"
+	// TierCommand is a command started outside a session (command.go): the row has
+	// no SessionID, and Profile is the project the tokens are of.
+	TierCommand = "command"
 )
 
 // Action classifies one row of the approval log: a human decision about write

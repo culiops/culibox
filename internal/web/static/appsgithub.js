@@ -4,7 +4,7 @@
 // internal/web/apps_github.go):
 //   - what it reads, in how many repositories of whom, with the names behind See; who does not get the alerts;
 //   - what the project does not let it do yet, each line with the one press that allows it: "Allow for apps" posts …/allow-github with the rev
-//     of that very need, "Allow it" (a website) saves the project itself, at the rev of the preview;
+//     of that very need, "Allow it" (a website) saves the project itself, at the rev of the preview, and one saved as Host goes to Box with it;
 //   - the repositories of other projects it does not cover: "Add them" posts …/add-repos with the ones that can be added, at the preview's rev;
 //   - what GitHub says (POST …/github-check): asked when the dialog opens and on "Check again". It never stops Turn on.
 // Every press widens what the project may reach, so it is bound to the project as it is on screen: one that was changed meanwhile is refused, and
@@ -13,14 +13,15 @@
 // appsenable.js asks appsGhBlocked, appsGhTrim and appsGhOwn; pfv-appsenable.js draws appsGhNodes and appsGhConfirmNodes and asks appsGhCheck;
 // pfv-apps.js says appsGhWaits after a save of the project. An app that reads no GitHub has nothing of it.
 // Classic script: every top-level name starts with appsGh/APPS_GH_. No require in the page: appsmodel.js's names are read bare, and at call time
-// pfv-appsenable.js's pfappen*, pfv-apps.js's pfapp*, copydialog.js's cdSendProfile, profileform.js's withRev, withSchema and staleSave, and
-// app.js's api, profiles and pfSchema.
+// pfv-appsenable.js's pfappen*, pfv-apps.js's pfapp*, copydialog.js's cdSendProfile, profileform.js's withRev, withSchema, staleSave, pfAutoBox,
+// pfBoxReasons, pfMovedLine and pfHostLock, deadline.js's withDeadline, and app.js's api, profiles and pfSchema.
 
 const APPS_GH_CHANGED = "This project was changed meanwhile, so nothing was saved. This is how it is now.";
 const APPS_GH_NOT_ASKED = "GitHub could not be asked now.";
 const APPS_GH_ALERTS = "Only apps of this project that you approved get the alerts, not its sessions.";
 const APPS_GH_ALERTS_KEY = "vulnerability_alerts";
 const APPS_GH_NEED_CONN = "This project needs a GitHub App connection first";
+const APPS_GH_HOST_WEBSITE = "This project opens on Host, which keeps no website list. Allowing it makes New session open on Box.";
 // What the sessions of the project get in a repository that is added (the preview's `sessions`); any other word is one this page does not know.
 const APPS_GH_SESSIONS = new Map([
   ["read", "Sessions of this project can then read them too."],
@@ -28,6 +29,8 @@ const APPS_GH_SESSIONS = new Map([
   ["issues", "Sessions of this project can then read them too, and write to their issues and pull requests."],
 ]);
 const APPS_GH_SESSIONS_ANY = "Sessions of this project get them too.";
+// How long a press waits for the project to be read again before the preview is read anyway: the dialog cannot be closed meanwhile.
+const APPS_GH_MOVED_MS = 5000;
 // A confirm names this many repositories in its sentence; more stand behind See.
 const APPS_GH_NAMED = 3;
 
@@ -41,12 +44,12 @@ const appsGhJoin = (list) => (list.length > 1 ? list.slice(0, -1).join(", ") + "
 
 // appsGhNew: this part's state in the dialog's (appsEnNew's `gh`). o.repos: the repositories the card asks a confirm for; o.approved: the targets
 // of its approval, null when it has none. busy: the press that is out. locked: the server said that the project cannot be changed. see: which lists
-// are open. check: what GitHub said, about these owners and Apps (appsGhAbout).
+// are open. check: what GitHub said, about these owners and Apps (appsGhAbout). said: what the last press did beside what was asked of it.
 function appsGhNew(o) {
   const x = o && typeof o === "object" ? o : {};
   return {
     repos: appsGhStrs(x.repos), approved: Array.isArray(x.approved) ? appsGhObjs(x.approved).filter(appsGhTarget) : null, busy: "", locked: false,
-    see: { reads: false, elsewhere: false, repos: false }, check: { state: "none", about: "", owners: [] },
+    see: { reads: false, elsewhere: false, repos: false }, check: { state: "none", about: "", owners: [] }, said: "",
   };
 }
 
@@ -169,6 +172,10 @@ function appsGhCheckView(check, g, lacks) {
   return out;
 }
 
+// appsGhOnHost: New session opens the project on Host (its row of the list), so allowing a website moves it to Box. A project that names no tier
+// cannot hold the GitHub connection this part needs, so a row that reads Host here is one saved as Host.
+const appsGhOnHost = (profile) => !!profile && profile.runtime === "host" && !profile.saved_tier_unknown && pfHostLock(profile).length === 0;
+
 // appsGhView: this part as data, null for an app that reads no GitHub. profile: the project's row of the list (null: not known), for a project
 // that cannot be changed here.
 //   -> {reads: {text, see, open} | null, alerts, skipped, needs: [{text, note, locked, press: {id, label, out} | null, need}],
@@ -187,7 +194,7 @@ function appsGhView(st, profile) {
   for (const u of appsGhObjs(r.unmet).filter((x) => appsGhOwn(r, x))) {
     const host = u.kind === "egress" ? appsGhStr(u.host) : "";
     v.needs.push({
-      text: appsGhSaid(appsGhStr(u.text)) + (host ? " Without it, every run fails." : ""), note: host && !locked ? "Its sessions can then reach it too." : "",
+      text: appsGhSaid(appsGhStr(u.text)) + (host ? " Without it, every run fails." : ""), note: !host || locked ? "" : appsGhOnHost(profile) ? APPS_GH_HOST_WEBSITE : "Its sessions can then reach it too.",
       locked: host ? appsAddHostLocked(profile, host) : appsGitHubLocked(profile, u.permissions),
       press: locked || (host === "" && u.kind === "egress") ? null
         : host ? { id: "host:" + host, label: "Allow it", out: "Allowing…" } : { id: "allow", label: "Allow for apps", out: "Allowing…" },
@@ -290,11 +297,14 @@ function appsGhRefusal(e) {
   return e && e.status ? appsGhCap(msg) : "The project could not be changed" + (msg ? ": " + msg : "");
 }
 
-// appsGhPress: one press that changes the project (go), then the preview again, whatever came of it. A dialog that is gone by then gets no
-// preview, and a refusal goes to the app's card.
+// appsGhPress: one press that changes the project (go), then the project's row and page (pfappProjectMoved), then the preview again, whatever
+// came of it: in that order, as what the preview is drawn with (appsGhOnHost) reads the row. The press is out until the row is read, or
+// APPS_GH_MOVED_MS, so nothing else is pressed on the answer that is about to go. A dialog that is gone by then gets no preview, and a
+// refusal goes to the app's card.
 async function appsGhPress(st, id, go) {
   if (appsGhOut(st)) return;
   st.gh.busy = id;
+  st.gh.said = "";
   st.err = "";
   pfappenPaint();
   let err = null;
@@ -303,12 +313,14 @@ async function appsGhPress(st, id, go) {
   } catch (e) {
     err = e || new Error("");
   }
-  st.gh.busy = "";
   if (err) {
     st.err = appsGhRefusal(err);
     if (err.code === "project_read_only") st.gh.locked = true;
   }
-  if ((!err || appsGhMoved(err)) && typeof pfappProjectMoved === "function") pfappProjectMoved(st.project);
+  if ((!err || appsGhMoved(err)) && typeof pfappProjectMoved === "function") {
+    try { await withDeadline(APPS_GH_MOVED_MS, () => pfappProjectMoved(st.project)); } catch (_) { /* the press is done; the preview says what the project allows now */ }
+  }
+  st.gh.busy = "";
   if (pfappenSt !== st) {
     if (err && typeof pfappLate === "function") pfappLate(st.project, st.app, st.err);
     return;
@@ -320,14 +332,18 @@ async function appsGhPress(st, id, go) {
   if (said && typeof said.scrollIntoView === "function") said.scrollIntoView({ block: "nearest" });
 }
 
-// appsGhAllowHost: the website joins the project's own list, in a save of the project as it was shown (its rev is the preview's).
+// appsGhAllowHost: the website joins the project's own list, in a save of the project as it was shown (its rev is the preview's). The server
+// takes a website on Box only, so a project saved as Host goes to Box in the same save (pfAutoBox), and the dialog says so after it.
 async function appsGhAllowHost(st, host, rev) {
   const path = "/api/profiles/" + encodeURIComponent(st.project);
   const doc = await api(path);
   if (!doc || rev === "" || doc.rev !== rev) throw Object.assign(new Error("changed"), { code: "project_changed" });
   const have = appsGhStrs(doc.egress_allow);
-  const body = Object.assign({}, doc, { egress_allow: have.includes(host) ? have : have.concat(host) });
-  await cdSendProfile(path, "PUT", withSchema(withRev(body, doc), pfSchema.get()));
+  const hostKeeps = doc.runtime === "host";
+  const sent = pfAutoBox(Object.assign({}, doc, { egress_allow: have.includes(host) ? have : have.concat(host) }), hostKeeps);
+  const opened = appsGhOnHost(appsGhProfile(st.project));
+  await cdSendProfile(path, "PUT", withSchema(withRev(sent.doc, doc), pfSchema.get()));
+  if (sent.moved && opened) st.gh.said = pfMovedLine(pfBoxReasons(sent.doc, hostKeeps));
 }
 
 // appsGhCheck: ask GitHub, once for the owners on screen and their Apps, and again when a preview has others. Only the newest question's answer is
@@ -460,6 +476,11 @@ function appsGhNodes(st) {
   if (v.alerts) reads.append(pfappenMk("p", "appgh-alerts muted t-sm", v.alerts));
   if (v.skipped) reads.append(pfappenMk("p", "appgh-skipped muted t-sm", v.skipped));
   const rest = pfappenMk("div", "appgh appgh-rest");
+  if (st.gh.said) {
+    const said = pfappenMk("p", "appen-said t-sm", st.gh.said);
+    said.setAttribute("role", "status");
+    rest.append(said);
+  }
   for (const n of v.needs) rest.append(appsGhNeedNode(st, n));
   if (v.elsewhere) rest.append(appsGhElsewhereNode(st, v.elsewhere));
   const check = appsGhCheckNode(st, v.check);
@@ -489,5 +510,6 @@ if (typeof module !== "undefined" && module.exports) {
     const { appsSeeList, appsGitHubLocked, appsAddHostLocked, appsGitHubSigning, appsGitHubList } = require("./appsmodel.js");
     Object.assign(globalThis, { appsSeeList, appsGitHubLocked, appsAddHostLocked, appsGitHubSigning, appsGitHubList });
   }
+  if (typeof pfHostLock === "undefined") globalThis.pfHostLock = require("./profileform.js").pfHostLock;
   module.exports = { appsGhNew, appsGhView, appsGhConfirm, appsGhTrim, appsGhOwn, appsGhBlocked, appsGhCheck, appsGhNodes, appsGhConfirmNodes, appsGhWaits, APPS_GH_CHANGED };
 }

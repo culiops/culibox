@@ -146,7 +146,7 @@ function page(over) {
     profiles: PROFILES.slice(), profilesLoaded: true, selectedProfile: "", metaLoaded: true,
     boxRuntime: "runc", boxUnavailableReason: "", bundleImports: true, optionDefs: OPTION_DEFS,
     accountsCache: [{ name: "work" }], acctChoices: ACCT.acctChoices, acctCanonical: ACCT.acctCanonical, acctPickerValue: ACCT.acctPickerValue, ACCT_DEFAULT: ACCT.ACCT_DEFAULT,
-    withPending: PENDING.withPending, vmChecks: [], countGets: 0, repos: [], currentPage: () => "settings-modal", openedHome: [], choices: [], toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [],
+    withPending: PENDING.withPending, vmChecks: [], countGets: 0, repos: [], currentPage: () => "settings-modal", openedHome: [], choices: [], toasts: [], copied: [], pfSchema: SCHEMA(), docs: {}, puts: [], posts: [], asked: [], revN: 1, keepPosts: [], keepReply: { hosts: [], history: true, truncated: false }, wsCheckGets: [], estimates: [], loGets: [],
     awscEntries: [{ name: "prod-read", prod: true, write_capable: true, account_id: "222222222222", region: "eu-west-1" }, { name: "staging-read", account_id: "111111111111", region: "eu-west-1" }],
     stEntries: [{ name: "grafana-prod", prod: true, env: ["GRAFANA_SERVICE_ACCOUNT_TOKEN"], hosts: [{ host: "grafana.acme.example.com", port: 443 }] }],
     pfCredsView: { store: { initialized: true, locked: false }, aws: [] },
@@ -159,6 +159,11 @@ function page(over) {
       const method = (opt && opt.method) || "GET";
       // What boxes keep for the profile (keptview.js): nothing here, and not a call these tests count.
       if (method === "GET" && /^\/api\/profiles\/[^/]+\/kept$/.test(p)) return { stores: [] };
+      // Where a Host project's keys are also set (pfv-leftover.js): the test's own answer (nothing by default), and not a call these tests count.
+      if (method === "GET" && /^\/api\/profiles\/[^/]+\/leftovers$/.test(p)) {
+        box.loGets.push(p);
+        return box.leftovers ? box.leftovers(p) : { found: [], server: [], unread: [], capped: false };
+      }
       // How many branches came home (camehomepage.js): the test's own answer, and not a call these tests count.
       if (method === "GET" && p === "/api/came-home") { box.countGets++; return { repos: box.repos }; }
       // The folder check (the Folder block's "· git repo"): the test's own answer, null unless it gives one, and not a call these tests count.
@@ -227,7 +232,7 @@ function page(over) {
     new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   }
   for (const fn of ["buildSeg", "optApplies"]) new vm.Script(appFn(fn), { filename: "app.js:" + fn }).runInContext(ctx);
-  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js", "appsmodel.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "librarymodel.js", "keephosts.js", "invisiblechars.js", "camehome.js", "safetyhome.js", "keptview.js", "camehomepage.js", "profilepage.js", "pfv-workspace.js", "pfv-leftover.js", "pfv-cloud.js", "pfv-advanced.js", "pfv-new.js", "appsmodel.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   // The Came home page itself has its own tests (camehomepage.test.js); here a link to it records where it goes.
   box.openCameHome = (name, o) => { box.openedHome.push([name, (o && o.at) || ""]); return true; };
   return { box, els, calls, doc, run: (code) => new vm.Script(code).runInContext(ctx) };
@@ -600,6 +605,13 @@ test("a Host project has the same four blocks, says New session opens on Host, a
   assert.strictEqual(byText(root, "button", "Switch to box").length, 0);
   assert.strictEqual(byCls(root, "pfv-add").length, 1, "+ Add access on any tier: adding to a Host project moves it to Box in the same save");
   assert.ok(!/Everything you can|If you start it on Host instead/.test(root.textContent));
+});
+
+test("a Host project whose saved tier is unknown does not say New session opens on Host", async () => {
+  const t = page();
+  t.box.profiles = PROFILES.map((p) => (p.name === "runbook-host" ? Object.assign({}, p, { saved_tier_unknown: true }) : p));
+  await t.box.pfvShow("runbook-host");
+  assert.deepStrictEqual(texts(blockOf(t, "folder"), "pfv-sub"), ["New session opens on: Box · in place (automatic)"]);
 });
 
 test("a read-only profile has no Edit, the config.json note and no menu", async () => {
@@ -1597,6 +1609,22 @@ test("a 409 shows changed-elsewhere inside the block and keeps nothing pending a
   assert.strictEqual(t.box.puts.length, 1, "Reload writes nothing");
 });
 
+test("Reload drops the open block's changes on purpose, whatever its click hands it, and the page has the list's new row", async () => {
+  const t = page();
+  await t.box.pfvShow("aws-ops");
+  edit(t, "more");
+  pickModel(t, "claude-sonnet-5");
+  t.box.putFail = apiErr(409, { error: "the profile changed", code: "profile_changed" });
+  await clickBtn(blockOf(t, "more"), "Save");
+  t.box.docs["aws-ops"] = Object.assign({}, DOCS["aws-ops"], { rev: "r7" });
+  t.box.loadProfiles = async () => { t.box.profiles = PROFILES.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { note: "fresh" }) : p)); return true; };
+  await byText(blockOf(t, "more"), "button", "Reload")[0].onclick({ type: "click" });
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), []);
+  assert.strictEqual(t.run("pfvState").openBlock, "");
+  assert.strictEqual(t.run("pfvState").doc.rev, "r7");
+  assert.strictEqual(t.run("pfvState").view.note, "fresh");
+});
+
 test("a 409 for a profile deleted meanwhile says so, offers no Reload, and moves to the next profile", async () => {
   const t = page();
   await t.box.pfvShow("aws-ops");
@@ -1849,7 +1877,7 @@ const workPage = (over) => {
   return t;
 };
 const segBtn = (t, value) => field(t, "runtime").children.find((b) => b.dataset.segvalue === value);
-const HOST_LOCK_WORK = "Box, because this project has credentials, websites and a private copy. Host is one click away in New session.";
+const HOST_LOCK_WORK = "Box, because this project has websites and a private copy. Host is one click away in New session.";
 
 test("Folder edit: the folder field and New session opens on, Box or Host; for work Host is off with its reason, said and as its title", async () => {
   const t = workPage();
@@ -1917,9 +1945,8 @@ test("Folder edit: a picked folder saves as default_cwd for a plain project and 
   assert.strictEqual(w.box.puts[0].default_cwd, "/home/you/box-clones/work");
 });
 
-test("Folder edit: Host is off for every reason the rule keeps a project on Box, and a legacy Host project that holds credentials opens on Box", async () => {
+test("Folder edit: Host is off for every reason the rule keeps a project on Box", async () => {
   const reasons = [
-    [{ host_guardrail: ["token t"] }, "credentials"],
     [{ context_paths: ["/home/you/docs"] }, "folders it can read"],
     [{ egress_open: true }, "websites"],
     [{ box_only: true, host_block: "this project is set to never run on Host" }, "box-only options"],
@@ -1933,6 +1960,23 @@ test("Folder edit: Host is off for every reason the rule keeps a project on Box,
     assert.strictEqual(field(t, "runtime").dataset.value, "box", word + ": the seg shows what New session opens on");
     assert.strictEqual(t.run("pfvState").pending, false, word + ": opening it changes nothing");
   }
+});
+
+test("Folder edit: credentials do not lock Host: a Host project keeps its choice, and a Box project whose only box item is its credentials may pick it", async () => {
+  const h = hostInfra({}, { tokens: ["grafana-prod"] });
+  await h.box.pfvShow("infra-terraform");
+  assert.strictEqual(texts(blockOf(h, "folder"), "pfv-sub")[0], "New session opens on: Host");
+  edit(h, "folder");
+  assert.strictEqual(segBtn(h, "host").disabled, false);
+  assert.strictEqual(field(h, "runtime").dataset.value, "host");
+  // cloudView's row: AWS connections, a GitHub binding and tokens, and nothing else a box is needed for.
+  const t = cloudPage({}, { context_paths: undefined, egress_allow: undefined });
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { context_paths: [], egress_allow: [], host_guardrail: ["AWS connections", "GitHub", "tokens"] }) : p));
+  await t.box.pfvShow("aws-ops");
+  edit(t, "folder");
+  assert.strictEqual(segBtn(t, "host").disabled, false);
+  assert.strictEqual(field(t, "runtime").dataset.value, "box");
+  assert.ok(!texts(blockOf(t, "folder"), "pfv-hint").some((x) => /^Box, because/.test(x)));
 });
 
 test("the Folder block asks the folder check once per project and folder, with the project's name, and says '· git repo' (spec §8)", async () => {
@@ -2268,13 +2312,14 @@ test("Folder to Host saves through the same pipeline; a refusal from a race show
   await t.box.pfvShow("infra-terraform");
   edit(t, "folder");
   segBtn(t, "host").click();
-  t.box.putFail = apiErr(400, { error: 'profile "infra-terraform": tokens[0]: requires runtime: box', field: "tokens[0]" });
+  // The websites another page added since this one loaded: credentials are no such refusal any more, a Host project holds them.
+  t.box.putFail = apiErr(400, { error: 'profile "infra-terraform": egress_allow requires runtime: box', field: "egress_allow" });
   await clickBtn(blockOf(t, "folder"), "Save as host…");
   assert.strictEqual(t.box.puts[0].runtime, "host");
   const acc = blockOf(t, "access");
   assert.ok(acc.className.includes("pfv-editing"), "the block the server named opens");
-  assert.ok(texts(acc, "pfv-top-err").includes("Tokens needs New session to open on Box. Set New session opens on to Box, or remove it."));
-  assert.ok(!/tokens\[0\]|requires runtime|Set Folder to Box/.test(t.els["pfv-in"].textContent));
+  assert.ok(texts(acc, "pfv-top-err").concat(texts(acc, "pfv-ferr")).some((x) => /needs New session to open on Box\. Set New session opens on to Box, or remove it\.$/.test(x)), acc.textContent);
+  assert.ok(!/egress_allow|requires runtime|Set Folder to Box/.test(t.els["pfv-in"].textContent));
 });
 
 test("the box line shows on a box project's Access, not on its Folder, Claude login or plain More settings, nor on a Host project's Access", async () => {
@@ -5142,17 +5187,15 @@ test("stored secrets show a true hint and round-trip", async () => {
   assert.deepStrictEqual(hint(file), ["Resolved at start from the file /etc/cb/s.env."]);
 });
 
-test("on a profile that does not run in a box the secret pointers say a service token needs the Box tier; the box strings stay", async () => {
-  // runbook-host: runtime host. The server refuses tokens unless runtime is box (statictoken.go validateTokens).
+test("the secret pointers say a service token means Box only where adding one moves the project: not on Box, not on a project saved as Host", async () => {
+  const boxHint = "No secret source is configured, so a session with this project will refuse to start. Use a service token instead.";
+  // runbook-host is saved as Host: it may hold a token and stays there, so the line does not send it to Box. The menu's line does not
+  // claim the token only reaches its service: on Host nothing limits it.
   const host = page({ secretSources: [] });
   await openAdv(host, "runbook-host", { secrets: ["OLD_TOKEN"] });
-  const hostHint = host.run("PFA_SECRET_NO_SOURCE_NOT_BOX");
-  assert.deepStrictEqual(texts(envRowsOf(host)[0], "pfv-hint"), [hostHint]);
-  assert.ok(!/Use a service token instead/.test(hostHint), hostHint);
-  assert.match(hostHint, /Box tier/);
-  assert.match(hostHint, /refuse to start/, "the true half of the line stays");
+  assert.deepStrictEqual(texts(envRowsOf(host)[0], "pfv-hint"), [boxHint]);
   assert.deepStrictEqual(menuTitles(host), ["Claude login", "A service token"], "the item stays on every tier");
-  assert.deepStrictEqual(texts(popOf(host, "more"), "pfv-opt-s"), ["Pick the account this project signs in with.", "An API key or token for a service. It needs the Box tier."]);
+  assert.deepStrictEqual(texts(popOf(host, "more"), "pfv-opt-s"), ["Pick the account this project signs in with.", "An API key or token for a service."]);
   // Sources configured: the hint names them whatever the tier.
   const withSrc = page({ secretSources: [{ type: "store" }] });
   await openAdv(withSrc, "runbook-host", { secrets: ["OLD_TOKEN"] });
@@ -5160,15 +5203,19 @@ test("on a profile that does not run in a box the secret pointers say a service 
   // A box profile: both strings as before.
   const box = page({ secretSources: [] });
   await openAdv(box, "aws-ops", { secrets: ["OLD_TOKEN"] });
-  assert.deepStrictEqual(texts(envRowsOf(box)[0], "pfv-hint"), ["No secret source is configured, so a session with this project will refuse to start. Use a service token instead."]);
-  assert.strictEqual(box.box.pfaSecretHint([], "box"), box.box.pfaSecretHint([]));
-  assert.strictEqual(box.box.pfaSecretHint([], "host"), hostHint);
-  // No explicit runtime: the page reads the instance default, and that is not box when the default is host.
+  assert.deepStrictEqual(texts(envRowsOf(box)[0], "pfv-hint"), [boxHint]);
+  assert.strictEqual(box.box.pfaSecretHint([], false), box.box.pfaSecretHint([]));
+  // No explicit runtime and an instance that defaults to Host: its first token does move it to Box (pfAutoBox), and both lines say so.
+  const movesHint = box.run("PFA_SECRET_NO_SOURCE_NOT_BOX");
+  assert.strictEqual(box.box.pfaSecretHint([], true), movesHint);
+  assert.match(movesHint, /refuse to start.*Box tier/, "the true half of the line stays");
   const dflt = page({ secretSources: [], profiles: [view("plain", { runtime: "host" })] });
   dflt.box.docs.plain = { name: "plain", bin: "claude", rev: "r9", secrets: ["OLD_TOKEN"] };
   await dflt.box.pfvShow("plain");
   edit(dflt, "more");
-  assert.deepStrictEqual(texts(envRowsOf(dflt)[0], "pfv-hint"), [hostHint]);
+  assert.deepStrictEqual(texts(envRowsOf(dflt)[0], "pfv-hint"), [movesHint]);
+  menuTitles(dflt);
+  assert.strictEqual(texts(popOf(dflt, "more"), "pfv-opt-s")[1], "An API key or token for a service. It needs the Box tier.");
 });
 
 test("pfaSourcesWords and pfaSecretHint say each source, in config order", () => {
@@ -5300,6 +5347,8 @@ test("a blank added folder or domain row does not make the block dirty", async (
 
 // --- the host switch, the unsaved guard and the Esc layers (spec 5.5) -----------------------------------------------------
 
+// CLOUD_DOC's credentials as the question names them (profileform.js pfCredsPhrase).
+const CLOUD_CREDS = "tokens grafana-prod, sentry-staging; GitHub culiops; AWS prod-read, staging-read";
 // A confirm that records what it was asked and answers `ans` (a value, or a function of what was asked).
 function recordAsks(t, ans) {
   t.box.asked = [];
@@ -5322,30 +5371,28 @@ const dirtyAgent = async (t, name) => {
 // What a forced close kept (pfvKept), as plain data so it compares across the sandbox's realm; null when nothing is.
 const keptOf = (t) => { const k = t.run("pfvKept"); return k === null ? null : JSON.parse(JSON.stringify(k)); };
 
-test("pfvConfirmHost: today's words and button, Cancel focused, and under the body what a host save would remove, by kind", async () => {
+test("pfvConfirmHost: today's words and button, Cancel focused, the credentials that come along, and under the body what a host save would remove, by kind", async () => {
   const t = cloudPage();
   const asked = recordAsks(t, true);
   await t.box.pfvShow("aws-ops");
-  // No Folder edit can send a project that holds these to Host (Host is off for it); the question itself still lists them.
+  // No Folder edit can send a project with folders or websites to Host (Host is off for it); the question itself still lists them.
   assert.strictEqual(await t.box.pfvConfirmHost(CLOUD_DOC), true);
   const o = asked[0];
   assert.strictEqual(o.title, "Save as host");
   assert.strictEqual(o.confirmLabel, "Save as host");
   assert.strictEqual(o.danger, true);
   assert.strictEqual(o.focusCancel, true);
-  assert.strictEqual(o.body, 'Sessions from "aws-ops" will run with no container, as your user, with everything you can reach: your whole home directory, your SSH keys, your Docker socket.');
+  assert.strictEqual(o.body, 'Sessions from "aws-ops" will run with no container, as your user, with everything you can reach: your whole home directory, your SSH keys, your Docker socket. Its credentials (' + CLOUD_CREDS + ') come along as the default, not a limit: any program running as you can get them.');
   assert.deepStrictEqual(Array.from(o.extra, (n) => n.className), ["ask-note", "ask-list", "ask-q"]);
   assert.strictEqual(o.extra[0].textContent, "On Host a project cannot hold these, so saving also removes them from aws-ops:");
   assert.strictEqual(o.extra[2].textContent, "Save it that way?");
-  assert.deepStrictEqual(extraRows(o), [
-    ["AWS connections", "prod-read, staging-read"], ["GitHub", "culiops"], ["Tokens", "grafana-prod, sentry-staging"],
-    ["Folder it can read", "/home/you/other-repo/docs"], ["Websites", "api.example.com, *.example.org"],
-  ]);
+  assert.deepStrictEqual(extraRows(o), [["Folder it can read", "/home/you/other-repo/docs"], ["Websites", "api.example.com, *.example.org"]], "the credentials stay, so they are not in the list of what goes");
   const dds = o.extra[1].children.filter((n) => n.tag === "dd");
-  assert.deepStrictEqual(dds.map((d) => byCls(d, "ask-mono").length), [0, 0, 0, 1, 2]);
+  assert.deepStrictEqual(dds.map((d) => byCls(d, "ask-mono").length), [1, 2]);
   const old = Object.assign({}, CLOUD_DOC, { egress_open: true, aws: { source_profile: "s", region: "eu-west-1", label: "old-aws" } });
   await t.box.pfvConfirmHost(old);
-  assert.deepStrictEqual(extraRows(asked[1]).slice(1, 2).concat(extraRows(asked[1]).slice(-1)), [["Old-style AWS", "old-aws"], ["Websites", "CuliBox's proxy and its list of websites"]]);
+  assert.match(asked[1].body, /; AWS prod-read, staging-read, old-aws\) come along/, "an old-style AWS setting comes along too, by its label");
+  assert.deepStrictEqual(extraRows(asked[1]).slice(-1), [["Websites", "CuliBox's proxy and its list of websites"]]);
 });
 
 test("Host on a project that holds nothing box-only asks the plain question, with no list, and the button reads Save as host… in red", async () => {
@@ -7164,21 +7211,32 @@ test("a taken name is refused under Name on a copy as well", async () => {
   assert.deepStrictEqual(POSTS(t), []);
 });
 
-test("a copy that runs on this machine lists what a host profile gets, and the question names what it drops", async () => {
+test("a copy that runs on this machine lists its credentials, asks with their names, posts nothing on Cancel and keeps them", async () => {
   const t = boundPage();
   await t.box.pfvShow("aws-ops");
   await dupFromMenu(t);
+  const inBox = cloudNames(t);
   pickTier(t, "host");
-  assert.deepStrictEqual(texts(rootOf(t), "pfv-label"), ["Agent", "Advanced"], "the list is what the copy will have");
-  assert.ok(!texts(rootOf(t), "pfv-hint").some((h) => /cannot hold/.test(h)), "Host may hold credentials: the page does not say it cannot");
+  assert.deepStrictEqual(texts(rootOf(t), "pfv-label"), ["Cloud and tokens", "Agent", "Advanced"], "the list is what the copy will have: no folders, no websites");
+  assert.deepStrictEqual(cloudNames(t), inBox, "the same credentials as in a box");
+  assert.match(rootOf(t).textContent, /For grafana\.acme\.example\.com/);
+  assert.doesNotMatch(rootOf(t).textContent, /Reaches/, "nothing on Host holds a token to its hosts");
   typeName(t, "aws-host");
+  const asked = recordAsks(t, false);
   await btn(t, "Create copy").click();
-  const ask = t.box.asked[0];
-  assert.strictEqual(ask.title, "Save as host");
-  assert.match(ask.extra.map((n) => n.textContent).join(" "), /prod-read, staging-read/);
+  assert.strictEqual(asked.length, 1);
+  assert.strictEqual(asked[0].title, "Save as host");
+  assert.strictEqual(asked[0].body, 'Sessions from "aws-host" will run with no container, as your user, with everything you can reach: your whole home directory, your SSH keys, your Docker socket. ' +
+    "Its credentials (token grafana-prod; AWS prod-read, staging-read) come along as the default, not a limit: any program running as you can get them. Save it that way?");
+  assert.strictEqual(asked[0].extra, undefined, "nothing is removed from this copy");
+  assert.deepStrictEqual(t.calls.filter((c) => /^(POST|PUT)/.test(c)), [], "Cancel posts nothing");
+  assert.strictEqual(t.box.posts.length, 0);
+  assert.strictEqual(t.run("pfvState").page, "dup", "and the page stays with what was typed");
+  recordAsks(t, true);
+  await btn(t, "Create copy").click();
   assert.strictEqual(t.box.posts.length, 1);
   assert.strictEqual(t.box.posts[0].runtime, "host");
-  assert.ok(!("aws_connections" in t.box.posts[0]) && !("tokens" in t.box.posts[0]), "box-only bindings are gone");
+  assert.deepStrictEqual([t.box.posts[0].aws_connections, t.box.posts[0].tokens], [BOUND.aws_connections, BOUND.tokens], "the credentials come along");
   assert.strictEqual(t.box.posts[0].default_cwd, "/home/you/work/payments-api");
   assert.strictEqual(t.box.posts[0].options.model, "claude-opus-5-5", "the agent comes along");
 });
@@ -9190,130 +9248,641 @@ test("D9 desktop: a keep-hosts call that fails lets another block save again", a
   assert.strictEqual(t.box.puts[0].egress_allow, undefined);
 });
 
-// --- #414 Task 10: adding access to a Host project names Box in the same save (J2c); no refusal loop -------------------------------
+// --- a Host project keeps its credentials; one that names no tier is still moved to Box in the same save (#414 J2c, changed) ---------
 const MOVED_CREDS = "New session now opens on Box, because this project holds credentials. Host is still one click away.";
-// infra-terraform as a legacy Host project that holds nothing: the page reads it as Host, and so does the stored document.
-function hostInfra(over, doc) {
-  const t = pickPage(Object.assign({ keepReply: { hosts: [], history: true, truncated: false } }, over));
-  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { runtime: "host" }) : p));
-  t.box.docs["infra-terraform"] = Object.assign({}, DOCS["infra-terraform"], { runtime: "host" }, doc);
+const MOVED_WEBSITES = "New session now opens on Box, because this project has websites. Host is still one click away.";
+const NOTHING_TO_KEEP = { hosts: [], history: true, truncated: false };
+// infra-terraform as the page finds it with its list row on Host. hostInfra: the project itself is saved as Host. bareInfra: it names
+// no tier (stored ""), and the row reads Host only because the instance's default is host.
+function hostRowInfra(over, stored) {
+  const t = pickPage(Object.assign({ keepReply: NOTHING_TO_KEEP }, over));
+  const creds = {};
+  for (const k of ["tokens", "aws_connections"]) if (stored[k]) creds[k] = stored[k];
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { runtime: "host" }, creds) : p));
+  t.box.docs["infra-terraform"] = stored;
   return t;
 }
+function hostInfra(over, doc) { return hostRowInfra(over, Object.assign({}, DOCS["infra-terraform"], { runtime: "host" }, doc)); }
+function bareInfra(over, doc) {
+  const d = Object.assign({}, DOCS["infra-terraform"], doc);
+  delete d.runtime;
+  return hostRowInfra(over, d);
+}
 const movedLines = (t) => texts(t.els["pfv-in"], "pfv-warn").filter((s) => /^New session now opens on Box/.test(s));
-
-test("J2c: a Host project, + Add access, a connection, one Save: runtime box in that PUT, no refusal, and the page says why", async () => {
-  const t = hostInfra();
+// Add the connection "sandbox", or the token, and wait for whatever the page asks the server.
+const addSandbox = async (t) => {
   await t.box.pfvShow("infra-terraform");
-  assert.strictEqual(texts(blockOf(t, "folder"), "pfv-sub")[0], "New session opens on: Host", "the page reads it as Host");
   clickBtn(blockOf(t, "access"), "+ Add access");
   optBtn(t, "access", "sandbox").click();
   await settleN();
+};
+const addToken = async (t) => {
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "token", name: "grafana-prod" }), true);
+  await settleN();
+};
+const addWebsite = (t, n) => {
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "domain", name: "api.example.com" }), true);
+  typeInto(field(t, "domain:" + (n || 0)), "api.example.com");
+};
+
+// Review Focus 3: the trap. The page fills the tier in for a project that names none, so on an instance whose default is Host the draft
+// says "host" though nobody chose it: its first credential must not stay there unasked.
+test("a project that names no tier, on an instance that defaults to Host, given its first token: the PUT says box and the page says why", async () => {
+  const t = bareInfra();
+  const asked = recordAsks(t, true);
+  await addToken(t);
+  assert.strictEqual(texts(blockOf(t, "folder"), "pfv-sub")[0], "New session opens on: Host", "the page reads it as Host");
   assert.strictEqual(await saveBlock(t, "access"), true, "saved at the first press");
   assert.strictEqual(t.box.puts.length, 1, "one PUT");
   assert.strictEqual(t.box.puts[0].runtime, "box");
-  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
-  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-ferr").concat(texts(t.els["pfv-in"], "pfv-top-err")), [], "no refusal text anywhere");
+  assert.deepStrictEqual(t.box.puts[0].tokens, ["grafana-prod"]);
   assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+  assert.strictEqual(asked.length, 0, "nothing was asked, so nothing may stay on Host");
   assert.strictEqual(t.run("pfvState").doc.runtime, "box", "what the page holds now is the saved project");
 });
 
-test("J2c with the D9 panel: 'Save with 2 websites' is the same one PUT, with Box, the connection and the websites", async () => {
-  const t = hostInfra({ keepReply: KEEP_REPLY });
-  await t.box.pfvShow("infra-terraform");
-  clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "sandbox").click();
+test("the same with a connection and with a GitHub owner: every credential moves a project that names no tier", async () => {
+  const t = bareInfra();
+  await addSandbox(t);
+  assert.strictEqual(await saveBlock(t, "access"), true);
+  assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].aws_connections], ["box", ["sandbox"]]);
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-ferr").concat(texts(t.els["pfv-in"], "pfv-top-err")), [], "no refusal text anywhere");
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+  const g = bareInfra();
+  await g.box.pfvShow("infra-terraform");
+  edit(g, "access");
+  assert.strictEqual(g.box.pfvAddRow("access", { kind: "github", login: "app:acme-app" }), true);
+  typeInto(field(g, "gh:0:owner"), "culiops");
+  typeInto(field(g, "gh:0:repos"), "payments-api");
   await settleN();
-  assert.ok(keepPanelOf(t), "the question still appears for a first credential");
+  assert.strictEqual(await saveBlock(g, "access"), true);
+  assert.strictEqual(g.box.puts[0].runtime, "box");
+  assert.strictEqual(g.box.puts[0].github.owners[0].owner, "culiops");
+  assert.deepStrictEqual(movedLines(g), [MOVED_CREDS]);
+});
+
+test("a project saved as Host keeps its first credential on Host: no move, no keep question, no note; the PUT is what was typed", async () => {
+  for (const [add, key, want] of [[addSandbox, "aws_connections", ["sandbox"]], [addToken, "tokens", ["grafana-prod"]]]) {
+    const t = hostInfra({ keepReply: KEEP_REPLY });
+    const asked = recordAsks(t, true);
+    await add(t);
+    assert.strictEqual(t.box.keepPosts.length, 0, key + ": no list will limit it, so there is nothing to keep");
+    assert.strictEqual(keepPanelOf(t), undefined, key);
+    assert.strictEqual(await saveBlock(t, "access"), true, key);
+    assert.strictEqual(t.box.puts.length, 1);
+    assert.strictEqual(t.box.puts[0].runtime, "host", key);
+    assert.deepStrictEqual(t.box.puts[0][key], want);
+    assert.deepStrictEqual(movedLines(t), [], key);
+    assert.strictEqual(asked.length, 0, key + ": saving it as Host was the answer");
+  }
+});
+
+test("the keep question appears for a project that names no tier: 'Save with 2 websites' is one PUT, with Box, the connection and the websites", async () => {
+  const t = bareInfra({ keepReply: KEEP_REPLY });
+  await addSandbox(t);
+  assert.ok(keepPanelOf(t), "the document that will be sent is a Box one, so its list is about to start");
+  assert.strictEqual(t.box.keepPosts[0].body.runtime, "box", "and that document is what the server is asked about");
   await keepClick(t, "Save with 2 websites");
   assert.strictEqual(t.box.puts.length, 1);
   assert.strictEqual(t.box.puts[0].runtime, "box");
   assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
   assert.deepStrictEqual(t.box.puts[0].egress_allow, ["pypi.org", "files.pythonhosted.org"]);
-  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS], "the websites it brought along are not named as the reason");
 });
 
-test("J2c: a token added to a Host project moves it the same way", async () => {
+test("a Host project given a website is moved, also with credentials: the line names websites, and the credentials go along to Box", async () => {
   const t = hostInfra();
   await t.box.pfvShow("infra-terraform");
   edit(t, "access");
-  assert.strictEqual(t.box.pfvAddRow("access", { kind: "token", name: "grafana-prod" }), true);
-  await settleN();
-  await saveBlock(t, "access");
-  assert.strictEqual(t.box.puts[0].runtime, "box");
-  assert.deepStrictEqual(t.box.puts[0].tokens, ["grafana-prod"]);
-  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
-});
-
-test("a Host project given a domain is moved too, and the line names websites, not credentials", async () => {
-  const t = hostInfra();
-  await t.box.pfvShow("infra-terraform");
-  edit(t, "access");
-  assert.strictEqual(t.box.pfvAddRow("access", { kind: "domain", name: "api.example.com" }), true);
-  field(t, "domain:0").value = "api.example.com";
-  field(t, "domain:0").oninput && field(t, "domain:0").oninput();
+  addWebsite(t);
   await settleN();
   await saveBlock(t, "access");
   assert.strictEqual(t.box.puts.length, 1);
   assert.strictEqual(t.box.puts[0].runtime, "box");
   assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com"]);
-  assert.deepStrictEqual(movedLines(t), ["New session now opens on Box, because this project has websites. Host is still one click away."]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
+  const c = hostInfra({}, { tokens: ["grafana-prod"] });
+  await c.box.pfvShow("infra-terraform");
+  edit(c, "access");
+  addWebsite(c);
+  await settleN();
+  await saveBlock(c, "access");
+  assert.deepStrictEqual([c.box.puts[0].runtime, c.box.puts[0].tokens, c.box.puts[0].egress_allow], ["box", ["grafana-prod"], ["api.example.com"]]);
+  assert.deepStrictEqual(movedLines(c), [MOVED_WEBSITES], "its credentials could stay on Host: the website is why it moved");
+});
+
+test("a first credential and a website in one edit of a Host project: it goes to Box, so the keep question does appear", async () => {
+  const t = hostInfra({ keepReply: KEEP_REPLY });
+  await addSandbox(t);
+  assert.strictEqual(t.box.keepPosts.length, 0);
+  addWebsite(t);
+  await settleN();
+  assert.strictEqual(t.box.keepPosts.length, 1);
+  assert.ok(keepPanelOf(t));
+  await keepClick(t, "Save with 2 websites");
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].egress_allow, ["api.example.com", "pypi.org", "files.pythonhosted.org"]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
 });
 
 test("a project that is already Box gets no note, and its save is the normal one", async () => {
-  const t = pickPage({ keepReply: { hosts: [], history: true, truncated: false } });
-  await t.box.pfvShow("infra-terraform");
-  clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "sandbox").click();
-  await settleN();
+  const t = pickPage({ keepReply: NOTHING_TO_KEEP });
+  await addSandbox(t);
   await saveBlock(t, "access");
   assert.strictEqual(t.box.puts[0].runtime, "box");
   assert.deepStrictEqual(movedLines(t), []);
   assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), []);
 });
 
-test("a Host project saved with nothing box-only added stays Host, with no note", async () => {
-  const t = hostInfra();
-  await t.box.pfvShow("infra-terraform");
-  edit(t, "more");
-  pickModel(t, "claude-opus-5");
-  await saveBlock(t, "more");
-  assert.strictEqual(t.box.puts.length, 1);
-  assert.strictEqual(t.box.puts[0].runtime, "host");
-  assert.deepStrictEqual(movedLines(t), []);
+test("a Host project saved with nothing box-only added stays Host, with no note, and its credentials are sent as they are", async () => {
+  for (const doc of [{}, { tokens: ["grafana-prod"] }]) {
+    const t = hostInfra({}, doc);
+    await t.box.pfvShow("infra-terraform");
+    edit(t, "more");
+    pickModel(t, "claude-opus-5");
+    await saveBlock(t, "more");
+    assert.strictEqual(t.box.puts.length, 1);
+    assert.strictEqual(t.box.puts[0].runtime, "host");
+    assert.deepStrictEqual(t.box.puts[0].tokens, doc.tokens);
+    assert.deepStrictEqual(movedLines(t), []);
+  }
 });
 
 test("the server's warnings still show after the moved line, and a refused save shows no moved line", async () => {
-  const t = hostInfra();
+  const t = bareInfra();
   t.box.putReply = { warnings: ["something the server said"] };
-  await t.box.pfvShow("infra-terraform");
-  clickBtn(blockOf(t, "access"), "+ Add access");
-  optBtn(t, "access", "sandbox").click();
-  await settleN();
+  await addSandbox(t);
   await saveBlock(t, "access");
   assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-warn"), [MOVED_CREDS, "something the server said"]);
 
-  const u = hostInfra();
+  const u = bareInfra();
   u.box.putFail = apiErr(400, { error: 'profile "infra-terraform": aws_connections[0] "sandbox" is not defined in aws_connections', field: "aws_connections[0]" });
-  await u.box.pfvShow("infra-terraform");
-  clickBtn(blockOf(u, "access"), "+ Add access");
-  optBtn(u, "access", "sandbox").click();
-  await settleN();
+  await addSandbox(u);
   await saveBlock(u, "access");
   assert.deepStrictEqual(movedLines(u), [], "nothing was saved, so nothing moved");
 });
 
-test("choosing Host for a project the list row does not lock keeps the host question: what a host cannot hold is removed, not moved", async () => {
-  // aws-ops' fixture row carries no host_guardrail, so Host is on; with the server's row it would be off (pfHostLock).
-  const t = pickPage({ keepReply: { hosts: [], history: true, truncated: false } });
-  const asked = recordAsks(t, true);
+test("choosing Host for a Box project that holds credentials: the question names them, and they are kept in the PUT", async () => {
+  const t = pickPage({ keepReply: NOTHING_TO_KEEP }, { context_paths: undefined, egress_allow: undefined });
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "aws-ops" ? Object.assign({}, p, { context_paths: [], egress_allow: [] }) : p));
+  let asked = recordAsks(t, false);
   await t.box.pfvShow("aws-ops");
   edit(t, "folder");
   segBtn(t, "host").click();
+  assert.strictEqual(await clickBtn(blockOf(t, "folder"), "Save as host…"), false);
+  assert.strictEqual(t.box.puts.length, 0, "Cancel saves nothing");
+  assert.strictEqual(asked.length, 1);
+  assert.ok(asked[0].body.includes("Its credentials (" + CLOUD_CREDS + ") come along as the default, not a limit: any program running as you can get them. "), asked[0].body);
+  asked = recordAsks(t, true);
   await clickBtn(blockOf(t, "folder"), "Save as host…");
   assert.strictEqual(asked.length, 1);
   assert.strictEqual(t.box.puts[0].runtime, "host");
-  assert.ok(!("aws_connections" in t.box.puts[0]));
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, CLOUD_DOC.aws_connections);
+  assert.deepStrictEqual(t.box.puts[0].tokens, CLOUD_DOC.tokens);
+  assert.deepStrictEqual(t.box.puts[0].github, CLOUD_DOC.github);
   assert.deepStrictEqual(movedLines(t), []);
+});
+
+// A project that names no tier reads as Host on such an instance: its Folder block already shows Host lit, so there is nothing to pick and
+// nothing asked. Saving that block must not be the way its credential gets onto Host.
+test("no save without the question puts a credential on Host: the Folder block beside a pending first token still sends box", async () => {
+  const t = bareInfra();
+  const asked = recordAsks(t, true);
+  await addToken(t);
+  t.box.pfvOpenRepair("folder");
+  t.box.pfvRender();
+  assert.strictEqual(field(t, "runtime").dataset.value, "host");
+  segBtn(t, "host").click();
+  lastPicker(t).pick("/home/you/work/other");
+  await saveBlock(t, "folder");
+  assert.strictEqual(asked.length, 0);
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.strictEqual(t.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(t.box.puts[0].tokens, ["grafana-prod"]);
+  assert.deepStrictEqual(movedLines(t), [MOVED_CREDS]);
+});
+
+test("Host picked beside a pending first credential: no keep question (the project will have no list), the host question names it, and the PUT keeps it", async () => {
+  const t = pickPage({ keepReply: KEEP_REPLY });
+  await addSandbox(t);
+  assert.strictEqual(t.box.keepPosts.length, 1, "on Box it is asked");
+  t.box.pfvOpenRepair("folder");
+  t.box.pfvRender();
+  segBtn(t, "host").click();
+  await settleN();
+  assert.strictEqual(keepPanelOf(t), undefined, "Host has no list to cut");
+  const asked = recordAsks(t, true);
+  await clickBtn(blockOf(t, "folder"), "Save as host…");
+  await settleN();
+  assert.strictEqual(asked.length, 1);
+  assert.match(asked[0].body, /Its credentials \(AWS sandbox\) come along/);
+  assert.strictEqual(t.box.puts[0].runtime, "host");
+  assert.deepStrictEqual(t.box.puts[0].aws_connections, ["sandbox"]);
+  assert.strictEqual(t.box.puts[0].egress_allow, undefined);
+  assert.deepStrictEqual(movedLines(t), []);
+});
+
+// --- Access on a Host project that holds credentials: the line, and Open on Box instead (design H3) -----------------------------------
+const HOST_CREDS_LINE = "This project opens on Host. There its credentials are the default, not a limit: any program running as you can get them.";
+const OPEN_ON_BOX = "Open on Box instead";
+// As the user sees them: in edit they are hidden while the form's save would not leave a credential on Host.
+const lineNode = (t) => byCls(t.els["pfv-in"], "pfv-tnote").find((n) => n.textContent === HOST_CREDS_LINE && !n.hidden);
+const boxBtn = (t) => byText(t.els["pfv-in"], "button", OPEN_ON_BOX).find((n) => !n.hidden);
+const withToken = (over, doc) => hostInfra(over, Object.assign({ tokens: ["grafana-prod"] }, doc));
+
+test("Access of a Host project with a credential says what Host means for it, after the rows, then Open on Box instead", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  const line = lineNode(t);
+  assert.ok(line, "the line is there");
+  assert.strictEqual(line.parent.parent, blockOf(t, "access"));
+  const kids = line.parent.children;
+  assert.ok(hasCls("pfv-arows")(kids[0]), "the rows come first");
+  assert.strictEqual(kids.indexOf(line), 1);
+  assert.strictEqual(kids[2], boxBtn(t));
+  assert.strictEqual(kids[3].textContent, "+ Add access");
+  assert.ok(!boxBtn(t).disabled);
+  assert.strictEqual(t.run("PFC_HOST_CREDS_LINE"), HOST_CREDS_LINE);
+});
+
+test("the line and the button are only for Host and a credential: not on Box, not without one, not where Host is not what New session opens on", async () => {
+  const cases = [
+    ["a Box project with credentials", cloudPage(), "aws-ops"],
+    ["a Host project with none", hostInfra(), "infra-terraform"],
+    ["a project that names no tier, with none", bareInfra(), "infra-terraform"],
+  ];
+  // Its Host run would drop a box-only setting, so New session opens it on Box: "opens on Host" would be false.
+  const drops = withToken();
+  drops.box.profiles = drops.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_drops: ["DOCKER_HOST (box only)"] }) : p));
+  cases.push(["a Host project New session opens on Box", drops, "infra-terraform"]);
+  for (const [what, t, name] of cases) {
+    await t.box.pfvShow(name);
+    assert.strictEqual(lineNode(t), undefined, what);
+    assert.strictEqual(boxBtn(t), undefined, what);
+    edit(t, "access");
+    assert.strictEqual(lineNode(t), undefined, what + ", in edit");
+    assert.strictEqual(boxBtn(t), undefined, what + ", in edit");
+  }
+});
+
+test("a connection, a GitHub binding or an old-style AWS setting brings the line as a token does", async () => {
+  for (const creds of [{ aws_connections: ["sandbox"] }, { github: CLOUD_DOC.github }, { aws: { source_profile: "s", region: "eu-west-1", label: "old-aws" } }]) {
+    const t = hostInfra({}, creds);
+    await t.box.pfvShow("infra-terraform");
+    assert.ok(lineNode(t) && boxBtn(t), JSON.stringify(creds));
+  }
+});
+
+test("Access in edit has the line and the button after the rows and the website switch, as the read view does; the button is off while any block is open, changed or not, and says so", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  const line = lineNode(t);
+  assert.ok(line);
+  const kids = line.parent.children;
+  assert.ok(kids.indexOf(line) > kids.findIndex(hasCls("pfv-rows")), "after the rows");
+  // They come and go with what is typed and ticked above them, so nothing the pointer is on may be under them.
+  assert.strictEqual(kids.indexOf(line), kids.findIndex(hasCls("pfv-check")) + 1, "and after the website switch");
+  assert.strictEqual(kids[kids.indexOf(line) + 1], boxBtn(t));
+  assert.ok(hasCls("pfv-addwrap")(kids[kids.indexOf(line) + 2]), "then + Add access");
+  assert.strictEqual(boxBtn(t).disabled, true);
+  assert.strictEqual(boxBtn(t).title, "Save or discard the open block first");
+  clickBtn(blockOf(t, "access"), "Cancel");
+  assert.strictEqual(boxBtn(t).disabled, false, "closed again: on again");
+  assert.strictEqual(boxBtn(t).title || "", "");
+  // Another block open: the button in the read view is off too, and a click that got through anyway drops nothing.
+  edit(t, "more");
+  pickModel(t, "claude-opus-5");
+  assert.strictEqual(boxBtn(t).disabled, true);
+  assert.strictEqual(await t.box.pfcOpenOnBox(boxBtn(t)), false);
+  assert.strictEqual(t.box.puts.length, 0);
+  assert.strictEqual(t.run("pfvState").pending, true, "the unsaved edit is still there");
+});
+
+test("Open on Box instead sends the stored project with runtime box and nothing else changed, then shows what was saved", async () => {
+  const t = withToken({}, { default_cwd: "/home/you/work/infra", options: { model: "claude-opus-5-5" }, env: { A: "1" } });
+  const asked = recordAsks(t, true);
+  await t.box.pfvShow("infra-terraform");
+  const stored = JSON.parse(JSON.stringify(t.box.docs["infra-terraform"]));
+  t.box.rowFor = (d) => Object.assign({}, PROFILES[2], { name: d.name, runtime: d.runtime, tokens: d.tokens, network: "allowlist" });
+  assert.strictEqual(await boxBtn(t).click(), true);
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual(t.box.puts[0], Object.assign({}, stored, { runtime: "box", rev: "r2", schema: "sch-1" }));
+  assert.strictEqual(asked.length, 0, "the way to the safer tier asks nothing");
+  assert.strictEqual(t.run("pfvState").doc.runtime, "box");
+  assert.strictEqual(texts(blockOf(t, "folder"), "pfv-sub")[0], "New session opens on: Box · in place (automatic)");
+  assert.strictEqual(lineNode(t), undefined);
+  assert.strictEqual(boxBtn(t), undefined);
+  assert.deepStrictEqual(movedLines(t), [], "the user asked for Box: no line to explain it");
+  assert.ok(byCls(blockOf(t, "access"), "pfv-saved").some((n) => !n.hidden), "Saved, in the block it was pressed in");
+  assert.strictEqual(Node.focused, t.run("pfvRefs").edit.access, "the pressed button is gone: focus goes to the block's Edit");
+});
+
+test("Open on Box instead, refused: the sentence at the top, the project and its line as they were, and the button works again", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  t.box.putFail = apiErr(400, { error: 'profile "infra-terraform": something the server invented' });
+  assert.strictEqual(await boxBtn(t).click(), false);
+  assert.strictEqual(texts(t.els["pfv-in"], "pfv-err").length, 1);
+  assert.strictEqual(t.run("pfvState").doc.runtime, "host");
+  assert.ok(lineNode(t));
+  t.box.putFail = null;
+  assert.strictEqual(await boxBtn(t).click(), true);
+  assert.strictEqual(t.box.puts[t.box.puts.length - 1].runtime, "box");
+  assert.deepStrictEqual(texts(t.els["pfv-in"], "pfv-err"), []);
+});
+
+test("Open on Box instead over a project changed elsewhere writes nothing over it: it says so and shows what is stored now", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  t.box.docs["infra-terraform"] = Object.assign({}, t.box.docs["infra-terraform"], { tokens: ["grafana-prod", "k8s-ro"], rev: "r9" });
+  t.box.putFail = apiErr(409, { error: "the profile changed", code: "profile_changed" });
+  assert.strictEqual(await boxBtn(t).click(), false);
+  assert.strictEqual(texts(t.els["pfv-in"], "pfv-err").length, 1);
+  assert.strictEqual(t.run("pfvState").doc.rev, "r9", "the page holds what is stored now, so the next press is not refused for this one");
+  t.box.putFail = null;
+  assert.strictEqual(await boxBtn(t).click(), true);
+  assert.deepStrictEqual(t.box.puts[t.box.puts.length - 1].tokens, ["grafana-prod", "k8s-ro"]);
+});
+
+test("one press at a time, and no edit opens over it: a second press and Edit while it is out do nothing", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const real = t.box.api;
+  t.box.api = async (p, o) => { if (o && o.method === "PUT") await gate; return real(p, o); };
+  const first = boxBtn(t).click();
+  assert.strictEqual(await t.box.pfcOpenOnBox(boxBtn(t)), false);
+  assert.strictEqual(t.box.pfvOpenBlock("more"), false);
+  assert.deepStrictEqual(Object.keys(t.run("pfvState").edits), [], "no block opens under a save that redraws the page");
+  release();
+  assert.strictEqual(await first, true);
+  assert.strictEqual(t.box.puts.length, 1);
+});
+
+test("no button where the tier is not the user's to change here, or there is no box: config.json's project, Desk, no Docker; the line stays", async () => {
+  const conf = page({ profiles: PROFILES.map((p) => (p.name === "claude" ? Object.assign({}, p, { tokens: ["grafana-prod"] }) : p)) });
+  conf.box.docs.claude = Object.assign({}, DOCS.claude, { tokens: ["grafana-prod"] });
+  await conf.box.pfvShow("claude");
+  assert.ok(lineNode(conf), "config.json's project opens on Host as well");
+  assert.strictEqual(boxBtn(conf), undefined);
+  const desk = page({ profiles: PROFILES.concat([view("desk", { desk: true, source: "builtin", editable: true, runtime: "host", tokens: ["grafana-prod"], locked: ["runtime", "default_cwd"] })]) });
+  desk.box.docs.desk = { name: "desk", bin: "claude", runtime: "host", tokens: ["grafana-prod"], rev: "r7" };
+  await desk.box.pfvShow("desk");
+  assert.ok(lineNode(desk));
+  assert.strictEqual(boxBtn(desk), undefined, "Desk's tier is fixed");
+  const none = withToken({ boxRuntime: "", boxUnavailableReason: "Docker is not installed" });
+  await none.box.pfvShow("infra-terraform");
+  assert.ok(lineNode(none));
+  assert.strictEqual(boxBtn(none), undefined, "there is no Box to open it on");
+});
+
+// --- leftover keys beside the token (design 2026-12-30, Part 3; pfv-leftover.js has the words and when it asks) ----------------------
+const LEFT = { found: [{ name: "GRAFANA_TOKEN", file: "~/.zshrc", path: "/home/you/.zshrc", line: 12 }], server: [], unread: [], capped: false };
+const LEFT_TEXT = "GRAFANA_TOKEN is also set in ~/.zshrc:12. Delete that line to use only this one.";
+const leftNodes = (t) => byCls(t.els["pfv-in"], "pfv-leftover").filter((n) => n.children.length > 0);
+const leftText = (t) => texts(t.els["pfv-in"], "pfv-leftover").join("");
+const withLeftover = (over, doc) => {
+  const t = withToken(Object.assign({ copyPath: (p) => { t.box.copied.push(p); } }, over), doc);
+  t.box.leftovers = () => LEFT;
+  return t;
+};
+
+test("Access of a Host project names the file that still sets its key, under the token and before the Host line", async () => {
+  const t = withLeftover({}, { tokens: ["grafana-prod", "k8s-ro"] });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.deepStrictEqual(t.box.loGets, ["/api/profiles/infra-terraform/leftovers"]);
+  assert.strictEqual(leftNodes(t).length, 1);
+  const node = leftNodes(t)[0];
+  // In the Tokens row, after its names; the rows come before the Host line.
+  const row = node.parent.parent;
+  assert.strictEqual(texts(row, "pfv-ak")[0], "Tokens");
+  assert.strictEqual(node.parent.children[node.parent.children.length - 1], node);
+  assert.strictEqual(node.parent.children.length, 3);
+  const kids = lineNode(t).parent.children;
+  assert.ok(kids.indexOf(row.parent) >= 0 && kids.indexOf(row.parent) < kids.indexOf(lineNode(t)));
+  assert.strictEqual(texts(node, "pfv-hint")[0], LEFT_TEXT + "Copy");
+  clickBtn(node, "Copy");
+  assert.deepStrictEqual(t.box.copied, ["/home/you/.zshrc:12"]);
+});
+
+test("Access in edit has the lines right after the last token row, before the folders and the Host line", async () => {
+  const t = withLeftover({}, { tokens: ["grafana-prod", "k8s-ro"] });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  edit(t, "access");
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "folder" }) !== false, true);
+  assert.strictEqual(leftNodes(t).length, 1);
+  const list = byCls(blockOf(t, "access"), "pfv-rows")[0].children;
+  const at = list.indexOf(leftNodes(t)[0]);
+  assert.deepStrictEqual(list.map((n) => (hasCls("pfv-leftover")(n) ? "leftover" : texts(n, "pfv-k")[0])), ["Token", "Token", "leftover", "Folder"]);
+  assert.strictEqual(at, 2);
+  const kids = byCls(blockOf(t, "access"), "pfv-rows")[0].parent.children;
+  assert.ok(kids.indexOf(byCls(blockOf(t, "access"), "pfv-rows")[0]) < kids.indexOf(lineNode(t)));
+  assert.strictEqual(t.box.loGets.length, 1, "neither opening the block nor a repaint of it asks again");
+});
+
+test("it asks once while the project stays on screen and again when it is shown anew; a Box project is never asked about", async () => {
+  const t = withLeftover();
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  t.box.pfvRender();
+  t.box.pfvRender();
+  assert.strictEqual(t.box.loGets.length, 1);
+  assert.match(leftText(t), /also set in/);
+  // Shown again with nothing changed, so nothing is redrawn: the key is gone, and so is its line.
+  t.box.leftovers = () => ({ found: [], server: [], unread: [], capped: false });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 2);
+  assert.strictEqual(leftNodes(t).length, 0);
+  await t.box.pfvShow("aws-ops");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 2, "a Box project with tokens");
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(t.box.loGets.length, 3);
+});
+
+test("a leftover answer for the project the user left is not drawn on the one now on screen", async () => {
+  const t = withLeftover();
+  let release;
+  t.box.leftovers = () => new Promise((r) => { release = () => r(LEFT); });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  const left = byCls(t.els["pfv-in"], "pfv-leftover")[0];
+  assert.ok(left, "the first project's place for the lines");
+  await t.box.pfvShow("aws-ops");
+  release();
+  await settleN();
+  assert.strictEqual(left.children.length, 0, "the answer is dropped, not drawn where nobody sees it");
+  assert.strictEqual(leftNodes(t).length, 0);
+  assert.doesNotMatch(t.els["pfv-in"].textContent, /also set in/);
+});
+
+test("Open on Box instead takes the leftover lines away with the Host line", async () => {
+  const t = withLeftover();
+  t.box.rowFor = (d) => Object.assign({}, PROFILES[2], { name: d.name, runtime: d.runtime, tokens: d.tokens, network: "allowlist" });
+  await t.box.pfvShow("infra-terraform");
+  await settleN();
+  assert.strictEqual(leftNodes(t).length, 1);
+  assert.strictEqual(await boxBtn(t).click(), true);
+  assert.strictEqual(leftNodes(t).length, 0);
+  assert.strictEqual(t.box.loGets.length, 1);
+});
+
+// The switch under the rows says what a box's list does; a project that stays on Host has no list and no box, so it says that instead.
+const NET_BOX = "Private, tailnet and host addresses stay blocked either way.";
+const NET_BOX_ON = "The agent could then send this project's credentials to any website. Every host it contacts is logged in Activity.";
+const NET_HOST = "Host limits no website. Ticking this makes New session open on Box.";
+const NET_HOST_ON = "Host limits no website. Saving this makes New session open on Box.";
+const netLines = (t) => texts(blockOf(t, "access"), "pfv-check-d").concat(texts(blockOf(t, "access"), "pfv-consq"));
+const withDrops = (t) => {
+  t.box.profiles = t.box.profiles.map((p) => (p.name === "infra-terraform" ? Object.assign({}, p, { host_drops: ["DOCKER_HOST (box only)"] }) : p));
+  return t;
+};
+
+test("Allow any public website on a project that stays on Host: one line says Host limits none and what the tick does, and the save does it", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.deepStrictEqual(netLines(t), [NET_HOST]);
+  tick(t, "egress_open", true);
+  assert.deepStrictEqual(netLines(t), [NET_HOST_ON], "no claim that a tick opens what is open already");
+  await saveBlock(t, "access");
+  assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].egress_open], ["box", true], "what the line said");
+  assert.deepStrictEqual(movedLines(t), [MOVED_WEBSITES]);
+  // Without a credential it is the same: Host limits none.
+  const bare = hostInfra();
+  await bare.box.pfvShow("infra-terraform");
+  edit(bare, "access");
+  assert.deepStrictEqual(netLines(bare), [NET_HOST]);
+});
+
+test("Allow any public website keeps a box's words where a box is what New session opens: a Box project, and one something keeps off Host", async () => {
+  for (const [t, name] of [[cloudPage(), "aws-ops"], [withDrops(withToken()), "infra-terraform"]]) {
+    await t.box.pfvShow(name);
+    edit(t, "access");
+    tick(t, "egress_open", true);
+    assert.deepStrictEqual(netLines(t), [NET_BOX, NET_BOX_ON], name);
+  }
+});
+
+test("Access in edit follows the credentials in the form: the line comes with the first one, before Save, and goes with the last", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.strictEqual(lineNode(t), undefined, "none yet");
+  clickBtn(blockOf(t, "access"), "Cancel");
+  await addToken(t);
+  assert.ok(lineNode(t), "said before Save");
+  assert.match(rowFor(t, "access", "Token", "grafana-prod").textContent, /For grafana\.acme\.example\.com/, "in the row's words too");
+  assert.strictEqual(boxBtn(t).disabled, true, "the button waits for the form");
+  assert.strictEqual(t.box.puts.length, 0);
+  byText(rowFor(t, "access", "Token", "grafana-prod"), "button", "Remove")[0].click();
+  assert.strictEqual(lineNode(t), undefined, "the form holds none again");
+  // One that holds a credential, with its removal pending.
+  const held = withToken();
+  await held.box.pfvShow("infra-terraform");
+  edit(held, "access");
+  assert.ok(lineNode(held));
+  byText(rowFor(held, "access", "Token", "grafana-prod"), "button", "Remove")[0].click();
+  assert.strictEqual(lineNode(held), undefined);
+  // The first credential of a project that names no tier moves it to Box: "opens on Host" would be false.
+  const bare = bareInfra();
+  await addToken(bare);
+  assert.strictEqual(lineNode(bare), undefined);
+  assert.strictEqual(boxBtn(bare), undefined);
+});
+
+test("typing a GitHub owner into a Host project shows the line at once, and clearing it takes the line away; the input is never drawn again", async () => {
+  const t = hostInfra();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.strictEqual(t.box.pfvAddRow("access", { kind: "github", login: "app:acme-app" }), true);
+  const owner = field(t, "gh:0:owner"), repos = field(t, "gh:0:repos");
+  assert.strictEqual(lineNode(t), undefined, "a blank row is no credential");
+  typeInto(repos, "payments-api");
+  assert.strictEqual(lineNode(t), undefined, "nor is one that names nobody");
+  typeInto(owner, "c");
+  assert.ok(lineNode(t), "with the first letter");
+  assert.strictEqual(boxBtn(t).disabled, true);
+  typeInto(owner, "culiops");
+  assert.ok(lineNode(t));
+  typeInto(owner, "");
+  assert.strictEqual(lineNode(t), undefined);
+  assert.strictEqual(boxBtn(t), undefined);
+  assert.strictEqual(field(t, "gh:0:owner"), owner, "the same input, so the caret stays where it is");
+  // The first credential of a project that names no tier moves it to Box.
+  const bare = bareInfra();
+  await bare.box.pfvShow("infra-terraform");
+  edit(bare, "access");
+  assert.strictEqual(bare.box.pfvAddRow("access", { kind: "github", login: "app:acme-app" }), true);
+  typeInto(field(bare, "gh:0:owner"), "culiops");
+  assert.strictEqual(lineNode(bare), undefined);
+});
+
+test("the line goes while the same form holds what its save takes to Box, a website, a folder or the network switch, and comes back with it gone", async () => {
+  const t = withToken();
+  await t.box.pfvShow("infra-terraform");
+  edit(t, "access");
+  assert.ok(lineNode(t));
+  for (const [what, key] of [[{ kind: "domain" }, "domain:0"], [{ kind: "folder" }, "folder:0"]]) {
+    assert.strictEqual(t.box.pfvAddRow("access", what), true);
+    const input = field(t, key);
+    assert.ok(lineNode(t), key + ": a blank row is sent as nothing");
+    typeInto(input, what.kind === "folder" ? "/home/you/docs" : "api.example.com");
+    assert.strictEqual(lineNode(t), undefined, key);
+    assert.strictEqual(boxBtn(t), undefined, key);
+    assert.strictEqual(field(t, key), input, "not drawn again");
+    typeInto(input, "");
+    assert.ok(lineNode(t) && boxBtn(t), key + " cleared");
+  }
+  tick(t, "egress_open", true);
+  assert.strictEqual(lineNode(t), undefined);
+  tick(t, "egress_open", false);
+  assert.ok(lineNode(t));
+});
+
+test("a project saved as Host that something else keeps on Box is asked with its first credential: its box gets a list", async () => {
+  const t = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
+  await addSandbox(t);
+  assert.strictEqual(t.box.keepPosts.length, 1);
+  assert.ok(keepPanelOf(t));
+  await keepClick(t, "Save with 2 websites");
+  assert.strictEqual(t.box.puts.length, 1);
+  assert.deepStrictEqual([t.box.puts[0].runtime, t.box.puts[0].egress_allow], ["box", ["pypi.org", "files.pythonhosted.org"]], "websites need Box named");
+  assert.deepStrictEqual(movedLines(t), [], "New session opened it on Box before this save as well");
+  // The same with a website added by hand.
+  const h = withDrops(withToken());
+  await h.box.pfvShow("infra-terraform");
+  edit(h, "access");
+  addWebsite(h);
+  await saveBlock(h, "access");
+  assert.strictEqual(h.box.puts[0].runtime, "box");
+  assert.deepStrictEqual(movedLines(h), []);
+  // Without them nothing needs the tier changed.
+  const w = withDrops(hostInfra({ keepReply: KEEP_REPLY }));
+  await addSandbox(w);
+  await keepClick(w, "Save without them");
+  assert.deepStrictEqual([w.box.puts[0].runtime, w.box.puts[0].egress_allow, w.box.puts[0].aws_connections], ["host", undefined, ["sandbox"]]);
+  assert.deepStrictEqual(movedLines(w), []);
+});
+
+test("Websites of a Host project claims no list: the same words with credentials and without", async () => {
+  const line = async (t) => {
+    await t.box.pfvShow("infra-terraform");
+    const row = byCls(blockOf(t, "access"), "pfv-arow").find((r) => texts(r, "pfv-ak")[0] === "Websites");
+    return texts(row, "pfv-aval")[0];
+  };
+  assert.strictEqual(await line(withToken()), "Any public website");
+  assert.strictEqual(await line(hostInfra()), "Any public website");
+  // Its first credential still moves this one to Box, where the list starts.
+  assert.strictEqual(await line(bareInfra()), "Any public website (a list starts once it holds credentials)");
 });
 
 
@@ -9436,7 +10005,7 @@ test("Duplicate: what apps may also read is among what the copy gets, in the pag
   typeName(t, "aws-ops-copy");
   await btn(t, "Create copy").click();
   assert.deepStrictEqual(t.box.posts[0].github.app_permissions, { vulnerability_alerts: "read" });
-  // A project without it, and a copy that runs on this machine: no such line.
+  // A project without it has no such line; a copy that runs on this machine keeps the binding, so it has it too.
   const none = cloudPage();
   await none.box.pfvShow("aws-ops");
   await dupFromMenu(none);
@@ -9446,7 +10015,7 @@ test("Duplicate: what apps may also read is among what the copy gets, in the pag
   await dupFromMenu(host);
   assert.match(rootOf(host).textContent, /Apps may also read/);
   pickTier(host, "host");
-  assert.doesNotMatch(rootOf(host).textContent, /Apps may also read/);
+  assert.match(rootOf(host).textContent, /Apps may also read/);
 });
 
 test("what apps may also read, taken away by itself, asks for no new box", async () => {

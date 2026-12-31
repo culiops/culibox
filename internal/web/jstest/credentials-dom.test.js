@@ -3371,6 +3371,24 @@ const USE_PROFILES = [
 ];
 const USE_DOC = { name: "p-box", rev: "rev1", schema: "sch1", runtime: "box", bin: "claude", aws_connections: ["other"], github: { owners: [] } };
 
+// A Host project's tokens reach the agent with no box: the empty Tokens card does not speak of one.
+test("the empty Tokens card says the agent gets a token, on Box or Host", () => {
+  const { box } = page();
+  const text = box.credTokensEmpty().textContent;
+  assert.match(text, /, and the agent gets it as an environment variable\.$/);
+});
+
+test("the line under Use in project offers no write window on a computer without boxes", () => {
+  const entry = { name: "sandbox", account_id: "123456789012", role_arn: "arn:aws:iam::123456789012:role/reader", elevate: { role_arn: "arn:aws:iam::123456789012:role/writer" } };
+  for (const [meta, runtime, offered] of [[true, "", false], [true, "runc", true], [false, "", true]]) {
+    const { box } = page();
+    const ctx = vm.createContext(box);
+    for (const f of ["tier.js", "profileform.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+    new vm.Script("var metaLoaded = " + meta + "; var boxRuntime = " + JSON.stringify(runtime) + ";").runInContext(ctx);
+    assert.strictEqual(box.credUseLine(entry, "p1").includes("write windows on request"), offered, meta + " " + runtime);
+  }
+});
+
 // A page with the profile page's globals the Use panel calls: the revision/schema helpers (profileform.js, the real ones), the
 // page's schema pin, the save path (cdSendProfile goes through the page's api, so p.calls sees it) and the two list refreshes.
 function usePage(opts, entries, replies) {
@@ -4165,25 +4183,74 @@ test("Sign in: in a narrow card the in-place panel goes where a full paint puts 
   assert.deepStrictEqual(order(card()), inPlace, "a full paint draws the same order");
 });
 
-// --- #414 Task 10: a Host project takes the connection and moves to Box in the same PUT ---------------------------------------------
+// --- a project saved as Host takes the connection and stays there; one that names no tier moves to Box in the same PUT (#414, changed) --
 
 const HOST_DOC = { name: "p-host", rev: "rev1", schema: "sch1", runtime: "host", bin: "claude" };
-
-test("Use in project: a Host project is offered, and Add saves it with runtime box in that one PUT and says why it moved", async () => {
-  const p = usePage({}, null, { list: USE_PROFILES, doc: HOST_DOC });
+// useAdd: pick p-host (its list row reads Host) and add sandbox to it; doc is what the server has stored for it.
+async function useAdd(doc, keep, list) {
+  const p = usePage({}, null, { list: list || USE_PROFILES, doc });
   const base = p.box.reply;
-  p.box.reply = (pth, opt) => (/\/keep-hosts$/.test(pth) ? { hosts: [], history: true, truncated: false } : base(pth, opt));
+  p.keepAsks = 0;
+  p.box.reply = (pth, opt) => {
+    if (!/\/keep-hosts$/.test(pth)) return base(pth, opt);
+    p.keepAsks++;
+    return keep || { hosts: [], history: true, truncated: false };
+  };
   useBtn(p).onclick();
   await settle();
   const opt = usePanel(p).querySelectorAll("option").find((o) => o.textContent === "p-host");
   assert.ok(opt && !opt.disabled, "p-host can be picked");
   choose(p, "p-host");
   await settle();
-  panelBtn(p, "Add to project").onclick();
+  const add = panelBtn(p, "Add to project");
+  if (add && !add.disabled) { add.onclick(); await settle(); }
+  return p;
+}
+const usePuts = (p) => p.calls.filter((c) => c.method === "PUT");
+
+test("Use in project: a project saved as Host keeps it on Host: one PUT, no keep question, and the line says what Host means for it", async () => {
+  const p = await useAdd(HOST_DOC, { hosts: [{ host: "pypi.org", count: 3 }], history: true, truncated: false });
+  assert.strictEqual(p.keepAsks, 0, "Host has no list to cut");
+  assert.strictEqual(usePuts(p).length, 1);
+  assert.deepStrictEqual(usePuts(p)[0].body, { name: "p-host", rev: "rev1", schema: "sch-page", runtime: "host", bin: "claude", aws_connections: ["sandbox"] });
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host. p-host opens on Host, where credentials are the default, not a limit."), usePanel(p).textContent);
+  assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent));
+});
+
+test("Use in project: a Host project New session opens on Box anyway is not said to open on Host", async () => {
+  const p = await useAdd(HOST_DOC, null, USE_PROFILES.map((x) => (x.name === "p-host" ? Object.assign({}, x, { host_drops: ["DOCKER_HOST (box only)"] }) : x)));
+  assert.strictEqual(usePuts(p)[0].body.runtime, "host");
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host."));
+  assert.ok(!/opens on Host/.test(usePanel(p).textContent));
+});
+
+test("Use in project: a Host project something keeps on Box is asked which websites to keep, and the ones kept are saved with Box", async () => {
+  const drops = USE_PROFILES.map((x) => (x.name === "p-host" ? Object.assign({}, x, { host_drops: ["DOCKER_HOST (box only)"] }) : x));
+  const keep = { hosts: [{ host: "pypi.org", count: 3 }], history: true, truncated: false };
+  const p = await useAdd(HOST_DOC, keep, drops);
+  assert.strictEqual(p.keepAsks, 1, "its box gets a list with this credential");
+  assert.strictEqual(usePuts(p).length, 0);
+  panelBtn(p, "Save with 1 website").onclick();
   await settle();
-  const puts = p.calls.filter((c) => c.method === "PUT");
+  assert.strictEqual(usePuts(p).length, 1);
+  assert.deepStrictEqual([usePuts(p)[0].body.runtime, usePuts(p)[0].body.egress_allow], ["box", ["pypi.org"]]);
+  assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host."));
+  assert.ok(!/New session now opens on Box/.test(usePanel(p).textContent), "it opened there before this save as well");
+  const w = await useAdd(HOST_DOC, keep, drops);
+  panelBtn(w, "Save without them").onclick();
+  await settle();
+  assert.deepStrictEqual([usePuts(w)[0].body.runtime, usePuts(w)[0].body.egress_allow], ["host", undefined]);
+});
+
+test("Use in project: a project that names no tier (its row reads Host) is saved with runtime box in that one PUT, and the line says why it moved", async () => {
+  const bare = Object.assign({}, HOST_DOC);
+  delete bare.runtime;
+  const p = await useAdd(bare);
+  const puts = usePuts(p);
+  assert.strictEqual(p.keepAsks, 1, "its box is about to get a list, so its websites are asked about");
   assert.strictEqual(puts.length, 1);
   assert.deepStrictEqual(puts[0].body, { name: "p-host", rev: "rev1", schema: "sch-page", runtime: "box", bin: "claude", aws_connections: ["sandbox"] });
+  assert.ok(!/opens on Host, where/.test(usePanel(p).textContent));
   assert.ok(usePanel(p).textContent.includes("Added sandbox to p-host. New session now opens on Box, because this project holds credentials. Host is still one click away."));
 });
 

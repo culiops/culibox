@@ -147,7 +147,7 @@ func TestSpawnLeftOutOutOfScope(t *testing.T) {
 		}
 	})
 	t.Run("host runtime", func(t *testing.T) {
-		h := newHostFlagHarness(t, true, nil, "mcp-grafana")
+		h := newHostFlagHarness(t, nil, "mcp-grafana")
 		b := &fakeBundles{flags: bundleFlags, smcpServers: refusedServers()}
 		h.m.SetBundles(b)
 		spawnHostFlags(t, h)

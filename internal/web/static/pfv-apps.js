@@ -150,9 +150,10 @@ function pfappAgain(project) {
 const pfappProject = (name) => (typeof profiles !== "undefined" && Array.isArray(profiles) ? profiles : []).find((p) => p && p.name === name) || null;
 
 // pfappProjectMoved: a press of an app changed the project itself: what the page or the phone's editor holds of it is read again, or its next Save
-// would be refused, and so are the cards. An editor that holds changes is left as it is: its Save says that the project changed.
+// would be refused, and so are the cards. An editor that holds changes is left as it is, also one opened while the read is out: its Save says
+// that the project changed.
 async function pfappProjectMoved(name) {
-  if (pfappDesk() && pfvState.name === name && !pfvState.openBlock) await pfvReload();
+  if (pfappDesk() && pfvState.name === name && !pfvState.openBlock) await pfvReload(true);
   else {
     if (typeof refreshProfilesQuiet === "function") await refreshProfilesQuiet();
     const clean = () => !pfappDesk() && pfappShowing(name) && typeof pfFormIsDirty === "function" && !pfFormIsDirty();

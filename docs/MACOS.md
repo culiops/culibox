@@ -551,9 +551,17 @@ broker serves that one session on a unix socket at
 A unix socket path is capped at 103 bytes on macOS (107 on Linux). With the
 default data directory the path is far shorter; a long custom data directory
 makes the Host start fail with the path and the cap in the message, and you
-shorten the directory. The helpers need `node` on the session's PATH (a
-Homebrew `node` counts when `/opt/homebrew/bin` is on the PATH the session
-gets); without it the session starts without its bindings and says why.
+shorten the directory. The helpers need no `node`: they run the `culibox`
+program, also under the LaunchAgent.
+
+[`culibox env`](STATIC-TOKENS.md#in-a-script-without-a-session) has one more
+socket, `<data directory>/broker/cli/s`, under the same 103-byte cap. Values
+from the store come through CuliBox, which holds the Keychain key, as for
+sessions. Without a box layer (no colima or Docker), the broker runs for Host
+sessions and `culibox env` only and opens no TCP port. The page's AWS sign-in
+works there. The page offers no write window there, and a request for one
+through the API is refused: write windows need boxes.
+
 When a Host session uses this machine's login for a kind (GitHub or AWS),
 CuliBox sets and strips nothing for that kind. So `osxkeychain`, a
 Keychain-backed `gh` and your `~/.aws` (SSO cache included) apply. What a
@@ -573,7 +581,9 @@ with the default its Host lines show), pick "your login" for the kind, or send
 remotes over HTTPS through the binding, so a push that relies on an SSH key
 needs "your login" too.
 Bindings on Host, and your own login on Host, have not been verified on a
-Mac yet (see the Mac test guide, sections 31 and 47).
+Mac yet (see the Mac test guide, sections 31 and 47). `culibox env`, the
+helpers without `node` and the broker without a box layer have not been
+verified on a Mac either.
 
 ### In-place guard
 
@@ -862,10 +872,10 @@ Check that what `ls` prints is the instance you mean to remove, and not one you 
 
 If you start CuliBox by hand, press Ctrl-C in its terminal. `culibox service status` exits 3 when there is no service, even while a `culibox serve` you started by hand still runs, so check the processes instead:
 
-    pgrep -u "$(id -u)" -x culibox
+    pgrep -u "$(id -u)" -fl culibox
     pgrep -u "$(id -u)" -x abduco
 
-Both should print nothing for your instance. A `culibox` line is a CuliBox still running (check that it is not one you keep, then stop it). An `abduco` line is a session still alive (go back to the start of this step); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do by hand what `uninstall` does, again only for your instance's LaunchAgent:
+Both should print nothing for your instance. The first command also lists other programs that only have `culibox` in their command line, such as an `abduco` or an editor: those are not a CuliBox. Where the program itself is `culibox`, read what follows it. `culibox serve`, or `culibox` with only flags, is a CuliBox still running (check that it is not one you keep, then stop it). `culibox host-helper …` is not: it belongs to an open Host session (an `agentbox-env` command, a `gh` call, a token MCP server), so go back to the start of this step and end that session. Any other word, such as `box setup`, `clone fetch` or `upgrade`, is a command still at work: let it finish. An `abduco` line is a session still alive (go back to the start of this step); another instance's sessions and another program of yours called `abduco` also show up. If the `culibox` binary is already gone, do by hand what `uninstall` does, again only for your instance's LaunchAgent:
 
     launchctl bootout gui/$(id -u)/dev.culiops.culibox
     rm ~/Library/LaunchAgents/dev.culiops.culibox.plist

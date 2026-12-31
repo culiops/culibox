@@ -7,17 +7,24 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/culiops/culibox/internal/abduco"
 	"github.com/culiops/culibox/internal/account"
+	"github.com/culiops/culibox/internal/awsprobe"
 	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/broker"
+	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/desk"
 	"github.com/culiops/culibox/internal/launcher"
+	"github.com/culiops/culibox/internal/secrets"
 	"github.com/culiops/culibox/internal/secretstore"
 	"github.com/culiops/culibox/internal/session"
 )
@@ -2050,5 +2057,82 @@ func TestUseSavedToken(t *testing.T) {
 	(&API{Sessions: svc}).handleSession(rec, req)
 	if rec.Code != http.StatusForbidden || svc.savedTokenID != "" {
 		t.Fatalf("another origin: %d", rec.Code)
+	}
+}
+
+// ackBroker is what a Host start of a project with a token asks of the broker.
+// Any other method would panic: it is not expected here.
+type ackBroker struct {
+	session.BrokerHooks
+	dir string
+}
+
+func (ackBroker) NewNonce() string            { return "nonce" }
+func (ackBroker) Token(string, string) string { return "session-token" }
+func (b ackBroker) HostFor(string, config.Bindings, map[string]awsprobe.Result, string) ([]string, string, error) {
+	return []string{"AGENTBOX_DIR=" + b.dir}, b.dir, nil
+}
+func (ackBroker) HostStripEnv(config.Bindings, bool) []string         { return nil }
+func (ackBroker) ReleaseHost(string, bool)                            {}
+func (ackBroker) SetBaseNotify(func(string, string, awsprobe.Result)) {}
+func (ackBroker) Forget(string)                                       {}
+
+// hostAckRows keeps the host_bindings_ack rows.
+type hostAckRows struct {
+	session.SpawnAudit
+	mu   sync.Mutex
+	rows []session.HostAckRecord
+}
+
+// The project sets a PATH, so a spawn_env row is written too.
+func (*hostAckRows) RecordSpawnEnv(session.SpawnEnvRecord) error { return nil }
+
+func (a *hostAckRows) RecordHostAck(r session.HostAckRecord) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rows = append(a.rows, r)
+	return nil
+}
+
+// H2 (changes #414): a project saved as Host with a token starts from a request
+// that names no tier and carries no acknowledgement (an API client, one click),
+// and is audited as saved.
+func TestAPI_SpawnSavedHostProjectNeedsNoAck(t *testing.T) {
+	// node on the session PATH: a Host session's helpers need it.
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, "node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resolver, err := secrets.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := launcher.New([]config.AgentConfig{{Name: "p", Bin: "/bin/sh", Args: []string{"-c", "sleep 30"}, Base: "clean",
+		Env: map[string]string{"PATH": tools + ":/usr/bin:/bin"}, Runtime: config.RuntimeHost, Tokens: []string{"sentry"}}},
+		resolver, nil)
+	l.SetStaticTokens([]config.StaticToken{{Name: "sentry", Env: []string{"SENTRY_TOKEN"}}})
+	mgr := session.NewManager(l, nil, 1<<16, time.Minute)
+	mgr.SetBroker(ackBroker{dir: t.TempDir()})
+	rows := &hostAckRows{}
+	mgr.SetSpawnAudit(rows)
+	a := &API{Sessions: ManagerService{M: mgr}, DefaultCwd: t.TempDir()}
+
+	rec := httptest.NewRecorder()
+	a.handleSessions(rec, postReq("/api/sessions", `{"agent":"p"}`))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("code %d want 201: %s", rec.Code, rec.Body)
+	}
+	var info session.Info
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Kill(info.ID) })
+	if info.Runtime != config.RuntimeHost || len(info.Tokens) != 1 {
+		t.Fatalf("runtime=%q tokens=%v, want a Host session with its token", info.Runtime, info.Tokens)
+	}
+	rows.mu.Lock()
+	defer rows.mu.Unlock()
+	if len(rows.rows) != 1 || !rows.rows[0].Saved || !slices.Equal(rows.rows[0].Keeps, []string{"token"}) {
+		t.Fatalf("ack rows = %+v, want one saved row keeping token", rows.rows)
 	}
 }

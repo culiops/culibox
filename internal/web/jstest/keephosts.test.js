@@ -1,6 +1,7 @@
 "use strict";
 // keephosts.js (#414 D9): the first credential asks which recently reached websites to keep. The model and the panel run in a vm
-// context with NO require (they are classic-script globals), beside accessmodel.js, whose accSharedHost / accAllowText they use.
+// context with NO require (they are classic-script globals), beside accessmodel.js, whose accSharedHost / accAllowText they use, and
+// profileform.js, whose pfHostLock keepTrigger asks.
 const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
@@ -14,7 +15,7 @@ function load(over) {
   const doc = { createElement: (t) => new Node(t, doc) };
   const box = Object.assign({ document: doc, console, Promise, JSON, Set, Array, Object, String, Number, calls: [] }, over);
   const ctx = vm.createContext(box);
-  for (const f of ["accessmodel.js", "keephosts.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
+  for (const f of ["accessmodel.js", "profileform.js", "keephosts.js"]) new vm.Script(fs.readFileSync(path.join(STATIC, f), "utf8"), { filename: f }).runInContext(ctx);
   return { ctx, box, run: (code) => vm.runInContext(code, ctx) };
 }
 // vm objects have another realm's prototypes: round-trip them through JSON before deepStrictEqual.
@@ -35,6 +36,17 @@ test("keepTrigger: only false → true, never with egress_open (Review Focus 3)"
   assert.strictEqual(t.run('keepTrigger({}, { aws_connections: [], tokens: [] })'), false, "empty lists bind nothing");
   assert.strictEqual(t.run('keepTrigger({ aws: {} }, { aws: {}, tokens: ["t"] })'), false, "already bound is not a first binding");
   assert.strictEqual(t.run("keepTrigger({}, null)"), false);
+  // The draft is the document as it will be sent: one that stays on Host has no list to be cut by; one that names no tier may be a box.
+  assert.strictEqual(t.run('keepTrigger({}, { tokens: ["t"], runtime: "host" })'), false);
+  assert.strictEqual(t.run('keepTrigger({ runtime: "host" }, { tokens: ["t"], runtime: "box" })'), true);
+  assert.strictEqual(t.run('keepTrigger({}, { tokens: ["t"], runtime: "" })'), true);
+  // ... unless something else keeps the project on Box (its list row says so): that box gets the list.
+  const host = '{ tokens: ["t"], runtime: "host" }';
+  assert.strictEqual(t.run("keepTrigger({}, " + host + ', { runtime: "host", host_drops: ["DOCKER_HOST (box only)"] })'), true);
+  assert.strictEqual(t.run("keepTrigger({}, " + host + ', { runtime: "host", box_only: true })'), true);
+  assert.strictEqual(t.run("keepTrigger({}, " + host + ', { runtime: "host" })'), false);
+  assert.strictEqual(t.run("keepTrigger({}, " + host + ", null)"), false);
+  assert.strictEqual(t.run('keepTrigger({}, { tokens: ["t"], runtime: "host", egress_open: true }, { host_drops: ["x"] })'), false);
 });
 
 test("pfBound mirrors config.Bindings.Any", () => {

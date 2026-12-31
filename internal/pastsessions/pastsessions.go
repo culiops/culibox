@@ -74,23 +74,30 @@ var ErrNewerVersion = errors.New("written by a newer CuliBox")
 
 // Entry is one conversation and how it was started.
 type Entry struct {
-	Place          Place           `json:"place"`
-	AgentSessionID string          `json:"agent_session_id"`
-	Project        string          `json:"project"`
-	Cwd            string          `json:"cwd"`
-	Workspace      string          `json:"workspace,omitempty"` // real path the box key was made of
-	Runtime        string          `json:"runtime"`
-	CloneOf        string          `json:"clone_of,omitempty"`
-	Account        string          `json:"account"` // canonical name
-	Options        map[string]any  `json:"options,omitempty"`
-	Replyable      *bool           `json:"replyable,omitempty"` // nil: not known
-	Name           string          `json:"name,omitempty"`      // only one the person gave
-	HostOwnLogin   []string        `json:"host_own_login,omitempty"`
-	HostOwnActor   string          `json:"host_own_actor,omitempty"`
-	Launch         json.RawMessage `json:"-"` // stored once per content, under "launches"
-	Started        time.Time       `json:"started"`
-	LastActivity   time.Time       `json:"last_activity"`
-	Seen           bool            `json:"seen,omitempty"` // its transcript was found once
+	Place          Place          `json:"place"`
+	AgentSessionID string         `json:"agent_session_id"`
+	Project        string         `json:"project"`
+	Cwd            string         `json:"cwd"`
+	Workspace      string         `json:"workspace,omitempty"` // real path the box key was made of
+	Runtime        string         `json:"runtime"`
+	CloneOf        string         `json:"clone_of,omitempty"`
+	Account        string         `json:"account"` // canonical name
+	Options        map[string]any `json:"options,omitempty"`
+	Replyable      *bool          `json:"replyable,omitempty"` // nil: not known
+	Name           string         `json:"name,omitempty"`      // only one the person gave
+	HostOwnLogin   []string       `json:"host_own_login,omitempty"`
+	HostOwnActor   string         `json:"host_own_actor,omitempty"`
+	// HostAckSaved: the Host start relied on the project being saved as Host, so
+	// nobody confirmed it then. Records from before lack it and read false.
+	HostAckSaved bool `json:"host_ack_saved,omitempty"`
+	// HostAckKinds: the credential kinds covered by the acknowledgement of the
+	// Host start. Empty is "none"; absent (nil) is not known, as in records from
+	// before.
+	HostAckKinds []string        `json:"host_ack_kinds,omitzero"`
+	Launch       json.RawMessage `json:"-"` // stored once per content, under "launches"
+	Started      time.Time       `json:"started"`
+	LastActivity time.Time       `json:"last_activity"`
+	Seen         bool            `json:"seen,omitempty"` // its transcript was found once
 	// Reported: a boxed agent named the id, the host did not give it. It says
 	// nothing about how the conversation was started.
 	Reported bool `json:"reported,omitempty"`
@@ -294,6 +301,7 @@ func cloneMap(m map[string]any) map[string]any {
 // copyEntry shares nothing a caller could change.
 func copyEntry(e Entry) Entry {
 	e.Options = cloneMap(e.Options)
+	e.HostAckKinds = slices.Clone(e.HostAckKinds)
 	if e.Replyable != nil {
 		on := *e.Replyable
 		e.Replyable = &on
