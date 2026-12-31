@@ -106,28 +106,28 @@ const good = (o, at = T0) => srvStep(null, { ok: true, status: st(o) }, at);
 const miss = { ok: false, code: 0 };
 
 test("the row says the first that applies", () => {
-  const says = (state, now, text, amber, off) => assert.deepStrictEqual(srvRowText(state, now), { text, amber, off }, text);
-  says(null, T0, "", false, false);
-  says(good({ working: 3, waiting: 1, finished: 2 }), T0, "1 waiting for you", true, false);
-  says(good({ working: 3, finished: 2 }), T0, "3 working", false, false);
-  says(good({ finished: 2 }), T0, "2 finished", false, false);
-  says(good({}), T0, "nothing running", false, false);
-  says({ ...good({ waiting: 1 }), mixed: true }, T0, "state needs https", false, true);
+  const says = (state, now, text, amber, off, kind) => assert.deepStrictEqual(srvRowText(state, now), { text, kind, amber, off }, text);
+  says(null, T0, "", false, false, "");
+  says(good({ working: 3, waiting: 1, finished: 2 }), T0, "1 waiting for you", true, false, "waiting");
+  says(good({ working: 3, finished: 2 }), T0, "3 working", false, false, "working");
+  says(good({ finished: 2 }), T0, "2 finished", false, false, "ok");
+  says(good({}), T0, "nothing running", false, false, "ok");
+  says({ ...good({ waiting: 1 }), mixed: true }, T0, "state needs https", false, true, "locked");
   let s = srvStep(good({ waiting: 1 }), miss, T0 + 10e3);
   s = srvStep(s, miss, T0 + 20e3);
-  says(s, T0 + 20e3, "no answer", false, true);
-  says({ ...s, mixed: true }, T0 + 20e3, "state needs https", false, true);
-  says(s, T0 + MIN, "no answer for 1m", false, true);
-  says(s, T0 + 5 * MIN + 59e3, "no answer for 5m", false, true);
-  says(s, T0 + 3 * HOUR + MIN, "no answer for 3h", false, true);
-  says(s, T0 + 2 * DAY + HOUR, "no answer for 2d", false, true);
+  says(s, T0 + 20e3, "no answer", false, true, "off");
+  says({ ...s, mixed: true }, T0 + 20e3, "state needs https", false, true, "locked");
+  says(s, T0 + MIN, "no answer for 1m", false, true, "off");
+  says(s, T0 + 5 * MIN + 59e3, "no answer for 5m", false, true, "off");
+  says(s, T0 + 3 * HOUR + MIN, "no answer for 3h", false, true, "off");
+  says(s, T0 + 2 * DAY + HOUR, "no answer for 2d", false, true, "off");
   s = srvStep(s, { ok: false, code: 401 }, T0 + 30e3);
-  says({ ...s, mixed: true }, T0 + HOUR, "link removed", false, true);
+  says({ ...s, mixed: true }, T0 + HOUR, "link removed", false, true, "gone");
 });
 
 test("a server that never answered has no age", () => {
   let s = srvStep(null, miss, T0);
-  assert.deepStrictEqual(srvRowText(s, T0), { text: "", amber: false, off: false }); // one miss says nothing yet
+  assert.deepStrictEqual(srvRowText(s, T0), { text: "", kind: "", amber: false, off: false }); // one miss says nothing yet
   s = srvStep(s, miss, T0 + 10e3);
   assert.strictEqual(srvRowText(s, T0 + HOUR).text, "no answer");
 });
@@ -138,7 +138,7 @@ test("one miss keeps the row; a good answer brings it back", () => {
   s = srvStep(s, { ok: false, code: 502 }, T0 + 20e3);
   assert.strictEqual(srvRowText(s, T0 + 2 * MIN).text, "no answer for 2m");
   s = srvStep(s, { ok: true, status: st({ working: 1 }) }, T0 + 8 * HOUR);
-  assert.deepStrictEqual(srvRowText(s, T0 + 8 * HOUR), { text: "1 working", amber: false, off: false });
+  assert.deepStrictEqual(srvRowText(s, T0 + 8 * HOUR), { text: "1 working", kind: "working", amber: false, off: false });
   assert.strictEqual(srvRowText(srvStep(s, miss, T0 + 9 * HOUR), T0 + 9 * HOUR).text, "1 working"); // the misses count from zero again
   // An answer that is not one of a CuliBox is a miss.
   assert.strictEqual(srvStep(s, { ok: true, status: null }, T0).misses, 1);

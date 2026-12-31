@@ -168,6 +168,13 @@ const ICON_ACT_TOOL = iconMapOf({
 const ICON_ACT_TOOL_OTHER = iconMapOf({ mcp: "plug", other: "wrench" });
 const ICON_ACT_KIND = iconMapOf({ you: "message-square", clear: "eraser", ask: "hand", approval: "shield-alert" });
 
+// A row of the Servers list (servers.js): the machine, then srvRowText's `kind` before the words, in the glyphs those words have
+// elsewhere. No legend covers it (port): the mockup the founder picked, 2026-12-31.
+const ICON_SERVER = iconMapOf({
+  self: "monitor", other: "server", waiting: ICON_ACT_KIND.ask, working: ICON_STATUS.pending, ok: ICON_STATUS.success,
+  off: ICON_STATUS.unreachable, gone: ICON_STATUS.refused, locked: ICON_STATUS.locked,
+});
+
 // The Analytics Tools card head's glyph, drawn at 16 before the kind word (G3 3-6). The key is the group's declared `kind` (Go
 // analytics.AttrKey.Kind: skill | plugin | mcp_server | mcp_tool), never its words; mcp_tool is Activity's mcp__ glyph (G2 33).
 // A kind with no entry draws no glyph (left-out k).
@@ -184,7 +191,7 @@ const ICON_FILE_KIND = iconMapOf({
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    ICON_TOOL_KIND, ICON_FILE_KIND,
+    ICON_TOOL_KIND, ICON_FILE_KIND, ICON_SERVER,
     ICON_AUDIT_KIND, ICON_CRED_PROVIDER, ICON_ACT_TOOL, ICON_ACT_TOOL_OTHER, ICON_ACT_KIND,
     emptyState, ICON_EMPTY, ICON_SETTINGS_TAB, ICON_AGENT_PROVIDER,
     iconOf, ICON_LOCKED, ICON_ACTION, ICON_NAV, ICON_STATUS, ICON_RESOURCE, ICON_REACH,

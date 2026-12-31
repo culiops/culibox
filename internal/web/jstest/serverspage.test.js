@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
+const { iconStubs } = require("./iconpage.js");
 const { settingsHeadSpec } = require("../static/settingshead.js");
 
 const STATIC = path.join(__dirname, "..", "static");
@@ -65,18 +66,24 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
       if (method === "DELETE") { p.links = p.links.filter((l) => "/api/status-links/" + l.id !== url); return null; }
       throw new Error("unexpected " + url);
     },
+    copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
+  };
+  box.window = box;
+  box.globalThis = box;
+  Object.assign(box, iconStubs(() => doc.createElement("svg")));
+  const ctx = vm.createContext(box);
+  const run = (...files) => { for (const f of files) new vm.Script(read(f), { filename: f }).runInContext(ctx); };
+  run("serversmodel.js", "linktrust.js", "dockcrumbs.js", "servers.js");
+  // servers.js draws the marks of a row itself (srvSigns, srvPaintSigns); what asks, keeps or opens is the test's.
+  Object.assign(box, {
     srvAsk: async (url, key) => { p.asked.push([url, key]); return p.held ? new Promise((r) => { p.held.push(r); }) : p.answer; },
     srvStateOf: (id) => (p.stateOf ? p.stateOf(id) : null),
     srvReload: async () => { p.reloads++; },
     srvKeepCode: (id, code) => { p.kept.push([id, code]); },
     srvAim: (el, id, url) => { el.href = url + "/"; p.aimed.push(id); },
-    srvLook: (s) => p.look ? p.look(s) : ({ name: s.label || s.name || new URL(s.url).host, own: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
-    copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
-  };
-  box.window = box;
-  box.globalThis = box;
-  const ctx = vm.createContext(box);
-  for (const f of ["serversmodel.js", "linktrust.js", "dockcrumbs.js", "serverspage.js"]) new vm.Script(read(f), { filename: f }).runInContext(ctx);
+    srvLook: (s) => p.look ? p.look(s) : ({ name: s.label || s.name || new URL(s.url).host, own: s.name || new URL(s.url).host, color: s.color, text: "3 working", kind: "working", amber: false, off: false }),
+  });
+  run("serverspage.js");
   p.box = box;
   p.$ = (sel) => body.querySelector(sel);
   p.$$ = (sel) => body.querySelectorAll(sel);
@@ -110,12 +117,14 @@ test("the list: name, address and the sidebar's own words, painted in place", as
   assert.strictEqual(rows[0].querySelector(".sp-name").textContent, "a");
   assert.strictEqual(rows[0].querySelector(".sp-url").textContent, "https://a.example.com");
   assert.strictEqual(rows[0].querySelector(".sp-state").textContent, "3 working");
-  p.look = () => ({ name: "<img src=x>", color: "", text: "1 waiting for you", amber: true, off: false });
+  p.look = () => ({ name: "<img src=x>", color: "", text: "1 waiting for you", kind: "waiting", amber: true, off: false });
   p.box.serversPageTick();
   assert.strictEqual(p.$$(".sp-srv")[0], rows[0]);
   assert.strictEqual(rows[0].querySelector(".sp-name").textContent, "<img src=x>");
   assert.strictEqual(rows[0].querySelector(".sp-state").textContent, "1 waiting for you");
   assert.ok(rows[0].classList.contains("is-waiting"));
+  const icons = () => rows[0].querySelectorAll("svg").map((e) => e.getAttribute("data-icon"));
+  assert.deepStrictEqual(icons(), ["server", "hand"], "the sidebar's own marks");
   assert.ok(p.$("img") === null, "gone");
 });
 

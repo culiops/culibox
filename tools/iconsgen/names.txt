@@ -80,6 +80,7 @@ message-square
 message-square-off
 message-square-reply
 minimize
+monitor
 monitor-smartphone
 notebook-text
 panel-bottom

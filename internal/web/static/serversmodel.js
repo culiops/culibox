@@ -120,22 +120,22 @@ function srvAge(ms) {
 }
 
 // The words of a row, the first that applies. Finished comes last of the counts: a finished session keeps that state until its next
-// prompt, so it would hide the rest. state.mixed is srvMixed's answer for the row.
+// prompt, so it would hide the rest. state.mixed is srvMixed's answer for the row. kind is the state's glyph (ICON_SERVER).
 function srvRowText(state, now) {
-  const row = (text, amber = false, off = false) => ({ text, amber, off });
-  if (!state) return row("");
-  if (state.code === 401) return row("link removed", false, true);
-  if (state.mixed) return row("state needs https", false, true);
+  const row = (text, kind, amber = false, off = false) => ({ text, kind, amber, off });
+  if (!state) return row("", "");
+  if (state.code === 401) return row("link removed", "gone", false, true);
+  if (state.mixed) return row("state needs https", "locked", false, true);
   if (state.misses >= 2) {
     const age = state.goodAt ? now - state.goodAt : 0;
-    return row(age >= 60e3 ? "no answer for " + srvAge(age) : "no answer", false, true);
+    return row(age >= 60e3 ? "no answer for " + srvAge(age) : "no answer", "off", false, true);
   }
   const s = state.status;
-  if (!s) return row("");
-  if (s.waiting) return row(s.waiting + " waiting for you", true);
-  if (s.working) return row(s.working + " working");
-  if (s.finished) return row(s.finished + " finished");
-  return row("nothing running");
+  if (!s) return row("", "");
+  if (s.waiting) return row(s.waiting + " waiting for you", "waiting", true);
+  if (s.working) return row(s.working + " working", "working");
+  if (s.finished) return row(s.finished + " finished", "ok");
+  return row("nothing running", "ok");
 }
 
 if (typeof module !== "undefined" && module.exports) {

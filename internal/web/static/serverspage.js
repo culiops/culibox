@@ -115,8 +115,7 @@ function spNext(list, id) {
 
 function spServerRow(page, s) {
   if (page.edit && page.edit.id === s.id) return page.edit.li;
-  const dot = spEl("span", "srv-dot"), name = spEl("span", "sp-name"), state = spEl("span", "sp-state");
-  dot.setAttribute("aria-hidden", "true");
+  const signs = srvSigns(false, "sp-state"), name = spEl("span", "sp-name");
   const text = spEl("div", "sp-text");
   text.append(name, spEl("span", "sp-url", s.url));
   const rename = spBtn("Rename", "sp-ren", () => {
@@ -129,10 +128,10 @@ function spServerRow(page, s) {
   }, "Rename " + srvLook(s).name);
   if (page.renamed === s.id) { page.renamed = ""; page.focusEl = rename; }
   const row = spRow(page, {
-    id: s.id, cls: "sp-srv", what: srvLook(s).name, parts: [dot, text, state, rename], paint: spPaintList,
+    id: s.id, cls: "sp-srv", what: srvLook(s).name, parts: [signs.mach, text, signs.state, rename], paint: spPaintList,
     ask: "Remove " + srvLook(s).name + " from this list?", remove: (b) => spRemoveServer(page, s, b),
   });
-  page.rows.push({ s, row, dot, name, state });
+  page.rows.push({ s, row, name, signs });
   return row;
 }
 
@@ -238,8 +237,7 @@ function serversPageTick() {
   for (const r of spPage ? spPage.rows : []) {
     const look = srvLook(r.s);
     if (r.name.textContent !== look.name) r.name.textContent = look.name;
-    if (r.state.textContent !== look.text) r.state.textContent = look.text;
-    if (r.color !== look.color) r.dot.style.backgroundColor = r.color = look.color;
+    srvPaintSigns(r.signs, look);
     r.row.classList.toggle("is-waiting", look.amber);
   }
 }

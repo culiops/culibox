@@ -715,9 +715,16 @@
     .srv-row { display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; color: var(--fg); text-decoration: none; min-width: 0; }
     .srv-row[aria-current="true"] { background: var(--raise, var(--panel)); }
     a.srv-row:hover { background: var(--hover, var(--panel)); }
-    .srv-dot { flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--muted); }
+    .srv-h { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-family: inherit; text-align: left; cursor: pointer; }
+    .srv-h:hover { color: var(--fg); }
+    .srv-sum { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; color: var(--warn-fg); white-space: nowrap; }
+    .srv-sum[hidden], .srv-rows[hidden], .srv-glyph:empty { display: none; }
+    .srv-mach, .srv-glyph, .srv-arrow { display: inline-flex; flex: none; }
+    .srv-mach { color: var(--muted); }
+    .srv-glyph:is(.is-working, .is-ok) { color: var(--ok); }
+    .srv-glyph.is-gone { color: var(--danger); }
     .srv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .srv-state { flex: none; margin-left: auto; color: var(--muted); white-space: nowrap; }
+    .srv-state { display: inline-flex; flex: none; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); white-space: nowrap; }
     .srv-row.is-waiting .srv-state { color: var(--warn-fg); }
     .srv-row.is-off .srv-name { color: var(--muted); }
     #sessions-pane { flex: 0 1 var(--sidebar-split); display: flex; flex-direction: column; min-height: 76px; }
@@ -2360,7 +2367,7 @@
       html.mobile-screen-sessions #sessions-pane { flex: 1 1 auto; min-height: 0; }
       /* The person's CuliBox machines (servers.js) above the list, each row a full tap target. */
       #servers { flex: none; padding: 8px; border-bottom: 1px solid var(--border); }
-      #servers .srv-h { padding: 4px 8px; font-size: 13px; color: var(--muted); }
+      #servers .srv-h { min-height: var(--tap); padding: 0 8px; font-size: 13px; }
       #servers .srv-row { min-height: 44px; font-size: 15px; }
       #servers .srv-state { font-size: 13px; }
 
