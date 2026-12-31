@@ -15,10 +15,10 @@ const STATIC = path.join(__dirname, "..", "static");
 // script -> { name: typeof it must have }
 const NEW_GLOBALS = {
   // servers.js paints the rows with these, serverspage.js adds a server and makes a link with them.
-  "serversmodel.js": { srvParseLink: "function", srvMakeLink: "function", srvCleanName: "function", srvCleanStatus: "function", srvCountAgents: "function",
+  "serversmodel.js": { srvParseLink: "function", srvMakeLink: "function", srvSignIn: "function", srvCleanName: "function", srvCleanStatus: "function", srvCountAgents: "function",
     srvMixed: "function", srvStep: "function", srvRowText: "function" },
   // app.js starts the block and paints this machine's row; serverspage.js asks a server and reads the list again.
-  "servers.js": { srvStart: "function", srvPaintSelf: "function", srvReload: "function", srvStateOf: "function", srvLook: "function", srvAsk: "function" },
+  "servers.js": { srvStart: "function", srvPaintSelf: "function", srvReload: "function", srvStateOf: "function", srvKeepCode: "function", srvLiveCode: "function", srvAim: "function", srvSigns: "function", srvPaintSigns: "function", srvLook: "function", srvAsk: "function" },
   // Settings > Servers: shell.js calls the two tab hooks bare, settingshead.js the Add server button, servers.js the tick.
   "serverspage.js": { loadServersPage: "function", serversPageLeave: "function", serversPageAdd: "function", serversPageTick: "function" },
   // pageview.js draws what pageClean hands back; pagepick.js names a file as pageName does.

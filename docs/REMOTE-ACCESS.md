@@ -82,16 +82,19 @@ Restart CuliBox. Notifications are tied to the origin, so allow them again for i
 
 ## Two machines
 
-When CuliBox runs on more than one of your machines, each one can show the others in its sidebar: a row per machine with how many agents wait for you, work or have finished. A click on the row opens that CuliBox in the same tab, where you sign in with that machine's own password or login token. The machines do not talk to each other: your browser asks each one.
+When CuliBox runs on more than one of your machines, each one can show the others in its sidebar: a row per machine with how many agents wait for you, work or have finished. A click on the row opens that CuliBox in the same tab. The first click after you add it signs you in there; later, and in another browser, it asks for that machine's own password or login token. The machines do not talk to each other: your browser asks each one.
 
 ### Add the other machine
 
 1. On the other machine, open **Settings › Servers**, check the address in the field and press **Copy link**.
 2. On this one, open **Settings › Servers**, press **Add server** and paste the link.
+3. Press **Open** beside it, or its row in the sidebar, within 10 minutes of **Copy link**. This browser is then signed in there, for as long as after any login.
 
-For the other direction, do the same the other way round. The link holds a key that opens the name, the colour and the three counts of that machine and nothing else ([Security](SECURITY.md#other-servers)). To take it back, press **Remove** beside "Link made" on the machine that made it. A list holds up to 10 machines, and a machine makes up to 20 links.
+The sign-in works once. For another browser, or after the 10 minutes, press **Copy link** again and paste the new link under **Add server**: a machine that is in the list already is not added twice, only this browser is signed in. Until it is used or 10 minutes old, treat the link like a password.
 
-The address must be one that the device in your hand can open: `https://`, or `http://` with an IP address of your private network. A machine name over `http://` (`http://my-server:8899`) cannot go in a link, because on another network that name can be another machine. When you open CuliBox that way, the field has its IP address instead, if CuliBox answers at that address. Both machines need v0.86.0 or later.
+For the other direction, do the same the other way round. Besides that one sign-in, the link holds a key that opens the name, the colour and the three counts of that machine and nothing else ([Security](SECURITY.md#other-servers)). To take both back, press **Remove** beside "Link made" on the machine that made it. A list holds up to 10 machines, and a machine makes up to 20 links.
+
+The address must be one that the device in your hand can open: `https://`, or `http://` with an IP address of your private network. A machine name over `http://` (`http://my-server:8899`) cannot go in a link, because on another network that name can be another machine. When you open CuliBox that way, the field has its IP address instead, if CuliBox answers at that address. Both machines need v0.86.0 or later, and v0.90.0 or later for the sign-in: an older CuliBox says that a newer one's link is not a server link.
 
 | The row says | What it means |
 |---|---|

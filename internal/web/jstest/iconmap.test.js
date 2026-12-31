@@ -134,3 +134,11 @@ test("emptyState kinds: one helper, four declared kinds (G4 90, 91, 78); hero fo
   assert.strictEqual(maps.emptyState("nope"), null);
   assert.strictEqual(maps.emptyState(undefined), null);
 });
+
+test("ICON_SERVER: the machine, and its state in the glyphs those words have everywhere", () => {
+  assert.deepStrictEqual({ ...maps.ICON_SERVER }, {
+    self: "monitor", other: "server", waiting: "hand", working: "loader-circle", ok: "circle-check", off: "wifi-off", gone: "ban", locked: "lock",
+  });
+  assert.equal(maps.ICON_SERVER.waiting, maps.ICON_ACT_KIND.ask);
+  assert.equal(maps.ICON_SERVER.off, ICON_STATUS.unreachable);
+});

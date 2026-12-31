@@ -119,6 +119,7 @@ func TestProtectedRoutesGatedAndRegistered(t *testing.T) {
 		{"GET", "/api/status-links", http.StatusOK},
 		{"POST", "/api/status-links", http.StatusForbidden}, // no same-origin header: browserOnly
 		{"DELETE", "/api/status-links/x", http.StatusForbidden},
+		{"POST", "/api/login-codes", http.StatusForbidden}, // browserOnly
 		{"GET", "/api/servers", http.StatusOK},
 		{"POST", "/api/servers", http.StatusForbidden},
 		{"GET", "/api/library", http.StatusOK},

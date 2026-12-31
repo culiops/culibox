@@ -103,6 +103,7 @@
     <p class="sub">Sign in to manage your agent sessions on <span id="where">this machine</span>.</p>
     <p class="signing" id="signing"><span class="spin" aria-hidden="true"></span>Signing in…</p>
     <p class="notice" id="expired" hidden>Your login expired, sign in again.</p>
+    <p class="notice" id="link-dead" hidden>This sign-in link was already used or is too old. Sign in below.</p>
     <div class="err" id="err" hidden>Wrong password or token.</div>
     <form method="POST" action="/login">
       <!-- Single operator: the username is fixed and hidden. It exists so a
@@ -116,12 +117,17 @@
       <p class="hint" id="err-hint-pw" hidden>Each machine has its own password. This one checks the password that was set for CuliBox there, not a login token.</p>
       <button type="submit">Log in</button>
     </form>
+    <!-- The one-time code of a server link. Not in the password field: a browser would offer to save it over the real password. -->
+    <form method="POST" action="/login" id="link-form" hidden>
+      <input type="hidden" name="password" id="link-code">
+    </form>
   </main>
   <script>
     (function () {
       const form = document.querySelector("form");
       const btn = form.querySelector("button");
       const pw = document.getElementById("password");
+      const code = document.getElementById("link-code");
       const idle = btn.textContent;
       let busy = false;
 
@@ -144,6 +150,9 @@
         pw.classList.add("is-invalid");
         pw.setAttribute("aria-invalid", "true");
         pw.setAttribute("aria-describedby", "err-field");
+      } else if (q.get("e") === "link") {
+        // The one-time code of a server link (Settings, Servers), not a wrong guess.
+        document.getElementById("link-dead").hidden = false;
       } else if (q.get("reason") === "expired") {
         document.getElementById("expired").hidden = false;
       }
@@ -186,6 +195,7 @@
         pw.readOnly = false;
         pw.classList.remove("is-disabled");
         pw.value = "";
+        code.value = "";
         document.documentElement.classList.remove("token-mode");
       });
 
@@ -199,17 +209,18 @@
       // text, a log, or a second request. A second token while a submit is in flight
       // is dropped (and stripped from the address bar), never put in the field.
       function tokenFromHash() {
-        // A link for Settings › Servers of another CuliBox, opened here: its key leaves the address bar.
+        // A link for Settings › Servers of another CuliBox, opened here: its key and code leave the address bar, unused.
         if (location.hash.startsWith("#server=")) history.replaceState(null, "", location.pathname + location.search);
         const m = /(?:^|&)token=([A-Za-z0-9_-]+)/.exec(location.hash.slice(1));
         if (!m) return;
         history.replaceState(null, "", location.pathname + location.search);
         if (busy) return;
         document.documentElement.classList.add("token-mode");
-        pw.value = m[1];
+        const link = m[1].startsWith("cbl_");
+        (link ? code : pw).value = m[1];
         // form.submit() skips the submit event, so mark the page busy here too.
         startBusy();
-        form.submit();
+        (link ? document.getElementById("link-form") : form).submit();
       }
       window.addEventListener("hashchange", tokenFromHash);
       tokenFromHash();

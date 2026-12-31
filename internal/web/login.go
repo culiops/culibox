@@ -37,7 +37,8 @@ func (l *loginLimiter) reset() {
 	l.mu.Unlock()
 }
 
-// handleLogin verifies the master password (POST) and issues a session cookie.
+// handleLogin verifies the master password, or the one-time code of a server
+// link, (POST) and issues a session cookie.
 // GET /login is served as a static form by the router; this handler owns POST.
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -54,13 +55,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	// password length via timing.
 	got := sha256.Sum256([]byte(pass))
 	want := sha256.Sum256([]byte(s.Password))
-	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 && !s.useLoginCode(pass) {
+		if isLoginCode(pass) {
+			// The second click on a server link: this browser is signed in by now.
+			if ok, _ := s.Session.Verify(r); ok {
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+		}
 		logins.penalize()
 		// A browser form submit is a navigation: bounce back to the form with an
 		// error marker. A fetch/XHR caller gets a plain 401.
 		if wantsHTMLResponse(r) {
 			to := "/login?e=1"
-			if s.OwnPassword {
+			if isLoginCode(pass) {
+				to = "/login?e=link"
+			} else if s.OwnPassword {
 				to += "&by=password" // the page then does not point to a login.token
 			}
 			http.Redirect(w, r, to, http.StatusSeeOther)

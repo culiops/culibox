@@ -79,10 +79,14 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
     "err-field": new El("err-field", log, tagOf("err-field")),
     "err-hint": new El("err-hint", log, tagOf("err-hint")),
     "err-hint-pw": new El("err-hint-pw", log, tagOf("err-hint-pw")),
+    "link-dead": new El("link-dead", log, tagOf("link-dead")),
     where: new El("where", log, tagOf("where")),
     signing: new El("signing", log, tagOf("signing")),
     password: new El("password", log),
+    "link-code": new El("link-code", log),
+    "link-form": new El("link-form", log),
   };
+  el["link-form"]._pw = el["link-code"];
   const button = new El("button", log, { attrs: "", text: /<button type="submit">([^<]*)<\/button>/.exec(bodyHtml)[1] });
   const form = new El("form", log);
   form._pw = el.password;
@@ -162,6 +166,30 @@ test("?e=1&by=password: the machine checks a password someone set, so no word ab
   for (const search of ["?e=1", "?e=1&by=", "?e=1&by=Password", "?e=1&by=token"]) assert.deepStrictEqual(hints(search), ["err-hint"], search);
   for (const search of ["", "?by=password", "?reason=expired&by=password", "?e=0&by=password"]) assert.deepStrictEqual(hints(search), [], search);
   assert.match(tagOf("err-hint-pw").attrs, /class="hint" id="err-hint-pw" hidden/);
+});
+
+// The one-time code of a server link that was used, or is older than ten minutes: nobody typed a wrong password.
+test("?e=link says the link is dead, and nothing about a wrong password", () => {
+  assert.strictEqual(tagOf("link-dead").text, "This sign-in link was already used or is too old. Sign in below.");
+  assert.match(tagOf("link-dead").attrs, /class="notice" id="link-dead" hidden/);
+  assert.ok(bodyHtml.indexOf('id="link-dead"') < bodyHtml.indexOf("<form"), "above the form, on the phone and the desktop");
+  const p = load({ search: "?e=link" });
+  assert.strictEqual(p.el["link-dead"].hidden, false);
+  for (const id of ["err", "err-field", "err-hint", "err-hint-pw", "expired"]) assert.strictEqual(p.el[id].hidden, true, id);
+  assert.strictEqual(p.el.password.classList.contains("is-invalid"), false);
+  for (const search of ["", "?e=1", "?e=links", "?e=Link", "?link=1", "?reason=expired"]) assert.strictEqual(load({ search }).el["link-dead"].hidden, true, search);
+});
+
+test("the code of a server link signs in as a token does, and leaves the address bar first", () => {
+  const code = "cbl_" + "AB3D".repeat(6) + "XY";
+  const p = load({ hash: "#token=" + code });
+  assert.strictEqual(p.el["link-form"].submitted, 1);
+  assert.strictEqual(p.el["link-form"].valueAtSubmit, code);
+  assert.deepStrictEqual(p.replaced, ["/login"]);
+  // The link itself, opened as a page, signs nobody in: it belongs under Add server.
+  const q = load({ hash: "#server=cbs_" + "aB3d".repeat(7) + "&login=" + code });
+  assert.deepStrictEqual([q.form.submitted, q.el["link-form"].submitted], [0, 0]);
+  assert.deepStrictEqual(q.replaced, ["/login"]);
 });
 
 // Rewritten on purpose (UI plan 7, task 12, M8.8b): the wrong-credential line used to sit in a
@@ -478,4 +506,18 @@ test("token mode hides everything in the card but the 'Signing in…' line", () 
 test("a disabled button keeps its label legible on a phone (primitives.css would strike it through)", () => {
   const style = [...headHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(style, /button:disabled\s*\{[^}]*text-decoration:\s*none/);
+});
+
+// A browser offers to save what goes through a password field: a dead code would replace the real password there.
+test("the one-time code of a server link is posted without the password field", () => {
+  const code = "cbl_" + "AB3D".repeat(6) + "XY";
+  assert.match(bodyHtml, /<form method="POST" action="\/login" id="link-form" hidden>\s*<input type="hidden" name="password" id="link-code">\s*<\/form>/);
+  const p = load({ hash: "#token=" + code });
+  assert.deepStrictEqual([p.form.submitted, p.el.password.value], [0, ""]);
+  assert.deepStrictEqual([p.el["link-form"].submitted, p.el["link-form"].valueAtSubmit], [1, code]);
+  assert.strictEqual(p.location.hash, "");
+  p.pageshow(true);
+  assert.strictEqual(p.el["link-code"].value, "", "Back leaves no code in the page");
+  const q = load({ hash: "#token=abc" });
+  assert.deepStrictEqual([q.form.submitted, q.el["link-form"].submitted], [1, 0], "a login token is the password, as before");
 });

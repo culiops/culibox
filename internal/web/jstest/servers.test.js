@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { Node, Text } = require("./fakedom.js");
+const { iconStubs } = require("./iconpage.js");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", "static", f), "utf8");
 const KEY = "cbs_" + "aB3d".repeat(7);
@@ -14,9 +15,13 @@ const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) =>
 const row = (id, over) => ({ id, url: `https://${id}.example.com`, key: KEY, name: id, color: "#b45309", added: "2026-12-29T00:00:00Z", ...over });
 const answer = (over) => ({ v: 1, name: "prd-3", color: "#b45309", working: 0, waiting: 0, finished: 0, ...over });
 
-function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
+function page({ list = [], hash = "", protocol = "https:", envLabel, stored = {}, noStorage = false } = {}) {
   const doc = { hidden: false, ev: {}, activeElement: null };
-  doc.createElement = (t) => new Node(t, doc);
+  doc.createElement = (t) => {
+    const n = new Node(t, doc);
+    n.addEventListener = (type, fn) => { n.ev = n.ev || {}; (n.ev[type] = n.ev[type] || []).push(fn); };
+    return n;
+  };
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const nav = doc.createElement("nav");
@@ -40,6 +45,11 @@ function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
     history: { state: { x: 1 }, replaceState: (...a) => p.replaced.push(a) },
     api: async (u) => { assert.strictEqual(u, "/api/servers"); p.lists++; if (p.listFails) throw new Error("down"); return { servers: p.list, corrupt: false, newer: false }; },
     deadlineSignal: (ms) => ({ ms }),
+    ...iconStubs(() => new Node("svg", doc)),
+    localStorage: {
+      getItem: (k) => { if (noStorage) throw new Error("off"); return k in stored ? stored[k] : null; },
+      setItem: (k, v) => { if (noStorage) throw new Error("off"); stored[k] = v; },
+    },
     fetch: (u, o) => {
       p.asked.push({ u, o });
       if (p.held) return new Promise((resolve, reject) => p.held.push({ resolve: (r) => resolve(respond(r)), reject }));
@@ -64,6 +74,7 @@ function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
   p.start = async () => { box.srvStart(); await flush(); return p; };
   p.rows = () => nav.querySelectorAll(".srv-row");
   p.says = (i) => p.rows()[i].querySelector(".srv-state").textContent;
+  p.icons = (i) => p.rows()[i].querySelectorAll("svg").map((e) => e.getAttribute("data-icon"));
   p.name = (i) => p.rows()[i].querySelector(".srv-name").textContent;
   return p;
 }
@@ -88,7 +99,7 @@ test("the block: this machine first and no link, then a plain link per server", 
   assert.strictEqual(self.href, undefined);
   assert.strictEqual(p.name(0), "home PC");
   assert.strictEqual(p.says(0), "2 working");
-  assert.strictEqual(self.querySelector(".srv-dot").style.backgroundColor, "#2f6f9f");
+  assert.strictEqual(self.querySelector(".srv-mach").style.color, "#2f6f9f");
   assert.strictEqual(a.href, "https://a.example.com/");
   assert.strictEqual(a.rel, "noreferrer");
   assert.strictEqual(a.target, undefined, "the same tab");
@@ -96,7 +107,7 @@ test("the block: this machine first and no link, then a plain link per server", 
   assert.strictEqual(p.says(1), "1 waiting for you");
   assert.ok(a.classList.contains("is-waiting"));
   assert.strictEqual(p.says(2), "nothing running");
-  assert.strictEqual(b.querySelector(".srv-dot").style.backgroundColor, "", "a colour that is not #rrggbb is grey");
+  assert.strictEqual(b.querySelector(".srv-mach").style.color, "", "a colour that is not #rrggbb is grey");
 });
 
 test("the person's own name for a server wins over the one it gives, and is cleaned as that is", async () => {
@@ -327,4 +338,114 @@ test("a link opened as a page: its fragment goes from the address bar; another f
   const p = await page({ hash: "#server=" + KEY }).start();
   assert.deepStrictEqual(p.replaced, [[{ x: 1 }, "", "/"]]);
   for (const hash of ["", "#session=abc", "#servers"]) assert.deepStrictEqual((await page({ hash }).start()).replaced, [], hash);
+});
+
+// A browser reads href after the click's own handlers, so the address holds the code for that click only.
+const clickOn = (p, el, type = "click", button = type === "click" ? 0 : 1) => { for (const fn of (el.ev && el.ev[type]) || []) fn({ type, button, target: el }); return el.href; };
+
+test("a server just added with a sign-in code: a click opens it signed in, and the code is not in the page at rest", async () => {
+  const p = await page({ list: [row("a"), row("b")] }).start();
+  const [, a, b] = p.rows();
+  const code = "cbl_" + "AB3D".repeat(6) + "XY";
+  p.box.srvKeepCode("a", code);
+  assert.strictEqual(a.href, "https://a.example.com/");
+  assert.strictEqual(clickOn(p, a), "https://a.example.com/login#token=" + code);
+  assert.strictEqual(clickOn(p, b), "https://b.example.com/", "the other server's row knows nothing of it");
+  for (const [id, t] of [...p.timers]) if (!t.ms) { p.timers.delete(id); t.fn(); }
+  assert.strictEqual(a.href, "https://a.example.com/", "and it is gone right after the click");
+  assert.strictEqual(clickOn(p, a, "auxclick"), "https://a.example.com/login#token=" + code, "the middle button too");
+  for (const [id, t] of [...p.timers]) if (!t.ms) { p.timers.delete(id); t.fn(); }
+  assert.strictEqual(clickOn(p, a, "auxclick", 2), "https://a.example.com/", "never for the right button: its menu copies the address");
+  assert.strictEqual(p.box.srvLiveCode("a"), code);
+});
+
+test("a sign-in code is not used after ten minutes, and an empty one is none", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  p.box.srvKeepCode("a", "cbl_" + "AB3D".repeat(6) + "XY");
+  p.now += 10 * 60e3;
+  assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
+  assert.strictEqual(p.box.srvLiveCode("a"), "");
+  assert.strictEqual(p.box.srvLiveCode("b"), "");
+  p.box.srvKeepCode("a", "");
+  assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
+});
+
+test("each row: the machine's glyph in its colour, and a glyph for its state before the words", async () => {
+  const p = page({ list: ["a", "b", "c", "d", "e"].map((id) => row(id)) });
+  const say = { a: { waiting: 1 }, b: { working: 2 }, c: { finished: 1 }, d: {} };
+  p.reply = (u) => { const id = u[8]; return id === "e" ? { status: 401 } : { status: 200, json: answer(say[id]) }; };
+  await p.start();
+  p.box.srvPaintSelf([]);
+  assert.deepStrictEqual([0, 1, 2, 3, 4, 5].map((i) => p.icons(i)), [
+    ["monitor", "circle-check"], ["server", "hand"], ["server", "loader-circle"], ["server", "circle-check"], ["server", "circle-check"], ["server", "ban"],
+  ]);
+  assert.strictEqual(p.rows()[1].querySelector(".srv-mach").style.color, "#b45309");
+  assert.strictEqual(p.rows()[5].querySelector(".srv-mach").style.color, "", "a machine that is gone has no colour");
+  p.reply = () => new TypeError("off");
+  await p.tick();
+  assert.deepStrictEqual(p.icons(1), ["server", "hand"], "one miss changes nothing");
+  await p.tick();
+  assert.deepStrictEqual(p.icons(1), ["server", "wifi-off"]);
+  assert.strictEqual(p.rows()[1].querySelector(".srv-mach").style.color, "");
+});
+
+test("a server not asked yet, and an http one on an https page", async () => {
+  const p = page({ list: [row("a"), row("h", { url: "http://10.0.0.5:9000" })] });
+  p.held = [];
+  await p.start();
+  assert.deepStrictEqual([p.icons(1), p.icons(2)], [["server"], ["server", "lock"]]);
+});
+
+test("an answer that says the same draws nothing anew", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  const [, glyph] = p.rows()[1].querySelectorAll("svg");
+  await p.tick();
+  assert.ok(p.rows()[1].querySelectorAll("svg")[1] === glyph);
+});
+
+const fold = (p) => { const h = p.nav.querySelector(".srv-h"); return { h, open: h.getAttribute("aria-expanded"), rows: !p.nav.querySelector(".srv-rows").hidden, text: h.textContent.trim(), icon: h.querySelector("svg").getAttribute("data-icon") }; };
+
+test("the head folds the list and opens it again, and the browser remembers", async () => {
+  const stored = {};
+  const p = await page({ list: [row("a")], stored }).start();
+  let f = fold(p);
+  assert.deepStrictEqual([f.h.tag, f.h.type, f.open, f.rows, f.text, f.icon], ["button", "button", "true", true, "Servers", "chevron-down"]);
+  assert.strictEqual(f.h.getAttribute("aria-controls"), p.nav.querySelector(".srv-rows").id);
+  const head = f.h;
+  head.click();
+  f = fold(p);
+  assert.deepStrictEqual([f.open, f.rows, f.text, f.icon], ["false", false, "Servers", "chevron-right"]);
+  assert.ok(f.h === head, "the same button, so it keeps the focus");
+  const again = await page({ list: [row("a")], stored }).start();
+  assert.strictEqual(fold(again).rows, false);
+  fold(again).h.click();
+  assert.strictEqual(fold(again).rows, true);
+  assert.strictEqual(fold(await page({ list: [row("a")], stored }).start()).rows, true);
+});
+
+test("folded, the head still says how many agents wait on the other machines, and they are still asked", async () => {
+  const p = page({ list: [row("a"), row("b"), row("c")], stored: { "culibox:serversFolded": "1" } });
+  p.reply = (u) => ({ status: 200, json: answer({ waiting: { a: 2, b: 1, c: 0 }[u[8]] }) });
+  await p.start();
+  p.box.srvPaintSelf([{ attention: "block" }]);
+  assert.strictEqual(fold(p).text, "Servers3 waiting for you", "this machine's own are in the list below");
+  assert.deepStrictEqual(p.nav.querySelector(".srv-sum").querySelectorAll("svg").map((e) => e.getAttribute("data-icon")), ["hand"]);
+  p.reply = (u) => (u[8] === "a" ? new TypeError("off") : { status: 200, json: answer({ waiting: u[8] === "b" ? 1 : 0 }) });
+  await p.tick();
+  await p.tick();
+  assert.strictEqual(fold(p).text, "Servers1 waiting for you", "a machine that does not answer is not counted");
+  p.list = [row("a"), row("c")];
+  await p.box.srvReload();
+  await flush();
+  assert.strictEqual(fold(p).text, "Servers");
+  fold(p).h.click();
+  p.reply = () => ({ status: 200, json: answer({ waiting: 1 }) });
+  await p.tick();
+  assert.strictEqual(fold(p).text, "Servers", "open, the rows say it");
+});
+
+test("no storage: the list still folds", async () => {
+  const p = await page({ list: [row("a")], noStorage: true }).start();
+  fold(p).h.click();
+  assert.strictEqual(fold(p).rows, false);
 });

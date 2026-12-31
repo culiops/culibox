@@ -234,7 +234,7 @@ test("every key the page stores under is either moved with a session or known to
     "agent-box:mobileScreen": "", "agent-box:panesCollapsed": "", "agent-box:sidebarSplit": "", "agent-box:sidebarWidth": "", "agent-box:spawnChoices": "", "agent-box:steerRail": "",
     "agent-box:tree-expanded": "folders", "agent-box:upgradeBannerDismissed": "", "agent-box:upgradeBannerClosedJob": "", "agent-box:upgradeDoctorClosed": "", "culibox.spawnShareDraft": "",
     "culibox:openSession": "a link being followed, one login long", "agent-box:fontPrefs": "", "agent-box:viewerPrefs": "", "agent-box:notify:block": "", "agent-box:notify:done": "", "agent-box:notify:ended": "", "agent-box:notify:message": "",
-    "agent-box:notify:chime": "", "agent-box:seen": "rowseen.js reads it on every use and moves it itself (seenTook)", "culibox:seats": "this memory",
+    "agent-box:notify:chime": "", "agent-box:seen": "rowseen.js reads it on every use and moves it itself (seenTook)", "culibox:seats": "this memory", "culibox:serversFolded": "",
   };
   const dir = path.join(__dirname, "..", "static");
   const moved = S.SEAT_STORES.map((x) => x.key);

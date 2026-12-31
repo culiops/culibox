@@ -120,7 +120,7 @@ func (s *Server) handleStatusLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleStatusLink removes one link (DELETE /api/status-links/{id}). The other
-// machine is refused from its next request on.
+// machine is refused from its next request on, and a login code is dead at once.
 func (s *Server) handleStatusLink(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -130,6 +130,8 @@ func (s *Server) handleStatusLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimPrefix(r.URL.Path, statusLinksPath+"/")
+	// The link may have leaked: the sign-in it carries goes first, whatever follows. Another tab may have removed the link already.
+	s.loginCode.drop()
 	s.statusLinksMu.Lock()
 	defer s.statusLinksMu.Unlock()
 	if !slices.ContainsFunc(s.StatusKeys.List(), func(i auth.TokenInfo) bool { return i.ID == id }) {

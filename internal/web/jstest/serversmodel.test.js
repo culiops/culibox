@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText, srvIsAddress } = require("../static/serversmodel.js");
+const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText, srvIsAddress, srvSignIn } = require("../static/serversmodel.js");
 
 // Made here, so that no literal looks like a key.
 const KEY = "cbs_" + "aB3d".repeat(7);
@@ -28,7 +28,7 @@ test("srvParseLink reads a link and gives the address the way the list keeps it"
     [`http://100.64.0.7:9000/#server=${KEY}`, "http://100.64.0.7:9000"],
     [`http://[::1]:8899/#server=${KEY}`, "http://[::1]:8899"],
     [`http://[fd7a::1]:9000/#server=${KEY}`, "http://[fd7a::1]:9000"],
-  ]) assert.deepStrictEqual(srvParseLink(text), { url, key: KEY }, text);
+  ]) assert.deepStrictEqual(srvParseLink(text), { url, key: KEY, code: "" }, text);
 });
 
 test("srvParseLink takes nothing else", () => {
@@ -50,11 +50,28 @@ test("srvIsAddress: a machine's address where its link belongs", () => {
     assert.strictEqual(srvIsAddress(text), false, String(text));
 });
 
+const CODE = "cbl_" + "AB3D".repeat(6) + "XY";
+
+test("a link with a one-time sign-in code: read, made, and never half read", () => {
+  const url = "https://pc.example.com";
+  const link = srvMakeLink(url, KEY, CODE);
+  assert.strictEqual(link, `${url}/#server=${KEY}&login=${CODE}`);
+  assert.deepStrictEqual(srvParseLink(link), { url, key: KEY, code: CODE });
+  for (const tail of ["&login=", "&login=cbl_", "&login=" + CODE + "&x=1", "&login=" + KEY, "&login=" + CODE + "%20", "&Login=" + CODE, "&login=" + CODE + "/../x", "&"])
+    assert.strictEqual(srvParseLink(`${url}/#server=${KEY}${tail}`), null, tail);
+  assert.strictEqual(srvMakeLink(url, KEY, "nope"), null);
+});
+
+test("srvSignIn: the login page with the code behind the #, or the machine's own page", () => {
+  assert.strictEqual(srvSignIn("https://pc.example.com", CODE), "https://pc.example.com/login#token=" + CODE);
+  assert.strictEqual(srvSignIn("https://pc.example.com", ""), "https://pc.example.com/");
+});
+
 test("srvMakeLink and srvParseLink are each other's reverse", () => {
   for (const a of ["https://prd.example.com", "https://prd.example.com:9443", "http://localhost:18902", "http://100.64.0.7:9000"]) {
     const link = srvMakeLink(a, KEY);
     assert.strictEqual(link, `${a}/#server=${KEY}`);
-    assert.deepStrictEqual(srvParseLink(link), { url: a, key: KEY });
+    assert.deepStrictEqual(srvParseLink(link), { url: a, key: KEY, code: "" });
   }
   assert.strictEqual(srvMakeLink(" https://PC.example.com/ ", KEY), `https://pc.example.com/#server=${KEY}`);
   for (const bad of ["", null, "pc.example.com", "http://pc.example.com", "https://pc.example.com/x", "javascript:alert(1)"])
@@ -89,28 +106,28 @@ const good = (o, at = T0) => srvStep(null, { ok: true, status: st(o) }, at);
 const miss = { ok: false, code: 0 };
 
 test("the row says the first that applies", () => {
-  const says = (state, now, text, amber, off) => assert.deepStrictEqual(srvRowText(state, now), { text, amber, off }, text);
-  says(null, T0, "", false, false);
-  says(good({ working: 3, waiting: 1, finished: 2 }), T0, "1 waiting for you", true, false);
-  says(good({ working: 3, finished: 2 }), T0, "3 working", false, false);
-  says(good({ finished: 2 }), T0, "2 finished", false, false);
-  says(good({}), T0, "nothing running", false, false);
-  says({ ...good({ waiting: 1 }), mixed: true }, T0, "state needs https", false, true);
+  const says = (state, now, text, amber, off, kind) => assert.deepStrictEqual(srvRowText(state, now), { text, kind, amber, off }, text);
+  says(null, T0, "", false, false, "");
+  says(good({ working: 3, waiting: 1, finished: 2 }), T0, "1 waiting for you", true, false, "waiting");
+  says(good({ working: 3, finished: 2 }), T0, "3 working", false, false, "working");
+  says(good({ finished: 2 }), T0, "2 finished", false, false, "ok");
+  says(good({}), T0, "nothing running", false, false, "ok");
+  says({ ...good({ waiting: 1 }), mixed: true }, T0, "state needs https", false, true, "locked");
   let s = srvStep(good({ waiting: 1 }), miss, T0 + 10e3);
   s = srvStep(s, miss, T0 + 20e3);
-  says(s, T0 + 20e3, "no answer", false, true);
-  says({ ...s, mixed: true }, T0 + 20e3, "state needs https", false, true);
-  says(s, T0 + MIN, "no answer for 1m", false, true);
-  says(s, T0 + 5 * MIN + 59e3, "no answer for 5m", false, true);
-  says(s, T0 + 3 * HOUR + MIN, "no answer for 3h", false, true);
-  says(s, T0 + 2 * DAY + HOUR, "no answer for 2d", false, true);
+  says(s, T0 + 20e3, "no answer", false, true, "off");
+  says({ ...s, mixed: true }, T0 + 20e3, "state needs https", false, true, "locked");
+  says(s, T0 + MIN, "no answer for 1m", false, true, "off");
+  says(s, T0 + 5 * MIN + 59e3, "no answer for 5m", false, true, "off");
+  says(s, T0 + 3 * HOUR + MIN, "no answer for 3h", false, true, "off");
+  says(s, T0 + 2 * DAY + HOUR, "no answer for 2d", false, true, "off");
   s = srvStep(s, { ok: false, code: 401 }, T0 + 30e3);
-  says({ ...s, mixed: true }, T0 + HOUR, "link removed", false, true);
+  says({ ...s, mixed: true }, T0 + HOUR, "link removed", false, true, "gone");
 });
 
 test("a server that never answered has no age", () => {
   let s = srvStep(null, miss, T0);
-  assert.deepStrictEqual(srvRowText(s, T0), { text: "", amber: false, off: false }); // one miss says nothing yet
+  assert.deepStrictEqual(srvRowText(s, T0), { text: "", kind: "", amber: false, off: false }); // one miss says nothing yet
   s = srvStep(s, miss, T0 + 10e3);
   assert.strictEqual(srvRowText(s, T0 + HOUR).text, "no answer");
 });
@@ -121,7 +138,7 @@ test("one miss keeps the row; a good answer brings it back", () => {
   s = srvStep(s, { ok: false, code: 502 }, T0 + 20e3);
   assert.strictEqual(srvRowText(s, T0 + 2 * MIN).text, "no answer for 2m");
   s = srvStep(s, { ok: true, status: st({ working: 1 }) }, T0 + 8 * HOUR);
-  assert.deepStrictEqual(srvRowText(s, T0 + 8 * HOUR), { text: "1 working", amber: false, off: false });
+  assert.deepStrictEqual(srvRowText(s, T0 + 8 * HOUR), { text: "1 working", kind: "working", amber: false, off: false });
   assert.strictEqual(srvRowText(srvStep(s, miss, T0 + 9 * HOUR), T0 + 9 * HOUR).text, "1 working"); // the misses count from zero again
   // An answer that is not one of a CuliBox is a miss.
   assert.strictEqual(srvStep(s, { ok: true, status: null }, T0).misses, 1);

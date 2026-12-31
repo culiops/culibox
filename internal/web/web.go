@@ -68,6 +68,8 @@ type Server struct {
 	StatusAudit CredRecorder
 	// statusLinksMu makes "check, audit, save" of one status key atomic.
 	statusLinksMu sync.Mutex
+	// loginCode is the one-time sign-in a server link carries.
+	loginCode loginCode
 	// HostName is the machine's own name, sent to another CuliBox while EnvLabel is empty.
 	HostName string
 	// Servers is the list of the person's other CuliBox machines behind
@@ -699,6 +701,7 @@ func (s *Server) Handler() http.Handler {
 	if s.StatusKeys != nil {
 		protected.HandleFunc(statusLinksPath, s.handleStatusLinks)
 		protected.HandleFunc(statusLinksPath+"/", s.handleStatusLink)
+		protected.HandleFunc(loginCodesPath, s.handleLoginCodes)
 	} else if s.StatusLinksOff {
 		protected.HandleFunc(statusLinksPath, handleStatusLinksOff)
 		protected.HandleFunc(statusLinksPath+"/", handleStatusLinksOff)

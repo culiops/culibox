@@ -11,12 +11,17 @@
 const SRV_EVERY_MS = 10000;
 const SRV_TIMEOUT_MS = 5000;
 const SRV_MAX_BYTES = 4096; // an answer has six short fields
+const SRV_CODE_MS = 10 * 60e3; // as long as the other machine takes a sign-in code
 
 let srvList = []; // GET /api/servers: {id, url, key, name, label, color}
 let srvListRead = false;
 const srvStates = new Map(); // id -> srvStep's state, plus mixed
 const srvStopped = new Set(); // ids whose link was removed: not asked until the list is read again
-const srvRows = new Map(); // id ("" is this machine) -> {el, dot, name, state}
+const srvCodes = new Map(); // id -> {code, until}: a server just added opens signed in. In this page only: a reload forgets it
+const SRV_FOLD_KEY = "culibox:serversFolded";
+const srvRows = new Map(); // id ("" is this machine) -> {el, name, signs}
+let srvHead = null; // {el, arrow, sum, count, rows}: the head that folds the list, made once
+let srvFolded = false;
 let srvSelfCounts = null; // null until the first session list
 let srvTimer = null;
 let srvBusy = false; // a round is out
@@ -58,38 +63,120 @@ function srvStateOf(id) {
   return srvStates.get(id) || null;
 }
 
+function srvKeepCode(id, code) {
+  srvCodes.set(id, { code, until: Date.now() + SRV_CODE_MS });
+}
+
+// srvLiveCode: that server's sign-in code, "" when there is none or its ten minutes are over.
+function srvLiveCode(id) {
+  const c = srvCodes.get(id);
+  return c && Date.now() < c.until ? c.code : "";
+}
+
+// srvAim: el opens the server, signed in while its code lives. A browser reads href after the click's own handlers, so the code is in
+// the address for that click only: not under the pointer, not in "Copy link address". The right button is no click: on Windows its
+// menu opens before the address is back.
+function srvAim(el, id, url) {
+  el.href = srvSignIn(url, "");
+  el.rel = "noreferrer";
+  const aim = (e) => {
+    const code = e.button > 1 ? "" : srvLiveCode(id);
+    if (!code) return;
+    el.href = srvSignIn(url, code);
+    setTimeout(() => { el.href = srvSignIn(url, ""); }, 0);
+  };
+  el.addEventListener("click", aim);
+  el.addEventListener("auxclick", aim);
+}
+
 function srvSet(el, k, v) {
   if (el[k] !== v) el[k] = v;
 }
 
-function srvMakeRow(url) {
-  const el = document.createElement(url ? "a" : "div");
-  el.className = "srv-row";
-  if (url) {
-    el.href = url + "/";
-    el.rel = "noreferrer";
-  } else {
-    el.setAttribute("aria-current", "true");
-  }
-  const part = (cls) => {
-    const s = document.createElement("span");
-    s.className = cls;
-    el.appendChild(s);
-    return s;
-  };
-  const dot = part("srv-dot");
-  dot.setAttribute("aria-hidden", "true");
-  return { el, dot, name: part("srv-name"), state: part("srv-state") };
+function srvSpan(cls) {
+  const e = document.createElement("span");
+  e.className = cls;
+  return e;
 }
 
-// srvPaintRow: the row's words into its own elements. The browser itself drops a colour it does not know.
+// srvSigns: the two marks of a server, here and in Settings: the machine, in its colour, and its state in glyph and words. The words
+// say it all; the glyphs are decoration (uiIcon hides them from a screen reader).
+function srvSigns(self, cls) {
+  const signs = { mach: srvSpan("srv-mach"), state: srvSpan(cls), glyph: srvSpan("srv-glyph"), words: document.createElement("span"), kind: "", color: "" };
+  signs.mach.append(uiIcon(self ? ICON_SERVER.self : ICON_SERVER.other, { size: 16 }));
+  signs.state.append(signs.glyph, signs.words);
+  return signs;
+}
+
+// srvPaintSigns: look is srvLook's. Nothing is drawn anew that says the same. The browser itself drops a colour it does not know.
+function srvPaintSigns(signs, look) {
+  const color = look.off ? "" : look.color; // a machine that does not answer is grey
+  srvSet(signs.words, "textContent", look.text);
+  if (signs.color !== color) signs.mach.style.color = signs.color = color;
+  if (signs.kind === look.kind) return;
+  signs.kind = look.kind;
+  signs.glyph.className = "srv-glyph is-" + look.kind;
+  signs.glyph.replaceChildren(...(look.kind ? [uiIcon(ICON_SERVER[look.kind], { size: 13 })] : []));
+}
+
+// srvMakeHead: "Servers", a button that folds the list. The browser remembers it.
+function srvMakeHead() {
+  const el = document.createElement("button"), words = document.createElement("span"), rows = document.createElement("div");
+  const head = srvHead = { el, rows, arrow: srvSpan("srv-arrow"), sum: srvSpan("srv-sum"), count: document.createElement("span") };
+  el.type = "button";
+  el.className = "srv-h";
+  words.textContent = "Servers";
+  head.sum.append(uiIcon(ICON_SERVER.waiting, { size: 13 }), head.count);
+  el.append(head.arrow, words, head.sum);
+  rows.id = "srv-rows";
+  rows.className = "srv-rows";
+  el.setAttribute("aria-controls", rows.id);
+  el.onclick = () => {
+    srvFold(!srvFolded);
+    try { localStorage.setItem(SRV_FOLD_KEY, srvFolded ? "1" : ""); } catch (_) { /* storage off: until the next load */ }
+  };
+  let was = "";
+  try { was = localStorage.getItem(SRV_FOLD_KEY); } catch (_) { /* open */ }
+  srvFold(was === "1");
+}
+
+function srvFold(on) {
+  srvFolded = on;
+  srvHead.rows.hidden = on;
+  srvHead.el.setAttribute("aria-expanded", String(!on));
+  srvHead.el.title = on ? "Show the servers" : "Hide the servers";
+  srvHead.arrow.replaceChildren(uiIcon(on ? ICON_LOCKED.expand : ICON_LOCKED.collapse, { size: 14 }));
+  srvPaintSum();
+}
+
+// srvPaintSum: folded, the head still says how many agents wait on the other machines. This one's own are in the list below it.
+function srvPaintSum() {
+  if (!srvHead) return;
+  let n = 0;
+  if (srvFolded) for (const s of srvList) if (srvLook(s).kind === "waiting") n += srvStateOf(s.id).status.waiting;
+  srvHead.sum.hidden = !n;
+  srvSet(srvHead.count, "textContent", n ? n + " waiting for you" : "");
+}
+
+function srvMakeRow(id, url) {
+  const el = document.createElement(url ? "a" : "div");
+  el.className = "srv-row";
+  if (url) srvAim(el, id, url);
+  else {
+    el.setAttribute("aria-current", "true");
+  }
+  const signs = srvSigns(!id, "srv-state"), name = srvSpan("srv-name");
+  el.append(signs.mach, name, signs.state);
+  return { el, name, signs };
+}
+
+// srvPaintRow: the row's words and marks, into its own elements.
 function srvPaintRow(id, look) {
   const r = srvRows.get(id);
   if (!r) return;
   srvSet(r.name, "textContent", look.name);
   srvSet(r.el, "title", look.name);
-  srvSet(r.state, "textContent", look.text);
-  if (r.color !== look.color) r.dot.style.backgroundColor = r.color = look.color;
+  srvPaintSigns(r.signs, look);
   r.el.classList.toggle("is-waiting", look.amber);
   r.el.classList.toggle("is-off", look.off);
 }
@@ -104,6 +191,7 @@ function srvLook(s) {
 
 function srvPaintServer(s) {
   srvPaintRow(s.id, srvLook(s));
+  srvPaintSum();
 }
 
 // srvPaintSelf: this machine's own row, from the page's session list. Without a list (the label came first) only the name is painted.
@@ -121,11 +209,10 @@ function srvBuild() {
   if (ids.join() !== [...srvRows.keys()].join()) {
     const old = new Map(srvRows);
     srvRows.clear();
-    for (const id of ids) srvRows.set(id, old.get(id) || srvMakeRow(id && srvList.find((s) => s.id === id).url));
-    const head = document.createElement("div");
-    head.className = "srv-h";
-    head.textContent = "Servers";
-    nav.replaceChildren(...(ids.length ? [head, ...[...srvRows.values()].map((r) => r.el)] : []));
+    for (const id of ids) srvRows.set(id, old.get(id) || srvMakeRow(id, id && srvList.find((s) => s.id === id).url));
+    if (!srvHead) srvMakeHead();
+    srvHead.rows.replaceChildren(...[...srvRows.values()].map((r) => r.el));
+    nav.replaceChildren(...(ids.length ? [srvHead.el, srvHead.rows] : []));
   }
   nav.hidden = !ids.length;
   srvPaintSelf();
@@ -193,5 +280,5 @@ function srvStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvAsk, srvStateOf, srvLook, srvPaintSelf, srvReload, srvStart };
+  module.exports = { srvAsk, srvStateOf, srvKeepCode, srvLiveCode, srvAim, srvSigns, srvPaintSigns, srvLook, srvPaintSelf, srvReload, srvStart };
 }

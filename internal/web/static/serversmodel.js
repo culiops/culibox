@@ -8,6 +8,8 @@
 
 const SRV_HASH = "#server=";
 const SRV_KEY_RE = /^cbs_[0-9A-Za-z]{28}$/;
+const SRV_CODE_RE = /^cbl_[0-9A-Z]{26}$/; // logincode.go makes it
+const SRV_CODE_PART = "&login=";
 const SRV_ZERO = { working: 0, waiting: 0, finished: 0 };
 
 // The origin of an address the way the list keeps it, or null. The same rule as internal/servers CleanURL: https, or http to this
@@ -39,13 +41,19 @@ function srvNearby(host) {
   return a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b < 32) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b < 128);
 }
 
-// A pasted link -> {url, key}, or null when it is not one.
+// A pasted link -> {url, key, code}, or null when it is not one. code signs one browser in there, once; "" in a link without it.
 function srvParseLink(text) {
   const s = typeof text === "string" ? text.trim() : "";
   const at = s.indexOf(SRV_HASH);
   if (at < 0) return null;
-  const url = srvCleanURL(s.slice(0, at)), key = s.slice(at + SRV_HASH.length);
-  return url && SRV_KEY_RE.test(key) ? { url, key } : null;
+  const url = srvCleanURL(s.slice(0, at)), [key, code, ...more] = s.slice(at + SRV_HASH.length).split(SRV_CODE_PART);
+  if (!url || !SRV_KEY_RE.test(key) || more.length || (code !== undefined && !SRV_CODE_RE.test(code))) return null;
+  return { url, key, code: code || "" };
+}
+
+// Where a click on a server goes: its login page with the one-time code, which that page posts itself, or CuliBox there.
+function srvSignIn(url, code) {
+  return url + (code ? "/login#token=" + code : "/");
 }
 
 // Pasted where a link belongs, but it is only where the machine is: from the address bar, or typed.
@@ -54,11 +62,12 @@ function srvIsAddress(text) {
   return !s.includes(SRV_HASH) && /^(https?:\/\/\S+|[a-z0-9.-]+:\d+\/?)$/i.test(s);
 }
 
-// The link that shows the machine at address elsewhere. The key sits after "#": a browser never sends that part. null when the other
-// machine would not take the address.
-function srvMakeLink(address, key) {
+// The link that shows the machine at address elsewhere, and signs one browser in with code. Both sit after "#": a browser never sends
+// that part. null when the other machine would not take it.
+function srvMakeLink(address, key, code) {
   const url = srvCleanURL(address);
-  return url && SRV_KEY_RE.test(key) ? url + "/" + SRV_HASH + key : null;
+  if (!url || !SRV_KEY_RE.test(key) || (code && !SRV_CODE_RE.test(code))) return null;
+  return url + "/" + SRV_HASH + key + (code ? SRV_CODE_PART + code : "");
 }
 
 function srvCleanName(v) {
@@ -111,24 +120,24 @@ function srvAge(ms) {
 }
 
 // The words of a row, the first that applies. Finished comes last of the counts: a finished session keeps that state until its next
-// prompt, so it would hide the rest. state.mixed is srvMixed's answer for the row.
+// prompt, so it would hide the rest. state.mixed is srvMixed's answer for the row. kind is the state's glyph (ICON_SERVER).
 function srvRowText(state, now) {
-  const row = (text, amber = false, off = false) => ({ text, amber, off });
-  if (!state) return row("");
-  if (state.code === 401) return row("link removed", false, true);
-  if (state.mixed) return row("state needs https", false, true);
+  const row = (text, kind, amber = false, off = false) => ({ text, kind, amber, off });
+  if (!state) return row("", "");
+  if (state.code === 401) return row("link removed", "gone", false, true);
+  if (state.mixed) return row("state needs https", "locked", false, true);
   if (state.misses >= 2) {
     const age = state.goodAt ? now - state.goodAt : 0;
-    return row(age >= 60e3 ? "no answer for " + srvAge(age) : "no answer", false, true);
+    return row(age >= 60e3 ? "no answer for " + srvAge(age) : "no answer", "off", false, true);
   }
   const s = state.status;
-  if (!s) return row("");
-  if (s.waiting) return row(s.waiting + " waiting for you", true);
-  if (s.working) return row(s.working + " working");
-  if (s.finished) return row(s.finished + " finished");
-  return row("nothing running");
+  if (!s) return row("", "");
+  if (s.waiting) return row(s.waiting + " waiting for you", "waiting", true);
+  if (s.working) return row(s.working + " working", "working");
+  if (s.finished) return row(s.finished + " finished", "ok");
+  return row("nothing running", "ok");
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvCleanURL, srvLoopback, srvParseLink, srvIsAddress, srvMakeLink, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
+  module.exports = { srvCleanURL, srvLoopback, srvParseLink, srvIsAddress, srvMakeLink, srvSignIn, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
 }
