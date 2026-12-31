@@ -102,7 +102,7 @@ function srvSpan(cls) {
 // srvSigns: the two marks of a server, here and in Settings: the machine, in its colour, and its state in glyph and words. The words
 // say it all; the glyphs are decoration (uiIcon hides them from a screen reader).
 function srvSigns(self, cls) {
-  const signs = { mach: srvSpan("srv-mach"), state: srvSpan(cls), glyph: srvSpan("srv-glyph"), words: srvSpan("srv-words"), kind: "", color: "" };
+  const signs = { mach: srvSpan("srv-mach"), state: srvSpan(cls), glyph: srvSpan("srv-glyph"), words: document.createElement("span"), kind: "", color: "" };
   signs.mach.append(uiIcon(self ? ICON_SERVER.self : ICON_SERVER.other, { size: 16 }));
   signs.state.append(signs.glyph, signs.words);
   return signs;
@@ -217,7 +217,6 @@ function srvBuild() {
   nav.hidden = !ids.length;
   srvPaintSelf();
   srvList.forEach(srvPaintServer);
-  srvPaintSum();
 }
 
 // srvReload: the list again, after Add, Rename and Remove in Settings and at load. It also asks a server again whose link was removed.

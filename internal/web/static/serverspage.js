@@ -380,7 +380,7 @@ function spPaintOpen(page) {
   const o = page.opens, s = o && srvLiveCode(o.id) && page.servers.find((x) => x.id === o.id);
   if (o && !s) { o.line.remove(); page.opens = null; }
   if (!s) return;
-  o.said.textContent = srvLook(s).name + " " + o.what + ". Within 10 minutes, your first click opens it signed in.";
+  o.said.textContent = srvLook(s).name + " " + o.what + ". Within 10 minutes of Copy link, your first click opens it signed in.";
   o.open.textContent = "Open " + srvLook(s).name;
 }
 
@@ -485,14 +485,15 @@ async function spRemoveLink(page, l, button) {
     gone = e.code === "not_found"; // another tab removed it
     if (!gone) page.linkErr = e.message;
   }
+  page.parts.said.replaceChildren(); // whichever link it was, the sign-in code of the copied one ended with it
   page.armed = "";
   page.focus = l.id;
   if (gone) {
     page.links = page.links.filter((x) => x.id !== l.id);
     page.focus = next;
-    // A key whose link is gone is not copied again, nor left on show.
+    // A key whose link is gone is not copied again.
     const made = page.made && await page.made.catch(() => null);
-    if (made && made.id === l.id) { page.made = null; page.parts.said.replaceChildren(); }
+    if (made && made.id === l.id) page.made = null;
   }
   if (spPage !== page) return;
   if (!page.focus) page.focusEl = page.addr;

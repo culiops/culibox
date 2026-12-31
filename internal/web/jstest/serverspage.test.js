@@ -685,7 +685,7 @@ test("Add with a sign-in code: Open signs in; the code never goes to this CuliBo
   const open = p.$(".sp-open");
   assert.strictEqual(open.textContent, "Open prd-3");
   assert.deepStrictEqual([p.aimed, open.href], [["n0"], "https://prd.example.com:9443/"]);
-  assert.match(p.$(".sp-note-box").textContent, /^prd-3 is added\. Within 10 minutes, your first click opens it signed in\./);
+  assert.match(p.$(".sp-note-box").textContent, /^prd-3 is added\. Within 10 minutes of Copy link, your first click opens it signed in\./);
   assert.ok(!JSON.stringify(p.calls).includes("cbl_"), "not in any request");
   assert.ok(!p.asked.some((a) => JSON.stringify(a).includes("cbl_")), "nor in the question to the other machine");
   assert.ok(!p.say().includes("cbl_"));
@@ -705,6 +705,21 @@ test("Open goes when its ten minutes are over, by the timer or the next answer",
     p.box.serversPageLeave();
     p.late[0][0]();
   }
+});
+
+test("removing any link ends the sign-in code there, so the page stops saying the copied one works", async () => {
+  const p = await page({ links: [{ id: "old", name: "link", created_at: NOW / 1000 - 86400 }] });
+  await p.press("Copy link");
+  assert.match(p.say(), /For 10 minutes it also signs in one browser here/);
+  const first = p.$$("button").filter((b) => b.textContent === "Remove");
+  const made = p.copied[0];
+  const at = p.links.findIndex((l) => l.id === "old");
+  first[at].focus(); first[at].click(); await flush();
+  await p.press("Remove");
+  assert.deepStrictEqual(p.links.map((l) => l.id), ["L2"], "the old one went");
+  assert.doesNotMatch(p.say(), /Copied|For 10 minutes it also/);
+  await p.press("Copy link");
+  assert.strictEqual(p.copied[1].split("&login=")[0], made.split("&login=")[0], "its own link still stands: the same key, a new code");
 });
 
 test("leaving the page takes the copied link out of the copy hook, and only that", async () => {
@@ -734,7 +749,7 @@ test("a server that is in the list already: its new link still signs this browse
   await p.add("https://a.example.com/#server=" + KEY + "&login=" + CODE());
   assert.ok(p.$(".sp-form") === null, "the form is done");
   assert.deepStrictEqual(p.kept, [["a", CODE()]]);
-  assert.match(p.$(".sp-note-box").textContent, /^mine is already in the list\. Within 10 minutes, your first click opens it signed in\./);
+  assert.match(p.$(".sp-note-box").textContent, /^mine is already in the list\. Within 10 minutes of Copy link, your first click opens it signed in\./);
   // Its old link was removed there: the row must be made anew, as before.
   const q = await page({ servers: [row("a")] });
   q.stateOf = () => ({ code: 401 });
