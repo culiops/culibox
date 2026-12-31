@@ -721,6 +721,8 @@
     .srv-sum[hidden], .srv-rows[hidden], .srv-glyph:empty { display: none; }
     .srv-mach, .srv-glyph, .srv-arrow { display: inline-flex; flex: none; }
     .srv-mach { color: var(--muted); }
+    /* A machine's colour can be as dark as the page: its icon is never darker than this. */
+    .srv-mach .ui-icon { color: oklch(from currentcolor max(l, .55) c h); }
     .srv-glyph:is(.is-working, .is-ok) { color: var(--ok); }
     .srv-glyph.is-gone { color: var(--danger); }
     .srv-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

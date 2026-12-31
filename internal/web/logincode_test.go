@@ -108,7 +108,10 @@ func TestLoginCodeEnds(t *testing.T) {
 		name string
 		end  func(*testing.T, *statusRig)
 	}{
-		{"after ten minutes", func(_ *testing.T, g *statusRig) { g.s.loginCode.until = time.Now().Add(-time.Second) }},
+		{"after ten minutes", func(_ *testing.T, g *statusRig) { g.s.loginCode.made = time.Now().Add(-loginCodeTTL) }},
+		// The monotonic clock stands still while the machine sleeps, the one on the wall does not.
+		{"after a night asleep", func(_ *testing.T, g *statusRig) { g.s.loginCode.wall = g.s.loginCode.wall.Add(-loginCodeTTL) }},
+		{"when the clock was set back", func(_ *testing.T, g *statusRig) { g.s.loginCode.wall = g.s.loginCode.wall.Add(time.Hour) }},
 		{"when a newer one is made", func(t *testing.T, g *statusRig) { g.signInCode(t) }},
 		{"when a link is removed", func(t *testing.T, g *statusRig) {
 			_, info, err := g.s.StatusKeys.Create("link")
@@ -116,6 +119,11 @@ func TestLoginCodeEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			if w := g.browser(t, "DELETE", linksPath+"/"+info.ID); w.Code != 204 {
+				t.Fatalf("remove: %d", w.Code)
+			}
+		}},
+		{"when a link is removed that is gone already", func(t *testing.T, g *statusRig) {
+			if w := g.browser(t, "DELETE", linksPath+"/nope"); w.Code != 404 {
 				t.Fatalf("remove: %d", w.Code)
 			}
 		}},
@@ -134,8 +142,8 @@ func TestLoginCodeEnds(t *testing.T) {
 		noThrottle(t)
 		g := newStatusRig(t)
 		code := g.signInCode(t)
-		if d := time.Until(g.s.loginCode.until); d < 9*time.Minute || d > 10*time.Minute {
-			t.Fatalf("%s: a new code lives %v", c.name, d)
+		if !g.s.loginCode.live() || loginCodeTTL != 10*time.Minute {
+			t.Fatalf("%s: a new code is dead, or lives %v", c.name, loginCodeTTL)
 		}
 		c.end(t, g)
 		if to, in, _ := g.signIn(code); to != "/login?e=link" || in {
@@ -176,6 +184,15 @@ func TestLoginCodeDeadInASignedInBrowser(t *testing.T) {
 	if to, _, _ := g.signIn("cbl_"+strings.Repeat("A", 26), func(r *http.Request) { r.AddCookie(ck) }); to != "/" {
 		t.Errorf("a dead code with a session: to %q", to)
 	}
+	// A cookie this server did not sign is no session: the browser is told, and the guess counts.
+	bad := *ck
+	bad.Value += "x"
+	if to, in, _ := g.signIn("cbl_"+strings.Repeat("A", 26), func(r *http.Request) { r.AddCookie(&bad) }); to != "/login?e=link" || in {
+		t.Errorf("a dead code with a forged session: to %q, cookie %v", to, in)
+	}
+	if logins.failures != 1 {
+		t.Errorf("a dead code without a session counts %d failures, want 1", logins.failures)
+	}
 	// Only a code: a wrong password is still a wrong password.
 	if to, _, _ := g.signIn("nope", func(r *http.Request) { r.AddCookie(ck) }); to != "/login?e=1" {
 		t.Errorf("a wrong password with a session: to %q", to)
@@ -213,7 +230,7 @@ func TestLoginCodeBrowserOnly(t *testing.T) {
 	if w := g.browser(t, "GET", codesPath); w.Code != 405 {
 		t.Errorf("GET: %d", w.Code)
 	}
-	if len(g.rec.events) != 0 || !g.s.loginCode.until.IsZero() {
+	if len(g.rec.events) != 0 || !g.s.loginCode.made.IsZero() {
 		t.Error("a refused request made a code")
 	}
 	code := g.signInCode(t)

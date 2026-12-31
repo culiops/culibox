@@ -26,15 +26,24 @@ const (
 // loginCode is the one code that can sign a browser in. It is in memory only, as
 // a hash: a restart ends it, and so does the next one. The zero value is none.
 type loginCode struct {
-	mu    sync.Mutex
-	hash  [sha256.Size]byte
-	until time.Time
+	mu   sync.Mutex
+	hash [sha256.Size]byte
+	made time.Time
+	wall time.Time // made, by the clock on the wall: the monotonic one can stand still while the machine sleeps
+}
+
+// live reports whether the code is less than loginCodeTTL old by both clocks. A
+// clock set back to before it was made ends it too. The caller holds mu.
+func (c *loginCode) live() bool {
+	wall := time.Now().Round(0).Sub(c.wall)
+	return time.Since(c.made) < loginCodeTTL && wall >= 0 && wall < loginCodeTTL
 }
 
 func (c *loginCode) put(plain string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.hash, c.until = sha256.Sum256([]byte(plain)), time.Now().Add(loginCodeTTL)
+	now := time.Now()
+	c.hash, c.made, c.wall = sha256.Sum256([]byte(plain)), now, now.Round(0)
 }
 
 // take reports whether plain is the live code, and ends it when it is.
@@ -42,17 +51,17 @@ func (c *loginCode) take(plain string) bool {
 	got := sha256.Sum256([]byte(plain))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !time.Now().Before(c.until) || subtle.ConstantTimeCompare(got[:], c.hash[:]) != 1 {
+	if !c.live() || subtle.ConstantTimeCompare(got[:], c.hash[:]) != 1 {
 		return false
 	}
-	c.until = time.Time{}
+	c.made = time.Time{}
 	return true
 }
 
 func (c *loginCode) drop() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.until = time.Time{}
+	c.made = time.Time{}
 }
 
 func (s *Server) recordLoginCode(action string) error {

@@ -83,7 +83,10 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
     where: new El("where", log, tagOf("where")),
     signing: new El("signing", log, tagOf("signing")),
     password: new El("password", log),
+    "link-code": new El("link-code", log),
+    "link-form": new El("link-form", log),
   };
+  el["link-form"]._pw = el["link-code"];
   const button = new El("button", log, { attrs: "", text: /<button type="submit">([^<]*)<\/button>/.exec(bodyHtml)[1] });
   const form = new El("form", log);
   form._pw = el.password;
@@ -180,12 +183,12 @@ test("?e=link says the link is dead, and nothing about a wrong password", () => 
 test("the code of a server link signs in as a token does, and leaves the address bar first", () => {
   const code = "cbl_" + "AB3D".repeat(6) + "XY";
   const p = load({ hash: "#token=" + code });
-  assert.strictEqual(p.form.submitted, 1);
-  assert.strictEqual(p.form.valueAtSubmit, code);
+  assert.strictEqual(p.el["link-form"].submitted, 1);
+  assert.strictEqual(p.el["link-form"].valueAtSubmit, code);
   assert.deepStrictEqual(p.replaced, ["/login"]);
   // The link itself, opened as a page, signs nobody in: it belongs under Add server.
   const q = load({ hash: "#server=cbs_" + "aB3d".repeat(7) + "&login=" + code });
-  assert.strictEqual(q.form.submitted, 0);
+  assert.deepStrictEqual([q.form.submitted, q.el["link-form"].submitted], [0, 0]);
   assert.deepStrictEqual(q.replaced, ["/login"]);
 });
 
@@ -503,4 +506,18 @@ test("token mode hides everything in the card but the 'Signing in…' line", () 
 test("a disabled button keeps its label legible on a phone (primitives.css would strike it through)", () => {
   const style = [...headHtml.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map((m) => m[1]).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
   assert.match(style, /button:disabled\s*\{[^}]*text-decoration:\s*none/);
+});
+
+// A browser offers to save what goes through a password field: a dead code would replace the real password there.
+test("the one-time code of a server link is posted without the password field", () => {
+  const code = "cbl_" + "AB3D".repeat(6) + "XY";
+  assert.match(bodyHtml, /<form method="POST" action="\/login" id="link-form" hidden>\s*<input type="hidden" name="password" id="link-code">\s*<\/form>/);
+  const p = load({ hash: "#token=" + code });
+  assert.deepStrictEqual([p.form.submitted, p.el.password.value], [0, ""]);
+  assert.deepStrictEqual([p.el["link-form"].submitted, p.el["link-form"].valueAtSubmit], [1, code]);
+  assert.strictEqual(p.location.hash, "");
+  p.pageshow(true);
+  assert.strictEqual(p.el["link-code"].value, "", "Back leaves no code in the page");
+  const q = load({ hash: "#token=abc" });
+  assert.deepStrictEqual([q.form.submitted, q.el["link-form"].submitted], [1, 0], "a login token is the password, as before");
 });

@@ -130,14 +130,14 @@ func (s *Server) handleStatusLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimPrefix(r.URL.Path, statusLinksPath+"/")
+	// The link may have leaked: the sign-in it carries goes first, whatever follows. Another tab may have removed the link already.
+	s.loginCode.drop()
 	s.statusLinksMu.Lock()
 	defer s.statusLinksMu.Unlock()
 	if !slices.ContainsFunc(s.StatusKeys.List(), func(i auth.TokenInfo) bool { return i.ID == id }) {
 		writeErrCode(w, http.StatusNotFound, "That link is already gone.", "not_found")
 		return
 	}
-	// The link may have leaked: the sign-in it carries goes first, whatever fails below.
-	s.loginCode.drop()
 	err := s.recordStatusLink("removed", id)
 	if err == nil {
 		err = s.StatusKeys.Revoke(id)

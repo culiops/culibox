@@ -117,12 +117,17 @@
       <p class="hint" id="err-hint-pw" hidden>Each machine has its own password. This one checks the password that was set for CuliBox there, not a login token.</p>
       <button type="submit">Log in</button>
     </form>
+    <!-- The one-time code of a server link. Not in the password field: a browser would offer to save it over the real password. -->
+    <form method="POST" action="/login" id="link-form" hidden>
+      <input type="hidden" name="password" id="link-code">
+    </form>
   </main>
   <script>
     (function () {
       const form = document.querySelector("form");
       const btn = form.querySelector("button");
       const pw = document.getElementById("password");
+      const code = document.getElementById("link-code");
       const idle = btn.textContent;
       let busy = false;
 
@@ -190,6 +195,7 @@
         pw.readOnly = false;
         pw.classList.remove("is-disabled");
         pw.value = "";
+        code.value = "";
         document.documentElement.classList.remove("token-mode");
       });
 
@@ -210,10 +216,11 @@
         history.replaceState(null, "", location.pathname + location.search);
         if (busy) return;
         document.documentElement.classList.add("token-mode");
-        pw.value = m[1];
+        const link = m[1].startsWith("cbl_");
+        (link ? code : pw).value = m[1];
         // form.submit() skips the submit event, so mark the page busy here too.
         startBusy();
-        form.submit();
+        (link ? document.getElementById("link-form") : form).submit();
       }
       window.addEventListener("hashchange", tokenFromHash);
       tokenFromHash();

@@ -240,6 +240,7 @@ function serversPageTick() {
     srvPaintSigns(r.signs, look);
     r.row.classList.toggle("is-waiting", look.amber);
   }
+  if (spPage) spPaintOpen(spPage);
 }
 
 function spTake(page, answer) {
@@ -371,11 +372,12 @@ function spOpenNote(page, link, what) {
   page.parts.note.replaceChildren(line);
   page.opens = { id: s.id, what, line, said, open };
   spPaintOpen(page);
+  setTimeout(() => { if (spPage === page) spPaintOpen(page); }, SRV_CODE_MS + 500);
 }
 
-// spPaintOpen: the note follows the list: the name the server has now, and nothing once it was removed.
+// spPaintOpen: the note follows the list: the name the server has now, and nothing once it was removed or the code is too old.
 function spPaintOpen(page) {
-  const o = page.opens, s = o && page.servers.find((x) => x.id === o.id);
+  const o = page.opens, s = o && srvLiveCode(o.id) && page.servers.find((x) => x.id === o.id);
   if (o && !s) { o.line.remove(); page.opens = null; }
   if (!s) return;
   o.said.textContent = srvLook(s).name + " " + o.what + ". Within 10 minutes, your first click opens it signed in.";
@@ -433,7 +435,7 @@ async function spCopy(page) {
     return;
   } finally { page.copying = false; }
   if (spPage !== page) return;
-  const link = srvMakeLink(address, made.key, code);
+  const link = page.copied = srvMakeLink(address, made.key, code);
   copyText(link, (ok) => { if (spPage === page) spSaid(page, link, ok); });
 }
 
@@ -504,7 +506,7 @@ async function loadServersPage() {
   serversPageLeave();
   const body = document.getElementById("srv-body");
   if (!body) return;
-  const page = spPage = { servers: [], links: [], rows: [], armed: "", edit: null, renamed: "", focus: "", focusEl: null, form: null, made: null, copying: false, opens: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
+  const page = spPage = { servers: [], links: [], rows: [], armed: "", edit: null, renamed: "", focus: "", focusEl: null, form: null, made: null, copying: false, copied: "", opens: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
   body.replaceChildren(spEl("p", "sp-help", "Loading…"));
   const [list, links] = await Promise.allSettled([api("/api/servers"), api("/api/status-links")]);
   if (spPage !== page) return;
@@ -539,6 +541,7 @@ async function loadServersPage() {
 // serversPageLeave: another tab, or Settings closed. No typed link and no key stays on the page.
 function serversPageLeave() {
   if (!spPage) return;
+  if (spPage.copied && window.__lastCopied === spPage.copied) window.__lastCopied = ""; // copyText's hook
   spPage = null;
   const body = document.getElementById("srv-body");
   if (body) body.replaceChildren();

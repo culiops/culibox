@@ -33,13 +33,14 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
   doc.createTextNode = (t) => new Text(t);
   const body = doc.createElement("div");
   doc.getElementById = (id) => (id === "srv-body" ? body : id === "set-act-servers-page" ? p.headAdd : null);
-  const p = { doc, body, servers, links, address, calls: [], waits: [], asked: [], reloads: 0, codes: 0, kept: [], aimed: [], copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
+  const p = { doc, body, servers, links, address, calls: [], waits: [], asked: [], reloads: 0, codes: 0, kept: [], late: [], codeDead: false, aimed: [], copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } }
   const refuse = (code, message, st = 409) => Object.assign(new Error(message), { code, status: st });
   p.refuse = refuse;
   const u = new URL(origin);
   const box = {
-    document: doc, console, URL, Date: FakeDate, Math, JSON, Promise, Map, Set, Number, setTimeout, clearTimeout,
+    document: doc, console, URL, Date: FakeDate, Math, JSON, Promise, Map, Set, Number, clearTimeout,
+    setTimeout: (fn, ms) => (ms > 60e3 ? p.late.push([fn, ms]) : setTimeout(fn, ms)),
     location: { origin, protocol: u.protocol, hostname: u.hostname, host: u.host },
     ACTION_TIMEOUT_MS: 60000,
     docsUrl: (f, v) => "https://docs.example.com/" + v + "/" + f, docsVersion: "v9",
@@ -80,6 +81,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
     srvStateOf: (id) => (p.stateOf ? p.stateOf(id) : null),
     srvReload: async () => { p.reloads++; },
     srvKeepCode: (id, code) => { p.kept.push([id, code]); },
+    srvLiveCode: (id) => (p.codeDead ? "" : (p.kept.findLast((k) => k[0] === id) || ["", ""])[1]),
     srvAim: (el, id, url) => { el.href = url + "/"; p.aimed.push(id); },
     srvLook: (s) => p.look ? p.look(s) : ({ name: s.label || s.name || new URL(s.url).host, own: s.name || new URL(s.url).host, color: s.color, text: "3 working", kind: "working", amber: false, off: false }),
   });
@@ -687,6 +689,35 @@ test("Add with a sign-in code: Open signs in; the code never goes to this CuliBo
   assert.ok(!JSON.stringify(p.calls).includes("cbl_"), "not in any request");
   assert.ok(!p.asked.some((a) => JSON.stringify(a).includes("cbl_")), "nor in the question to the other machine");
   assert.ok(!p.say().includes("cbl_"));
+});
+
+test("Open goes when its ten minutes are over, by the timer or the next answer", async () => {
+  for (const end of [(p) => p.late[0][0](), (p) => p.box.serversPageTick()]) {
+    const p = await page();
+    await p.add(LINK() + "&login=" + CODE());
+    end(p);
+    assert.ok(p.$(".sp-open"), "not while the code lives");
+    assert.ok(p.late.length === 1 && p.late[0][1] >= 10 * 60e3);
+    p.codeDead = true;
+    end(p);
+    assert.ok(p.$(".sp-open") === null);
+    assert.strictEqual(p.$(".sp-note-box").textContent, "");
+    p.box.serversPageLeave();
+    p.late[0][0]();
+  }
+});
+
+test("leaving the page takes the copied link out of the copy hook, and only that", async () => {
+  const p = await page();
+  await p.press("Copy link");
+  p.box.__lastCopied = p.copied[0];
+  p.box.serversPageLeave();
+  assert.strictEqual(p.box.__lastCopied, "");
+  const q = await page();
+  await q.press("Copy link");
+  q.box.__lastCopied = "something else";
+  q.box.serversPageLeave();
+  assert.strictEqual(q.box.__lastCopied, "something else");
 });
 
 test("Add with a link that has no code: the row, and no Open", async () => {

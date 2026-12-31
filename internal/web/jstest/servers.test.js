@@ -341,7 +341,7 @@ test("a link opened as a page: its fragment goes from the address bar; another f
 });
 
 // A browser reads href after the click's own handlers, so the address holds the code for that click only.
-const clickOn = (p, el, type = "click") => { for (const fn of (el.ev && el.ev[type]) || []) fn({ type, target: el }); return el.href; };
+const clickOn = (p, el, type = "click", button = type === "click" ? 0 : 1) => { for (const fn of (el.ev && el.ev[type]) || []) fn({ type, button, target: el }); return el.href; };
 
 test("a server just added with a sign-in code: a click opens it signed in, and the code is not in the page at rest", async () => {
   const p = await page({ list: [row("a"), row("b")] }).start();
@@ -354,6 +354,9 @@ test("a server just added with a sign-in code: a click opens it signed in, and t
   for (const [id, t] of [...p.timers]) if (!t.ms) { p.timers.delete(id); t.fn(); }
   assert.strictEqual(a.href, "https://a.example.com/", "and it is gone right after the click");
   assert.strictEqual(clickOn(p, a, "auxclick"), "https://a.example.com/login#token=" + code, "the middle button too");
+  for (const [id, t] of [...p.timers]) if (!t.ms) { p.timers.delete(id); t.fn(); }
+  assert.strictEqual(clickOn(p, a, "auxclick", 2), "https://a.example.com/", "never for the right button: its menu copies the address");
+  assert.strictEqual(p.box.srvLiveCode("a"), code);
 });
 
 test("a sign-in code is not used after ten minutes, and an empty one is none", async () => {
@@ -361,6 +364,8 @@ test("a sign-in code is not used after ten minutes, and an empty one is none", a
   p.box.srvKeepCode("a", "cbl_" + "AB3D".repeat(6) + "XY");
   p.now += 10 * 60e3;
   assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
+  assert.strictEqual(p.box.srvLiveCode("a"), "");
+  assert.strictEqual(p.box.srvLiveCode("b"), "");
   p.box.srvKeepCode("a", "");
   assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
 });

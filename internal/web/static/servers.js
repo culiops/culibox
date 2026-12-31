@@ -67,15 +67,22 @@ function srvKeepCode(id, code) {
   srvCodes.set(id, { code, until: Date.now() + SRV_CODE_MS });
 }
 
+// srvLiveCode: that server's sign-in code, "" when there is none or its ten minutes are over.
+function srvLiveCode(id) {
+  const c = srvCodes.get(id);
+  return c && Date.now() < c.until ? c.code : "";
+}
+
 // srvAim: el opens the server, signed in while its code lives. A browser reads href after the click's own handlers, so the code is in
-// the address for that click only: not under the pointer, not in "Copy link address".
+// the address for that click only: not under the pointer, not in "Copy link address". The right button is no click: on Windows its
+// menu opens before the address is back.
 function srvAim(el, id, url) {
   el.href = srvSignIn(url, "");
   el.rel = "noreferrer";
-  const aim = () => {
-    const c = srvCodes.get(id);
-    if (!c || !c.code || Date.now() >= c.until) return;
-    el.href = srvSignIn(url, c.code);
+  const aim = (e) => {
+    const code = e.button > 1 ? "" : srvLiveCode(id);
+    if (!code) return;
+    el.href = srvSignIn(url, code);
     setTimeout(() => { el.href = srvSignIn(url, ""); }, 0);
   };
   el.addEventListener("click", aim);
@@ -274,5 +281,5 @@ function srvStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvAsk, srvStateOf, srvKeepCode, srvAim, srvSigns, srvPaintSigns, srvLook, srvPaintSelf, srvReload, srvStart };
+  module.exports = { srvAsk, srvStateOf, srvKeepCode, srvLiveCode, srvAim, srvSigns, srvPaintSigns, srvLook, srvPaintSelf, srvReload, srvStart };
 }
