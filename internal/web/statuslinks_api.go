@@ -25,15 +25,25 @@ const (
 	statusLinkFailedMsg   = "Could not change the links. The full error is in the CuliBox log."
 )
 
-// statusLinkAddress is the address to put in a link when the page itself was
-// opened on loopback: the first allowed host another machine can open and would
-// take, https for a name (a front door holds the certificate) and http for an IP.
-// "" = none.
-func (s *Server) statusLinkAddress() string {
+// statusLinkAddress is the address to put in a link when the one the page was
+// opened at cannot go in it: loopback, or a name over http. It is the address the
+// connection came in on, else the first allowed host another machine can open and
+// would take, https for a name (a front door holds the certificate) and http for
+// an IP. "" = none.
+func (s *Server) statusLinkAddress(r *http.Request) string {
+	if u := s.connAddress(r); u != "" {
+		return u
+	}
+	// A name the page itself has over http, and any other name of that port, has no
+	// https. A page on https puts its own address in the link and does not ask here.
+	at, port, _ := net.SplitHostPort(r.Host)
+	if at == "localhost" || net.ParseIP(at).IsLoopback() {
+		port = ""
+	}
 	for _, h := range s.AllowedHosts {
-		name := h
-		if n, _, err := net.SplitHostPort(h); err == nil {
-			name = n
+		name, p := h, ""
+		if n, q, err := net.SplitHostPort(h); err == nil {
+			name, p = n, q
 		}
 		scheme := "https://"
 		if ip := net.ParseIP(strings.Trim(name, "[]")); ip != nil {
@@ -41,7 +51,7 @@ func (s *Server) statusLinkAddress() string {
 				continue
 			}
 			scheme = "http://"
-		} else if strings.EqualFold(name, "localhost") {
+		} else if strings.EqualFold(name, "localhost") || strings.EqualFold(h, r.Host) || port != "" && p == port {
 			continue
 		}
 		if u, err := servers.CleanURL(scheme + h); err == nil {
@@ -49,6 +59,20 @@ func (s *Server) statusLinkAddress() string {
 		}
 	}
 	return ""
+}
+
+// connAddress is http at the IP this connection came in on, when that is a
+// private address (not loopback) and a Host this instance answers to.
+func (s *Server) connAddress(r *http.Request) string {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if !ok || local.IP.IsLoopback() {
+		return ""
+	}
+	u, err := servers.CleanURL("http://" + local.String())
+	if err != nil || !slices.ContainsFunc(s.AllowedHosts, func(h string) bool { return strings.EqualFold("http://"+h, u) }) {
+		return ""
+	}
+	return u
 }
 
 func (s *Server) recordStatusLink(action, id string) error {
@@ -69,7 +93,7 @@ func (s *Server) handleStatusLinks(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusForbidden, statusLinkBrowserOnly)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"links": s.StatusKeys.List(), "address": s.statusLinkAddress()})
+		writeJSON(w, http.StatusOK, map[string]any{"links": s.StatusKeys.List(), "address": s.statusLinkAddress(r)})
 	case http.MethodPost:
 		if !browserOnly(w, r, statusLinkBrowserOnly) {
 			return

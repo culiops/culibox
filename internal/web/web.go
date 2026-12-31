@@ -76,7 +76,10 @@ type Server struct {
 	// Password is the master password checked at /login (single operator; sourced
 	// from the env var named by config's password_env). Never logged.
 	Password string
-	Home     string // for the workspace picker ($HOME + subfolders)
+	// OwnPassword: Password is one the person set (password_env), not the token in
+	// login.token. It only picks the hint under a failed login.
+	OwnPassword bool
+	Home        string // for the workspace picker ($HOME + subfolders)
 	// Protected are the directories a boxed workspace must not overlap (data
 	// root, config and profiles directories). The picker marks a directory that
 	// overlaps one unboxable, matching the daemon's refusal.

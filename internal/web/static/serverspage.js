@@ -1,6 +1,6 @@
 "use strict";
 
-// Settings > Servers: the person's other CuliBox machines (add one with its link, remove one) and the links that show this machine on
+// Settings > Servers: the person's other CuliBox machines (add one with its link, rename or remove one) and the links that show this machine on
 // another. servers.js asks the machines and paints the sidebar, serversmodel.js has the rules; this file is the page.
 //
 // A link carries a key. It is on the page only while the page is shown: serversPageLeave empties it. What another machine says is
@@ -12,6 +12,7 @@
 const SP_FROM = "v0.86.0"; // the first release that answers another CuliBox
 const SP_DOCS = "docs/REMOTE-ACCESS.md#two-machines";
 const SP_NOT_LINK = "That is not a server link. Copy it on the other machine: Settings, Servers, Copy link.";
+const SP_ADDRESS = "That is the machine's address, not its link. Open CuliBox there, go to Settings, Servers, press Copy link, and paste what it copied.";
 const SP_SELF = "That is this machine.";
 const SP_DAMAGED = "servers.json is damaged, so the list cannot be shown or changed. Fix or delete it in CuliBox's data folder.";
 const SP_NEWER = "servers.json was written by a newer CuliBox. Update CuliBox to change the list.";
@@ -53,7 +54,13 @@ function spAlert(text) {
 }
 
 function spSend(url, method, body) {
-  return api(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return api(url, { method, timeoutMs: ACTION_TIMEOUT_MS, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// spFocusOn: focus on el, unless the person types in another field of the page by now: an answer can come late.
+function spFocusOn(el) {
+  const at = document.activeElement;
+  if (el && !(at && at !== el && at.classList.contains("fld"))) el.focus();
 }
 
 // spFail: an error line under a field: the words, and the field marked for a screen reader. "" clears both.
@@ -61,7 +68,7 @@ function spFail(line, field, text) {
   line.textContent = text;
   line.hidden = !text;
   if (text) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
-  if (text) field.focus();
+  if (text) spFocusOn(field);
 }
 
 // ---- the list ----
@@ -83,6 +90,7 @@ function spRow(page, o) {
   }
   const arm = spBtn("Remove", "", () => {
     page.armed = page.focus = o.id;
+    page.edit = null;
     spPaintList(page);
     spPaintLinks(page);
   }, "Remove " + o.what);
@@ -91,11 +99,11 @@ function spRow(page, o) {
   return li;
 }
 
-// spFocus: focus follows the button that was pressed, once its row is on the page again.
-function spFocus(page) {
-  const el = page.focusEl;
+// spFocus: focus follows the button that was pressed, once its row is on the page again; or it goes back to the name being typed.
+function spFocus(page, typing) {
+  const el = typing ? page.edit.input : page.focusEl;
   page.focusEl = null;
-  if (el) el.focus();
+  spFocusOn(el);
 }
 
 function spNext(list, id) {
@@ -105,20 +113,104 @@ function spNext(list, id) {
 }
 
 function spServerRow(page, s) {
+  if (page.edit && page.edit.id === s.id) return page.edit.li;
   const dot = spEl("span", "srv-dot"), name = spEl("span", "sp-name"), state = spEl("span", "sp-state");
   dot.setAttribute("aria-hidden", "true");
   const text = spEl("div", "sp-text");
   text.append(name, spEl("span", "sp-url", s.url));
+  const rename = spBtn("Rename", "sp-ren", () => {
+    page.armed = "";
+    page.edit = spEditRow(page, s);
+    spPaintList(page);
+    spPaintLinks(page);
+    page.edit.input.focus();
+    page.edit.input.select();
+  }, "Rename " + srvLook(s).name);
+  if (page.renamed === s.id) { page.renamed = ""; page.focusEl = rename; }
   const row = spRow(page, {
-    id: s.id, cls: "sp-srv", what: srvLook(s).name, parts: [dot, text, state], paint: spPaintList,
+    id: s.id, cls: "sp-srv", what: srvLook(s).name, parts: [dot, text, state, rename], paint: spPaintList,
     ask: "Remove " + srvLook(s).name + " from this list?", remove: (b) => spRemoveServer(page, s, b),
   });
   page.rows.push({ s, row, dot, name, state });
   return row;
 }
 
+// spEditRow: a server's row while its name is typed. One element for as long as it is open (page.edit), so a repaint of the list
+// keeps the text and the error.
+function spEditRow(page, s) {
+  const look = srvLook(s), li = spEl("li", "sp-row sp-srv is-edit"), form = spEl("form", "sp-rename"), line = spEl("div", "sp-line");
+  const input = spField("sp-rename-in", "sp-rename-in"), err = spAlert("");
+  const help = spEl("p", "sp-help", "Only this CuliBox shows this name. Leave it empty for the name that machine gives: " + look.own + ".");
+  const edit = { id: s.id, own: look.own, li, input, err, busy: false };
+  const cancel = () => {
+    if (edit.busy) return; // the name may be saved already
+    page.edit = null;
+    page.renamed = s.id;
+    spPaintList(page);
+  };
+  err.id = "sp-rename-err";
+  help.id = "sp-rename-help";
+  input.value = look.name;
+  input.placeholder = look.own;
+  input.maxLength = 40;
+  input.setAttribute("aria-label", "Name for " + look.own);
+  input.setAttribute("aria-describedby", err.id + " " + help.id);
+  input.onkeydown = (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation(); // not Settings' own Escape
+    cancel();
+  };
+  edit.save = spBtn("Save", "pri", () => spRename(page, s, edit));
+  edit.cancel = spBtn("Cancel", "", cancel);
+  line.append(input, edit.save, edit.cancel);
+  form.append(line, err, help);
+  form.onsubmit = (e) => { e.preventDefault(); spRename(page, s, edit); };
+  li.append(form);
+  return edit;
+}
+
+async function spRename(page, s, edit) {
+  if (edit.busy) return;
+  const wait = (on) => { edit.busy = edit.save.disabled = edit.cancel.disabled = edit.input.readOnly = on; };
+  const text = edit.input.value.trim(), next = spNext(page.servers, s.id);
+  wait(true);
+  page.listErr = "";
+  spFail(edit.err, edit.input, "");
+  let why = "", gone = false;
+  try {
+    // The name that machine gives is no name of the person's own: the row goes on following it.
+    spTake(page, await spSend("/api/servers", "PATCH", { id: s.id, label: text === edit.own ? "" : text }));
+    srvReload();
+  } catch (e) {
+    why = e.message;
+    gone = e.code === "not_found";
+    if (gone) spForget(page, s);
+  }
+  wait(false);
+  if (spPage !== page) return;
+  const open = page.edit === edit; // else another row was opened meanwhile
+  if (why && open && !gone) { spFail(edit.err, edit.input, why); return; }
+  page.listErr = why && !gone ? "Could not rename " + srvLook(s).name + ": " + why : why;
+  if (open) {
+    page.edit = null;
+    if (!gone) page.renamed = s.id;
+    else if (next) page.focus = next;
+    else page.focusEl = spAddButton(page);
+  }
+  spPaintList(page);
+}
+
+// spForget: another tab removed this server.
+function spForget(page, s) {
+  page.servers = page.servers.filter((x) => x.id !== s.id);
+  srvReload();
+}
+
 function spPaintList(page) {
-  const box = page.parts.list, kids = [];
+  const box = page.parts.list, kids = [], typing = !!page.edit && document.activeElement === page.edit.input;
+  if (page.edit && page.focus === page.edit.id) page.focus = ""; // that row has no Remove now
+  if (page.armed && !page.focus && box.contains(document.activeElement)) page.focus = page.armed; // it is asking: back to its Cancel
   page.rows = [];
   if (page.listErr) kids.push(spAlert(page.listErr));
   if (page.unusable) {
@@ -136,7 +228,7 @@ function spPaintList(page) {
   }
   box.replaceChildren(...kids);
   serversPageTick();
-  spFocus(page);
+  spFocus(page, typing);
 }
 
 // serversPageTick: a server answered. The rows' words change in place, so a button keeps its focus.
@@ -166,11 +258,10 @@ async function spRemoveServer(page, s, button) {
   } catch (e) {
     page.listErr = e.message;
     page.focus = s.id;
-    if (e.code === "not_found") { // another tab removed it
+    if (e.code === "not_found") {
       page.listErr = "";
-      page.servers = page.servers.filter((x) => x.id !== s.id);
       page.focus = next;
-      srvReload();
+      spForget(page, s);
     }
   }
   page.armed = "";
@@ -233,13 +324,13 @@ async function spAdd(page, form) {
   if (gone()) return;
   if (why) { spFail(form.err, form.input, why); return; }
   spCloseForm(page);
-  spAddButton(page).focus();
+  spFocusOn(spAddButton(page));
 }
 
 // spTryAdd: read the link, ask that machine once, save it. "" is done, else the sentence for the field.
 async function spTryAdd(page, text, gone) {
   const link = srvParseLink(text);
-  if (!link) return SP_NOT_LINK;
+  if (!link) return srvIsAddress(text) ? SP_ADDRESS : SP_NOT_LINK;
   if (link.url === location.origin) return SP_SELF;
   const at = new URL(link.url);
   let status = { name: at.host, color: "" };
@@ -383,7 +474,7 @@ async function loadServersPage() {
   serversPageLeave();
   const body = document.getElementById("srv-body");
   if (!body) return;
-  const page = spPage = { servers: [], links: [], rows: [], armed: "", focus: "", focusEl: null, form: null, made: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
+  const page = spPage = { servers: [], links: [], rows: [], armed: "", edit: null, renamed: "", focus: "", focusEl: null, form: null, made: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
   body.replaceChildren(spEl("p", "sp-help", "Loading…"));
   const [list, links] = await Promise.allSettled([api("/api/servers"), api("/api/status-links")]);
   if (spPage !== page) return;
@@ -392,8 +483,12 @@ async function loadServersPage() {
   page.linksOff = page.linksFailed && links.reason.code === "links_unreadable"; // Retry cannot help: the file must be mended
   if (page.linksFailed) page.linkErr = page.linksOff ? links.reason.message : "Could not load the links to this machine. Try again.";
   else page.links = links.value.links || [];
-  // The address this page was opened at is one that works, unless it is this computer's own.
-  if (!page.linksFailed) page.address = srvLoopback(location.hostname) ? links.value.address || "" : location.origin;
+  // The address this page was opened at is one that works, unless it is this computer's own. A name over http works too, but no link
+  // takes it (srvCleanURL), so the server's answer comes first there.
+  if (!page.linksFailed) {
+    const own = location.origin, other = links.value.address || "";
+    page.address = srvLoopback(location.hostname) ? other : srvCleanURL(own) || other || own;
+  }
 
   const parts = page.parts;
   for (const k of ["list", "form", "note", "said", "links", "own"]) parts[k] = spEl("div", "sp-" + k + "-box");

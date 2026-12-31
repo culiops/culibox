@@ -62,6 +62,11 @@ class El {
   insertAdjacentHTML() { throw new Error("insertAdjacentHTML on " + this.name); }
 }
 
+// The address the page is open at. The server answers only to the hosts in its allowlist, so this is one of them.
+const HOST = "pc.example.com:9443";
+// The one write every load makes: which machine this is, as text.
+const WHERE = ["where", "textContent", HOST];
+
 // One page load. The head script runs before the body exists (getElementById/querySelector see
 // nothing), then the body is "parsed" and its script runs, as in the browser.
 function load({ search = "", hash = "", headOnly = false } = {}) {
@@ -73,6 +78,8 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
     expired: new El("expired", log, tagOf("expired")),
     "err-field": new El("err-field", log, tagOf("err-field")),
     "err-hint": new El("err-hint", log, tagOf("err-hint")),
+    "err-hint-pw": new El("err-hint-pw", log, tagOf("err-hint-pw")),
+    where: new El("where", log, tagOf("where")),
     signing: new El("signing", log, tagOf("signing")),
     password: new El("password", log),
   };
@@ -80,7 +87,7 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
   const form = new El("form", log);
   form._pw = el.password;
   form.querySelector = (sel) => (sel === "button" || sel === "button[type=submit]" || sel === "[type=submit]" ? button : null);
-  const location = { search, hash, pathname: "/login" };
+  const location = { search, hash, pathname: "/login", host: HOST };
   const replaced = [];
   const history = {
     replaceState(state, title, url) {
@@ -119,7 +126,8 @@ function load({ search = "", hash = "", headOnly = false } = {}) {
   return { el, button, form, classes, location, replaced, log, pageshow, lines, hashchange };
 }
 
-const TOKEN_HINT = "The login token is the file login.token in CuliBox's data dir; culibox doctor shows where that is.";
+const TOKEN_HINT = "Each machine has its own login token. This one's is the file login.token in its CuliBox data dir; culibox doctor, run there, shows where that is.";
+const PASSWORD_HINT = "Each machine has its own password. This one checks the password that was set for CuliBox there, not a login token.";
 
 test("the page has one head script and one body script", () => {
   assert.strictEqual(headScripts.length, 1, "the token-mode class is set by a <head> script, before first paint");
@@ -138,6 +146,22 @@ test("the card's fixed copy", () => {
   assert.strictEqual(tagOf("expired").text, "Your login expired, sign in again.");
   assert.strictEqual(tagOf("signing").text, "Signing in…");
   assert.strictEqual(tagOf("err-hint").text, TOKEN_HINT);
+  assert.strictEqual(tagOf("err-hint-pw").text, PASSWORD_HINT);
+});
+
+// Two machines have the same page and different secrets (a password typed for the wrong one, 2026-12-31).
+test("the page says which machine it signs in to", () => {
+  assert.strictEqual(tagOf("where").text, "this machine", "without the script it still reads well");
+  assert.match(bodyHtml, /agent sessions on <span id="where">this machine<\/span>\.<\/p>/);
+  assert.strictEqual(load().el.where.textContent, HOST);
+});
+
+test("?e=1&by=password: the machine checks a password someone set, so no word about a login.token", () => {
+  const hints = (search) => { const p = load({ search }); return ["err-hint", "err-hint-pw"].filter((id) => !p.el[id].hidden); };
+  assert.deepStrictEqual(hints("?e=1&by=password"), ["err-hint-pw"]);
+  for (const search of ["?e=1", "?e=1&by=", "?e=1&by=Password", "?e=1&by=token"]) assert.deepStrictEqual(hints(search), ["err-hint"], search);
+  for (const search of ["", "?by=password", "?reason=expired&by=password", "?e=0&by=password"]) assert.deepStrictEqual(hints(search), [], search);
+  assert.match(tagOf("err-hint-pw").attrs, /class="hint" id="err-hint-pw" hidden/);
 });
 
 // Rewritten on purpose (UI plan 7, task 12, M8.8b): the wrong-credential line used to sit in a
@@ -287,25 +311,25 @@ test("a wrong guess on the expired page comes back as ?e=1: only the error shows
   assert.deepStrictEqual(load({ search: "?e=1&reason=expired" }).lines(), ["Wrong password or token."]);
 });
 
-test("nothing from the URL reaches the DOM, and no HTML is ever written", () => {
+test("nothing from the URL but its host reaches the DOM, and no HTML is ever written", () => {
   const evil = "<img src=x onerror=alert(1)>";
   const p = load({ search: "?reason=" + encodeURIComponent(evil) + "&e=" + encodeURIComponent(evil), hash: "#x=" + evil });
   p.hashchange("#x=" + evil);
   assert.deepStrictEqual(p.lines(), []);
-  assert.deepStrictEqual(p.log, [], "no DOM write at all for an unrecognised value");
+  assert.deepStrictEqual(p.log, [WHERE], "no other DOM write at all for an unrecognised value");
   // And with a recognised one: only the page's own fixed strings are written (here: a hidden flag).
   const q = load({ search: "?reason=expired" });
-  assert.deepStrictEqual(q.log, [["expired", "hidden", false]]);
+  assert.deepStrictEqual(q.log, [WHERE, ["expired", "hidden", false]]);
   assert.strictEqual(q.el["err-hint"].hidden, true, "the token hint stays hidden");
   assert.strictEqual(q.el["err-hint"].textContent, TOKEN_HINT, "and its text is the page's own");
   // ?e=1 with a hostile value elsewhere in the URL: the hint text is still only the fixed line.
   const r = load({ search: "?e=1&reason=" + encodeURIComponent(evil), hash: "#x=" + evil });
   assert.strictEqual(r.el["err-hint"].hidden, false);
   assert.strictEqual(r.el["err-hint"].textContent, TOKEN_HINT);
-  assert.ok(!r.log.some((e) => e[1] === "textContent"), "no text is written to any element");
+  assert.deepStrictEqual(r.log.filter((e) => e[1] === "textContent"), [WHERE], "no other text is written to any element");
   for (const s of [...headScripts, ...bodyScripts]) {
     assert.doesNotMatch(s, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
-    assert.doesNotMatch(s, /textContent\s*=\s*[^"'\n;]*location|\.value\s*=\s*[^;\n]*location\.search/);
+    assert.doesNotMatch(s.replace('getElementById("where").textContent = location.host;', ""), /textContent\s*=\s*[^"'\n;]*location|\.value\s*=\s*[^;\n]*location\.search/);
   }
 });
 

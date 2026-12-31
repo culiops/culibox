@@ -1651,6 +1651,7 @@ func configureServer(srv *web.Server, cfg config.Config) {
 	srv.RepliesEnabled = cfg.RepliesEnabled
 	srv.LoopbackBind = config.LoopbackBind(cfg.BindAddr)
 	srv.EnvColor = cfg.EnvColor
+	srv.OwnPassword = cfg.PasswordEnv != "" // as auth.ResolveLogin decides
 	srv.MaxUploadBytes = cfg.UploadLimit()
 	srv.MaxArchiveBytes = archiveBytes
 	srv.MaxArchiveFiles = archiveFiles

@@ -1,7 +1,9 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -186,13 +188,48 @@ func TestStatusLinksAddress(t *testing.T) {
 	} {
 		// The rig's own host must stay allowed; ask the function itself.
 		g.s.AllowedHosts = c.hosts
-		if got := g.s.statusLinkAddress(); got != c.want {
+		if got := g.s.statusLinkAddress(httptest.NewRequest("GET", linksPath, nil)); got != c.want {
 			t.Errorf("%v: %q, want %q", c.hosts, got, c.want)
 		}
 	}
 	g.s.AllowedHosts = []string{host, "pc.example.com"}
 	if got := g.links(t).Address; got != "https://pc.example.com" { // host is a public IP
 		t.Errorf("the reply has address %q", got)
+	}
+}
+
+// A page opened by name over http has no address the other machine takes, but the
+// connection it came in on may.
+func TestStatusLinksAddressOfTheConnection(t *testing.T) {
+	g := newStatusRig(t)
+	const front = "pc.example.com"
+	for _, c := range []struct {
+		name, host, local, want string
+		allowed                 []string
+	}{
+		{"the tailnet address it listens on", "pc:9000", "100.64.0.7:9000", "http://100.64.0.7:9000", []string{"100.64.0.7:9000", front, "pc:9000"}},
+		{"IPv6", "pc:9000", "[fd7a::1]:9000", "http://[fd7a::1]:9000", []string{"[fd7a::1]:9000", "pc:9000"}},
+		{"port 80: a browser leaves it out", "pc", "192.168.1.5:80", "http://192.168.1.5", []string{"192.168.1.5", "pc"}},
+		{"an address it does not answer to", "pc:9000", "192.168.1.5:9000", "https://" + front, []string{"pc:9000", front}},
+		{"loopback", "localhost:8899", "127.0.0.1:8899", "https://" + front, []string{"127.0.0.1:8899", front}},
+		{"a public address", "pc:9000", "8.8.8.8:9000", "https://" + front, []string{"8.8.8.8:9000", front, "pc:9000"}},
+		{"only the name the page has, and that is http", "pc:9000", "192.168.1.5:9000", "", []string{"PC:9000"}},
+		{"another name of that http port", "pc:9000", "192.168.1.5:9000", "https://" + front, []string{"pc:9000", "pc.lan:9000", front}},
+		{"another name of that port, the page opened at a public address", "8.8.8.8:9000", "10.0.0.5:9000", "", []string{"8.8.8.8:9000", "pc.lan:9000"}},
+		{"loopback IPv6 keeps a name with its port", "[::1]:9000", "[::1]:9000", "https://pc.lan:9000", []string{"[::1]:9000", "pc.lan:9000"}},
+		{"port 80: a front door on 443 is still one", "pc", "192.168.1.5:80", "https://" + front, []string{"pc", front}},
+		{"loopback keeps a name with its port", "127.0.0.1:9000", "127.0.0.1:9000", "https://pc.lan:9000", []string{"127.0.0.1:9000", "pc.lan:9000"}},
+	} {
+		addr, err := net.ResolveTCPAddr("tcp", c.local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("GET", linksPath, nil)
+		r.Host = c.host
+		g.s.AllowedHosts = c.allowed
+		if got := g.s.statusLinkAddress(r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(addr)))); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

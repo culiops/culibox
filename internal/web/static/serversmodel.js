@@ -48,6 +48,12 @@ function srvParseLink(text) {
   return url && SRV_KEY_RE.test(key) ? { url, key } : null;
 }
 
+// Pasted where a link belongs, but it is only where the machine is: from the address bar, or typed.
+function srvIsAddress(text) {
+  const s = typeof text === "string" ? text.trim() : "";
+  return !s.includes(SRV_HASH) && /^(https?:\/\/\S+|[a-z0-9.-]+:\d+\/?)$/i.test(s);
+}
+
 // The link that shows the machine at address elsewhere. The key sits after "#": a browser never sends that part. null when the other
 // machine would not take the address.
 function srvMakeLink(address, key) {
@@ -124,5 +130,5 @@ function srvRowText(state, now) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvCleanURL, srvLoopback, srvParseLink, srvMakeLink, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
+  module.exports = { srvCleanURL, srvLoopback, srvParseLink, srvIsAddress, srvMakeLink, srvCleanName, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText };
 }

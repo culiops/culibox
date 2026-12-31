@@ -24,8 +24,8 @@ const (
 	serversFailedMsg      = "Could not change the list of servers. The full error is in the CuliBox log."
 )
 
-// ServersAudit is the audit hook of servers.NewService: one row per server added
-// or removed, with its address and never its key.
+// ServersAudit is the audit hook of servers.NewService: one row per server added,
+// renamed or removed, with its address and never its key or the new name.
 func ServersAudit(rec CredRecorder) func(action, url string) error {
 	return func(action, url string) error {
 		return rec.RecordCred(broker.CredEvent{Action: action, Kind: serverKind, Name: url, Actor: storeActor})
@@ -67,8 +67,8 @@ func writeServersErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// handleServers serves /api/servers: GET the list, POST adds one, DELETE removes
-// one. All of it is the signed-in browser's: the list holds keys, and an agent
+// handleServers serves /api/servers: GET the list, POST adds one, PATCH gives one
+// the person's own name for it, DELETE removes one. All of it is the signed-in browser's: the list holds keys, and an agent
 // must not put an address in the person's sidebar.
 func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 	// A same-origin GET carries no Origin, which browserOnly asks for.
@@ -103,6 +103,15 @@ func (s *Server) handleServers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		_, err = s.Servers.Add(req.URL, req.Key, req.Name, req.Color)
+	case http.MethodPatch:
+		var req struct {
+			ID    string `json:"id"`
+			Label string `json:"label"`
+		}
+		if !decodeVMBody(w, r, &req) {
+			return
+		}
+		err = s.Servers.Rename(req.ID, req.Label)
 	case http.MethodDelete:
 		var req struct {
 			ID string `json:"id"`

@@ -531,6 +531,17 @@ func TestConfigureServer_RepliesEnabledWired(t *testing.T) {
 	}
 }
 
+// The hint under a failed login names the secret this instance really checks.
+func TestConfigureServer_OwnPasswordWired(t *testing.T) {
+	for env, want := range map[string]bool{"AB_TEST_PASS": true, "": false} {
+		srv := &web.Server{}
+		configureServer(srv, config.Config{BindAddr: "127.0.0.1:8899", PasswordEnv: env})
+		if srv.OwnPassword != want {
+			t.Errorf("password_env %q: OwnPassword %v", env, srv.OwnPassword)
+		}
+	}
+}
+
 // The page shows its "open http://127.0.0.1" step only when the listener is on
 // loopback (#207), so configureServer must derive that from bind_addr.
 func TestConfigureServer_LoopbackBindWired(t *testing.T) {

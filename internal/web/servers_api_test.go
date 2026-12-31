@@ -91,6 +91,18 @@ func TestServersAPI(t *testing.T) {
 	if w := g.call("POST", `{"url":"https://c.example.com","keys":1}`); w.Code != 400 {
 		t.Errorf("an unknown field: %d", w.Code)
 	}
+	for _, c := range []struct{ body, want string }{
+		{`{"id":"` + id + `","label":" prd-3\n"}`, "prd-3"},
+		{`{"id":"` + id + `","label":""}`, ""},
+	} {
+		if v = decodeServers(t, g.call("PATCH", c.body)); len(v.Servers) != 1 || v.Servers[0].Label != c.want || v.Servers[0].Name != "prd-3" {
+			t.Errorf("after %s: %d rows, label %q", c.body, len(v.Servers), v.Servers[0].Label)
+		}
+		if e := g.rec.events[len(g.rec.events)-1]; e != (broker.CredEvent{Action: "renamed", Kind: "server", Name: "https://prd.example.com", Actor: storeActor}) {
+			t.Errorf("audit row %+v", e)
+		}
+	}
+	code("rename an unknown id", g.call("PATCH", `{"id":"nope","label":"x"}`), 404, "not_found")
 	if w := g.call("PUT", ""); w.Code != 405 {
 		t.Errorf("PUT: %d", w.Code)
 	}
@@ -134,13 +146,13 @@ func TestServersAPISelf(t *testing.T) {
 func TestServersAPIBrowserOnly(t *testing.T) {
 	g := newServersRig(t)
 	body := addBody("https://prd.example.com", statusKeyLike("a"))
-	for _, m := range []string{"GET", "POST", "DELETE", "PUT"} {
+	for _, m := range []string{"GET", "POST", "PATCH", "DELETE", "PUT"} {
 		if w := do(g.s.handleServers, storeReq(m, serversPath, body, "http://"+host, credBearer)); w.Code != 403 {
 			t.Errorf("%s with a bearer: %d", m, w.Code)
 		}
 	}
 	for _, origin := range []string{"", "https://a.example.com"} {
-		for _, m := range []string{"POST", "DELETE"} {
+		for _, m := range []string{"POST", "PATCH", "DELETE"} {
 			if w := do(g.s.handleServers, storeReq(m, serversPath, body, origin, credCookie)); w.Code != 403 {
 				t.Errorf("%s from origin %q: %d", m, origin, w.Code)
 			}

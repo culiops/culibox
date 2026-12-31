@@ -65,6 +65,20 @@ func TestLogin_WrongPasswordHTMLRedirects(t *testing.T) {
 	}
 }
 
+// Where the person set the password themselves, the hint must not send them to a
+// login.token file that is not there.
+func TestLogin_WrongPasswordSaysWhichSecret(t *testing.T) {
+	s := loginServer(t)
+	s.OwnPassword = true
+	r := postForm("/login", url.Values{"password": {"nope"}})
+	r.Header.Set("Accept", "text/html")
+	w := httptest.NewRecorder()
+	s.handleLogin(w, r)
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login?e=1&by=password" {
+		t.Fatalf("code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+}
+
 func TestLogin_CrossSitePostRejected(t *testing.T) {
 	s := loginServer(t)
 	r := postForm("/login", url.Values{"password": {"s3cret"}})
