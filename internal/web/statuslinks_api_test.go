@@ -215,6 +215,8 @@ func TestStatusLinksAddressOfTheConnection(t *testing.T) {
 		{"a public address", "pc:9000", "8.8.8.8:9000", "https://" + front, []string{"8.8.8.8:9000", front, "pc:9000"}},
 		{"only the name the page has, and that is http", "pc:9000", "192.168.1.5:9000", "", []string{"PC:9000"}},
 		{"another name of that http port", "pc:9000", "192.168.1.5:9000", "https://" + front, []string{"pc:9000", "pc.lan:9000", front}},
+		{"another name of that port, the page opened at a public address", "8.8.8.8:9000", "10.0.0.5:9000", "", []string{"8.8.8.8:9000", "pc.lan:9000"}},
+		{"loopback IPv6 keeps a name with its port", "[::1]:9000", "[::1]:9000", "https://pc.lan:9000", []string{"[::1]:9000", "pc.lan:9000"}},
 		{"port 80: a front door on 443 is still one", "pc", "192.168.1.5:80", "https://" + front, []string{"pc", front}},
 		{"loopback keeps a name with its port", "127.0.0.1:9000", "127.0.0.1:9000", "https://pc.lan:9000", []string{"127.0.0.1:9000", "pc.lan:9000"}},
 	} {

@@ -37,7 +37,7 @@ func (s *Server) statusLinkAddress(r *http.Request) string {
 	// A name the page itself has over http, and any other name of that port, has no
 	// https. A page on https puts its own address in the link and does not ask here.
 	at, port, _ := net.SplitHostPort(r.Host)
-	if at == "localhost" || net.ParseIP(at) != nil {
+	if at == "localhost" || net.ParseIP(at).IsLoopback() {
 		port = ""
 	}
 	for _, h := range s.AllowedHosts {

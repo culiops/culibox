@@ -19,11 +19,19 @@ const status = (over) => ({ name: "prd-3", color: "#b45309", working: 0, waiting
 
 async function page({ early, linksOff = false, origin = "https://home-pc.example.com", servers = [], links = [], address = "", corrupt = false, newer = false } = {}) {
   const doc = { activeElement: null };
-  doc.createElement = (t) => { const n = new Node(t, doc); n.select = () => { n.selected = true; }; return n; };
+  // As in a browser, what is taken off the page loses the focus, also when it is put back at once.
+  const blur = (n) => { if (n.contains && doc.activeElement && n.contains(doc.activeElement)) doc.activeElement = null; };
+  doc.createElement = (t) => {
+    const n = new Node(t, doc);
+    n.select = () => { n.selected = true; };
+    n.appendChild = (c) => { if (c.parent) blur(c); return Node.prototype.appendChild.call(n, c); };
+    n.replaceChildren = (...cs) => { n.children.forEach(blur); Node.prototype.replaceChildren.apply(n, cs); };
+    return n;
+  };
   doc.createTextNode = (t) => new Text(t);
   const body = doc.createElement("div");
   doc.getElementById = (id) => (id === "srv-body" ? body : id === "set-act-servers-page" ? p.headAdd : null);
-  const p = { doc, body, servers, links, address, calls: [], asked: [], reloads: 0, copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
+  const p = { doc, body, servers, links, address, calls: [], waits: [], asked: [], reloads: 0, copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } }
   const refuse = (code, message, st = 409) => Object.assign(new Error(message), { code, status: st });
   p.refuse = refuse;
@@ -31,10 +39,12 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
   const box = {
     document: doc, console, URL, Date: FakeDate, Math, JSON, Promise, Map, Set, Number, setTimeout, clearTimeout,
     location: { origin, protocol: u.protocol, hostname: u.hostname, host: u.host },
+    ACTION_TIMEOUT_MS: 60000,
     docsUrl: (f, v) => "https://docs.example.com/" + v + "/" + f, docsVersion: "v9",
     api: async (url, o) => {
       const method = (o && o.method) || "GET", sent = o && o.body ? JSON.parse(o.body) : undefined;
       p.calls.push([method, url, sent]);
+      if (method !== "GET") p.waits.push(o.timeoutMs);
       if (p.hold && p.hold[method]) await new Promise((r) => { p.hold[method].push(r); });
       if (p.fail[method + " " + url]) throw p.fail[method + " " + url];
       if (url === "/api/servers") {
@@ -67,7 +77,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
   p.$ = (sel) => body.querySelector(sel);
   p.$$ = (sel) => body.querySelectorAll(sel);
   p.btn = (text) => body.querySelectorAll("button").find((b) => b.textContent === text && !b.hidden);
-  p.press = async (text) => { const b = p.btn(text); assert.ok(b, "a button " + text); b.click(); await flush(); };
+  p.press = async (text) => { const b = p.btn(text); assert.ok(b, "a button " + text); b.focus(); b.click(); await flush(); };
   p.say = () => body.textContent;
   p.posts = (url) => p.calls.filter((c) => c[0] === "POST" && c[1] === url);
   p.add = async (text) => { if (!p.$(".sp-link")) { box.serversPageAdd(); await flush(); } p.$(".sp-link").value = text; await p.press("Add"); };
@@ -102,7 +112,7 @@ test("the list: name, address and the sidebar's own words, painted in place", as
   assert.strictEqual(rows[0].querySelector(".sp-name").textContent, "<img src=x>");
   assert.strictEqual(rows[0].querySelector(".sp-state").textContent, "1 waiting for you");
   assert.ok(rows[0].classList.contains("is-waiting"));
-  assert.strictEqual(p.$("img"), null);
+  assert.ok(p.$("img") === null, "gone");
 });
 
 test("every error under the field keeps what was typed and saves nothing", async () => {
@@ -112,7 +122,7 @@ test("every error under the field keeps what was typed and saves nothing", async
     assert.strictEqual(p.err(), says);
     assert.strictEqual(p.$(".sp-link").value, text);
     assert.strictEqual(p.$(".sp-link").getAttribute("aria-invalid"), "true");
-    assert.strictEqual(p.doc.activeElement, p.$(".sp-link"));
+    assert.ok(p.doc.activeElement === p.$(".sp-link"), "the focus");
     assert.strictEqual(p.btn("Add").disabled, false);
   };
   await check("hello", "That is not a server link. Copy it on the other machine: Settings, Servers, Copy link.");
@@ -144,17 +154,17 @@ test("the good path: asked once, saved with the name it gave, the sidebar reads 
   assert.deepStrictEqual(p.asked, [["https://prd.example.com:9443", KEY]]);
   assert.deepStrictEqual(p.posts("/api/servers").map((c) => c[2]), [{ url: "https://prd.example.com:9443", key: KEY, name: "prd-3", color: "#b45309" }]);
   assert.strictEqual(p.reloads, 1);
-  assert.strictEqual(p.$(".sp-form"), null, "the form closes");
+  assert.ok(p.$(".sp-form") === null, "the form closes");
   assert.strictEqual(p.$$(".sp-srv").length, 1);
   assert.strictEqual(p.say().includes(KEY), false);
-  assert.strictEqual(p.doc.activeElement, p.headAdd);
-  assert.strictEqual(p.$(".sp-note"), null);
+  assert.ok(p.doc.activeElement === p.headAdd, "the focus");
+  assert.ok(p.$(".sp-note") === null, "gone");
 });
 
 test("Add server pressed while the page still loads opens the form once it has", async () => {
   const p = await page({ early: (q) => q.box.serversPageAdd() });
   assert.ok(p.$(".sp-link"));
-  assert.strictEqual(p.doc.activeElement, p.$(".sp-link"));
+  assert.ok(p.doc.activeElement === p.$(".sp-link"), "the focus");
 });
 
 test("a new link for a row whose link was removed says what to do with that row", async () => {
@@ -197,7 +207,7 @@ test("Cancel, or leaving the page, while it asks: the late answer saves nothing"
     await flush();
     assert.strictEqual(p.posts("/api/servers").length, 0);
     assert.strictEqual(p.reloads, 0);
-    assert.strictEqual(p.$(".sp-form"), null);
+    assert.ok(p.$(".sp-form") === null, "gone");
   }
 });
 
@@ -220,7 +230,7 @@ test("Copy link: two presses make one key, and the link carries the address in t
   await p.press("Copy link");
   assert.strictEqual(p.posts("/api/status-links").length, 1);
   assert.deepStrictEqual(p.copied, Array(2).fill("https://home-pc.example.com/#server=" + MADE));
-  assert.strictEqual(p.$(".sp-hand"), null);
+  assert.ok(p.$(".sp-hand") === null, "gone");
   assert.match(p.$(".sp-said").textContent, /^Copied\./);
   assert.strictEqual(p.$$(".sp-made").length, 1);
   assert.match(p.$(".sp-made").textContent, /^Link made \S+ ?\S*Never used/);
@@ -255,13 +265,13 @@ test("Rename: the row asks for a name, Save keeps it here, and focus comes back 
   assert.strictEqual(input.placeholder, "PROD");
   assert.strictEqual(input.selected, true);
   assert.strictEqual(input.maxLength, 40);
-  assert.strictEqual(p.doc.activeElement, input);
+  assert.ok(p.doc.activeElement === input, "the focus");
   assert.match(p.$(".sp-rename").textContent, /Only this CuliBox shows this name\. Leave it empty for the name that machine gives: PROD\./);
   assert.strictEqual(p.$$(".sp-srv").length, 2, "the other row stays");
   input.value = " prd-3 ";
   await p.press("Save");
   assert.deepStrictEqual(p.calls.filter((c) => c[0] === "PATCH"), [["PATCH", "/api/servers", { id: "a", label: "prd-3" }]]);
-  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.ok(p.$(".sp-rename") === null, "gone");
   assert.strictEqual(p.$$(".sp-srv")[0].querySelector(".sp-name").textContent, "prd-3");
   assert.strictEqual(p.reloads, 1, "the sidebar reads the list");
   assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Rename prd-3");
@@ -278,11 +288,11 @@ test("Rename: Enter saves, Escape and Cancel do not, and Escape stays in the row
   let stopped = 0;
   p.$(".sp-rename-in").onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped++; } });
   await flush();
-  assert.deepStrictEqual([stopped, patches(), p.$(".sp-rename")], [1, 0, null]);
+  assert.deepStrictEqual([stopped, patches(), !!p.$(".sp-rename")], [1, 0, false]);
   assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Rename a");
   await p.press("Rename");
   await p.press("Cancel");
-  assert.deepStrictEqual([patches(), p.$(".sp-rename")], [0, null]);
+  assert.deepStrictEqual([patches(), !!p.$(".sp-rename")], [0, false]);
   await p.press("Rename");
   p.$(".sp-rename-in").value = "x";
   p.$(".sp-rename").onsubmit({ preventDefault() {} });
@@ -296,14 +306,14 @@ test("Rename: a tick, or another part of the page, never loses what is being typ
   const input = p.$(".sp-rename-in");
   input.value = "half a na";
   p.box.serversPageTick();
-  assert.strictEqual(p.$(".sp-rename-in"), input);
+  assert.ok(p.$(".sp-rename-in") === input, "the same field");
   p.box.serversPageAdd();
   await flush();
   assert.strictEqual(p.$(".sp-rename-in").value, "half a na");
   await p.press("Remove"); // of the other row: one question at a time
-  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.ok(p.$(".sp-rename") === null, "gone");
   await p.press("Rename");
-  assert.strictEqual(p.$(".is-arm"), null);
+  assert.ok(p.$(".is-arm") === null, "gone");
 });
 
 test("Rename that fails keeps the text and says why; a server another tab removed leaves the list", async () => {
@@ -320,7 +330,7 @@ test("Rename that fails keeps the text and says why; a server another tab remove
   assert.match(p.$(".sp-rename .sp-err").textContent, /^Could not change the list/, "a repaint keeps the error");
   p.fail["PATCH /api/servers"] = p.refuse("not_found", "That server is not in the list.", 404);
   await p.press("Save");
-  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.ok(p.$(".sp-rename") === null, "gone");
   assert.strictEqual(p.$$(".sp-srv").length, 1);
   assert.match(p.say(), /That server is not in the list\./);
   assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Remove b");
@@ -346,10 +356,10 @@ test("Rename on its way: one request, and Cancel, Escape and typing wait for the
   input.onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
   await flush();
   assert.strictEqual(p.hold.PATCH.length, 1);
-  assert.deepStrictEqual([p.btn("Save").disabled, p.btn("Cancel").disabled, input.readOnly, p.$(".sp-rename-in")], [true, true, true, input]);
+  assert.deepStrictEqual([p.btn("Save").disabled, p.btn("Cancel").disabled, input.readOnly, p.$(".sp-rename-in") === input], [true, true, true, true]);
   p.hold.PATCH[0]();
   await flush();
-  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.ok(p.$(".sp-rename") === null, "gone");
   assert.strictEqual(p.$(".sp-name").textContent, "x");
 });
 
@@ -375,9 +385,9 @@ test("Rename answered late: the page that was left stays empty, and the name typ
     if (fails) p.fail["PATCH /api/servers"] = p.refuse("failed", "Disk full.", 500);
     p.hold.PATCH[0]();
     await flush();
-    assert.strictEqual(p.$(".sp-rename-in"), input);
+    assert.ok(p.$(".sp-rename-in") === input, "the same field");
     assert.strictEqual(input.value, "half a na");
-    assert.strictEqual(p.doc.activeElement, input, "the focus stays where the person types");
+    assert.ok(p.doc.activeElement === input, "the focus stays where the person types");
     assert.strictEqual(/Could not rename a: Disk full\./.test(p.say()), fails);
     assert.strictEqual(p.$(".sp-name").textContent, fails ? "a" : "x");
   }
@@ -392,7 +402,7 @@ test("Add and Remove that end while a name is typed leave the focus in its field
   p.held[0]({ ok: true, status: status() });
   await flush();
   assert.strictEqual(p.$$(".sp-srv").length, 4);
-  assert.strictEqual(p.doc.activeElement, input);
+  assert.ok(p.doc.activeElement === input, "the focus");
 
   const q = await page({ servers: [row("a"), row("b")] });
   q.hold = { DELETE: [] };
@@ -401,9 +411,51 @@ test("Add and Remove that end while a name is typed leave the focus in its field
   await q.press("Rename"); // b's
   q.hold.DELETE[0]();
   await flush();
-  assert.strictEqual(q.doc.activeElement, q.$(".sp-rename-in"));
+  assert.ok(q.doc.activeElement === q.$(".sp-rename-in"), "the focus");
   await q.press("Cancel");
   assert.strictEqual(q.doc.activeElement.getAttribute("aria-label"), "Rename b");
+});
+
+test("what ends or fails late never takes the focus from the field someone types in", async () => {
+  // Add fails while a name is typed.
+  const p = await page({ servers: [row("a"), row("b")] });
+  p.held = [];
+  await p.add(LINK());
+  await p.press("Rename");
+  p.held[0]({ ok: false, code: 0 });
+  await flush();
+  assert.match(p.err(), /^No answer from/);
+  assert.ok(p.doc.activeElement === p.$(".sp-rename-in"), "the focus");
+
+  // A rename ends while the link is typed, then while another row asks.
+  const q = await page({ servers: [row("a"), row("b")] });
+  q.hold = { PATCH: [] };
+  q.box.serversPageAdd();
+  await q.press("Rename");
+  await q.press("Save");
+  q.$(".sp-link").focus();
+  q.hold.PATCH[0]();
+  await flush();
+  assert.ok(q.$(".sp-rename") === null, "gone");
+  assert.ok(q.doc.activeElement === q.$(".sp-link"), "the focus");
+  await q.press("Rename");
+  await q.press("Save");
+  await q.press("Remove");
+  const asks = q.doc.activeElement.getAttribute("aria-label");
+  assert.strictEqual(asks, "Cancel removing b");
+  q.hold.PATCH[1]();
+  await flush();
+  assert.strictEqual(q.doc.activeElement && q.doc.activeElement.getAttribute("aria-label"), asks);
+});
+
+test("no change of the list waits for ever: each request has the page's deadline", async () => {
+  const p = await page({ servers: [row("a")] });
+  await p.add(LINK());
+  await p.press("Rename");
+  await p.press("Save");
+  await p.press("Remove");
+  await p.press("Remove");
+  assert.deepStrictEqual(p.waits, [60000, 60000, 60000]);
 });
 
 test("an address that cannot go in a link makes no key", async () => {
@@ -426,7 +478,7 @@ test("a refused clipboard shows the link to copy by hand, selected; pressing aga
   assert.strictEqual(hand.value, "https://home-pc.example.com/#server=" + MADE);
   assert.strictEqual(hand.readOnly, true);
   assert.strictEqual(hand.selected, true);
-  assert.strictEqual(p.doc.activeElement, hand);
+  assert.ok(p.doc.activeElement === hand, "the focus");
   assert.match(p.say(), /Copy this link by hand\./);
   await p.press("Copy link");
   assert.strictEqual(p.posts("/api/status-links").length, 1);
@@ -437,7 +489,7 @@ test("on loopback: the server's address, or none and the way to one", async () =
   const a = await page({ origin: "http://127.0.0.1:8899", address: "https://pc.example.com" });
   assert.strictEqual(a.$(".sp-addr").value, "https://pc.example.com");
   const p = await page({ origin: "http://127.0.0.1:8899" });
-  assert.strictEqual(p.$(".sp-addr"), null);
+  assert.ok(p.$(".sp-addr") === null, "gone");
   assert.strictEqual(p.btn("Copy link"), undefined);
   assert.match(p.say(), /Other machines cannot reach this CuliBox yet: it answers only on this computer\. Give it an address on your private network first, then come back for the link\./);
   assert.doesNotMatch(p.say(), /Paste this link there/, "there is no link yet");
@@ -476,7 +528,7 @@ test("removing the link just made forgets its key: the next press makes a new on
   await flush();
   p.$(".sp-made").querySelectorAll("button").find((b) => b.textContent === "Remove").click();
   await flush();
-  assert.strictEqual(p.$(".sp-hand"), null, "a dead link is not offered");
+  assert.ok(p.$(".sp-hand") === null, "a dead link is not offered");
   await p.press("Copy link");
   assert.strictEqual(p.posts("/api/status-links").length, 2);
 });
@@ -521,7 +573,7 @@ test("a repaint of the rows keeps the half-typed link", async () => {
   p.box.serversPageTick();
   p.$(".sp-made").querySelector("button").click();
   await flush();
-  assert.strictEqual(p.$(".sp-link"), input);
+  assert.ok(p.$(".sp-link") === input, "the same field");
   assert.strictEqual(input.value, "https://half");
 });
 

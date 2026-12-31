@@ -54,7 +54,13 @@ function spAlert(text) {
 }
 
 function spSend(url, method, body) {
-  return api(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return api(url, { method, timeoutMs: ACTION_TIMEOUT_MS, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+// spFocusOn: focus on el, unless the person types in another field of the page by now: an answer can come late.
+function spFocusOn(el) {
+  const at = document.activeElement;
+  if (el && !(at && at !== el && at.classList.contains("fld"))) el.focus();
 }
 
 // spFail: an error line under a field: the words, and the field marked for a screen reader. "" clears both.
@@ -62,7 +68,7 @@ function spFail(line, field, text) {
   line.textContent = text;
   line.hidden = !text;
   if (text) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
-  if (text) field.focus();
+  if (text) spFocusOn(field);
 }
 
 // ---- the list ----
@@ -93,16 +99,11 @@ function spRow(page, o) {
   return li;
 }
 
-// spTyping: a name is being typed. What ends meanwhile (Add, Remove, a save of another row) leaves the focus there.
-function spTyping(page) {
-  return !!page.edit && document.activeElement === page.edit.input;
-}
-
-// spFocus: focus follows the button that was pressed, once its row is on the page again.
+// spFocus: focus follows the button that was pressed, once its row is on the page again; or it goes back to the name being typed.
 function spFocus(page, typing) {
-  const el = typing || spTyping(page) ? page.edit.input : page.focusEl;
+  const el = typing ? page.edit.input : page.focusEl;
   page.focusEl = null;
-  if (el) el.focus();
+  spFocusOn(el);
 }
 
 function spNext(list, id) {
@@ -207,8 +208,9 @@ function spForget(page, s) {
 }
 
 function spPaintList(page) {
-  const box = page.parts.list, kids = [], typing = spTyping(page);
+  const box = page.parts.list, kids = [], typing = !!page.edit && document.activeElement === page.edit.input;
   if (page.edit && page.focus === page.edit.id) page.focus = ""; // that row has no Remove now
+  if (page.armed && !page.focus && box.contains(document.activeElement)) page.focus = page.armed; // it is asking: back to its Cancel
   page.rows = [];
   if (page.listErr) kids.push(spAlert(page.listErr));
   if (page.unusable) {
@@ -322,7 +324,7 @@ async function spAdd(page, form) {
   if (gone()) return;
   if (why) { spFail(form.err, form.input, why); return; }
   spCloseForm(page);
-  if (!spTyping(page)) spAddButton(page).focus();
+  spFocusOn(spAddButton(page));
 }
 
 // spTryAdd: read the link, ask that machine once, save it. "" is done, else the sentence for the field.
