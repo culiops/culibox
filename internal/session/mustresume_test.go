@@ -90,7 +90,8 @@ func newMustRig(t *testing.T, runtime string) *mustRig {
 	t.Helper()
 	r := &mustRig{boxes: &fakeBoxes{}, brk: &fakeBrokerHooks{}, clone: &fakeCloneHooks{}, audit: &fakeSpawnAudit{},
 		home: t.TempDir(), data: t.TempDir(), cwd: t.TempDir(), argvFile: filepath.Join(t.TempDir(), "argv.txt")}
-	script := `printf '%s\n' "$@" > "` + r.argvFile + `.new" && mv "` + r.argvFile + `.new" "` + r.argvFile + `"
+	// $$: with one name for all, an agent that starts beside another can lose its file to it and end here.
+	script := `printf '%s\n' "$@" > "` + r.argvFile + `.$$" && mv "` + r.argvFile + `.$$" "` + r.argvFile + `"
 case " $* " in *" --resume "*) sleep 30;; esac`
 	ctl := &ctlLauncher{argv: shScript(t, script), bin: "/usr/bin/claude", runtime: runtime}
 	r.l = &mustLauncher{ctlLauncher: ctl, acct: account.DefaultResolved(""), env: []string{"HOME=" + r.home}, early: filepath.Join(r.home, ".claude")}
