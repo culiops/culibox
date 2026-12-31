@@ -39,6 +39,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
       if (url === "/api/servers") {
         if (method === "POST") p.servers = [...p.servers, { id: "n" + p.servers.length, ...sent, added: "2026-12-29T09:00:00Z" }];
         if (method === "DELETE") p.servers = p.servers.filter((s) => s.id !== sent.id);
+        if (method === "PATCH") p.servers = p.servers.map((s) => (s.id === sent.id ? { ...s, label: sent.label.trim() } : s));
         return { servers: p.servers, corrupt, newer };
       }
       if (url === "/api/status-links" && linksOff) throw refuse("links_unreadable", "status-tokens.json cannot be read.");
@@ -54,7 +55,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
     srvAsk: async (url, key) => { p.asked.push([url, key]); return p.held ? new Promise((r) => { p.held.push(r); }) : p.answer; },
     srvStateOf: (id) => (p.stateOf ? p.stateOf(id) : null),
     srvReload: async () => { p.reloads++; },
-    srvLook: (s) => p.look ? p.look(s) : ({ name: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
+    srvLook: (s) => p.look ? p.look(s) : ({ name: s.label || s.name || new URL(s.url).host, own: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
     copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
   };
   box.window = box;
@@ -113,9 +114,10 @@ test("every error under the field keeps what was typed and saves nothing", async
     assert.strictEqual(p.doc.activeElement, p.$(".sp-link"));
     assert.strictEqual(p.btn("Add").disabled, false);
   };
-  await check("https://prd.example.com", "That is not a server link. Copy it on the other machine: Settings, Servers, Copy link.");
+  await check("hello", "That is not a server link. Copy it on the other machine: Settings, Servers, Copy link.");
+  await check("http://prd:9000", "That is the machine's address, not its link. Open CuliBox there, go to Settings, Servers, press Copy link, and paste what it copied.");
   await check(LINK("https://home-pc.example.com"), "That is this machine.");
-  assert.strictEqual(p.asked.length, 0, "nobody is asked for those two");
+  assert.strictEqual(p.asked.length, 0, "nobody is asked for those three");
   p.answer = { ok: false, code: 401 };
   await check(LINK(), "That link was removed on the other machine. Make a new one there.");
   for (const code of [0, 404, 502]) {
@@ -236,6 +238,89 @@ test("two quick presses, before the first answer, make one key too", async () =>
   assert.strictEqual(p.posts("/api/status-links").length, 1);
 });
 
+test("opened by a name over http, the field has the address the server found, not one it refuses", async () => {
+  const at = async (origin, address) => (await page({ origin, address })).$(".sp-addr").value;
+  assert.strictEqual(await at("http://pc:9000", "http://100.64.0.7:9000"), "http://100.64.0.7:9000");
+  assert.strictEqual(await at("http://pc:9000", ""), "http://pc:9000", "nothing better: the page still offers the field");
+  assert.strictEqual(await at("http://192.168.1.5:9000", "https://front.example.com"), "http://192.168.1.5:9000", "an address that works stays");
+  assert.strictEqual(await at("https://pc.example.com", "http://100.64.0.7:9000"), "https://pc.example.com");
+});
+
+test("Rename: the row asks for a name, Save keeps it here, and focus comes back to the button", async () => {
+  const p = await page({ servers: [row("a", { name: "PROD" }), row("b")] });
+  await p.press("Rename");
+  const input = p.$(".sp-rename-in");
+  assert.strictEqual(input.value, "PROD");
+  assert.strictEqual(input.placeholder, "PROD");
+  assert.strictEqual(input.selected, true);
+  assert.strictEqual(p.doc.activeElement, input);
+  assert.match(p.$(".sp-rename").textContent, /Only this CuliBox shows this name\. Leave it empty for the name that machine gives: PROD\./);
+  assert.strictEqual(p.$$(".sp-srv").length, 2, "the other row stays");
+  input.value = " prd-3 ";
+  await p.press("Save");
+  assert.deepStrictEqual(p.calls.filter((c) => c[0] === "PATCH"), [["PATCH", "/api/servers", { id: "a", label: " prd-3 " }]]);
+  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.strictEqual(p.$$(".sp-srv")[0].querySelector(".sp-name").textContent, "prd-3");
+  assert.strictEqual(p.reloads, 1, "the sidebar reads the list");
+  assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Rename prd-3");
+  await p.press("Rename");
+  assert.strictEqual(p.$(".sp-rename-in").value, "prd-3");
+  assert.strictEqual(p.$(".sp-rename-in").placeholder, "PROD", "what an empty field goes back to");
+});
+
+test("Rename: Enter saves, Escape and Cancel do not, and Escape stays in the row", async () => {
+  const p = await page({ servers: [row("a")] });
+  const patches = () => p.calls.filter((c) => c[0] === "PATCH").length;
+  await p.press("Rename");
+  p.$(".sp-rename-in").value = "x";
+  let stopped = 0;
+  p.$(".sp-rename-in").onkeydown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped++; } });
+  await flush();
+  assert.deepStrictEqual([stopped, patches(), p.$(".sp-rename")], [1, 0, null]);
+  assert.strictEqual(p.doc.activeElement.getAttribute("aria-label"), "Rename a");
+  await p.press("Rename");
+  await p.press("Cancel");
+  assert.deepStrictEqual([patches(), p.$(".sp-rename")], [0, null]);
+  await p.press("Rename");
+  p.$(".sp-rename-in").value = "x";
+  p.$(".sp-rename").onsubmit({ preventDefault() {} });
+  await flush();
+  assert.strictEqual(patches(), 1);
+});
+
+test("Rename: a tick, or another part of the page, never loses what is being typed", async () => {
+  const p = await page({ servers: [row("a"), row("b")] });
+  await p.press("Rename");
+  const input = p.$(".sp-rename-in");
+  input.value = "half a na";
+  input.oninput();
+  p.box.serversPageTick();
+  assert.strictEqual(p.$(".sp-rename-in"), input);
+  p.box.serversPageAdd();
+  await flush();
+  assert.strictEqual(p.$(".sp-rename-in").value, "half a na");
+  await p.press("Remove"); // of the other row: one question at a time
+  assert.strictEqual(p.$(".sp-rename"), null);
+  await p.press("Rename");
+  assert.strictEqual(p.$(".is-arm"), null);
+});
+
+test("Rename that fails keeps the text and says why; a server another tab removed leaves the list", async () => {
+  const p = await page({ servers: [row("a"), row("b")] });
+  await p.press("Rename");
+  p.$(".sp-rename-in").value = "x";
+  p.fail["PATCH /api/servers"] = p.refuse("failed", "Could not change the list of servers. The full error is in the CuliBox log.", 500);
+  await p.press("Save");
+  assert.match(p.$(".sp-rename .sp-err").textContent, /^Could not change the list/);
+  assert.strictEqual(p.$(".sp-rename-in").value, "x");
+  assert.strictEqual(p.btn("Save").disabled, false);
+  p.fail["PATCH /api/servers"] = p.refuse("not_found", "That server is not in the list.", 404);
+  await p.press("Save");
+  assert.strictEqual(p.$(".sp-rename"), null);
+  assert.strictEqual(p.$$(".sp-srv").length, 1);
+  assert.strictEqual(p.reloads, 1);
+});
+
 test("an address that cannot go in a link makes no key", async () => {
   const p = await page();
   for (const bad of ["", "pc", "http://pc.example.com", "https://pc.example.com/x"]) {
@@ -327,7 +412,7 @@ test("leaving the page takes the key and the typed link off it", async () => {
 
 test("removing a server asks in its row, tells the sidebar, and a failure keeps the row", async () => {
   const p = await page({ servers: [row("a"), row("b")] });
-  const arm = async () => { p.$$(".sp-srv")[0].querySelector("button").click(); await flush(); };
+  const arm = async () => { p.$$(".sp-srv")[0].querySelectorAll("button").find((b) => b.textContent === "Remove").click(); await flush(); };
   await arm();
   assert.match(p.$$(".sp-srv")[0].textContent, /Remove a from this list\?/);
   p.fail["DELETE /api/servers"] = p.refuse("failed", "Could not change the list of servers. The full error is in the CuliBox log.", 500);

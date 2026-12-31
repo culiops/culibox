@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +197,98 @@ func TestAuditFirst(t *testing.T) {
 	}
 	if got := strings.Join(rows, "|"); got != "added https://a.example.com|removed https://a.example.com" {
 		t.Fatalf("audit %q", got) // the address and nothing else: never the key
+	}
+}
+
+func TestRename(t *testing.T) {
+	dir := t.TempDir()
+	var rows []string
+	var auditErr error
+	s := NewService(dir, func(action, url string) error {
+		if auditErr == nil {
+			rows = append(rows, action+" "+url)
+		}
+		return auditErr
+	}, nil)
+	a, err := s.Add("https://prd.example.com", testKey("a"), "PROD", "#b45309")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Add("https://lab.example.com", testKey("b"), "lab", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows = nil
+	// label is a's label; nothing else of the two rows may have changed.
+	label := func() string {
+		t.Helper()
+		l, err := s.List()
+		if err != nil || len(l) != 2 {
+			t.Fatalf("%v, %d rows", err, len(l))
+		}
+		got := l[0].Label
+		l[0].Label = ""
+		for i, want := range []Server{a, b} {
+			if !l[i].Added.Equal(want.Added) {
+				t.Fatalf("row %d: added %v, want %v", i, l[i].Added, want.Added)
+			}
+			l[i].Added = want.Added
+			if l[i] != want {
+				t.Fatalf("row %d changed: %+v", i, l[i])
+			}
+		}
+		return got
+	}
+	for in, want := range map[string]string{
+		"prd-3":                      "prd-3",
+		"  prd\x00-3\u202e\n":        "prd-3",
+		strings.Repeat("\u00e9", 60): strings.Repeat("\u00e9", 40),
+		"":                           "",
+	} {
+		if err := s.Rename(a.ID, in); err != nil || label() != want {
+			t.Errorf("Rename(%q): %v, label %q, want %q", in, err, label(), want)
+		}
+	}
+
+	if err := s.Rename(a.ID, "prd-3"); err != nil {
+		t.Fatal(err)
+	}
+	rows = nil
+	if err := s.Rename(a.ID, " prd-3 "); err != nil || len(rows) != 0 {
+		t.Errorf("the name it has already: %v, audit rows %v", err, rows)
+	}
+	if err := s.Rename(a.ID, "Paris"); err != nil || !slices.Equal(rows, []string{"renamed https://prd.example.com"}) {
+		t.Errorf("%v, audit rows %v", err, rows)
+	}
+	if err := s.Rename("nope", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown id: %v", err)
+	}
+	auditErr = errors.New("disk full")
+	if err := s.Rename(a.ID, "x"); !errors.Is(err, auditErr) || label() != "Paris" {
+		t.Errorf("without an audit row: %v, label %q", err, label())
+	}
+}
+
+// A file edited by hand can hold any label, and an older CuliBox writes none.
+func TestLabelInFile(t *testing.T) {
+	dir := t.TempDir()
+	s := NewService(dir, nil, nil)
+	if _, err := s.Add("https://prd.example.com", testKey("a"), "PROD", ""); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, FileName)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"label"`) {
+		t.Error("a server that was never renamed has a label in the file")
+	}
+	b = []byte(strings.Replace(string(b), `"name":"PROD"`, `"name":"PROD","label":" a\u0007b "`, 1))
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := s.List(); err != nil || len(l) != 1 || l[0].Label != "ab" {
+		t.Fatalf("%v, %d rows", err, len(l))
 	}
 }

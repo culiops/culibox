@@ -12,7 +12,7 @@ const SRV_EVERY_MS = 10000;
 const SRV_TIMEOUT_MS = 5000;
 const SRV_MAX_BYTES = 4096; // an answer has six short fields
 
-let srvList = []; // GET /api/servers: {id, url, key, name, color}
+let srvList = []; // GET /api/servers: {id, url, key, name, label, color}
 let srvListRead = false;
 const srvStates = new Map(); // id -> srvStep's state, plus mixed
 const srvStopped = new Set(); // ids whose link was removed: not asked until the list is read again
@@ -94,10 +94,12 @@ function srvPaintRow(id, look) {
   r.el.classList.toggle("is-off", look.off);
 }
 
-// srvLook: what a server's row shows, here and in Settings: its name and colour as it last said them, and the words of its state.
+// srvLook: what a server's row shows, here and in Settings: the person's own name for it, else the one it gives (own), its colour as
+// it last said it, and the words of its state.
 function srvLook(s) {
   const state = srvStateOf(s.id), live = state && state.status;
-  return { name: (live && live.name) || srvCleanName(s.name) || new URL(s.url).host, color: live ? live.color : s.color || "", ...srvRowText(state, Date.now()) };
+  const own = (live && live.name) || srvCleanName(s.name) || new URL(s.url).host;
+  return { name: srvCleanName(s.label) || own, own, color: live ? live.color : s.color || "", ...srvRowText(state, Date.now()) };
 }
 
 function srvPaintServer(s) {
@@ -130,7 +132,7 @@ function srvBuild() {
   srvList.forEach(srvPaintServer);
 }
 
-// srvReload: the list again, after Add and Remove in Settings and at load. It also asks a server again whose link was removed.
+// srvReload: the list again, after Add, Rename and Remove in Settings and at load. It also asks a server again whose link was removed.
 async function srvReload() {
   let r;
   try { r = await api("/api/servers"); } catch (_) {

@@ -59,7 +59,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// A browser form submit is a navigation: bounce back to the form with an
 		// error marker. A fetch/XHR caller gets a plain 401.
 		if wantsHTMLResponse(r) {
-			http.Redirect(w, r, "/login?e=1", http.StatusSeeOther)
+			to := "/login?e=1"
+			if s.OwnPassword {
+				to += "&by=password" // the page then does not point to a login.token
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
 			return
 		}
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)

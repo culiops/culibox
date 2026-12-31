@@ -99,6 +99,14 @@ test("the block: this machine first and no link, then a plain link per server", 
   assert.strictEqual(b.querySelector(".srv-dot").style.backgroundColor, "", "a colour that is not #rrggbb is grey");
 });
 
+test("the person's own name for a server wins over the one it gives, and is cleaned as that is", async () => {
+  const p = await page({ list: [row("a", { label: " Paris\u202e " }), row("b", { label: "" })] }).start();
+  assert.deepStrictEqual([p.name(1), p.name(2)], ["Paris", "prd-3"]);
+  assert.strictEqual(p.rows()[1].title, "Paris");
+  const look = p.box.srvLook(p.list[0]);
+  assert.deepStrictEqual([look.name, look.own], ["Paris", "prd-3"]);
+});
+
 test("this machine without a label, and before the first session list", async () => {
   const p = await page({ list: [row("a")] }).start();
   assert.strictEqual(p.name(0), "This machine");

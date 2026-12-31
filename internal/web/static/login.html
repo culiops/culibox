@@ -100,7 +100,7 @@
 <body>
   <main class="card">
     <h1>CuliBox</h1>
-    <p class="sub">Sign in to manage your agent sessions on this box.</p>
+    <p class="sub">Sign in to manage your agent sessions on <span id="where">this machine</span>.</p>
     <p class="signing" id="signing"><span class="spin" aria-hidden="true"></span>Signing in…</p>
     <p class="notice" id="expired" hidden>Your login expired, sign in again.</p>
     <div class="err" id="err" hidden>Wrong password or token.</div>
@@ -112,7 +112,8 @@
       <label for="password">Password or login token</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
       <p class="field-error" id="err-field" hidden>Wrong password or token.</p>
-      <p class="hint" id="err-hint" hidden>The login token is the file login.token in CuliBox's data dir; culibox doctor shows where that is.</p>
+      <p class="hint" id="err-hint" hidden>Each machine has its own login token. This one's is the file login.token in its CuliBox data dir; culibox doctor, run there, shows where that is.</p>
+      <p class="hint" id="err-hint-pw" hidden>Each machine has its own password. This one checks the password that was set for CuliBox there, not a login token.</p>
       <button type="submit">Log in</button>
     </form>
   </main>
@@ -124,7 +125,11 @@
       const idle = btn.textContent;
       let busy = false;
 
-      // Nothing from the URL is ever shown: each parameter only chooses between the
+      // Two machines have the same page and different secrets, so it says which one this is. The server answers only to
+      // the hosts it knows, so this is one of those, and it is set as text.
+      document.getElementById("where").textContent = location.host;
+
+      // Nothing else from the URL is ever shown: each parameter only chooses between the
       // fixed lines in the markup, by exact comparison. The POST handler bounces a
       // failed browser login to /login?e=1; the auth guard sends a browser whose
       // session expired to /login?reason=expired. A wrong guess on the expired page
@@ -134,8 +139,8 @@
         document.getElementById("err").hidden = false;
         // Desktop draws the error under the field (the block above is the phone's).
         document.getElementById("err-field").hidden = false;
-        // Both layouts: says where the login token is (fixed text in the markup).
-        document.getElementById("err-hint").hidden = false;
+        // Both layouts: which secret this machine checks (fixed text in the markup).
+        document.getElementById(q.get("by") === "password" ? "err-hint-pw" : "err-hint").hidden = false;
         pw.classList.add("is-invalid");
         pw.setAttribute("aria-invalid", "true");
         pw.setAttribute("aria-describedby", "err-field");

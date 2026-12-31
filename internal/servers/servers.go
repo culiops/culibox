@@ -46,7 +46,7 @@ var (
 	ErrDuplicate = errors.New("that server is already in the list")
 	// ErrCap: the list is full.
 	ErrCap = errors.New("too many servers")
-	// ErrNotFound: Remove found no server with that id.
+	// ErrNotFound: Remove or Rename found no server with that id.
 	ErrNotFound = errors.New("no such server")
 	// ErrCorrupt: servers.json exists but cannot be used. It is never rewritten.
 	ErrCorrupt = errors.New("servers.json is damaged")
@@ -63,10 +63,11 @@ func (e newerError) Is(target error) bool { return target == ErrCorrupt }
 // Server is one other CuliBox.
 type Server struct {
 	ID    string    `json:"id"`
-	URL   string    `json:"url"`   // origin only, lower case, no trailing slash
-	Key   string    `json:"key"`   // its status key
-	Name  string    `json:"name"`  // what it called itself when added
-	Color string    `json:"color"` // #rrggbb or ""
+	URL   string    `json:"url"`             // origin only, lower case, no trailing slash
+	Key   string    `json:"key"`             // its status key
+	Name  string    `json:"name"`            // what it called itself when added
+	Label string    `json:"label,omitempty"` // the person's own name for it, shown instead of the one it gives
+	Color string    `json:"color"`           // #rrggbb or ""
 	Added time.Time `json:"added"`
 }
 
@@ -164,8 +165,8 @@ type Service struct {
 	mu    sync.Mutex
 }
 
-// NewService returns a Service over dataDir. audit is called with "added" or
-// "removed" and the address before each save, and its error stops the change;
+// NewService returns a Service over dataDir. audit is called with "added",
+// "renamed" or "removed" and the address before each save, and its error stops the change;
 // it never gets the key. audit and now may be nil.
 func NewService(dataDir string, audit func(action, url string) error, now func() time.Time) *Service {
 	if audit == nil {
@@ -237,6 +238,30 @@ func (s *Service) Remove(id string) error {
 	return save(s.dir, slices.Delete(list, i, i+1))
 }
 
+// Rename sets the person's own name for the server with that id; "" goes back to
+// the name that machine gives. Only this list changes.
+func (s *Service) Rename(id, label string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := load(s.dir)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(list, func(v Server) bool { return v.ID == id })
+	if i < 0 {
+		return ErrNotFound
+	}
+	label = cleanName(label)
+	if label == list[i].Label {
+		return nil
+	}
+	if err := s.audit("renamed", list[i].URL); err != nil {
+		return err
+	}
+	list[i].Label = label
+	return save(s.dir, list)
+}
+
 // load reads the list; a missing file is an empty one. A row this build would
 // not have written makes the file damaged: the page sends the key to that
 // address. An error never holds a key.
@@ -283,7 +308,7 @@ func load(dir string) ([]Server, error) {
 		if slices.ContainsFunc(out, func(o Server) bool { return o.ID == v.ID || o.URL == v.URL }) {
 			return nil, corrupt(fmt.Sprintf("server %d is in the list twice", i+1))
 		}
-		v.Name, v.Color = cleanName(v.Name), cleanColor(v.Color)
+		v.Name, v.Label, v.Color = cleanName(v.Name), cleanName(v.Label), cleanColor(v.Color)
 		out = append(out, v)
 	}
 	return out, nil

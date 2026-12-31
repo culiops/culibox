@@ -82,7 +82,7 @@ Restart CuliBox. Notifications are tied to the origin, so allow them again for i
 
 ## Two machines
 
-When CuliBox runs on more than one of your machines, each one can show the others in its sidebar: a row per machine with how many agents wait for you, work or have finished. A click on the row opens that CuliBox in the same tab, where you sign in as usual. The machines do not talk to each other: your browser asks each one.
+When CuliBox runs on more than one of your machines, each one can show the others in its sidebar: a row per machine with how many agents wait for you, work or have finished. A click on the row opens that CuliBox in the same tab, where you sign in with that machine's own password or login token. The machines do not talk to each other: your browser asks each one.
 
 ### Add the other machine
 
@@ -91,13 +91,17 @@ When CuliBox runs on more than one of your machines, each one can show the other
 
 For the other direction, do the same the other way round. The link holds a key that opens the name, the colour and the three counts of that machine and nothing else ([Security](SECURITY.md#other-servers)). To take it back, press **Remove** beside "Link made" on the machine that made it. A list holds up to 10 machines, and a machine makes up to 20 links.
 
-The address must be one that the device in your hand can open: `https://`, or `http://` with an IP address of your private network. Both machines need v0.86.0 or later.
+The address must be one that the device in your hand can open: `https://`, or `http://` with an IP address of your private network. A machine name over `http://` (`http://my-server:8899`) cannot go in a link, because on another network that name can be another machine. When you open CuliBox that way, the field has its IP address instead, if CuliBox answers at that address. Both machines need v0.86.0 or later.
 
 | The row says | What it means |
 |---|---|
 | `no answer`, `no answer for 5m` | That machine sleeps, CuliBox is stopped there, or this device cannot reach it. It comes back by itself. |
 | `link removed` | The link was removed on that machine. Remove the row, and add it again with a new link. |
 | `state needs https` | This page is on `https` and that machine on `http`, and a browser does not let the one read the other. A click still opens it. Give the other machine an `https` address (Option A). |
+
+### Give a machine your own name
+
+A row shows the name that machine gives: its `env_label`, else its host name. To see another one, press **Rename** beside it in **Settings › Servers**. The name is kept on this CuliBox only and changes nothing on the other machine. Save an empty field to go back to the name it gives. Do not change `env_label` for this: it also marks that machine's boxes (see [Configuration](CONFIG.md)).
 
 ### A machine that answers only on itself
 

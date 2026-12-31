@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText } = require("../static/serversmodel.js");
+const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText, srvIsAddress } = require("../static/serversmodel.js");
 
 // Made here, so that no literal looks like a key.
 const KEY = "cbs_" + "aB3d".repeat(7);
@@ -41,6 +41,13 @@ test("srvParseLink takes nothing else", () => {
     `//prd.example.com/#server=${KEY}`, `https:prd.example.com/#server=${KEY}`, `https://prd.example.com:0/#server=${KEY}`, `https://prd.example.com./#server=${KEY}`,
     `https://prd.example.com\\@evil/#server=${KEY}`, `https://prd.exa mple.com/#server=${KEY}`, `https://prd.example.com/#server=${KEY}#server=${KEY}`])
     assert.strictEqual(srvParseLink(text), null, String(text));
+});
+
+test("srvIsAddress: a machine's address where its link belongs", () => {
+  for (const text of ["http://pc:9000", " https://prd.example.com ", "https://prd.example.com:9443/", "http://pc:9000/#session=1", "pc:9000", "prd.example.com:9443/", "100.64.0.7:9000", "HTTP://PC"])
+    assert.strictEqual(srvIsAddress(text), true, text);
+  for (const text of ["", null, 7, "hello", "pc", KEY, "#server=" + KEY, `https://prd.example.com/#server=${KEY.slice(0, -1)}`, `http://pc:9000/#server=${KEY}`, "javascript:alert(1)", "two words:80"])
+    assert.strictEqual(srvIsAddress(text), false, String(text));
 });
 
 test("srvMakeLink and srvParseLink are each other's reverse", () => {
