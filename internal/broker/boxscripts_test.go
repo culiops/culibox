@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2164,7 +2165,9 @@ func TestAgentboxEnvChildGetsValueAndStdin(t *testing.T) {
 }
 
 // The command is found as execvp finds it: on the child's own PATH, and a script
-// with no #! line runs in sh.
+// with no #! line runs in sh. That last part is not asked of the node script on
+// macOS: node starts a program there with posix_spawn, which does not turn to sh.
+// Only boxes run the script, and a box is Linux.
 func TestAgentboxEnvFindsTheCommand(t *testing.T) {
 	eachHelper(t, func(t *testing.T, run helperRun) {
 		// stale comes before bin on the PATH, and the kernel starts nothing in it: like
@@ -2175,15 +2178,16 @@ func TestAgentboxEnvFindsTheCommand(t *testing.T) {
 			path, text string
 			mode       os.FileMode
 		}{
-			{filepath.Join(bin, "abx-tool"), "echo ran $1\n", 0o755},
+			{filepath.Join(bin, "abx-tool"), "#!/bin/sh\necho ran $1\n", 0o755},
+			{filepath.Join(bin, "abx-bare"), "echo ran $1\n", 0o755}, // no #! line
 			{noexec, "echo ran $1\n", 0o644},
-			{filepath.Join(cwd, "local"), "echo ran $1\n", 0o755},
+			{filepath.Join(cwd, "local"), "#!/bin/sh\necho ran $1\n", 0o755},
 			{filepath.Join(stale, "abx-gone"), "#!/nonexistent/sh\n", 0o755}, // ENOENT
-			{filepath.Join(bin, "abx-gone"), "echo ran $1\n", 0o755},
+			{filepath.Join(bin, "abx-gone"), "#!/bin/sh\necho ran $1\n", 0o755},
 			{filepath.Join(stale, "abx-notdir"), "#!/dev/null/sh\n", 0o755}, // ENOTDIR
-			{filepath.Join(bin, "abx-notdir"), "echo ran $1\n", 0o755},
+			{filepath.Join(bin, "abx-notdir"), "#!/bin/sh\necho ran $1\n", 0o755},
 			{filepath.Join(stale, "abx-denied"), "#!" + noexec + "\n", 0o755}, // EACCES
-			{filepath.Join(bin, "abx-denied"), "echo ran $1\n", 0o755},
+			{filepath.Join(bin, "abx-denied"), "#!/bin/sh\necho ran $1\n", 0o755},
 			{filepath.Join(stale, "abx-only"), "#!/nonexistent/sh\n", 0o755},
 			{filepath.Join(stale, "abx-both"), "#!/nonexistent/sh\n", 0o755},
 			{filepath.Join(bin, "abx-both"), "#!/nonexistent/sh\n", 0o644},
@@ -2212,7 +2216,11 @@ func TestAgentboxEnvFindsTheCommand(t *testing.T) {
 			{"abx-only", "", "agentbox-env: cannot run abx-only (spawn abx-only ENOENT)\n", 127},
 			{"abx-both", "", "agentbox-env: cannot run abx-both (spawn abx-both EACCES)\n", 127},
 			{stale + "/abx-gone", "", "agentbox-env: cannot run " + stale + "/abx-gone (spawn " + stale + "/abx-gone ENOENT)\n", 127},
+			{"abx-bare", "ran x\n", "", 0},
 		} {
+			if tc.cmd == "abx-bare" && !run.program && runtime.GOOS == "darwin" {
+				continue
+			}
 			out, stderr, code := run.node(cwd, "", []string{js, "T", "--", tc.cmd, "x"}, brokerEnv(f)...)
 			if code != tc.code || out != tc.out || stderr != tc.stderr {
 				t.Errorf("%s: code=%d out=%q stderr=%q", tc.cmd, code, out, stderr)

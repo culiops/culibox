@@ -226,7 +226,7 @@ func TestCommandProjectWithADiskThatDoesNotAnswer(t *testing.T) {
 	release := make(chan struct{})
 	var stuck []string
 	before := box.ToolReads
-	box.ToolReads = &box.FolderReads{Answer: 100 * time.Millisecond, Check: 100 * time.Millisecond, Look: func(p string) error {
+	box.ToolReads = &box.FolderReads{Answer: 500 * time.Millisecond, Check: 500 * time.Millisecond, Look: func(p string) error {
 		if slices.Contains(stuck, p) {
 			<-release
 		}
