@@ -13,6 +13,7 @@ const STATIC = path.join(__dirname, "..", "static");
 const read = (f) => fs.readFileSync(path.join(STATIC, f), "utf8");
 const KEY = "cbs_" + "aB3d".repeat(7), MADE = "cbs_" + "zY9x".repeat(7);
 const LINK = (host = "https://prd.example.com:9443") => host + "/#server=" + KEY;
+const CODE = (n = 1) => "cbl_" + "AB3D".repeat(6) + "X" + n;
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
 const NOW = Date.parse("2026-12-29T10:00:00Z");
 const status = (over) => ({ name: "prd-3", color: "#b45309", working: 0, waiting: 0, finished: 0, ...over });
@@ -31,7 +32,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
   doc.createTextNode = (t) => new Text(t);
   const body = doc.createElement("div");
   doc.getElementById = (id) => (id === "srv-body" ? body : id === "set-act-servers-page" ? p.headAdd : null);
-  const p = { doc, body, servers, links, address, calls: [], waits: [], asked: [], reloads: 0, copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
+  const p = { doc, body, servers, links, address, calls: [], waits: [], asked: [], reloads: 0, codes: 0, kept: [], aimed: [], copied: [], copyOK: true, answer: { ok: true, status: status() }, fail: {}, headAdd: doc.createElement("button") };
   class FakeDate extends Date { constructor(...a) { super(...(a.length ? a : [NOW])); } static now() { return NOW; } }
   const refuse = (code, message, st = 409) => Object.assign(new Error(message), { code, status: st });
   p.refuse = refuse;
@@ -55,6 +56,7 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
       }
       if (url === "/api/status-links" && linksOff) throw refuse("links_unreadable", "status-tokens.json cannot be read.");
       if (url === "/api/status-links" && method === "GET") return { links: p.links, address: p.address };
+      if (url === "/api/login-codes") return { code: CODE(++p.codes) };
       if (url === "/api/status-links") {
         const info = { id: "L" + (p.links.length + 1), name: "link", created_at: NOW / 1000 };
         p.links = [...p.links, info];
@@ -66,6 +68,8 @@ async function page({ early, linksOff = false, origin = "https://home-pc.example
     srvAsk: async (url, key) => { p.asked.push([url, key]); return p.held ? new Promise((r) => { p.held.push(r); }) : p.answer; },
     srvStateOf: (id) => (p.stateOf ? p.stateOf(id) : null),
     srvReload: async () => { p.reloads++; },
+    srvKeepCode: (id, code) => { p.kept.push([id, code]); },
+    srvAim: (el, id, url) => { el.href = url + "/"; p.aimed.push(id); },
     srvLook: (s) => p.look ? p.look(s) : ({ name: s.label || s.name || new URL(s.url).host, own: s.name || new URL(s.url).host, color: s.color, text: "3 working", amber: false, off: false }),
     copyText: (text, done) => { p.copied.push(text); done(p.copyOK); },
   };
@@ -229,14 +233,14 @@ test("Copy link: two presses make one key, and the link carries the address in t
   await p.press("Copy link");
   await p.press("Copy link");
   assert.strictEqual(p.posts("/api/status-links").length, 1);
-  assert.deepStrictEqual(p.copied, Array(2).fill("https://home-pc.example.com/#server=" + MADE));
+  assert.deepStrictEqual(p.copied, [1, 2].map((n) => "https://home-pc.example.com/#server=" + MADE + "&login=" + CODE(n)));
   assert.ok(p.$(".sp-hand") === null, "gone");
   assert.match(p.$(".sp-said").textContent, /^Copied\./);
   assert.strictEqual(p.$$(".sp-made").length, 1);
   assert.match(p.$(".sp-made").textContent, /^Link made \S+ ?\S*Never used/);
   p.$(".sp-addr").value = "https://pc.example.com:9443/";
   await p.press("Copy link");
-  assert.strictEqual(p.copied[2], "https://pc.example.com:9443/#server=" + MADE);
+  assert.strictEqual(p.copied[2], "https://pc.example.com:9443/#server=" + MADE + "&login=" + CODE(3));
   assert.strictEqual(p.posts("/api/status-links").length, 1);
 });
 
@@ -475,7 +479,7 @@ test("a refused clipboard shows the link to copy by hand, selected; pressing aga
   p.copyOK = false;
   await p.press("Copy link");
   const hand = p.$(".sp-hand");
-  assert.strictEqual(hand.value, "https://home-pc.example.com/#server=" + MADE);
+  assert.strictEqual(hand.value, "https://home-pc.example.com/#server=" + MADE + "&login=" + CODE());
   assert.strictEqual(hand.readOnly, true);
   assert.strictEqual(hand.selected, true);
   assert.ok(p.doc.activeElement === hand, "the focus");
@@ -620,4 +624,98 @@ test("the phone has its own Add server button, the desktop only the head's", asy
   await flush();
   assert.ok(p.$(".sp-link"));
   assert.match(read("desktop.css"), /#servers-page \.sp-add \{ display: none; \}/);
+});
+
+test("Copy link: the link signs one browser in, with a new code at each press, and says so", async () => {
+  const p = await page();
+  await p.press("Copy link");
+  await p.press("Copy link");
+  assert.deepStrictEqual(p.copied, [1, 2].map((n) => `https://home-pc.example.com/#server=${MADE}&login=${CODE(n)}`));
+  assert.strictEqual(p.posts("/api/status-links").length, 1);
+  assert.strictEqual(p.$(".sp-said-box").textContent, "Copied. Paste it on the other machine, under Add server.For 10 minutes it also signs in one browser here, so don't share it.");
+  assert.match(p.say(), /For 10 minutes after Copy link, the link also signs in one browser here, once\./, "and the page says it before the press");
+  p.copyOK = false;
+  await p.press("Copy link");
+  assert.strictEqual(p.$(".sp-hand").value, `https://home-pc.example.com/#server=${MADE}&login=${CODE(3)}`);
+  assert.match(p.$(".sp-said-box").textContent, /so don't share it\.$/);
+});
+
+test("Copy link pressed twice at once makes one code: a second would end the one in the clipboard", async () => {
+  const p = await page();
+  p.hold = { POST: [] };
+  p.btn("Copy link").click();
+  p.btn("Copy link").click();
+  await flush();
+  while (p.hold.POST.length) { p.hold.POST.shift()(); await flush(); }
+  assert.strictEqual(p.posts("/api/login-codes").length, 1);
+  assert.strictEqual(p.copied.length, 1);
+  p.hold = null;
+  await p.press("Copy link");
+  assert.strictEqual(p.copied.length, 2, "and the button works again");
+});
+
+test("no code, no link: the reason shows, and the next press tries again", async () => {
+  const p = await page();
+  p.fail["POST /api/login-codes"] = p.refuse("failed", "Could not change the links.", 500);
+  await p.press("Copy link");
+  assert.deepStrictEqual(p.copied, []);
+  assert.match(p.say(), /Could not change the links\./);
+  p.fail = {};
+  await p.press("Copy link");
+  assert.strictEqual(p.copied.length, 1);
+});
+
+test("Add with a sign-in code: Open signs in; the code never goes to this CuliBox or onto the page", async () => {
+  const p = await page();
+  await p.add(LINK() + "&login=" + CODE());
+  assert.strictEqual(p.err(), "");
+  assert.deepStrictEqual(p.posts("/api/servers").map((c) => c[2]), [{ url: "https://prd.example.com:9443", key: KEY, name: "prd-3", color: "#b45309" }]);
+  assert.deepStrictEqual(p.kept, [["n0", CODE()]]);
+  const open = p.$(".sp-open");
+  assert.strictEqual(open.textContent, "Open prd-3");
+  assert.deepStrictEqual([p.aimed, open.href], [["n0"], "https://prd.example.com:9443/"]);
+  assert.match(p.$(".sp-note-box").textContent, /^prd-3 is added\. Within 10 minutes, your first click opens it signed in\./);
+  assert.ok(!JSON.stringify(p.calls).includes("cbl_"), "not in any request");
+  assert.ok(!p.asked.some((a) => JSON.stringify(a).includes("cbl_")), "nor in the question to the other machine");
+  assert.ok(!p.say().includes("cbl_"));
+});
+
+test("Add with a link that has no code: the row, and no Open", async () => {
+  const p = await page();
+  await p.add(LINK());
+  assert.ok(p.$(".sp-open") === null);
+  assert.deepStrictEqual(p.kept, []);
+  assert.strictEqual(p.$(".sp-note-box").textContent, "");
+});
+
+test("a server that is in the list already: its new link still signs this browser in", async () => {
+  const p = await page({ servers: [row("a", { label: "mine" })] });
+  p.fail["POST /api/servers"] = p.refuse("duplicate", "already");
+  await p.add("https://a.example.com/#server=" + KEY + "&login=" + CODE());
+  assert.ok(p.$(".sp-form") === null, "the form is done");
+  assert.deepStrictEqual(p.kept, [["a", CODE()]]);
+  assert.match(p.$(".sp-note-box").textContent, /^mine is already in the list\. Within 10 minutes, your first click opens it signed in\./);
+  // Its old link was removed there: the row must be made anew, as before.
+  const q = await page({ servers: [row("a")] });
+  q.stateOf = () => ({ code: 401 });
+  q.fail["POST /api/servers"] = q.refuse("duplicate", "already");
+  await q.add("https://a.example.com/#server=" + KEY + "&login=" + CODE());
+  assert.match(q.err(), /is already in the list\. Remove its row first/);
+  assert.deepStrictEqual(q.kept, []);
+});
+
+test("Open follows the list: a new name is on the button, and a removed server takes it along", async () => {
+  const p = await page();
+  await p.add(LINK() + "&login=" + CODE());
+  const open = p.$(".sp-open");
+  await p.press("Rename");
+  p.$(".sp-rename-in").value = "attic";
+  await p.press("Save");
+  assert.strictEqual(open.textContent, "Open attic");
+  assert.match(p.$(".sp-note-box").textContent, /^attic is added\./);
+  assert.ok(p.$(".sp-open") === open, "the same link, painted in place");
+  await p.press("Remove");
+  await p.press("Remove");
+  assert.ok(p.$(".sp-open") === null);
+  assert.strictEqual(p.$(".sp-note-box").textContent, "");
 });

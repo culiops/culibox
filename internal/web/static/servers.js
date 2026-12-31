@@ -11,11 +11,13 @@
 const SRV_EVERY_MS = 10000;
 const SRV_TIMEOUT_MS = 5000;
 const SRV_MAX_BYTES = 4096; // an answer has six short fields
+const SRV_CODE_MS = 10 * 60e3; // as long as the other machine takes a sign-in code
 
 let srvList = []; // GET /api/servers: {id, url, key, name, label, color}
 let srvListRead = false;
 const srvStates = new Map(); // id -> srvStep's state, plus mixed
 const srvStopped = new Set(); // ids whose link was removed: not asked until the list is read again
+const srvCodes = new Map(); // id -> {code, until}: a server just added opens signed in. In this page only: a reload forgets it
 const srvRows = new Map(); // id ("" is this machine) -> {el, dot, name, state}
 let srvSelfCounts = null; // null until the first session list
 let srvTimer = null;
@@ -58,17 +60,34 @@ function srvStateOf(id) {
   return srvStates.get(id) || null;
 }
 
+function srvKeepCode(id, code) {
+  srvCodes.set(id, { code, until: Date.now() + SRV_CODE_MS });
+}
+
+// srvAim: el opens the server, signed in while its code lives. A browser reads href after the click's own handlers, so the code is in
+// the address for that click only: not under the pointer, not in "Copy link address".
+function srvAim(el, id, url) {
+  el.href = srvSignIn(url, "");
+  el.rel = "noreferrer";
+  const aim = () => {
+    const c = srvCodes.get(id);
+    if (!c || !c.code || Date.now() >= c.until) return;
+    el.href = srvSignIn(url, c.code);
+    setTimeout(() => { el.href = srvSignIn(url, ""); }, 0);
+  };
+  el.addEventListener("click", aim);
+  el.addEventListener("auxclick", aim);
+}
+
 function srvSet(el, k, v) {
   if (el[k] !== v) el[k] = v;
 }
 
-function srvMakeRow(url) {
+function srvMakeRow(id, url) {
   const el = document.createElement(url ? "a" : "div");
   el.className = "srv-row";
-  if (url) {
-    el.href = url + "/";
-    el.rel = "noreferrer";
-  } else {
+  if (url) srvAim(el, id, url);
+  else {
     el.setAttribute("aria-current", "true");
   }
   const part = (cls) => {
@@ -121,7 +140,7 @@ function srvBuild() {
   if (ids.join() !== [...srvRows.keys()].join()) {
     const old = new Map(srvRows);
     srvRows.clear();
-    for (const id of ids) srvRows.set(id, old.get(id) || srvMakeRow(id && srvList.find((s) => s.id === id).url));
+    for (const id of ids) srvRows.set(id, old.get(id) || srvMakeRow(id, id && srvList.find((s) => s.id === id).url));
     const head = document.createElement("div");
     head.className = "srv-h";
     head.textContent = "Servers";
@@ -193,5 +212,5 @@ function srvStart() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { srvAsk, srvStateOf, srvLook, srvPaintSelf, srvReload, srvStart };
+  module.exports = { srvAsk, srvStateOf, srvKeepCode, srvAim, srvLook, srvPaintSelf, srvReload, srvStart };
 }

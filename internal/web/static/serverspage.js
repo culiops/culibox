@@ -3,8 +3,9 @@
 // Settings > Servers: the person's other CuliBox machines (add one with its link, rename or remove one) and the links that show this machine on
 // another. servers.js asks the machines and paints the sidebar, serversmodel.js has the rules; this file is the page.
 //
-// A link carries a key. It is on the page only while the page is shown: serversPageLeave empties it. What another machine says is
-// painted as text only.
+// A link carries a key, and a code that signs one browser in there, once, within ten minutes. They are on the page only while the page
+// is shown: serversPageLeave empties it. The code of a pasted link stays in the browser (srvKeepCode): this CuliBox never gets it.
+// What another machine says is painted as text only.
 //
 // Classic script: sp/SP_-prefixed names but loadServersPage, serversPageLeave (shell.js), serversPageAdd (settingshead.js) and
 // serversPageTick (servers.js).
@@ -227,6 +228,7 @@ function spPaintList(page) {
       spEl("p", "sp-help", "Open CuliBox on your other machine, go to Settings, Servers and press Copy link. Then press Add server here and paste it."));
   }
   box.replaceChildren(...kids);
+  spPaintOpen(page);
   serversPageTick();
   spFocus(page, typing);
 }
@@ -283,6 +285,7 @@ function serversPageAdd() {
   if (!page.parts.form) { page.wantForm = true; return; } // still loading: the form opens once the page is there
   if (!page.form) {
     page.parts.note.replaceChildren();
+    page.opens = null;
     spOpenForm(page);
     spPaintList(page);
   }
@@ -344,17 +347,41 @@ async function spTryAdd(page, text, gone) {
   if (gone()) return "";
   try {
     spTake(page, await spSend("/api/servers", "POST", { url: link.url, key: link.key, name: status.name, color: status.color }));
+    spOpenNote(page, link, "is added");
   } catch (e) {
     if (e.code !== "duplicate") return e.message;
-    const old = page.servers.find((s) => s.url === link.url), state = old && srvStateOf(old.id);
-    return at.host + " is already in the list." + (state && state.code === 401 ? " Remove its row first, then add it with the new link." : "");
+    const old = page.servers.find((s) => s.url === link.url), state = old && srvStateOf(old.id), dead = state && state.code === 401;
+    if (!old || dead || !link.code) return at.host + " is already in the list." + (dead ? " Remove its row first, then add it with the new link." : "");
+    spOpenNote(page, link, "is already in the list");
   }
   srvReload();
   // The sign-in cookie belongs to a host name, whatever the port.
   if (at.hostname === location.hostname) {
-    page.parts.note.replaceChildren(spEl("p", "sp-note", at.hostname + " and this page share one address name, so signing in there signs you out here."));
+    page.parts.note.append(spEl("p", "sp-note", at.hostname + " and this page share one address name, so signing in there signs you out here."));
   }
   return "";
+}
+
+// spOpenNote: the link that was pasted signs this browser in there, once. The sidebar's row does the same.
+function spOpenNote(page, link, what) {
+  const s = link.code && page.servers.find((x) => x.url === link.url);
+  if (!s) return;
+  srvKeepCode(s.id, link.code);
+  const line = spEl("div", "sp-opens"), said = spEl("p", "sp-said"), open = spEl("a", "btn pri sp-open");
+  srvAim(open, s.id, s.url);
+  line.append(said, open);
+  page.parts.note.replaceChildren(line);
+  page.opens = { id: s.id, what, line, said, open };
+  spPaintOpen(page);
+}
+
+// spPaintOpen: the note follows the list: the name the server has now, and nothing once it was removed.
+function spPaintOpen(page) {
+  const o = page.opens, s = o && page.servers.find((x) => x.id === o.id);
+  if (o && !s) { o.line.remove(); page.opens = null; }
+  if (!s) return;
+  o.said.textContent = srvLook(s).name + " " + o.what + ". Within 10 minutes, your first click opens it signed in.";
+  o.open.textContent = "Open " + srvLook(s).name;
 }
 
 // ---- Show this machine on another CuliBox ----
@@ -397,28 +424,33 @@ function spKey(page) {
 async function spCopy(page) {
   const address = srvCleanURL(page.addr.value);
   spFail(page.addrErr, page.addr, address ? "" : SP_BAD_ADDRESS);
-  if (!address) return;
-  let made;
-  try { made = await spKey(page); } catch (e) {
+  if (!address || page.copying) return; // a second code would end the one that is on its way to the clipboard
+  page.copying = true;
+  let made, code;
+  try {
+    made = await spKey(page);
+    code = (await api("/api/login-codes", { method: "POST", timeoutMs: ACTION_TIMEOUT_MS })).code;
+  } catch (e) {
     if (spPage === page) spFail(page.addrErr, page.addr, e.message);
     return;
-  }
+  } finally { page.copying = false; }
   if (spPage !== page) return;
-  const link = srvMakeLink(address, made.key);
+  const link = srvMakeLink(address, made.key, code);
   copyText(link, (ok) => { if (spPage === page) spSaid(page, link, ok); });
 }
 
 // spSaid: what Copy link did. A browser that refuses the clipboard gets the link in a field, selected.
 function spSaid(page, link, ok) {
+  const secret = spEl("p", "sp-said sp-secret", "For 10 minutes it also signs in one browser here, so don't share it.");
   if (ok) {
-    page.parts.said.replaceChildren(spEl("p", "sp-said", "Copied. Paste it on the other machine, under Add server."));
+    page.parts.said.replaceChildren(spEl("p", "sp-said", "Copied. Paste it on the other machine, under Add server."), secret);
     return;
   }
   const hand = spField("sp-hand", "sp-hand"), label = spEl("label", "sp-said", "Copy this link by hand.");
   hand.readOnly = true;
   hand.value = link;
   label.htmlFor = hand.id;
-  page.parts.said.replaceChildren(label, hand);
+  page.parts.said.replaceChildren(label, hand, secret);
   hand.focus();
   hand.select();
 }
@@ -474,7 +506,7 @@ async function loadServersPage() {
   serversPageLeave();
   const body = document.getElementById("srv-body");
   if (!body) return;
-  const page = spPage = { servers: [], links: [], rows: [], armed: "", edit: null, renamed: "", focus: "", focusEl: null, form: null, made: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
+  const page = spPage = { servers: [], links: [], rows: [], armed: "", edit: null, renamed: "", focus: "", focusEl: null, form: null, made: null, copying: false, opens: null, address: "", unusable: "", listErr: "", linkErr: "", parts: {} };
   body.replaceChildren(spEl("p", "sp-help", "Loading…"));
   const [list, links] = await Promise.allSettled([api("/api/servers"), api("/api/status-links")]);
   if (spPage !== page) return;
@@ -497,7 +529,7 @@ async function loadServersPage() {
   parts.add = spBtn("Add server", "sp-add", serversPageAdd);
   const own = spEl("section", "sp-own");
   own.append(spEl("h2", "sp-head", "Show this machine on another CuliBox"));
-  if (page.address) own.append(spEl("p", "sp-help", "Paste this link there, under Add server. That machine then sees this one's name and how many agents are working, waiting or finished. It cannot open a session, read one or type in one."));
+  if (page.address) own.append(spEl("p", "sp-help", "Paste this link there, under Add server. That machine then sees this one's name and how many agents are working, waiting or finished. It cannot open a session, read one or type in one. For 10 minutes after Copy link, the link also signs in one browser here, once."));
   if (!page.linksFailed) spOwn(page);
   own.append(parts.own, parts.links);
   spPaintList(page);

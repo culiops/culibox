@@ -16,7 +16,11 @@ const answer = (over) => ({ v: 1, name: "prd-3", color: "#b45309", working: 0, w
 
 function page({ list = [], hash = "", protocol = "https:", envLabel } = {}) {
   const doc = { hidden: false, ev: {}, activeElement: null };
-  doc.createElement = (t) => new Node(t, doc);
+  doc.createElement = (t) => {
+    const n = new Node(t, doc);
+    n.addEventListener = (type, fn) => { n.ev = n.ev || {}; (n.ev[type] = n.ev[type] || []).push(fn); };
+    return n;
+  };
   doc.createTextNode = (t) => new Text(t);
   doc.addEventListener = (type, fn) => { (doc.ev[type] = doc.ev[type] || []).push(fn); };
   const nav = doc.createElement("nav");
@@ -327,4 +331,29 @@ test("a link opened as a page: its fragment goes from the address bar; another f
   const p = await page({ hash: "#server=" + KEY }).start();
   assert.deepStrictEqual(p.replaced, [[{ x: 1 }, "", "/"]]);
   for (const hash of ["", "#session=abc", "#servers"]) assert.deepStrictEqual((await page({ hash }).start()).replaced, [], hash);
+});
+
+// A browser reads href after the click's own handlers, so the address holds the code for that click only.
+const clickOn = (p, el, type = "click") => { for (const fn of (el.ev && el.ev[type]) || []) fn({ type, target: el }); return el.href; };
+
+test("a server just added with a sign-in code: a click opens it signed in, and the code is not in the page at rest", async () => {
+  const p = await page({ list: [row("a"), row("b")] }).start();
+  const [, a, b] = p.rows();
+  const code = "cbl_" + "AB3D".repeat(6) + "XY";
+  p.box.srvKeepCode("a", code);
+  assert.strictEqual(a.href, "https://a.example.com/");
+  assert.strictEqual(clickOn(p, a), "https://a.example.com/login#token=" + code);
+  assert.strictEqual(clickOn(p, b), "https://b.example.com/", "the other server's row knows nothing of it");
+  for (const [id, t] of [...p.timers]) if (!t.ms) { p.timers.delete(id); t.fn(); }
+  assert.strictEqual(a.href, "https://a.example.com/", "and it is gone right after the click");
+  assert.strictEqual(clickOn(p, a, "auxclick"), "https://a.example.com/login#token=" + code, "the middle button too");
+});
+
+test("a sign-in code is not used after ten minutes, and an empty one is none", async () => {
+  const p = await page({ list: [row("a")] }).start();
+  p.box.srvKeepCode("a", "cbl_" + "AB3D".repeat(6) + "XY");
+  p.now += 10 * 60e3;
+  assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
+  p.box.srvKeepCode("a", "");
+  assert.strictEqual(clickOn(p, p.rows()[1]), "https://a.example.com/");
 });

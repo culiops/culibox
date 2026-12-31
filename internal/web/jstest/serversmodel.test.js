@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText, srvIsAddress } = require("../static/serversmodel.js");
+const { srvCleanURL, srvParseLink, srvMakeLink, srvCleanStatus, srvCountAgents, srvMixed, srvStep, srvRowText, srvIsAddress, srvSignIn } = require("../static/serversmodel.js");
 
 // Made here, so that no literal looks like a key.
 const KEY = "cbs_" + "aB3d".repeat(7);
@@ -28,7 +28,7 @@ test("srvParseLink reads a link and gives the address the way the list keeps it"
     [`http://100.64.0.7:9000/#server=${KEY}`, "http://100.64.0.7:9000"],
     [`http://[::1]:8899/#server=${KEY}`, "http://[::1]:8899"],
     [`http://[fd7a::1]:9000/#server=${KEY}`, "http://[fd7a::1]:9000"],
-  ]) assert.deepStrictEqual(srvParseLink(text), { url, key: KEY }, text);
+  ]) assert.deepStrictEqual(srvParseLink(text), { url, key: KEY, code: "" }, text);
 });
 
 test("srvParseLink takes nothing else", () => {
@@ -50,11 +50,28 @@ test("srvIsAddress: a machine's address where its link belongs", () => {
     assert.strictEqual(srvIsAddress(text), false, String(text));
 });
 
+const CODE = "cbl_" + "AB3D".repeat(6) + "XY";
+
+test("a link with a one-time sign-in code: read, made, and never half read", () => {
+  const url = "https://pc.example.com";
+  const link = srvMakeLink(url, KEY, CODE);
+  assert.strictEqual(link, `${url}/#server=${KEY}&login=${CODE}`);
+  assert.deepStrictEqual(srvParseLink(link), { url, key: KEY, code: CODE });
+  for (const tail of ["&login=", "&login=cbl_", "&login=" + CODE + "&x=1", "&login=" + KEY, "&login=" + CODE + "%20", "&Login=" + CODE, "&login=" + CODE + "/../x", "&"])
+    assert.strictEqual(srvParseLink(`${url}/#server=${KEY}${tail}`), null, tail);
+  assert.strictEqual(srvMakeLink(url, KEY, "nope"), null);
+});
+
+test("srvSignIn: the login page with the code behind the #, or the machine's own page", () => {
+  assert.strictEqual(srvSignIn("https://pc.example.com", CODE), "https://pc.example.com/login#token=" + CODE);
+  assert.strictEqual(srvSignIn("https://pc.example.com", ""), "https://pc.example.com/");
+});
+
 test("srvMakeLink and srvParseLink are each other's reverse", () => {
   for (const a of ["https://prd.example.com", "https://prd.example.com:9443", "http://localhost:18902", "http://100.64.0.7:9000"]) {
     const link = srvMakeLink(a, KEY);
     assert.strictEqual(link, `${a}/#server=${KEY}`);
-    assert.deepStrictEqual(srvParseLink(link), { url: a, key: KEY });
+    assert.deepStrictEqual(srvParseLink(link), { url: a, key: KEY, code: "" });
   }
   assert.strictEqual(srvMakeLink(" https://PC.example.com/ ", KEY), `https://pc.example.com/#server=${KEY}`);
   for (const bad of ["", null, "pc.example.com", "http://pc.example.com", "https://pc.example.com/x", "javascript:alert(1)"])

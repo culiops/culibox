@@ -32,6 +32,10 @@
 #srv-body .sp-own-box .sp-err { margin-top: 6px; }
 #srv-body .sp-said-box:not(:empty) { margin-top: 6px; }
 #srv-body .sp-said { display: block; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--muted); }
+#srv-body .sp-secret { color: var(--warn-fg); }
+#srv-body .sp-opens { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+#srv-body .sp-opens > p { min-width: 0; overflow-wrap: anywhere; }
+#srv-body .sp-open { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
 #srv-body .sp-how { margin-top: 10px; text-decoration: none; }
 #srv-body .sp-hand { width: 100%; margin-top: 6px; }
 #srv-body .sp-note { margin-top: 12px; font-size: var(--t-sm); line-height: var(--lh-sm); color: var(--warn-fg); overflow-wrap: anywhere; }
@@ -48,6 +52,7 @@
   #srv-body .sp-srv:not(.is-arm, .is-edit) .btn { grid-column: 4; grid-row: 1 / 3; }
   #srv-body .sp-srv:not(.is-arm, .is-edit) .sp-ren { grid-column: 3; }
   #srv-body .sp-line { flex-wrap: wrap; }
+  #srv-body .sp-opens { flex-direction: column; align-items: flex-start; gap: 8px; }
   #srv-body .sp-line > .input { flex: 1 1 100%; }
   #srv-body .sp-row.is-arm { flex-wrap: wrap; }
   #srv-body .sp-ask { flex: 1 1 100%; }
