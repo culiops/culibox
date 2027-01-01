@@ -100,12 +100,20 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 		args = append(args, "--label", extraca.Label+"="+m.opts.ExtraCA.Hash(),
 			"--mount", bindMount(caBundle, extraca.ContainerBundle, true))
 	}
-	// A fenced box joins the egress network instead of the default bridge. Both
-	// values come from constants and validated config, never from a session, and
-	// neither is a secret. An unfenced box gets neither flag.
+	// A fenced box has no network and its egress folder (Linux), or joins the
+	// egress network instead of the default bridge (macOS). All values come from
+	// constants and validated config, never from a session, and none is a secret.
+	// An unfenced box gets none of these flags.
+	cmd := []string{"/bin/sleep", "infinity"}
 	if fenced {
 		e := m.egressConfig()
-		args = append(args, "--network", e.Network)
+		if e.Sockets != nil {
+			args = append(args, NoNetworkArgs(boxName)...)
+			args = append(args, "--mount", bindMount(e.Sockets.BoxDir(boxName), EgressMountDest, true))
+			cmd = ThroughEgress(cmd...)
+		} else {
+			args = append(args, "--network", e.Network)
+		}
 		for _, h := range e.AddHosts {
 			args = append(args, "--add-host", h)
 		}
@@ -119,7 +127,7 @@ func (m *Manager) runArgs(boxName, cwd string, extraRO []Mount, fenced, exclusiv
 	// a recreate) would run as the box's first process while the egress probe runs
 	// (#430). No hash or reuse check reads this argv: ensure compares names, labels
 	// and mounts, so no existing box is recreated by it.
-	return append(args, m.opts.Image, "/bin/sleep", "infinity")
+	return append(append(args, m.opts.Image), cmd...)
 }
 
 // Hardening is the resource caps of a container that runs agent or app code.

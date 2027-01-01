@@ -1,0 +1,367 @@
+package box
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fakeSockets is the egress service as the box manager sees it, with real
+// folders under root.
+type fakeSockets struct {
+	root string
+	mu   sync.Mutex
+	open map[string]bool
+	log  []string
+	err  error
+}
+
+func newFakeSockets(t *testing.T) *fakeSockets {
+	return &fakeSockets{root: t.TempDir(), open: map[string]bool{}}
+}
+
+func (s *fakeSockets) BoxDir(name string) string {
+	return filepath.Join(s.root, strings.TrimPrefix(name, namePrefix))
+}
+
+func (s *fakeSockets) OpenBox(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, "open "+name)
+	if s.err != nil {
+		return s.err
+	}
+	s.open[name] = true
+	return os.MkdirAll(s.BoxDir(name), 0o700)
+}
+
+func (s *fakeSockets) CloseBox(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.log = append(s.log, "close "+name)
+	delete(s.open, name)
+}
+
+func (s *fakeSockets) BoxOpen(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.open[name]
+}
+
+func (s *fakeSockets) RemoveBoxDir(name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.open[name] {
+		return errors.New("open")
+	}
+	return os.RemoveAll(s.BoxDir(name))
+}
+
+// newSocketManager is a Linux manager: every box fenced, by a socket of its own.
+func newSocketManager(t *testing.T, verify func(context.Context, string) error) (*Manager, *fakeClient, *fakeSockets) {
+	t.Helper()
+	m, f := newFencedManager(t, nil)
+	s := newFakeSockets(t)
+	if verify == nil {
+		verify = okVerify
+	}
+	m.SetEgress(Egress{Sockets: s, Verify: verify})
+	return m, f, s
+}
+
+// seedRunning makes name a running box of this build that mounts egressDir at
+// EgressMountDest ("" = a box from before the sockets).
+func seedRunning(f *fakeClient, name, ws, egressDir string) {
+	f.running[name] = true
+	f.mounts[name] = []string{ws, boxHome, PlaywrightOutBox}
+	f.seedRecord(name)
+	if egressDir != "" {
+		f.mounts[name] = append(f.mounts[name], EgressMountDest)
+		if f.sources[name] == nil {
+			f.sources[name] = map[string]string{}
+		}
+		f.sources[name][EgressMountDest] = egressDir
+	}
+}
+
+func wrapSock(m *Manager, dir, sid string) error {
+	_, _, _, err := m.Wrap(context.Background(), dir, sid, BoxKey{}, []string{"sh"}, nil, nil)
+	return err
+}
+
+func TestBoxRunsWithNoNetwork(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := m.boxName(dir, BoxKey{})
+	args := f.runArgs[0]
+	for _, p := range [][2]string{
+		{"--network", "none"}, {"--hostname", name}, {"--add-host", name + ":127.0.0.1"},
+		{"--mount", "type=bind,src=" + s.BoxDir(name) + ",dst=/opt/agentbox-egress,readonly"},
+	} {
+		if !containsPair(args, p[0], p[1]) {
+			t.Errorf("no %s %s in %q", p[0], p[1], args)
+		}
+	}
+	if n := strings.Count(strings.Join(args, " "), "--network"); n != 1 {
+		t.Errorf("%d --network flags", n)
+	}
+	if tail := args[len(args)-4:]; !slices.Equal(tail, []string{"/bin/sh", "/opt/agentbox-egress/run", "/bin/sleep", "infinity"}) {
+		t.Errorf("the box runs %q", tail)
+	}
+}
+
+func TestMacArgvUnchanged(t *testing.T) {
+	m, f := newFencedManager(t, okVerify)
+	if err := wrapSock(m, t.TempDir(), "s1"); err != nil {
+		t.Fatal(err)
+	}
+	args := f.runArgs[0]
+	if !containsPair(args, "--network", "agentbox-egress-TEST") || slices.Contains(args, "--hostname") ||
+		strings.Contains(strings.Join(args, " "), EgressMountDest) || !slices.Equal(args[len(args)-2:], []string{"/bin/sleep", "infinity"}) {
+		t.Fatalf("argv = %q", args)
+	}
+}
+
+func TestSocketOpensBeforeRun(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	f.runHook = func(args []string) (string, bool, error) {
+		if args[0] == "run" && !s.BoxOpen(name) {
+			t.Error("docker run before the socket is open")
+		}
+		return "", false, nil
+	}
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNoSocketNoBox(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	s.err = errors.New("no space left on device")
+	err := wrapSock(m, t.TempDir(), "s1")
+	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "no space left on device") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.runs() != 0 {
+		t.Fatal("a box was started without its way out")
+	}
+}
+
+func TestFailedRunClosesTheSocket(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	f.runHook = func(args []string) (string, bool, error) {
+		return "", args[0] == "run", errors.New("docker run: no such image")
+	}
+	dir := t.TempDir()
+	if err := wrapSock(m, dir, "s1"); err == nil {
+		t.Fatal("no error")
+	}
+	if name, _ := m.boxName(dir, BoxKey{}); s.BoxOpen(name) {
+		t.Fatal("the socket of a box that never came to be is open")
+	}
+}
+
+func TestFailedCheckClosesTheSocket(t *testing.T) {
+	m, f, s := newSocketManager(t, func(context.Context, string) error { return errors.New("open") })
+	dir := t.TempDir()
+	if err := wrapSock(m, dir, "s1"); !errors.Is(err, ErrBoxUnavailable) {
+		t.Fatalf("err = %v", err)
+	}
+	if name, _ := m.boxName(dir, BoxKey{}); s.BoxOpen(name) || f.stops() != 1 {
+		t.Fatalf("open=%v stops=%d, want the box and its socket gone", s.BoxOpen(name), f.stops())
+	}
+}
+
+// A box that went away by itself (docker rm by hand, a docker restart) is not
+// seen by any removal here: the sweep closes its socket.
+func TestSweepClosesARemovedBoxsSocket(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	gone, kept := t.TempDir(), t.TempDir()
+	for i, d := range []string{gone, kept} {
+		if err := wrapSock(m, d, fmt.Sprint("s", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goneName, _ := m.boxName(gone, BoxKey{})
+	keptName, _ := m.boxName(kept, BoxKey{})
+	f.mu.Lock()
+	delete(f.running, goneName)
+	f.mu.Unlock()
+	if _, err := m.Sweep(context.Background(), map[string]int{goneName: 1, keptName: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if s.BoxOpen(goneName) || !s.BoxOpen(keptName) {
+		t.Fatalf("gone open=%v, kept open=%v", s.BoxOpen(goneName), s.BoxOpen(keptName))
+	}
+}
+
+func TestAdoptedBoxGetsItsSocketBack(t *testing.T) {
+	m, _, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	if err := os.Mkdir(s.BoxDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.AdoptBox(name)
+	if !s.BoxOpen(name) {
+		t.Fatal("a box that outlived the restart has no way out")
+	}
+}
+
+// Adopting must not fail, and a box from before the sockets has no folder: none
+// is made, it would say the box can be reached.
+func TestAdoptedOldBoxGetsNone(t *testing.T) {
+	m, _, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	m.AdoptBox(name)
+	if len(s.log) != 0 {
+		t.Fatalf("calls: %v", s.log)
+	}
+	s.err = errors.New("no")
+	os.Mkdir(s.BoxDir(name), 0o700)
+	m.AdoptBox(name)
+	if m.active[name] != 2 {
+		t.Fatal("a box whose socket does not open was not adopted")
+	}
+}
+
+func TestOldBoxIsRefusedWhileLive(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	seedRunning(f, name, dir, "")
+	m.AdoptBox(name)
+	err := wrapSock(m, dir, "s2")
+	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "was started by an earlier CuliBox and still runs 1 session(s); end them, then spawn again") {
+		t.Fatalf("err = %v", err)
+	}
+	wantNext(t, err, NextEndSessions, "")
+	if f.stops() != 0 || s.BoxOpen(name) {
+		t.Fatal("the old box was touched")
+	}
+}
+
+func TestOldIdleBoxIsRecreated(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	seedRunning(f, name, dir, "")
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if f.stops() != 1 || f.runs() != 1 || !containsPair(f.runArgs[0], "--network", "none") || !s.BoxOpen(name) {
+		t.Fatalf("stops=%d runs=%d open=%v", f.stops(), f.runs(), s.BoxOpen(name))
+	}
+}
+
+// A box of this CuliBox that outlived a restart: the socket is open again before
+// its containment check, and the box is kept.
+func TestRunningBoxIsReusedWithItsSocketOpen(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	seedRunning(f, name, dir, s.BoxDir(name))
+	checked := false
+	m.SetEgress(Egress{Sockets: s, Verify: okVerify, Recheck: func(context.Context, string) error {
+		checked = true
+		if !s.BoxOpen(name) {
+			t.Error("checked before its socket is open")
+		}
+		return nil
+	}})
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if !checked || f.stops() != 0 || f.runs() != 0 {
+		t.Fatalf("checked=%v stops=%d runs=%d, want the box reused", checked, f.stops(), f.runs())
+	}
+}
+
+// Two CuliBoxes without an env_label share box names. The other one's box may
+// hold live sessions this one knows nothing of: refused, and never removed.
+func TestForeignBoxIsRefusedAndKept(t *testing.T) {
+	m, f, _ := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name, _ := m.boxName(dir, BoxKey{})
+	seedRunning(f, name, dir, "/elsewhere/egress/b/0123456789ab")
+	f.labels[name][LabelInstance] = "TEST"
+	f.existing = []string{name}
+	err := wrapSock(m, dir, "s1")
+	if !errors.Is(err, ErrBoxUnavailable) || !strings.Contains(err.Error(), "env_label") || !strings.Contains(err.Error(), "docker rm -f "+name) {
+		t.Fatalf("err = %v, want both ways out", err)
+	}
+	m.mu.Lock()
+	_, armed := m.timers[name]
+	m.mu.Unlock()
+	if armed {
+		t.Fatal("an idle timer that removes it was started")
+	}
+	if err := m.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if rep, err := m.Sweep(context.Background(), nil); err != nil || len(rep.Removed) != 0 {
+			t.Fatalf("%+v, %v", rep, err)
+		}
+	}
+	m.stopIfIdle(name)
+	if f.stops() != 0 {
+		t.Fatal("another CuliBox's box was removed")
+	}
+}
+
+// Docker that cannot say whose box it is: kept, and looked at again later.
+func TestUnreadableOwnerKeepsTheBox(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	seedRunning(f, name, "/w", s.BoxDir(name))
+	f.labels[name][LabelInstance] = "TEST"
+	f.existing = []string{name}
+	f.bindErr = errors.New("docker is away")
+	if err := m.Reconcile(context.Background()); err == nil {
+		t.Error("Reconcile says nothing")
+	}
+	if _, err := m.Sweep(context.Background(), nil); err == nil {
+		t.Error("Sweep says nothing")
+	}
+	if f.stops() != 0 {
+		t.Fatal("removed on a guess")
+	}
+	f.bindErr = nil
+	if rep, err := m.Sweep(context.Background(), nil); err != nil || len(rep.Removed) != 1 {
+		t.Fatalf("%+v, %v", rep, err)
+	}
+}
+
+func TestReclaimRemovesTheEgressFolder(t *testing.T) {
+	m, _, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	if err := os.MkdirAll(m.stateDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.BoxDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-90 * 24 * time.Hour)
+	if err := os.Chtimes(m.stateDir(name), old, old); err != nil {
+		t.Fatal(err)
+	}
+	out, err := m.ReclaimState(context.Background(), 30*24*time.Hour, 30*24*time.Hour)
+	if err != nil || len(out) != 1 {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if _, err := os.Lstat(s.BoxDir(name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the folder stays: %v", err)
+	}
+}
