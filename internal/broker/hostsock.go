@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/culiops/culibox/internal/boxsock"
 	"github.com/culiops/culibox/internal/netlimit"
 )
 
@@ -104,7 +105,7 @@ func (s *HostSockets) Acquire(sessionID string) (dir string, err error) {
 		hs.refs++
 		return hs.dir, nil
 	}
-	l, dir, err := listenSocket(s.stateRoot, hostsRel+"/"+HostDirName(sessionID), hostSockName, s.max)
+	l, dir, err := boxsock.Listen("broker", s.stateRoot, hostsRel+"/"+HostDirName(sessionID), hostSockName, s.max)
 	if err != nil {
 		return "", err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -279,6 +280,11 @@ func (m *Manager) reclaimOne(ctx context.Context, name, dir string, ttl time.Dur
 		return nil, fmt.Errorf("box: reclaiming %s: %s", name, strings.Join(causes, "; "))
 	}
 	_ = os.Remove(m.markerPath(name))
+	if s := m.egressSockets(); s != nil {
+		if err := s.RemoveBoxDir(name); err != nil {
+			log.Printf("box: reclaimed %s, but its egress folder stays: %v", name, err)
+		}
+	}
 	// The box's kept-folder record goes with its home: nothing of the box is
 	// left to keep, and a record would only cost every later forget a look.
 	if err := errors.Join(removeKeptBoxRecord(m.opts.StateRoot, name), removeKeptRetries(m.opts.StateRoot, name)); err != nil {

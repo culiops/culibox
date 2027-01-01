@@ -664,9 +664,15 @@ func (l *boxLayer) egressExec(name string) egress.ExecInput {
 // new box (egressVerify) and the check of a box found already running
 // (egressRecheck). Recheck is never left out: without it the manager falls back
 // to Verify, which runs inside the box, next to whatever the agent left running
-// there (#441); a test pins that this Recheck never execs into the box.
+// there (#441); a test pins that this Recheck never execs into the box. On Linux
+// a box gets a socket of its own and no network; on macOS the egress network.
 func (l *boxLayer) boxEgress(svc *egress.Service) box.Egress {
-	eg := box.Egress{Network: svc.Network(), Verify: l.egressVerify(svc)}
+	eg := box.Egress{Verify: l.egressVerify(svc)}
+	if svc.HasSockets() {
+		eg.Sockets, eg.Port = svc, svc.Port()
+	} else {
+		eg.Network = svc.Network()
+	}
 	eg.Recheck = l.egressRecheck(svc, eg.AddHosts)
 	return eg
 }
@@ -680,13 +686,21 @@ func (l *boxLayer) egressVerify(svc *egress.Service) func(ctx context.Context, n
 	return func(ctx context.Context, name string) error {
 		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 		defer cancel()
-		return l.egressCheck(ctx, svc, name, l.egressExec(name), l.execNode(name))
+		if err := l.egressCheck(ctx, svc, name, l.egressExec(name), l.execNode(name)); err != nil || !svc.HasSockets() {
+			return err
+		}
+		// What the probe saw from inside, read once from outside: no network at all.
+		if err := l.checkBoxNetwork(ctx, name, box.NoNetwork); err != nil {
+			return l.refusal(err)
+		}
+		return nil
 	}
 }
 
 // egressCheck is the pass/fail logic both checks share. probeName is the
-// principal the proxy's credential is minted for, so its source check is bound
-// to that container's address; exec runs the egress probe's script (credential on
+// principal the proxy's credential is minted for: the box whose socket the probe
+// uses, or else the probe's own container, whose address the source check then
+// expects. With sockets the probe first waits for the forwarder to listen. exec runs the egress probe's script (credential on
 // stdin) and execNode the darwin loopback script, each in whatever container the
 // caller chose.
 //
@@ -706,7 +720,8 @@ func (l *boxLayer) egressCheck(ctx context.Context, svc *egress.Service, probeNa
 	if probe == nil {
 		probe = egress.Probe
 	}
-	err = probe(ctx, svc.Proxy(), probeName, egress.ProbeTarget{ProxyHost: ep.ProxyHost, Port: ep.Port}, exec)
+	err = probe(ctx, svc.Proxy(), probeName, egress.ProbeTarget{ProxyHost: ep.ProxyHost, Port: ep.Port,
+		Wait: svc.HasSockets()}, exec)
 	if err == nil && l.goos == "darwin" {
 		err = boxvm.ProbeLoopbackBound(ctx, execNode)
 	}
@@ -741,14 +756,15 @@ const stepCheckBase = "ab-stepcheck"
 // run before a run's first step box joins the egress network. A step box runs
 // one command and exits, so nothing is exec'd into it: as in egressRecheck,
 // each check runs in its own throwaway container of the box image on the
-// egress network step boxes join, with the --add-host entries they get. A
+// egress network step boxes join, with the --add-host entries they get; with
+// sockets, through the step's own folder, which must be open. A
 // refusal is the session path's (refusal: ErrBoxUnavailable and the darwin
 // recreate hint).
-func (l *boxLayer) stepVerify(svc *egress.Service, addHosts []string) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
+func (l *boxLayer) stepVerify(svc *egress.Service, addHosts []string) func(ctx context.Context, step string) error {
+	return func(ctx context.Context, step string) error {
 		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 		defer cancel()
-		return l.throwawayCheck(ctx, svc, stepCheckBase, addHosts)
+		return l.throwawayCheck(ctx, svc, stepCheckBase, step, addHosts)
 	}
 }
 
@@ -756,14 +772,25 @@ func (l *boxLayer) stepVerify(svc *egress.Service, addHosts []string) func(ctx c
 // check each in a fresh throwaway container of the box image on the egress
 // network, named after base (recheckName), as the probe user from /. The
 // proxy's probe principal is minted for the probe container's name.
-func (l *boxLayer) throwawayCheck(ctx context.Context, svc *egress.Service, base string, addHosts []string) error {
-	network := svc.Network()
+//
+// With sockets there is no network to join: the container mounts the folder of
+// boxName (a session's box or a step's), as that box's user, because the socket
+// is its owner's alone, and the principal is minted for boxName, because its
+// socket takes no other. What the agent runs in its box cannot answer for it:
+// the folder is the host's, read-only, and nothing else is shared.
+func (l *boxLayer) throwawayCheck(ctx context.Context, svc *egress.Service, base, boxName string, addHosts []string) error {
 	opts := func(stdin bool) (boxvm.ThrowawayOpts, error) {
 		tn, err := recheckName(base)
 		if err != nil {
 			return boxvm.ThrowawayOpts{}, err
 		}
-		return boxvm.ThrowawayOpts{Name: tn, Network: network, AddHosts: addHosts, User: box.ProbeUser(), Stdin: stdin}, nil
+		o := boxvm.ThrowawayOpts{Name: tn, AddHosts: addHosts, User: box.ProbeUser(), Stdin: stdin}
+		if svc.HasSockets() {
+			o.EgressDir, o.User = svc.BoxDir(boxName), box.BoxUser()
+		} else {
+			o.Network = svc.Network()
+		}
+		return o, nil
 	}
 	po, err := opts(true)
 	if err != nil {
@@ -777,7 +804,11 @@ func (l *boxLayer) throwawayCheck(ctx context.Context, svc *egress.Service, base
 		}
 		return boxvm.ThrowawayRun(l.cli, l.image, no)(ctx, script, "")
 	}
-	return l.egressCheck(ctx, svc, po.Name, exec, node)
+	principal := po.Name
+	if svc.HasSockets() {
+		principal = boxName
+	}
+	return l.egressCheck(ctx, svc, principal, exec, node)
 }
 
 // egressRecheck is box.Egress.Recheck: the check of a box that is found already
@@ -796,15 +827,21 @@ func (l *boxLayer) throwawayCheck(ctx context.Context, svc *egress.Service, base
 // network policy the box does, and the proxy's source check binds the probe's
 // credential to that container's address. A flood of the shared network that
 // makes the probe time out is not removed by this: a timeout still reads as a
-// block. addHosts are the --add-host entries a box is created with.
+// block. With sockets the box has no network, and the fresh container goes
+// through the box's own socket (throwawayCheck). addHosts are the --add-host
+// entries a box is created with.
 func (l *boxLayer) egressRecheck(svc *egress.Service, addHosts []string) func(ctx context.Context, name string) error {
 	return func(ctx context.Context, name string) error {
 		ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
 		defer cancel()
-		if err := l.checkBoxNetwork(ctx, name, svc.Network()); err != nil {
+		network := svc.Network()
+		if svc.HasSockets() {
+			network = box.NoNetwork
+		}
+		if err := l.checkBoxNetwork(ctx, name, network); err != nil {
 			return l.refusal(err)
 		}
-		return l.throwawayCheck(ctx, svc, name, addHosts)
+		return l.throwawayCheck(ctx, svc, name, name, addHosts)
 	}
 }
 
@@ -826,8 +863,8 @@ func recheckName(box string) (string, error) {
 const boxNetworkFormat = `{"nets":{{json .NetworkSettings.Networks}},"mode":{{json .HostConfig.NetworkMode}},` +
 	`"dns":{{json .HostConfig.Dns}},"search":{{json .HostConfig.DnsSearch}},"opts":{{json .HostConfig.DnsOptions}}}`
 
-// checkBoxNetwork refuses a running box that is not on the egress network and
-// nothing else, or that has DNS settings of its own. A box CuliBox creates has
+// checkBoxNetwork refuses a running box that is not on network (the egress
+// network, or box.NoNetwork) and nothing else, or that has DNS settings of its own. A box CuliBox creates has
 // exactly that, so anything else was not made by it, or was changed since (a
 // second network, `docker network connect`, a resolver of its own). It is read
 // from the host through docker, never from inside the box.
@@ -846,7 +883,11 @@ func (l *boxLayer) checkBoxNetwork(ctx context.Context, name, network string) er
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &st); err != nil {
 		return fmt.Errorf("could not read the network settings of box %s: unreadable inspect output", name)
 	}
-	if _, ok := st.Nets[network]; !ok || len(st.Nets) != 1 {
+	_, ok := st.Nets[network]
+	if network == box.NoNetwork && (!ok || len(st.Nets) != 1 || st.Mode != network) {
+		return fmt.Errorf("box %s has a network (mode %q), and it must have none", name, st.Mode)
+	}
+	if !ok || len(st.Nets) != 1 {
 		return fmt.Errorf("box %s is not on the egress network %s alone (it has %d networks)", name, network, len(st.Nets))
 	}
 	if st.Mode != network {

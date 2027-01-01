@@ -203,6 +203,32 @@ test("resRowEls guardOnly (the phone row): only the guard warning, never the CPU
   assert.strictEqual(box.resRowEls({ id: "sh-1", exited: true, guard_dropped: ["a.json"] }, { guardOnly: true }).length, 0);
 });
 
+test("resRowEls: a box that has no network says so under the line, on the phone too, as text, until it is over (#491)", async () => {
+  const { box, doc } = await started();
+  const said = "This box has no network: its connection to CuliBox could not be opened (no space left on device). CuliBox tries again by itself.";
+  const els = box.resRowEls({ id: "sh-1", box: BOX, box_network: said });
+  assert.strictEqual(els.length, 2);
+  assert.strictEqual(els[1].className, "hl-cap");
+  assert.strictEqual(els[1].getAttribute("role"), "status");
+  assert.strictEqual(els[1].dataset.res, "net");
+  assert.strictEqual(els[1].textContent, said);
+  assert.strictEqual(els[1].querySelector("button"), null, "nothing to press: CuliBox tries again by itself");
+  const phone = box.resRowEls({ id: "sh-1", box: BOX, box_network: said, guard_dropped: ["a.json"] }, { guardOnly: true });
+  assert.strictEqual(phone.map((e) => e.dataset.res).join("|"), "guard|net");
+  assert.strictEqual(box.resRowEls({ id: "sh-9", box_network: said }).map((e) => e.dataset.res).join("|"), "net", "a session the poll does not know");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", exited: true, box_network: said }).length, 0);
+  assert.strictEqual(box.resRowEls({ id: "sh-1", box: BOX }).length, 1, "gone once it is over");
+  assert.strictEqual(box.resRowEls({ id: "sh-1", box_network: 7 }).length, 1, "only text");
+  const holder = doc.createElement("div");
+  holder.append(...box.resRowEls({ id: "sh-1", box_network: "<img src=x onerror=alert(1)>" }));
+  assert.strictEqual(holder.querySelector("img"), null);
+  // The row is rebuilt when it comes, changes and goes.
+  const sig = (n) => box.resRowSig("sh-1", { id: "sh-1", box_network: n });
+  assert.notStrictEqual(sig("a"), sig("b"));
+  assert.notStrictEqual(sig("a"), sig(undefined));
+  assert.notStrictEqual(box.resRowSig("sh-9", { id: "sh-9", box_network: "a" }), "");
+});
+
 test("boxSessionsOf: the live sessions of the same box, as {id, name}; none without a box name (#425)", async () => {
   const { box } = await started();
   const list = [

@@ -36,10 +36,16 @@ type StepEgress interface {
 	RemoveStep(ctx context.Context, id string) error
 	// TunnelCounts is the principal's allowed tunnels per host.
 	TunnelCounts(id string) (map[string]int, error)
-	// Verify is the containment check every new session box passes.
-	Verify(ctx context.Context) error
-	// Network is the egress network a step box joins.
+	// Verify is the containment check every new session box passes, for the step
+	// box name (whose socket is open, if it has one).
+	Verify(ctx context.Context, name string) error
+	// Network is the egress network a step box joins; box.NoNetwork when boxes have
+	// none (Linux), and then a step's only way out is what OpenBox opens.
 	Network() string
+	// OpenBox opens step box name's own socket to the proxy and returns the folder
+	// the box mounts; CloseBox ends both. Only with box.NoNetwork.
+	OpenBox(name string) (dir string, err error)
+	CloseBox(name string)
 }
 
 // reasonNoBoxLayer is the need_unmet reason of a step refused because the box
@@ -65,14 +71,14 @@ const (
 type serviceEgress struct {
 	svc    *egress.Service
 	audit  *egress.Audit
-	verify func(ctx context.Context) error
+	verify func(ctx context.Context, name string) error
 }
 
 // NewServiceEgress is the StepEgress of a running egress service, its audit
 // store, and the box layer's containment check for step boxes (verify; nil
 // refuses every step). nil when the service or the audit is missing: then
 // every step is refused (R23).
-func NewServiceEgress(svc *egress.Service, audit *egress.Audit, verify func(ctx context.Context) error) StepEgress {
+func NewServiceEgress(svc *egress.Service, audit *egress.Audit, verify func(ctx context.Context, name string) error) StepEgress {
 	if svc == nil || audit == nil {
 		return nil
 	}
@@ -103,14 +109,25 @@ func (s *serviceEgress) TunnelCounts(id string) (map[string]int, error) {
 // Verify runs the containment check NewServiceEgress was given (the box
 // layer's, cmd/culibox stepVerify). With none it refuses: a step never joins
 // the egress network unchecked.
-func (s *serviceEgress) Verify(ctx context.Context) error {
+func (s *serviceEgress) Verify(ctx context.Context, name string) error {
 	if s.verify == nil {
 		return fmt.Errorf("%w: no containment check for app step boxes", box.ErrBoxUnavailable)
 	}
-	return s.verify(ctx)
+	return s.verify(ctx, name)
 }
 
-func (s *serviceEgress) Network() string { return s.svc.Network() }
+func (s *serviceEgress) Network() string {
+	if s.svc.HasSockets() {
+		return box.NoNetwork
+	}
+	return s.svc.Network()
+}
+
+func (s *serviceEgress) OpenBox(name string) (string, error) {
+	return s.svc.BoxDir(name), s.svc.OpenBox(name)
+}
+
+func (s *serviceEgress) CloseBox(name string) { s.svc.CloseBox(name) }
 
 // errNoEgress: the runner was given no egress service.
 var errNoEgress = errors.New("runner: no egress service")
@@ -121,6 +138,7 @@ var errNoEgress = errors.New("runner: no egress service")
 type stepNet struct {
 	name    string
 	network string   // the egress layer's network, which the box joins (M3)
+	dir     string   // the folder with the box's own socket; "" = none
 	id      string   // the principal; "" = none
 	env     []string // StepEnv's whole answer, passed to the box as it is
 }
@@ -136,17 +154,17 @@ type ContainmentCheck struct {
 	passed bool
 }
 
-// check runs eg.Verify unless c already passed.
-func (c *ContainmentCheck) check(ctx context.Context, eg StepEgress) error {
+// check runs eg.Verify for the step box name unless c already passed.
+func (c *ContainmentCheck) check(ctx context.Context, eg StepEgress, name string) error {
 	if c == nil {
-		return eg.Verify(ctx)
+		return eg.Verify(ctx, name)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.passed {
 		return nil
 	}
-	if err := eg.Verify(ctx); err != nil {
+	if err := eg.Verify(ctx, name); err != nil {
 		return err
 	}
 	c.passed = true
@@ -174,6 +192,10 @@ func containmentRefused(err error) Outcome {
 // proxy refuses the grant. A principal registered before a refusal is removed
 // again. The check runs before the principal is made, so its time is never
 // taken from the principal's TTL.
+//
+// Where boxes have no network (Linux), a step with hosts gets a socket of its
+// own, opened before the check, which goes through it; a step with none gets no
+// way out at all, so nothing is left to check. Every refusal closes the socket.
 func (e *CodeExecutor) openNet(ctx context.Context, hosts []string, limit time.Duration, cc *ContainmentCheck) (n stepNet, o Outcome, ok bool) {
 	return e.openNetAs(ctx, stepbox.NewName(), hosts, stepTTL(limit), cc)
 }
@@ -188,10 +210,21 @@ func (e *CodeExecutor) openNetAs(ctx context.Context, name string, hosts []strin
 	if err := e.egress.Ready(ctx); err != nil {
 		return stepNet{}, Outcome{Class: ClassNeedUnmet, Reason: reasonNoBoxLayer, Err: err}, false
 	}
-	if err := cc.check(ctx, e.egress); err != nil {
+	n.name, n.network = name, e.egress.Network()
+	if n.network == box.NoNetwork {
+		if len(hosts) == 0 {
+			return n, Outcome{}, true
+		}
+		dir, err := e.egress.OpenBox(name)
+		if err != nil {
+			return stepNet{}, Outcome{Class: ClassNeedUnmet, Reason: "the step's way out to the network could not be opened", Err: err}, false
+		}
+		n.dir = dir
+	}
+	if err := cc.check(ctx, e.egress, name); err != nil {
+		e.closeNet(ctx, n)
 		return stepNet{}, containmentRefused(err), false
 	}
-	n.name, n.network = name, e.egress.Network()
 	if len(hosts) == 0 {
 		// No principal and no proxy env: the box reaches nothing, but it still
 		// joins the egress network, which Ready made sure exists.
@@ -202,6 +235,7 @@ func (e *CodeExecutor) openNetAs(ctx context.Context, name string, hosts []strin
 	id := principalID(n.name)
 	pass, err := e.egress.AddStep(egress.StepGrant{ID: id, Box: n.name, Hosts: slices.Clone(hosts), TTL: ttl})
 	if err != nil {
+		e.closeNet(ctx, n)
 		return stepNet{}, Outcome{Class: ClassCrash, Reason: "the step's network access could not be set up", Err: err}, false
 	}
 	n.id = id
@@ -230,7 +264,8 @@ func stepTTL(limit time.Duration) time.Duration {
 	return limit + grantGrace
 }
 
-// closeNet removes a step's principal, once its box is gone, on a fresh
+// closeNet closes a step's own socket, if it has one, and removes its principal,
+// once its box is gone, on a fresh
 // context bounded by removeStepTimeout (the step's own may be done: CuliBox
 // stopping still removes it), then reads its tunnels per host (D16). The
 // removal retires the credential at once; an error says only that the wait for
@@ -238,6 +273,9 @@ func stepTTL(limit time.Duration) time.Duration {
 // cause, never the credential) and the step's outcome is left as it is. A
 // count that cannot be read is logged and gives nil.
 func (e *CodeExecutor) closeNet(ctx context.Context, n stepNet) map[string]int {
+	if n.dir != "" {
+		e.egress.CloseBox(n.name)
+	}
 	if n.id == "" {
 		return nil
 	}

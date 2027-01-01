@@ -115,11 +115,11 @@ func TestEgressPortFailsEvenWhenYourOwnListenerIsAlsoThere(t *testing.T) {
 	}
 }
 
-// No network yet: the address is not known, so nothing to look at; docker or
+// No network: nothing to look at; docker or
 // /proc unreadable: a WARN, never a PASS that was not checked.
 func TestEgressPortUnknownStates(t *testing.T) {
 	absent := func(context.Context) (egress.Net, bool, error) { return egress.Net{}, false, nil }
-	if r := checkEgressPort(context.Background(), 9072, absent, egpNoProc, 1000); r.Status != Pass || !strings.Contains(r.Detail, "not created yet") {
+	if r := checkEgressPort(context.Background(), 9072, absent, egpNoProc, 1000); r.Status != Pass || !strings.Contains(r.Detail, "no box uses") {
 		t.Errorf("absent network: %+v", r)
 	}
 	broken := func(context.Context) (egress.Net, bool, error) { return egress.Net{}, false, errors.New("daemon down") }
@@ -212,33 +212,18 @@ func TestEgressPortFailsOnAForeignDualStackWildcard(t *testing.T) {
 func TestEgressPortFailText(t *testing.T) {
 	r := checkEgressPort(context.Background(), 9072, egpNetOK, egpProcWith(egpTCPRow(netip.IPv4Unspecified(), 9072, 1234, "0A"), ""), 1000)
 	if !strings.Contains(r.Detail, "on all addresses, including the gateway 172.21.0.1, the egress proxy's address.") ||
-		!strings.Contains(r.Detail, "new fenced sessions are refused, and running boxes send their proxy connections to it") {
+		!strings.Contains(r.Detail, "the boxes of an earlier CuliBox send their proxy connections to it") {
 		t.Errorf("detail: %s", r.Detail)
 	}
 }
 
-// No network yet: the gateway is unknown, but a foreign socket on every address
-// would take the port whatever the gateway turns out to be.
-func TestEgressPortAbsentNetworkStillChecksWildcards(t *testing.T) {
+// No docker network: no box of an earlier CuliBox is left that would use the
+// port, whoever holds it.
+func TestEgressPortWithoutTheNetworkIsNobodysProblem(t *testing.T) {
 	absent := func(context.Context) (egress.Net, bool, error) { return egress.Net{}, false, nil }
-	for name, read := range map[string]func(string) ([]byte, error){
-		"v4 wildcard": egpProcWith(egpTCPRow(netip.IPv4Unspecified(), 9072, 1234, "0A"), ""),
-		"v6 wildcard": egpProcWith("", egpTCP6Wildcard(9072, 1234)),
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := checkEgressPort(context.Background(), 9072, absent, read, 1000)
-			if r.Status != Fail || !strings.Contains(r.Detail, "1234") || strings.Contains(r.Detail, "gateway 172") {
-				t.Fatalf("got %+v", r)
-			}
-			// No network means no fenced box runs, so none sends anything to the holder.
-			if strings.Contains(r.Detail, "running boxes") || !strings.Contains(r.Detail, "new fenced sessions are refused") {
-				t.Errorf("absent-network text: %s", r.Detail)
-			}
-		})
-	}
-	// A socket on one specific address is not known to be the gateway: no finding.
-	if r := checkEgressPort(context.Background(), 9072, absent, egpProcWith(egpTCPRow(egpGW, 9072, 1234, "0A"), ""), 1000); r.Status != Pass {
-		t.Errorf("specific address with no network: %+v", r)
+	read := egpProcWith(egpTCPRow(netip.IPv4Unspecified(), 9072, 1234, "0A"), "")
+	if r := checkEgressPort(context.Background(), 9072, absent, read, 1000); r.Status != Pass {
+		t.Fatalf("got %+v", r)
 	}
 }
 

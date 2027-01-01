@@ -184,6 +184,16 @@ This is about accounts with the tick **Bring my own CLAUDE.md, settings, agents 
 - **What to do.** Move the file to a folder of its own, for example in your dotfiles repo, and link to it from both places. Replace a hard link with a copy or a symbolic link. The next new box has it.
 - **Boxes that already run** keep the copy they were made with until they are recreated. If a link of yours led to a credential, agents could read it: replace that credential.
 
+## Boxes on Linux have no network of their own
+
+From this version a box on Linux runs without a docker network, and reaches the websites it may reach through a socket of its own ([A box's network](SECURITY.md#host-services)). Nothing to set up, and what a box may reach does not change. What you may notice:
+
+- **Boxes that run during the upgrade** keep their old network and their sessions go on. A new session in such a box is refused until its sessions end; then the next one gets a new box. `culibox doctor` (row `box network`) names them.
+- **A port open on the host** is no longer reachable from a box, also when it listens on `0.0.0.0`. Before, a box could reach it through the docker network's gateway.
+- **A Chromium a project downloads itself** (not the one in the box image) reports `navigator.onLine` as false, since it looks for a network card. Pages load. The box image's own Chromium reports true from the image of this version on.
+- **Going back to an older CuliBox** cuts the running boxed sessions off the network, because the older one does not serve their sockets. End boxed sessions first.
+- **Boxes with the Sysbox runtime** were not tested with this.
+
 ## The automatic backup
 
 `culibox serve` takes a backup when the version it runs differs from the version recorded in `<R>/last-version` (one line, `<version> <commit>`).

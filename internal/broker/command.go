@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/culiops/culibox/internal/boxsock"
 	"github.com/culiops/culibox/internal/config"
 	"github.com/culiops/culibox/internal/credref"
 	"github.com/culiops/culibox/internal/hosthelper"
@@ -99,7 +100,7 @@ func fromCommand(ctx context.Context) bool {
 // nil when it cannot, which is logged: sessions do not need it, so the broker runs
 // without it.
 func listenCommand(stateRoot, goos string) net.Listener {
-	l, _, err := listenSocket(stateRoot, path.Dir(CommandSockRel), path.Base(CommandSockRel), maxSockPathFor(goos))
+	l, _, err := boxsock.Listen("broker", stateRoot, path.Dir(CommandSockRel), path.Base(CommandSockRel), maxSockPathFor(goos))
 	if err != nil {
 		log.Printf("broker: culibox env will get no answer, its socket %s did not open: %v", filepath.Join(stateRoot, CommandSockRel), err)
 		return nil

@@ -17,7 +17,8 @@ import (
 	"github.com/culiops/culibox/internal/egress"
 )
 
-// On Linux the egress proxy listens on TCP at the box network's gateway address
+// Only for boxes an earlier CuliBox started (boxnetwork.go): for those the egress
+// proxy still listens on TCP at the box network's gateway address
 // (egress.listenAddr). While CuliBox is stopped, another account on the host can
 // bind that address and port; boxes that still run would then send their proxy
 // connections to it, and it could act as their proxy (#131). When CuliBox starts
@@ -32,8 +33,7 @@ import (
 // IPv4 addresses, in the v4 table or as the v4-mapped form in the v6 table, and
 // a plain [::] socket. The last takes IPv4 connections too unless it set
 // IPV6_V6ONLY, which /proc does not show (bindv6only is only a default), so it
-// is reported with that doubt. Without the network (no gateway yet) only the
-// wildcard sockets are matched.
+// is reported with that doubt.
 const egressPortCheck = "egress port"
 
 // CheckEgressPort is the Linux "egress port" row: it reads the egress network's
@@ -54,14 +54,12 @@ func checkEgressPort(ctx context.Context, port int, inspect func(context.Context
 	if err != nil {
 		return Result{Warn, egressPortCheck, fmt.Sprintf("could not read the egress network (%v), so the proxy's address is unknown", err)}
 	}
-	// Without the network the gateway is unknown, but a socket on every address
-	// would take the port whatever the gateway turns out to be.
-	var gw netip.Addr
-	if ok {
-		gw = n.Gateway.Unmap()
-		if !gw.Is4() {
-			return Result{Warn, egressPortCheck, "the egress network has no gateway address, so the proxy's address is unknown"}
-		}
+	if !ok {
+		return Result{Pass, egressPortCheck, "no box uses a port of this host"}
+	}
+	gw := n.Gateway.Unmap()
+	if !gw.Is4() {
+		return Result{Warn, egressPortCheck, "the egress network has no gateway address, so the proxy's address is unknown"}
 	}
 	var tables [2][]byte
 	for i, name := range []string{"tcp", "tcp6"} {
@@ -83,9 +81,6 @@ func checkEgressPort(ctx context.Context, port int, inspect func(context.Context
 		}
 	}
 	if len(others) == 0 {
-		if !ok {
-			return Result{Pass, egressPortCheck, fmt.Sprintf("the egress network is not created yet; no other account listens on port %d on all addresses (its own address is checked once it exists)", port)}
-		}
 		return Result{Pass, egressPortCheck, fmt.Sprintf("no other account listens on port %d of %s, the egress proxy's address", port, gw)}
 	}
 	slices.Sort(others)
@@ -97,13 +92,9 @@ func checkEgressPort(ctx context.Context, port int, inspect func(context.Context
 			"doctor runs as root, so every socket of another uid looks foreign: uid %s has a socket listening on port %d, %s. If that is CuliBox's own, nothing is wrong; run `culibox doctor` without sudo to tell",
 			uids, port, where)}
 	}
-	effect := "new fenced sessions are refused, and running boxes send their proxy connections to it"
-	if !ok {
-		effect = "new fenced sessions are refused" // no network, so no fenced box runs yet
-	}
 	return Result{Fail, egressPortCheck, fmt.Sprintf(
-		"another account (uid %s) has a socket listening on port %d, %s. While it holds that address the proxy cannot start: %s. Stop it; see docs/SECURITY.md (Services on this host)",
-		uids, port, where, effect)}
+		"another account (uid %s) has a socket listening on port %d, %s. While it holds that address the boxes of an earlier CuliBox send their proxy connections to it. Stop it; see docs/SECURITY.md (A box's network)",
+		uids, port, where)}
 }
 
 type holder struct {
@@ -112,16 +103,11 @@ type holder struct {
 }
 
 // portHolders returns the LISTEN sockets on port that would block a bind to
-// gw:port: their owners and how each is bound. An invalid gw (no network yet)
-// matches the wildcard sockets only.
+// gw:port: their owners and how each is bound.
 func portHolders(v4, v6 []byte, gw netip.Addr, port int) []holder {
 	mapped := binary.NativeEndian.Uint32([]byte{0, 0, 0xff, 0xff})
 	hex4 := func(w uint32) string { return fmt.Sprintf("%08X", w) }
-	proxyAddr, gwText := "the egress proxy's address", ""
-	if gw.IsValid() {
-		gwText = "the gateway " + gw.String() + ", "
-		proxyAddr = gwText + proxyAddr
-	}
+	proxyAddr := "the gateway " + gw.String() + ", the egress proxy's address"
 	all4 := "on all addresses, including " + proxyAddr
 	// A dual-stack [::] socket takes IPv4 connects (as ::ffff:a.b.c.d) and makes
 	// an IPv4 bind of the port fail. /proc does not show IPV6_V6ONLY, so it is
@@ -133,13 +119,11 @@ func portHolders(v4, v6 []byte, gw netip.Addr, port int) []holder {
 		"0000000000000000" + hex4(mapped) + hex4(0): all4,
 		strings.Repeat("0", 32):                     all6,
 	}
-	if gw.IsValid() {
-		b := gw.As4()
-		w4 := binary.NativeEndian.Uint32(b[:])
-		at := "on " + proxyAddr
-		match[hex4(w4)] = at
-		match["0000000000000000"+hex4(mapped)+hex4(w4)] = at
-	}
+	b := gw.As4()
+	w4 := binary.NativeEndian.Uint32(b[:])
+	at := "on " + proxyAddr
+	match[hex4(w4)] = at
+	match["0000000000000000"+hex4(mapped)+hex4(w4)] = at
 	var hs []holder
 	for _, table := range [][]byte{v4, v6} {
 		for _, line := range strings.Split(string(table), "\n") {

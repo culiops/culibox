@@ -56,6 +56,11 @@ type ServiceOptions struct {
 	// #118). On darwin a zero key makes Ready refuse to listen: the PROXY line
 	// is never trusted on its own.
 	RelayKey proxyline.Key
+	// StateRoot (Linux only; "" on darwin) is where each box's socket folder
+	// lives. Set, a box has no network and reaches the proxy through a socket of
+	// its own (boxsock.go): Ready then touches no docker network, and the network
+	// path serves only boxes from before the sockets (ReadyOldNetwork).
+	StateRoot string
 }
 
 // Endpoint is where a box reaches the proxy.
@@ -70,6 +75,7 @@ type Service struct {
 	o            ServiceOptions
 	maxConns     int
 	maxPerSource int
+	boxes        *boxSockets // nil without a StateRoot
 
 	mu     sync.Mutex
 	ep     Endpoint
@@ -95,7 +101,11 @@ func NewService(o ServiceOptions) *Service {
 			return BoxAddr(ctx, d, box, network)
 		})
 	}
-	return &Service{o: o, maxConns: MaxProxyConns, maxPerSource: MaxProxyConnsPerSource}
+	s := &Service{o: o, maxConns: MaxProxyConns, maxPerSource: MaxProxyConnsPerSource}
+	if o.StateRoot != "" {
+		s.boxes = newBoxSockets(o.StateRoot, o.Port, o.Proxy.serveBox)
+	}
+	return s
 }
 
 // RefreshHostAddrs reads the host's interface addresses and hands them to the
@@ -116,6 +126,9 @@ func (s *Service) RefreshHostAddrs() error {
 // Network is the docker network's name.
 func (s *Service) Network() string { return NetworkName(s.o.Instance) }
 
+// Port is the port a box finds the proxy on.
+func (s *Service) Port() int { return s.o.Port }
+
 // Proxy is the proxy this service serves.
 func (s *Service) Proxy() *Proxy { return s.o.Proxy }
 
@@ -126,14 +139,67 @@ func (s *Service) Exists(ctx context.Context) bool {
 	return err == nil && ok
 }
 
-// Ready is idempotent: on darwin, while it is not listening yet, it first runs
+// Ready makes the way out of a box ready and says where a box finds the proxy.
+// It is called at every start and is idempotent.
+//
+// With sockets (Linux) that is the box's own loopback, where the forwarder in
+// its folder listens; the socket itself is opened by whoever starts the box
+// (OpenBox). What is left to do here is to refresh the host's own addresses, so
+// that one that appeared later is refused too, and to refuse without them.
+// Without sockets it is the network path (readyNetwork).
+func (s *Service) Ready(ctx context.Context) (Endpoint, error) {
+	if s.boxes == nil {
+		return s.readyNetwork(ctx)
+	}
+	s.mu.Lock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
+		return Endpoint{}, errors.New("egress: service is closed")
+	}
+	if err := s.RefreshHostAddrs(); err != nil {
+		return Endpoint{}, err
+	}
+	return Endpoint{ProxyHost: "127.0.0.1", Port: s.o.Port}, nil
+}
+
+// ReadyOldNetwork brings up the docker network and the listener on its gateway
+// for Linux boxes an earlier CuliBox started, which know no other way out. New
+// boxes never use it.
+func (s *Service) ReadyOldNetwork(ctx context.Context) error {
+	_, err := s.readyNetwork(ctx)
+	return err
+}
+
+// CloseOldNetwork ends what ReadyOldNetwork began, once no box is on the network
+// any more: the listener closes and the network goes, if it is this instance's.
+// An error means the network is still there (docker says it is in use, or did
+// not answer); call it again later.
+func (s *Service) CloseOldNetwork(ctx context.Context) error {
+	s.mu.Lock()
+	l := s.ln
+	s.ln, s.ep = nil, Endpoint{}
+	s.mu.Unlock()
+	if l != nil {
+		l.Close()
+	}
+	s.o.Proxy.SetNetwork(netip.Prefix{}, netip.Addr{}, true) // no address is a box's any more
+	n, ok, err := InspectNetwork(ctx, s.o.Docker, s.Network())
+	if err != nil || !ok || n.Instance != s.o.Instance {
+		return err
+	}
+	_, err = run(ctx, s.o.Docker, "network", "rm", n.Name)
+	return err
+}
+
+// readyNetwork is idempotent: on darwin, while it is not listening yet, it first runs
 // SweepRelay (a failure there is logged, never returned); it ensures the network
 // (refusing a wrong one), runs AfterNetwork on every call right after that,
 // before anything else (under the service lock, so Close may wait for it), refreshes
 // the host's own addresses (every call, so an address that appears later is
 // refused too), points the proxy at the network, and starts listening once. Any failure leaves nothing listening
 // that was not already, and a later call retries.
-func (s *Service) Ready(ctx context.Context) (Endpoint, error) {
+func (s *Service) readyNetwork(ctx context.Context) (Endpoint, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -217,7 +283,11 @@ func (s *Service) Ready(ctx context.Context) (Endpoint, error) {
 	// per-box cap sits above the wrapper, keyed on the source it vets: the PROXY
 	// line's address on macOS (the TCP peer is always the relay) and the peer's
 	// own address on Linux. One box cannot then take every slot of the total.
-	l = netlimit.Listener(l, s.maxConns)
+	if s.boxes != nil {
+		l = s.boxes.total.Listener(l) // the one total counts boxes on sockets too
+	} else {
+		l = netlimit.Listener(l, s.maxConns)
+	}
 	if s.o.GOOS == "darwin" {
 		l = proxyline.Wrap(l, proxyline.Options{
 			Key:        s.o.RelayKey,
@@ -291,6 +361,9 @@ func (s *Service) Close(ctx context.Context) {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	if s.boxes != nil {
+		s.boxes.shut()
+	}
 	done := make(chan struct{})
 	go func() { s.o.Proxy.Close(); close(done) }()
 	select {
@@ -328,13 +401,13 @@ func listenAddr(goos string, n Net, port int) (string, error) {
 }
 
 // LinuxBindConflict is the fixed text for an address-in-use error on the egress
-// port on Linux (#131). The proxy listens on TCP at the box network's gateway
-// address, so while CuliBox is stopped another account on the host can take
+// port on Linux (#131), where the proxy still listens on TCP for the boxes of an
+// earlier CuliBox only: at their docker network's gateway address, so while CuliBox is stopped another account on the host can take
 // that address and port; boxes that are still running would then send their
 // proxy connections to it. Nothing here guesses who holds the port: it may be an
 // earlier CuliBox still running.
 func LinuxBindConflict(port int) string {
-	return fmt.Sprintf("port %d on the box network's gateway is already in use by another process, so the egress proxy cannot start; new fenced sessions are refused, and running boxes send their proxy connections to whatever holds the port. If it is not an earlier CuliBox still running, another account on this host may have taken that address while CuliBox was stopped and could act as the proxy; run `culibox doctor` and see docs/SECURITY.md (Services on this host)", port)
+	return fmt.Sprintf("port %d on the gateway of the docker network is already in use by another process, so the egress proxy cannot listen there; the boxes of an earlier CuliBox that still run send their proxy connections to whatever holds the port. Boxes without a network are not affected. If it is not an earlier CuliBox still running, another account on this host may have taken that address while CuliBox was stopped and could act as the proxy; run `culibox doctor` and see docs/SECURITY.md (A box's network)", port)
 }
 
 // BindConflictError is a Linux listen error that LinuxBindConflict explains. It

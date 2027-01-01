@@ -521,11 +521,16 @@ type Options struct {
 }
 
 // Egress fences boxes that carry an AWS binding (BoxKey.Binding != ""), and
-// every box when Options.EgressAll is set. With an empty Network or a nil
-// Verify, such a box is refused: it must never start on
+// every box when Options.EgressAll is set. With neither Network nor Sockets, or
+// a nil Verify, such a box is refused: it must never start on
 // an open network, or be used unverified.
 type Egress struct {
+	// Network is the docker network a fenced box joins (macOS).
 	Network string
+	// Sockets, when set, is used instead (Linux, #491): a fenced box has no network,
+	// and its way out is a socket of its own.
+	Sockets EgressSockets
+	Port    int                                         // where the forwarder listens in a box with a socket; for what a person reads
 	Verify  func(ctx context.Context, box string) error // runs INSTEAD of Options.Verify for these boxes
 	// Recheck is Verify for a box that is found running and not yet checked by
 	// this process; Verify itself is for a box this process just created. Nil
@@ -576,6 +581,11 @@ type Manager struct {
 	// removes one before it can be reused (removeMismatched), and refuses the
 	// spawn while it cannot. Cleared when the box is gone (boxGone). Guarded by mu.
 	mismatched map[string]bool
+	// socketed are the boxes with a way out of their own (egresssock.go);
+	// foreignSaid the other CuliBoxes' boxes the log has named.
+	socketed, foreignSaid map[string]bool
+	// noWayOut is why a box with sessions has no network now (CheckEgress).
+	noWayOut map[string]string
 	// guardsChecked holds the boxes without LabelIdentity (an older build's,
 	// never checked) whose guards this process has compared once, so a later
 	// editor save does not refuse every session. Cleared by boxGone. Guarded by mu.
@@ -691,6 +701,9 @@ func New(opts Options) (*Manager, error) {
 
 		verified:      map[string]bool{},
 		mismatched:    map[string]bool{},
+		socketed:      map[string]bool{},
+		foreignSaid:   map[string]bool{},
+		noWayOut:      map[string]string{},
 		guardsChecked: map[string]bool{},
 		born:          map[string][]bornID{},
 		dropped:       map[string][]string{},
@@ -1681,7 +1694,7 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	verify, recheck := m.opts.Verify, m.opts.Recheck
 	if fenced {
 		e := m.egressConfig()
-		if e.Network == "" || e.Verify == nil {
+		if (e.Network == "" && e.Sockets == nil) || e.Verify == nil {
 			m.rearmIfIdle(name)
 			if bound {
 				return WithNext(fmt.Errorf("%w: egress control is not running, so a box with AWS access cannot start", ErrBoxUnavailable), NextRestartServe)
@@ -1707,6 +1720,19 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 	if err != nil {
 		m.rearmIfIdle(name)
 		return fmt.Errorf("box: inspecting %s: %w", name, err)
+	}
+	if st != StateMissing {
+		// Before anything below may remove the box, and with no idle timer, which
+		// would remove it later.
+		src, err := m.foreignBox(ctx, name)
+		if err != nil {
+			m.rearmIfIdle(name)
+			return fmt.Errorf("box: inspecting %s: %w", name, err)
+		}
+		if src != "" {
+			return fmt.Errorf("%w: box %s belongs to another CuliBox on this Docker (its folder is %s); give one of the two its own env_label, or remove the box yourself: docker rm -f %s",
+				ErrBoxUnavailable, name, src, name)
+		}
 	}
 	if st == StateMissing {
 		// No container: nothing can be left over from one that failed a check.
@@ -1741,12 +1767,18 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		}
 	}
 	if st == StateRunning {
+		if st, err = m.reuseEgress(ctx, name, have); err != nil {
+			m.rearmIfIdle(name)
+			return err
+		}
 		// Mounts are fixed at `docker run`, and the box key does not say which
 		// agent will run in the box, so check the box can serve this spawn
 		// before anything else trusts it (brain #131).
-		if st, err = m.reuseMounts(ctx, name, ws.Path, have, extraRO, partial, conv != ""); err != nil {
-			m.rearmIfIdle(name)
-			return err
+		if st == StateRunning {
+			if st, err = m.reuseMounts(ctx, name, ws.Path, have, extraRO, partial, conv != ""); err != nil {
+				m.rearmIfIdle(name)
+				return err
+			}
 		}
 		// Destinations alone cannot tell one profile's folder from another's.
 		if st == StateRunning {
@@ -1788,6 +1820,25 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 				m.rearmIfIdle(name)
 				return err
 			}
+		}
+	}
+	sockets := m.egressSockets()
+	if !fenced {
+		sockets = nil
+	}
+	if st == StateRunning && sockets != nil {
+		// Open already, unless opening it failed when the box was adopted. Before
+		// the check below, which needs it.
+		if err := m.openEgress(sockets, name); err != nil {
+			m.rearmIfIdle(name)
+			return fmt.Errorf("%w: %v", ErrBoxUnavailable, err)
+		}
+		// Nobody looks at an idle box's forwarder, and after a change of
+		// egress_port it listens on the old port. Not a reason to refuse: the
+		// check that follows every 30 s tries again and says what is wrong.
+		if err := m.startForwarder(ctx, name); err != nil {
+			// Quoted and cut: the box may have printed part of it.
+			log.Printf("box: %s: starting its network program for a new session: %.300q", name, err.Error())
 		}
 	}
 	if st == StateRunning && recheck != nil && !m.isVerified(name) {
@@ -1956,17 +2007,28 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			m.rearmIfIdle(name)
 			return err
 		}
+		// The folder the box mounts, and the socket in it: before the box, which
+		// must not start without a way out. Closed when its container is gone
+		// (boxGone), like the locks below.
+		if sockets != nil {
+			if err := m.openEgress(sockets, name); err != nil {
+				m.closeEgress(name)
+				m.rearmIfIdle(name)
+				return fmt.Errorf("%w: %v", ErrBoxUnavailable, err)
+			}
+		}
 		// Locked before the box exists: nothing in it ever sees the files
 		// unlocked. Held by the box's name from here; released when its
 		// container is gone (boxGone), whatever happens below.
 		if err := m.holdLocks(name, lk); err != nil {
+			m.closeEgress(name)
 			m.rearmIfIdle(name)
 			return err
 		}
 		if _, err := m.opts.Client.Run(ctx, m.runArgs(name, ws.Path, extraRO, fenced, exclusive, bundle, memory, convDir, kept)); err != nil {
-			// A box that never came to be holds no lock. One docker may have left
-			// behind keeps it until it is removed.
-			if m.locks != nil {
+			// A box that never came to be holds no lock and has no way out. One
+			// docker may have left behind keeps them until it is removed.
+			if m.locks != nil || sockets != nil {
 				if st, _, _, ierr := m.opts.Client.InspectMounts(ctx, name); ierr == nil && st == StateMissing {
 					m.boxGone(name)
 				}
@@ -2086,9 +2148,10 @@ func (m *Manager) reuseMounts(ctx context.Context, name, cwd string, have []stri
 			hasConv = true // like the out dir; its source is judged by reuseConversations
 			continue
 		}
-		// The two every box has, and the CA bundle: its presence is judged by
-		// the label (reuseCA), never as an extra mount.
-		if d != cwd && d != boxHome && d != extraca.ContainerBundle {
+		// The two every box has, the CA bundle: its presence is judged by
+		// the label (reuseCA), never as an extra mount; and the egress folder,
+		// judged by foreignBox and reuseEgress.
+		if d != cwd && d != boxHome && d != extraca.ContainerBundle && d != EgressMountDest {
 			got[d] = true
 		}
 	}
@@ -2385,8 +2448,13 @@ func (m *Manager) claim(ctx context.Context, name, cwd string, exclusive, reap b
 			continue
 		}
 		if m.idle(b.Name) {
-			if m.removeIdle(ctx, b.Name) == nil || !b.Exclusive {
+			err := m.removeIdle(ctx, b.Name)
+			if err == nil || !b.Exclusive {
 				continue // gone, or plain: a plain box never held write credentials
+			}
+			if errors.Is(err, errForeignBox) {
+				return fmt.Errorf("%w: %s is in use by box %s of another CuliBox on this Docker, and one of the two sessions can be granted AWS write access. "+
+					"Use a separate folder or worktree, or end the session there.", ErrWorkspaceHeld, cwd, b.Name)
 			}
 			return fmt.Errorf("%w: %s is in use by box %s, whose session has ended but which could not be removed, and that session could be granted AWS write access. "+
 				"Try again, or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, b.Name)
@@ -2668,8 +2736,14 @@ func (m *Manager) idle(name string) bool {
 
 // removeIdle removes an idle box that stands in a spawn's way, with its idle
 // timer and exclusive mark. Caller holds opMu, which also orders it against the
-// timer's own stopIfIdle.
+// timer's own stopIfIdle. Another CuliBox's box is not removed (errForeignBox):
+// sessions this one knows nothing of may run in it.
 func (m *Manager) removeIdle(ctx context.Context, name string) error {
+	if src, err := m.foreignBox(ctx, name); err != nil {
+		return fmt.Errorf("reading whose box it is: %w", err)
+	} else if src != "" {
+		return fmt.Errorf("%w (its folder is %s)", errForeignBox, src)
+	}
 	m.keepEndedHold(ctx, name)
 	m.unverify(name)
 	ws := m.stopWorkspace(ctx, name)
@@ -2938,11 +3012,19 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 			return GrantBlock{Why: why}, nil
 		}
 		if m.idle(b.Name) {
+			foreign := GrantBlock{Why: fmt.Sprintf("box %s of another CuliBox on this Docker uses %s; stop the session in it first", b.Name, b.Workspace)}
 			if !remove {
+				if src, err := m.foreignBox(ctx, b.Name); err == nil && src != "" {
+					return foreign, nil
+				}
 				continue // the grant removes it
 			}
-			if m.removeIdle(ctx, b.Name) == nil {
+			err := m.removeIdle(ctx, b.Name)
+			if err == nil {
 				continue
+			}
+			if errors.Is(err, errForeignBox) {
+				return foreign, nil
 			}
 			return GrantBlock{Why: fmt.Sprintf("box %s uses %s; its sessions have ended but it could not be removed, try again", b.Name, b.Workspace), Stopping: true}, nil
 		}
@@ -3148,6 +3230,12 @@ func (m *Manager) stopIfIdle(name string) {
 	}
 	delete(m.timers, name)
 	m.mu.Unlock()
+	if src, err := m.foreignBox(context.Background(), name); err != nil {
+		return // docker does not answer: the sweep asks again
+	} else if src != "" {
+		m.keepForeign(name, src)
+		return
+	}
 	m.keepEndedHold(context.Background(), name)
 	m.unverify(name)
 	ws := m.stopWorkspace(context.Background(), name)
@@ -3174,6 +3262,7 @@ func (m *Manager) AdoptBox(name string) {
 		return
 	}
 	m.acquire(name)
+	m.adoptEgress(name)
 }
 
 // Reconcile adopts this instance's boxes after a daemon restart and stops the
@@ -3215,8 +3304,22 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 				}
 			}
 		}
+		src, err := m.foreignBox(ctx, name)
+		if src != "" {
+			m.keepForeign(name, src)
+			left[name] = true
+			continue
+		}
 		m.keepBootHold(name, rows, bootAt)
 		m.unverify(name)
+		if err != nil {
+			// Whose box it is, docker cannot say now: not removed on a guess, and
+			// not reused either.
+			left[name] = true
+			m.markMismatched(name)
+			errs = append(errs, fmt.Errorf("box: reading whose %s is: %w", name, err))
+			continue
+		}
 		if err := m.opts.Client.Stop(ctx, name); err != nil {
 			left[name] = true
 			// Left running with no session and no memory of its checks: the
@@ -3232,6 +3335,7 @@ func (m *Manager) Reconcile(ctx context.Context) error {
 	// The boot sweep of the guard locks: a lock whose boxes are all gone (a
 	// crash, a VM restart) is lifted. A box still listed keeps its lock.
 	m.sweepLocks(left)
+	m.sweepEgress(left)
 	_, scratchErrs := m.reapCAScratch(ctx)
 	return errors.Join(append(errs, scratchErrs...)...)
 }
@@ -3290,6 +3394,18 @@ func (m *Manager) Sweep(ctx context.Context, live map[string]int) (SweepReport, 
 		_, armed := m.timers[b.Name]
 		drifted := m.drift[b.Name]
 		m.mu.Unlock()
+		if b.State != "running" || (live[b.Name] == 0 && count == 0 && !armed) {
+			// One the cases below would remove.
+			src, err := m.foreignBox(ctx, b.Name)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("box: reading whose %s is: %w", b.Name, err))
+				continue
+			}
+			if src != "" {
+				m.keepForeign(b.Name, src)
+				continue
+			}
+		}
 		switch {
 		case b.State != "running":
 			if err := m.remove(ctx, b.Name); err != nil {
@@ -3338,6 +3454,7 @@ func (m *Manager) Sweep(ctx context.Context, live map[string]int) (SweepReport, 
 		}
 	}
 	m.sweepLocks(left)
+	m.sweepEgress(left)
 	removed, scratchErrs := m.reapCAScratch(ctx)
 	for _, name := range removed {
 		rep.Removed = append(rep.Removed, SweepAction{name, "CA extraction container left by a crash"})

@@ -301,7 +301,7 @@ func TestAppsEgressRunsTheStepCheck(t *testing.T) {
 	if eg == nil {
 		t.Fatal("no egress seam with a running egress service")
 	}
-	err := eg.Verify(context.Background())
+	err := eg.Verify(context.Background(), "ab-step-0123456789abcdef")
 	if probes != 1 {
 		t.Fatalf("the step check ran %d probes, want 1 (err %v)", probes, err)
 	}

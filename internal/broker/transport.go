@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxsock"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/netlimit"
 	"github.com/culiops/culibox/internal/proxyline"
@@ -152,7 +153,7 @@ func listenLinux(stateRoot string) (Endpoint, error) {
 	if n := len(longestBoxSock(stateRoot)); n > maxSockPath {
 		return Endpoint{}, fmt.Errorf("broker: the data directory %s is too long for per-box sockets (%d bytes; a unix socket path holds at most %d). Use a shorter data directory", stateRoot, n, maxSockPath)
 	}
-	l, _, err := listenSocket(stateRoot, sharedRel, sharedSockName, maxSockPath)
+	l, _, err := boxsock.Listen("broker", stateRoot, sharedRel, sharedSockName, maxSockPath)
 	if err != nil {
 		return Endpoint{}, err
 	}

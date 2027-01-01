@@ -381,6 +381,10 @@ type shutdownSteps struct {
 	// the host's files only, so its order among the others does not matter. Nil
 	// when it does not run (not Linux, or no containment).
 	StopGuardCheck func()
+	// StopEgressCheck cancels the look at each box's way out and waits for it.
+	// Before the egress service stops: a pass opens a socket it finds closed. Nil
+	// when it does not run (macOS, or no egress control).
+	StopEgressCheck func()
 	// StopLibraryUpdates cancels the daily check of the Library's skill sources
 	// and waits (bounded) for it. Nil when the Library did not open.
 	StopLibraryUpdates func()
@@ -482,6 +486,9 @@ func awaitShutdown(stop <-chan os.Signal, s shutdownSteps, logf func(string, ...
 	}
 	if s.StopGuardCheck != nil {
 		s.StopGuardCheck()
+	}
+	if s.StopEgressCheck != nil {
+		s.StopEgressCheck()
 	}
 	if s.StopLibraryUpdates != nil {
 		s.StopLibraryUpdates()

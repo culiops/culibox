@@ -38,7 +38,7 @@ func TestStepVerifyRunsTheSessionChecksInThrowawayContainers(t *testing.T) {
 			_, err := exec(ctx, "PROBE-SCRIPT", "user:pass\n")
 			return err
 		}
-		if err := l.stepVerify(svc.Svc, nil)(context.Background()); err != nil {
+		if err := l.stepVerify(svc.Svc, nil)(context.Background(), "ab-step-0123456789abcdef"); err != nil {
 			t.Fatalf("%s: %v", goos, err)
 		}
 		if probes != 1 {
@@ -96,7 +96,7 @@ func TestStepVerifyFailsClosedWithTheSessionRefusal(t *testing.T) {
 	l.egressProbe = func(context.Context, *egress.Proxy, string, egress.ProbeTarget, egress.ExecInput) error {
 		return errors.New("egress check failed: the box can reach 1.1.1.1 directly; its network is not the egress network")
 	}
-	err := l.stepVerify(svc.Svc, nil)(context.Background())
+	err := l.stepVerify(svc.Svc, nil)(context.Background(), "ab-step-0123456789abcdef")
 	if !errors.Is(err, box.ErrBoxUnavailable) || !strings.Contains(err.Error(), "box setup -recreate") ||
 		!strings.Contains(err.Error(), "can reach 1.1.1.1 directly") {
 		t.Fatalf("err = %v", err)
@@ -109,7 +109,7 @@ func TestStepVerifyFailsClosedWithTheSessionRefusal(t *testing.T) {
 	}
 	l.egressProbe = func(context.Context, *egress.Proxy, string, egress.ProbeTarget, egress.ExecInput) error { return nil }
 	_ = os.WriteFile(filepath.Join(dir, "exec"), []byte(""), 0o600)
-	if err := l.stepVerify(svc.Svc, nil)(context.Background()); !errors.Is(err, box.ErrBoxUnavailable) {
+	if err := l.stepVerify(svc.Svc, nil)(context.Background(), "ab-step-0123456789abcdef"); !errors.Is(err, box.ErrBoxUnavailable) {
 		t.Fatalf("an inconclusive loopback check must refuse: %v", err)
 	}
 }

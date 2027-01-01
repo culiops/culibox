@@ -113,8 +113,8 @@ func TestReadyLinuxBindsGatewayOnlyWithSourceCheck(t *testing.T) {
 	p := s.Proxy()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.checkSource || p.gw != netip.MustParseAddr("172.21.0.1") || p.subnet != netip.MustParsePrefix("172.21.0.0/16") {
-		t.Fatalf("SetNetwork not applied: check=%v gw=%v subnet=%v", p.checkSource, p.gw, p.subnet)
+	if p.openSource || p.gw != netip.MustParseAddr("172.21.0.1") || p.subnet != netip.MustParsePrefix("172.21.0.0/16") {
+		t.Fatalf("SetNetwork not applied: check=%v gw=%v subnet=%v", !p.openSource, p.gw, p.subnet)
 	}
 }
 
@@ -136,8 +136,8 @@ func TestReadyDarwinBindsLoopbackWithSourceCheck(t *testing.T) {
 	p := s.Proxy()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.checkSource || p.subnet != netip.MustParsePrefix("172.29.72.0/24") || p.gw != netip.MustParseAddr("172.29.72.1") {
-		t.Fatalf("darwin SetNetwork: check=%v subnet=%v gw=%v", p.checkSource, p.subnet, p.gw)
+	if p.openSource || p.subnet != netip.MustParsePrefix("172.29.72.0/24") || p.gw != netip.MustParseAddr("172.29.72.1") {
+		t.Fatalf("darwin SetNetwork: check=%v subnet=%v gw=%v", !p.openSource, p.subnet, p.gw)
 	}
 }
 
@@ -862,7 +862,7 @@ func TestReadyLinuxNamesAPortConflict(t *testing.T) {
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("error lacks the fixed message %q: %v", want, err)
 	}
-	if !strings.Contains(want, "new fenced sessions are refused") {
+	if !strings.Contains(want, "boxes of an earlier CuliBox that still run send their proxy connections to whatever holds the port") {
 		t.Errorf("the message does not say what happens to the boxes: %q", want)
 	}
 	var bc *BindConflictError

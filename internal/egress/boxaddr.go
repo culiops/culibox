@@ -53,9 +53,9 @@ func (p *Proxy) boxSourceOK(ctx context.Context, box string, src netip.Addr) boo
 // egress network). Without the check there is no box address to bind to.
 func (p *Proxy) boxSourceAllowed(ctx context.Context, box, remote string) bool {
 	p.mu.Lock()
-	check := p.checkSource
+	open := p.openSource
 	p.mu.Unlock()
-	if !check {
+	if open {
 		return true
 	}
 	ap, err := netip.ParseAddrPort(remote)

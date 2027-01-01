@@ -70,10 +70,12 @@ type fakeEgress struct {
 	removed map[string]egress.StepGrant
 
 	readyErr, addErr, envErr, removeErr, countsErr error
-	verifyErr                                      error
-	readyErrs                                      []error // the next answers of Ready, before readyErr
-	verifies                                       int     // Verify calls
-	onEnv                                          func()  // runs inside StepEnv (a test ends the caller's context there)
+	verifyErr, openErr                             error
+	sockets                                        bool     // as on Linux: a socket for each box, no network
+	verified                                       []string // the boxes Verify was asked about
+	readyErrs                                      []error  // the next answers of Ready, before readyErr
+	verifies                                       int      // Verify calls
+	onEnv                                          func()   // runs inside StepEnv (a test ends the caller's context there)
 }
 
 func newFakeEgress() *fakeEgress {
@@ -99,12 +101,31 @@ func (f *fakeEgress) Ready(ctx context.Context) error {
 // testNetwork is the egress network the fake reports.
 const testNetwork = "agent-box-egress-test"
 
-func (f *fakeEgress) Network() string { return testNetwork }
+func (f *fakeEgress) Network() string {
+	if f.sockets {
+		return box.NoNetwork
+	}
+	return testNetwork
+}
 
-func (f *fakeEgress) Verify(ctx context.Context) error {
+func (f *fakeEgress) OpenBox(name string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("open " + name)
+	return "/data/egress/b/" + strings.TrimPrefix(name, stepbox.NamePrefix), f.openErr
+}
+
+func (f *fakeEgress) CloseBox(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.log("close " + name)
+}
+
+func (f *fakeEgress) Verify(ctx context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.log("verify")
+	f.verified = append(f.verified, name)
 	f.verifies++
 	return f.verifyErr
 }

@@ -384,8 +384,8 @@ Settings › Health (see [Features](FEATURES.md)) works the same on a Mac, with 
 
 ### Every box
 
-Every box, with or without a credential binding (AWS connections, a `github` binding or static tokens), gets a locked-down network,
-as on Linux. It sits on an
+Every box, with or without a credential binding (AWS connections, a `github` binding or static tokens), gets a locked-down network.
+A box on Linux has none at all ([A box's network](SECURITY.md#host-services)); here it sits on an
 internal Docker network inside the VM (`172.29.72.0/24`, gateway `172.29.72.1`),
 with no route to the internet, no DNS, and no route to other boxes. The only
 way out is a small relay container, `agentbox-relay-<instance>`, that runs on

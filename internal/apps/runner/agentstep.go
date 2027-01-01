@@ -456,7 +456,7 @@ func (a *AgentExecutor) converse(ctx context.Context, as AgentStep, folder *step
 	}
 	c.env = sn.env
 	res, runErr := e.box.Run(ctx, folder, stepbox.Step{
-		Network: sn.network,
+		Network: sn.network, EgressDir: sn.dir,
 		Name:    sn.name,
 		Argv:    headlessArgv(sid, p.schema, usd, as.Step.Model, as.Step.Tools),
 		Env:     headlessEnv(p.authEnv),

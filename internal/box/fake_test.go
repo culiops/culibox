@@ -441,6 +441,9 @@ func (f *fakeClient) Run(_ context.Context, args []string) (string, error) {
 			return out, err
 		}
 	}
+	if args[0] == "exec" {
+		return "", nil // no container is made
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runCount++

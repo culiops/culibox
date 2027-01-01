@@ -10,17 +10,15 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/culiops/culibox/internal/box"
+	"github.com/culiops/culibox/internal/boxsock"
 	"github.com/culiops/culibox/internal/netlimit"
 )
 
-// maxSockPath is the longest absolute unix socket path that can be bound. Linux
-// sun_path is 108 bytes including the NUL; Go refuses a 108 byte path
-// (syscall_linux.go), so 107 is the most that works.
-const maxSockPath = 107
+// maxSockPath is the longest absolute unix socket path that can be bound on Linux.
+const maxSockPath = boxsock.MaxPath
 
 // maxSockConns caps the open connections on each Linux broker socket (each
 // per-box socket, and the shared one). One box is one listener here, so this
@@ -145,27 +143,12 @@ func (s *BoxSockets) Start(serve func(net.Listener)) {
 	s.mu.Unlock()
 }
 
-// sockDirName is the per-box directory name of boxName, or "" when the name
-// is neither a session box's nor an app step box's (R2). A session box keeps
-// the last 12 hex (box.BrokerDir); a step box has its whole 16 hex, so it
-// never shares a directory with a session box. Only a checked name becomes a
-// path component.
-func sockDirName(boxName string) string {
-	switch {
-	case box.IsBoxName(boxName):
-		return boxName[len(boxName)-12:]
-	case box.IsStepName(boxName):
-		return boxName[len(box.StepNamePrefix):]
-	}
-	return ""
-}
-
 // Acquire takes a reference on box's socket and returns the directory mount a
 // box gets (read-only, at SockBoxDir). The first reference creates the
 // listener. On error no reference is held. The name must be a session box or
 // an app step box name before it becomes a path component.
 func (s *BoxSockets) Acquire(boxName string) (box.Mount, error) {
-	dirName := sockDirName(boxName)
+	dirName := boxsock.DirName(boxName)
 	if dirName == "" {
 		return box.Mount{}, fmt.Errorf("broker: %q is not a box name", boxName)
 	}
@@ -181,7 +164,7 @@ func (s *BoxSockets) Acquire(boxName string) (box.Mount, error) {
 		bs.refs++
 		return box.Mount{Host: bs.dir, Box: SockBoxDir}, nil
 	}
-	l, dir, err := listenSocket(s.stateRoot, boxesRel+"/"+dirName, boxSockName, maxSockPath)
+	l, dir, err := boxsock.Listen("broker", s.stateRoot, boxesRel+"/"+dirName, boxSockName, maxSockPath)
 	if err != nil {
 		return box.Mount{}, err
 	}
@@ -228,7 +211,7 @@ func (s *BoxSockets) Release(boxName string) {
 func (s *BoxSockets) removeStepDir(boxName string) {
 	root, err := os.OpenRoot(s.stateRoot)
 	if err == nil {
-		err = root.Remove(path.Join(boxesRel, sockDirName(boxName)))
+		err = root.Remove(path.Join(boxesRel, boxsock.DirName(boxName)))
 		root.Close()
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -245,57 +228,4 @@ func (s *BoxSockets) Close() {
 		_ = bs.l.Close()
 		delete(s.socks, name)
 	}
-}
-
-// listenSocket binds a unix socket at <stateRoot>/<rel>/<name>: the
-// directories under stateRoot are created 0700 (each verified to be a plain
-// directory, so a planted symlink is refused instead of followed), a stale
-// socket is replaced, and the socket is 0600. Every write goes through os.Root.
-// max is the longest socket path the OS binds (maxSockPathFor).
-// It returns the directory (what a box mounts).
-func listenSocket(stateRoot, rel, name string, max int) (l net.Listener, dir string, err error) {
-	dir = filepath.Join(stateRoot, filepath.FromSlash(rel))
-	sock := filepath.Join(dir, name)
-	// Fail closed before anything is created: sun_path is short and the state
-	// root is user-configurable. Nothing is truncated or bound elsewhere.
-	if n := len(sock); n > max {
-		return nil, "", fmt.Errorf("broker: the socket path %s is %d bytes; a unix socket path holds at most %d. Use a shorter data directory", sock, n, max)
-	}
-	root, err := os.OpenRoot(stateRoot)
-	if err != nil {
-		return nil, "", fmt.Errorf("broker: opening state root: %w", err)
-	}
-	defer root.Close()
-	cur := ""
-	for _, part := range strings.Split(rel, "/") {
-		cur = path.Join(cur, part)
-		if err := root.Mkdir(cur, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, "", fmt.Errorf("broker: %w", err)
-		}
-		if fi, err := root.Lstat(cur); err != nil || !fi.IsDir() {
-			return nil, "", fmt.Errorf("broker: %s is not a plain directory", cur)
-		}
-		if cur != "broker" {
-			if err := root.Chmod(cur, 0o700); err != nil {
-				return nil, "", fmt.Errorf("broker: %w", err)
-			}
-		}
-	}
-	sockRel := rel + "/" + name
-	// A stale socket from a crash is replaced; the instance lock rules out a live peer.
-	if err := root.Remove(sockRel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, "", fmt.Errorf("broker: removing stale socket: %w", err)
-	}
-	// bind(2) cannot go through an os.Root, so this is the one path resolved by
-	// name. It is only built after every directory was created or verified
-	// through the Root above, and each is 0700 and ours.
-	l, err = net.Listen("unix", sock)
-	if err != nil {
-		return nil, "", fmt.Errorf("broker: listening on %s: %w", sock, err)
-	}
-	if err := root.Chmod(sockRel, 0o600); err != nil {
-		l.Close()
-		return nil, "", fmt.Errorf("broker: %w", err)
-	}
-	return l, dir, nil
 }

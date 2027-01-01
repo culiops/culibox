@@ -181,7 +181,7 @@ func (a *AgentExecutor) PrepareOpen(ctx context.Context, req OpenRequest) (*Open
 	}
 	argv, env, err := runner.OpenArgs(ctx, stepbox.OpenBox{
 		ID: req.Copy.ID, AppInstance: req.Instance.ID,
-		Network: sn.network, Egress: sn.env,
+		Network: sn.network, EgressDir: sn.dir, Egress: sn.env,
 		Env: headlessEnv(authEnv), Argv: tail,
 	})
 	if err != nil {

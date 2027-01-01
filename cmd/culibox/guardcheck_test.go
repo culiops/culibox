@@ -63,3 +63,25 @@ func TestGuardCheckEveryIsAboutFiveSeconds(t *testing.T) {
 		t.Fatalf("guardCheckEvery = %v, want 5s", guardCheckEvery)
 	}
 }
+
+type egressChecker struct{ n atomic.Int32 }
+
+func (e *egressChecker) CheckEgress(context.Context) { e.n.Add(1) }
+
+func TestStartEgressCheckTicksAndStops(t *testing.T) {
+	c := &egressChecker{}
+	stop := startEgressCheck(c, 10*time.Millisecond)
+	deadline := time.Now().Add(3 * time.Second)
+	for c.n.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d checks ran", c.n.Load())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	stop()
+	after := c.n.Load()
+	time.Sleep(60 * time.Millisecond)
+	if got := c.n.Load(); got != after {
+		t.Fatalf("checks ran after stop returned: %d then %d", after, got)
+	}
+}

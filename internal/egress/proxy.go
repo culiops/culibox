@@ -123,23 +123,23 @@ type Proxy struct {
 
 	mu sync.Mutex
 	// closed: no new tunnel (set by Drain or Close). shut: Close has run.
-	closed      bool
-	shut        bool
-	subnet      netip.Prefix
-	hostAddrs   []netip.Addr // the host's own interface addresses: never dialled
-	gw          netip.Addr
-	checkSource bool
-	open        map[string]int // slots held per principal key
-	total       int
-	tunnels     map[*tunnel]struct{}
-	stats       map[string]*Stats
-	epoch       map[string]uint64 // bumped by Forget: a request authenticated before it can no longer open a tunnel or count
-	probes      map[string]*probePrincipal
-	steps       map[string]*stepPrincipal // step principals by id (stepprincipal.go)
-	denied      map[deniedKey]*deniedState
-	lastPrune   time.Time
-	addrs       *boxaddr.Cache    // box name → its address on the egress network (own lock; may be shared)
-	sidBox      map[string]string // session id → its box, so Forget can drop the entry
+	closed     bool
+	shut       bool
+	subnet     netip.Prefix
+	hostAddrs  []netip.Addr // the host's own interface addresses: never dialled
+	gw         netip.Addr
+	openSource bool           // tests only: any address is fine. Never the zero value: a proxy that was told no network refuses
+	open       map[string]int // slots held per principal key
+	total      int
+	tunnels    map[*tunnel]struct{}
+	stats      map[string]*Stats
+	epoch      map[string]uint64 // bumped by Forget: a request authenticated before it can no longer open a tunnel or count
+	probes     map[string]*probePrincipal
+	steps      map[string]*stepPrincipal // step principals by id (stepprincipal.go)
+	denied     map[deniedKey]*deniedState
+	lastPrune  time.Time
+	addrs      *boxaddr.Cache    // box name → its address on the egress network (own lock; may be shared)
+	sidBox     map[string]string // session id → its box, so Forget can drop the entry
 }
 
 type tunnel struct {
@@ -224,17 +224,19 @@ func New(o Options) *Proxy {
 		p.addrs = boxaddr.New(p.ctx, o.BoxAddr, o.Now)
 	}
 	p.srv = &http.Server{Handler: p, ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 8 << 10,
-		IdleTimeout: 30 * time.Second}
+		IdleTimeout: 30 * time.Second, BaseContext: boxContext}
 	return p
 }
 
 // SetNetwork records the egress network. subnet is refused as a dial target;
 // with checkSource a connection is accepted only from inside subnet and not
 // from gw itself, and a principal only from its own box's address. On macOS the
-// address is the one the relay's PROXY line carries (see Service.Ready).
+// address is the one the relay's PROXY line carries (see Service.Ready). Without
+// checkSource any address is fine, which only tests want. A box's own socket
+// needs none of this (boxlistener.go).
 func (p *Proxy) SetNetwork(subnet netip.Prefix, gw netip.Addr, checkSource bool) {
 	p.mu.Lock()
-	p.subnet, p.gw, p.checkSource = subnet, gw, checkSource
+	p.subnet, p.gw, p.openSource = subnet, gw, !checkSource
 	p.mu.Unlock()
 }
 
@@ -652,7 +654,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.refuse(w, http.StatusMethodNotAllowed, row, OutcomeBadMethod, "")
 		return
 	}
-	if !p.sourceAllowed(r.RemoteAddr) {
+	if !p.knownSource(r) {
 		p.refuse(w, http.StatusProxyAuthRequired, row, OutcomeBadAuth, "")
 		return
 	}
@@ -670,7 +672,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// A principal is good only from its own box. Anything else is answered
 	// exactly as a bad or stale credential: nothing says the token was valid.
-	if !p.boxSourceAllowed(r.Context(), pr.box, r.RemoteAddr) {
+	if !p.fromBox(r, pr.box) {
 		if pr.probe != nil || pr.step != nil {
 			p.refuse(w, http.StatusProxyAuthRequired, row, OutcomeBadAuth, "")
 			return
@@ -862,9 +864,9 @@ func refuseHeaders(w http.ResponseWriter, code int) {
 
 func (p *Proxy) sourceAllowed(remote string) bool {
 	p.mu.Lock()
-	check, subnet, gw := p.checkSource, p.subnet, p.gw
+	open, subnet, gw := p.openSource, p.subnet, p.gw
 	p.mu.Unlock()
-	return !check || sourceOK(remote, subnet, gw)
+	return open || sourceOK(remote, subnet, gw)
 }
 
 // sourceOK: remote is inside subnet and is not the gateway. It fails closed:

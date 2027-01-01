@@ -724,7 +724,8 @@ func (m *Manager) holdLocks(name string, lk *lockReq) error {
 }
 
 // boxGone is called once a box's container was removed: the locks it held are
-// released, and a file no other box holds is unlocked. Caller holds opMu.
+// released, a file no other box holds is unlocked, and its way out is closed.
+// Caller holds opMu.
 func (m *Manager) boxGone(name string) {
 	m.mu.Lock()
 	delete(m.mismatched, name)
@@ -737,6 +738,7 @@ func (m *Manager) boxGone(name string) {
 	if m.locks != nil {
 		m.locks.releaseBox(name)
 	}
+	m.closeEgress(name)
 }
 
 // sweepLocks lifts the guard locks of every box that is neither in present

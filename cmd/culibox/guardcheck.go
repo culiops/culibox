@@ -11,11 +11,23 @@ import (
 // about this long.
 const guardCheckEvery = 5 * time.Second
 
-// startGuardCheck runs c.CheckGuards every `every` in the background and
+// egressCheckEvery is how often the box layer looks whether each box with
+// sessions still has its way out (#491): one docker call for each box.
+const egressCheckEvery = 30 * time.Second
+
+func startGuardCheck(c interface{ CheckGuards(context.Context) }, every time.Duration) (stop func()) {
+	return startCheck(c.CheckGuards, every)
+}
+
+func startEgressCheck(c interface{ CheckEgress(context.Context) }, every time.Duration) (stop func()) {
+	return startCheck(c.CheckEgress, every)
+}
+
+// startCheck runs check every `every` in the background and
 // returns the step that cancels the running pass and waits (bounded, like the
 // other background steps) for the goroutine to end, so nothing runs after it
 // returns unless a pass is stuck. The first pass is one interval in.
-func startGuardCheck(c interface{ CheckGuards(context.Context) }, every time.Duration) (stop func()) {
+func startCheck(check func(context.Context), every time.Duration) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -27,7 +39,7 @@ func startGuardCheck(c interface{ CheckGuards(context.Context) }, every time.Dur
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				c.CheckGuards(ctx)
+				check(ctx)
 			}
 		}
 	}()
