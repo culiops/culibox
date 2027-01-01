@@ -126,6 +126,9 @@ func (s *Service) RefreshHostAddrs() error {
 // Network is the docker network's name.
 func (s *Service) Network() string { return NetworkName(s.o.Instance) }
 
+// Port is the port a box finds the proxy on.
+func (s *Service) Port() int { return s.o.Port }
+
 // Proxy is the proxy this service serves.
 func (s *Service) Proxy() *Proxy { return s.o.Proxy }
 

@@ -530,6 +530,7 @@ type Egress struct {
 	// Sockets, when set, is used instead (Linux, #491): a fenced box has no network,
 	// and its way out is a socket of its own.
 	Sockets EgressSockets
+	Port    int                                         // where the forwarder listens in a box with a socket; for what a person reads
 	Verify  func(ctx context.Context, box string) error // runs INSTEAD of Options.Verify for these boxes
 	// Recheck is Verify for a box that is found running and not yet checked by
 	// this process; Verify itself is for a box this process just created. Nil
@@ -583,6 +584,8 @@ type Manager struct {
 	// socketed are the boxes with a way out of their own (egresssock.go);
 	// foreignSaid the other CuliBoxes' boxes the log has named.
 	socketed, foreignSaid map[string]bool
+	// noWayOut is why a box with sessions has no network now (CheckEgress).
+	noWayOut map[string]string
 	// guardsChecked holds the boxes without LabelIdentity (an older build's,
 	// never checked) whose guards this process has compared once, so a later
 	// editor save does not refuse every session. Cleared by boxGone. Guarded by mu.
@@ -700,6 +703,7 @@ func New(opts Options) (*Manager, error) {
 		mismatched:    map[string]bool{},
 		socketed:      map[string]bool{},
 		foreignSaid:   map[string]bool{},
+		noWayOut:      map[string]string{},
 		guardsChecked: map[string]bool{},
 		born:          map[string][]bornID{},
 		dropped:       map[string][]string{},

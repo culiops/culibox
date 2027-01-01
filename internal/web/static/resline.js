@@ -3,12 +3,12 @@
 // The CPU and memory line on each desktop session row (#130, Part C), with the memory-cap warning and the OOM line
 // under it. It polls GET /api/resources every 30 s while the browser tab is visible (5 s while the server is still
 // measuring), and at once when the tab comes back; each request renews the server's slow lease, so nothing is sampled
-// while nobody looks. A hidden tab and the phone (its rows draw no line, only the guard warning) stop the poll; coming back, or the window
+// while nobody looks. A hidden tab and the phone (its rows draw no line, only the warnings of the session record) stop the poll; coming back, or the window
 // crossing into desktop width, starts it again. What each line says is healthmodel.js's (resLineModel, capLine,
 // oomLine); this file builds the elements, every server string as text.
 //
 // A row is rebuilt only when its make-up changes (resRowSig: a line or not, a cap warning or not, an OOM line or not,
-// whether it is new, and the guard warning's text), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
+// whether it is new, and the texts of the guard and no-network warnings), never for new numbers: reconcile.js replaces a row whose signature moved, and that drops the
 // focus inside it (a focused ⋯ or line button) and any open peek. Each answer instead rewrites the numbers of the rows
 // already painted, in place (resPaintInPlace). app.js's paintCompactRow appends resRowEls(s) after the sub-line, and
 // rowLocal carries resRowSig(id, s).
@@ -45,6 +45,12 @@ function guardWarnText(files) {
   return f.join(", ") + (f.length > 1 ? " are" : " is") + " no longer read-only in this box";
 }
 
+// netWarnText: the line under a row whose box has no network now (Info.box_network, #491), or "". The server's whole sentence,
+// with the reason; CuliBox repairs it by itself, so there is nothing to press. Only ever rendered with textContent.
+function netWarnText(s) {
+  return s && typeof s.box_network === "string" ? s.box_network : "";
+}
+
 // boxSessionsOf(s, sessions): the live sessions that share session `s`'s box, as {id, name} (the name falls back to the id), for the
 // End this box's sessions… confirm (#425). [] for a session with no box (a Host session, or a server that does not say): there is no
 // box to end the sessions of. `sessions` is the page's list (lastSessions).
@@ -74,9 +80,10 @@ function endBoxButton(box) {
 function resRowSig(id, s) {
   const m = resModelFor(id);
   const g = guardWarnText(s && s.guard_dropped);
-  if (!m && !g) return "";
+  const n = netWarnText(s);
+  if (!m && !g && !n) return "";
   const e = g && s && s.box ? 1 : 0; // the End this box's sessions… button (#425)
-  return JSON.stringify(m ? ["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew), g, e] : ["guard", g, e]);
+  return JSON.stringify(m ? ["line", !!m.cap, !!m.oom, !!(m.oom && m.oom.isNew), g, e, n] : ["guard", g, e, n]);
 }
 
 // resLineClick: the line was pressed: the session's process panel opens, or closes when it is the one open.
@@ -86,7 +93,7 @@ function resLineClick(id, btn) {
   else procPanelOpen(id, btn);
 }
 
-// resWarn: a warning under the line (`kind` "cap", "oom" or "guard"): the triangle and the text, then `action` (an element) when given.
+// resWarn: a warning under the line (`kind` "cap", "oom", "guard" or "net"): the triangle and the text, then `action` (an element) when given.
 function resWarn(id, kind, cls, text, action) {
   const d = document.createElement("div");
   d.className = action ? cls + " hl-cap-act" : cls;
@@ -108,18 +115,22 @@ function resSetLine(b, line) {
   if (b.getAttribute("aria-label") !== line.aria) b.setAttribute("aria-label", line.aria);
 }
 
-// resRowEls(s, opts): the line, then the guard warning (#400), the cap warning and the OOM line when the box has them. None for
+// resRowEls(s, opts): the line, then the guard warning (#400), the no-network warning (#491), the cap warning and the OOM line when the box has them. None for
 // an exited session or a nested shell (it runs where its parent does, whose row shows the numbers). A session the answer
-// does not know has no line, but its guard warning still shows: that comes from the session record, not the poll.
-// opts.guardOnly (the phone row, which polls nothing): only the guard warning, or none, never the line or the box warnings.
+// does not know has no line, but those two warnings still show: they come from the session record, not the poll.
+// opts.guardOnly (the phone row, which polls nothing): only those two, or none, never the line or the other box warnings.
 function resRowEls(s, opts) {
   if (!s || s.exited) return [];
   if (typeof isNestedShell === "function" && isNestedShell(s, lastSessions)) return [];
   const guard = guardWarnText(s.guard_dropped);
-  const guardEl = () => resWarn(s.id, "guard", "hl-cap", guard, endBoxButton(s.box));
-  if (opts && opts.guardOnly) return guard ? [guardEl()] : [];
+  const net = netWarnText(s);
+  const fromRecord = () => [
+    ...(guard ? [resWarn(s.id, "guard", "hl-cap", guard, endBoxButton(s.box))] : []),
+    ...(net ? [resWarn(s.id, "net", "hl-cap", net)] : []),
+  ];
+  if (opts && opts.guardOnly) return fromRecord();
   const m = resModelFor(s.id);
-  if (!m) return guard ? [guardEl()] : [];
+  if (!m) return fromRecord();
   const b = document.createElement("button");
   b.setAttribute("type", "button");
   b.className = "hl-res";
@@ -134,8 +145,7 @@ function resRowEls(s, opts) {
   b.append(t, tile);
   resSetLine(b, m.line);
   b.onclick = () => resLineClick(s.id, b);
-  const out = [b];
-  if (guard) out.push(guardEl());
+  const out = [b, ...fromRecord()];
   if (m.cap) out.push(resWarn(s.id, "cap", "hl-cap", m.cap));
   if (m.oom) out.push(resWarn(s.id, "oom", "hl-cap hl-oom" + (m.oom.isNew ? " is-new" : ""), m.oom.text));
   return out;
@@ -151,7 +161,7 @@ function resPaintInPlace() {
     if (m) resSetLine(b, m.line);
   }
   for (const d of Array.from(ul.querySelectorAll(".hl-cap"))) {
-    if (d.dataset.res === "guard") continue; // its text comes from the session record, and a change rebuilds the row (resRowSig)
+    if (d.dataset.res === "guard" || d.dataset.res === "net") continue; // its text comes from the session record, and a change rebuilds the row (resRowSig)
     const m = resModelFor(d.dataset.sid);
     const text = !m ? null : d.dataset.res === "oom" ? (m.oom ? m.oom.text : null) : m.cap;
     const t = d.querySelector("span");

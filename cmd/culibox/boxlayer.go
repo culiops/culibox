@@ -669,7 +669,7 @@ func (l *boxLayer) egressExec(name string) egress.ExecInput {
 func (l *boxLayer) boxEgress(svc *egress.Service) box.Egress {
 	eg := box.Egress{Verify: l.egressVerify(svc)}
 	if svc.HasSockets() {
-		eg.Sockets = svc
+		eg.Sockets, eg.Port = svc, svc.Port()
 	} else {
 		eg.Network = svc.Network()
 	}

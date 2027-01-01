@@ -72,7 +72,7 @@ func newSocketManager(t *testing.T, verify func(context.Context, string) error) 
 	if verify == nil {
 		verify = okVerify
 	}
-	m.SetEgress(Egress{Sockets: s, Verify: verify})
+	m.SetEgress(Egress{Sockets: s, Port: 9072, Verify: verify})
 	return m, f, s
 }
 
@@ -363,5 +363,125 @@ func TestReclaimRemovesTheEgressFolder(t *testing.T) {
 	}
 	if _, err := os.Lstat(s.BoxDir(name)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the folder stays: %v", err)
+	}
+}
+
+// topRig is a live box of this build, with docker answering `top` and `exec`.
+type topRig struct {
+	m        *Manager
+	f        *fakeClient
+	s        *fakeSockets
+	name     string
+	procs    string // what docker top lists
+	topErr   error
+	restarts bool // the exec brings the forwarder back
+	execs    int
+}
+
+func newTopRig(t *testing.T) *topRig {
+	m, f, s := newSocketManager(t, nil)
+	r := &topRig{m: m, f: f, s: s, procs: "PID COMMAND\n1 sleep\n9 culibox-egress\n"}
+	dir := t.TempDir()
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	r.name, _ = m.boxName(dir, BoxKey{})
+	f.runHook = func(args []string) (string, bool, error) {
+		switch args[0] {
+		case "top":
+			if !slices.Equal(args, []string{"top", r.name, "-eo", "pid,comm"}) {
+				t.Errorf("argv %q", args)
+			}
+			return r.procs, true, r.topErr
+		case "exec":
+			if !slices.Equal(args, []string{"exec", r.name, "/bin/sh", "/opt/agentbox-egress/run", "/bin/true"}) {
+				t.Errorf("argv %q", args)
+			}
+			r.execs++
+			if r.restarts {
+				r.procs += "31 culibox-egress\n"
+			}
+			return "", true, nil
+		}
+		return "", false, nil
+	}
+	return r
+}
+
+func TestCheckRestartsAMissingForwarder(t *testing.T) {
+	r := newTopRig(t)
+	r.m.CheckEgress(context.Background())
+	if r.execs != 0 || r.m.EgressProblem(r.name) != "" {
+		t.Fatal("a healthy box was touched")
+	}
+	r.procs, r.restarts = "PID COMMAND\n1 sleep\n12 not-culibox-egress\n", true
+	r.m.CheckEgress(context.Background())
+	if r.execs != 1 || r.m.EgressProblem(r.name) != "" {
+		t.Fatalf("execs %d, problem %q", r.execs, r.m.EgressProblem(r.name))
+	}
+}
+
+func TestCheckReportsAndClears(t *testing.T) {
+	r := newTopRig(t)
+	healthy := r.procs
+	r.procs = "PID COMMAND\n1 sleep\n"
+	r.m.CheckEgress(context.Background())
+	want := "This box has no network: its network program does not start (another program in the box may hold port 9072). CuliBox tries again by itself."
+	if got := r.m.EgressProblem(r.name); got != want {
+		t.Fatalf("problem %q", got)
+	}
+	r.procs = healthy
+	r.m.CheckEgress(context.Background())
+	if got := r.m.EgressProblem(r.name); got != "" {
+		t.Fatalf("still says %q", got)
+	}
+	// Its socket closed, and it cannot be opened; then it can.
+	r.s.CloseBox(r.name)
+	r.s.err = errors.New("no space left on device")
+	r.m.CheckEgress(context.Background())
+	want = "This box has no network: its connection to CuliBox could not be opened (no space left on device). CuliBox tries again by itself."
+	if got := r.m.EgressProblem(r.name); got != want {
+		t.Fatalf("problem %q", got)
+	}
+	r.s.err = nil
+	r.m.CheckEgress(context.Background())
+	if r.m.EgressProblem(r.name) != "" || !r.s.BoxOpen(r.name) {
+		t.Fatal("the socket did not come back")
+	}
+}
+
+func TestCheckSkipsIdleAndOldBoxes(t *testing.T) {
+	r := newTopRig(t)
+	r.procs = "PID COMMAND\n1 sleep\n"
+	r.m.CheckEgress(context.Background())
+	r.m.ReleaseBox(r.name)
+	r.s.CloseBox(r.name)
+	r.execs = 0
+	old := namePrefix + "0123456789ab"
+	r.m.AdoptBox(old) // no folder: a box from before the sockets
+	r.m.CheckEgress(context.Background())
+	if r.execs != 0 || r.s.BoxOpen(r.name) || r.s.BoxOpen(old) {
+		t.Fatal("a box without sessions, or an old one, was looked at")
+	}
+	if r.m.EgressProblem(r.name) != "" {
+		t.Fatal("an idle box still has a problem to show")
+	}
+}
+
+// Docker that does not answer says nothing about the box: what was known stays.
+func TestCheckIgnoresASilentDocker(t *testing.T) {
+	r := newTopRig(t)
+	r.topErr = errors.New("Cannot connect to the Docker daemon")
+	r.m.CheckEgress(context.Background())
+	if r.execs != 0 || r.m.EgressProblem(r.name) != "" {
+		t.Fatalf("execs %d, problem %q", r.execs, r.m.EgressProblem(r.name))
+	}
+	r.topErr, r.procs = nil, "PID COMMAND\n1 sleep\n"
+	r.m.CheckEgress(context.Background())
+	said := r.m.EgressProblem(r.name)
+	r.topErr = errors.New("x")
+	r.m.CheckEgress(context.Background())
+	if said == "" || r.m.EgressProblem(r.name) != said {
+		t.Fatal("a problem went away unproved")
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"time"
 )
 
 // A Linux box has no network (#491): its only way out is a folder of its own,
@@ -60,6 +62,7 @@ func (m *Manager) closeEgress(name string) {
 	m.mu.Lock()
 	had := m.socketed[name]
 	delete(m.socketed, name)
+	delete(m.noWayOut, name)
 	m.mu.Unlock()
 	if s := m.egressSockets(); had && s != nil {
 		s.CloseBox(name)
@@ -141,4 +144,125 @@ func (m *Manager) reuseEgress(ctx context.Context, name string, have []string) (
 		return StateRunning, fmt.Errorf("box: removing idle %s to recreate it without a network: %w", name, err)
 	}
 	return StateMissing, nil
+}
+
+const (
+	// forwarderComm is the name the program in the box that leads to the proxy
+	// runs under (internal/egress/fwd.js).
+	forwarderComm = "culibox-egress"
+	// egressCheckTimeout bounds the look at one box: the script waits up to 5 s.
+	egressCheckTimeout = 15 * time.Second
+)
+
+// CheckEgress looks at every box that has sessions and a way out of its own, and
+// gives it back what it lost: a closed socket is opened, a forwarder that is gone
+// is started. What cannot be repaired is kept for the page (EgressProblem) until
+// a later pass finds it well. Docker that does not answer says nothing about a
+// box, so then nothing changes.
+func (m *Manager) CheckEgress(ctx context.Context) {
+	s := m.egressSockets()
+	if s == nil {
+		return
+	}
+	var names []string
+	m.mu.Lock()
+	for name := range m.socketed {
+		if m.active[name] > 0 {
+			names = append(names, name)
+		}
+	}
+	for name := range m.noWayOut {
+		if m.active[name] <= 0 {
+			delete(m.noWayOut, name)
+		}
+	}
+	m.mu.Unlock()
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		if why, known := m.checkEgressOf(ctx, s, name); known {
+			m.setNoWayOut(name, why)
+		}
+	}
+}
+
+// checkEgressOf is one box's look: why it has no network, "" when it has.
+func (m *Manager) checkEgressOf(ctx context.Context, s EgressSockets, name string) (why string, known bool) {
+	if !s.BoxOpen(name) {
+		if err := m.reopenEgress(s, name); err != nil {
+			return fmt.Sprintf("its connection to CuliBox could not be opened (%v)", err), true
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, egressCheckTimeout)
+	defer cancel()
+	up, err := m.forwarderUp(ctx, name)
+	if err != nil || up {
+		return "", err == nil
+	}
+	if _, err := m.opts.Client.Run(ctx, append([]string{"exec", name}, ThroughEgress("/bin/true")...)); err != nil {
+		return "", false
+	}
+	if up, err = m.forwarderUp(ctx, name); err != nil || up {
+		return "", err == nil
+	}
+	return fmt.Sprintf("its network program does not start (another program in the box may hold port %d)", m.egressConfig().Port), true
+}
+
+// reopenEgress opens the socket of a box that still has sessions. Under opMu, so
+// that a box removed meanwhile does not get a socket nobody closes.
+func (m *Manager) reopenEgress(s EgressSockets, name string) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	gone := m.active[name] <= 0 || !m.socketed[name]
+	m.mu.Unlock()
+	if gone {
+		return nil
+	}
+	return s.OpenBox(name)
+}
+
+// forwarderUp: docker, from outside the box, lists its forwarder.
+func (m *Manager) forwarderUp(ctx context.Context, name string) (bool, error) {
+	out, err := m.opts.Client.Run(ctx, []string{"top", name, "-eo", "pid,comm"})
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[1] == forwarderComm {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// setNoWayOut keeps why box name has no network ("" = it has), and logs a change.
+func (m *Manager) setNoWayOut(name, why string) {
+	m.mu.Lock()
+	was := m.noWayOut[name]
+	if why == "" || m.active[name] <= 0 {
+		delete(m.noWayOut, name)
+	} else {
+		m.noWayOut[name] = why
+	}
+	m.mu.Unlock()
+	switch {
+	case why == was:
+	case why == "":
+		log.Printf("box: %s has its network back", name)
+	default:
+		log.Printf("box: %s has no network: %s", name, why)
+	}
+}
+
+// EgressProblem is the sentence a person reads when box name has no network now;
+// "" when nothing is wrong.
+func (m *Manager) EgressProblem(name string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if why := m.noWayOut[name]; why != "" {
+		return "This box has no network: " + why + ". CuliBox tries again by itself."
+	}
+	return ""
 }

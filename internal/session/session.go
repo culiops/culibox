@@ -1177,6 +1177,10 @@ type Info struct {
 	// by Manager.List from the box layer; absent without any, for an exited
 	// session and for a host session.
 	GuardDropped []string `json:"guard_dropped,omitempty"`
+	// BoxNetwork is the sentence that says this live boxed session's box has no
+	// network now, and why (Linux, #491). Set by Manager.List from the box layer;
+	// absent while nothing is wrong.
+	BoxNetwork string `json:"box_network,omitempty"`
 }
 
 // Session owns one agent child process and its PTY.
@@ -5269,9 +5273,11 @@ func (m *Manager) List() []Info {
 	// same non-reentrant mutex, so filling them inside the loop above deadlocks
 	// the daemon on the first poll.
 	var storeIsLocked *bool
-	// The box layer's DroppedGuards takes the box layer's own lock, so it is
-	// called here, after m.mu is released, and never inside the critical section.
+	// The box layer's DroppedGuards and EgressProblem take the box layer's own
+	// lock, so they are called here, after m.mu is released, and never inside the
+	// critical section.
 	var droppedIn func(string) []string
+	var noNetwork func(string) string
 	if len(boxOf) > 0 {
 		m.mu.Lock()
 		boxes := m.boxes
@@ -5279,9 +5285,15 @@ func (m *Manager) List() []Info {
 		if dg, ok := boxes.(interface{ DroppedGuards(box string) []string }); ok {
 			droppedIn = dg.DroppedGuards
 		}
+		if ep, ok := boxes.(interface{ EgressProblem(box string) string }); ok {
+			noNetwork = ep.EgressProblem
+		}
 	}
 	droppedByBox := map[string][]string{}
 	for i := range out {
+		if b := boxOf[out[i].ID]; b != "" && noNetwork != nil {
+			out[i].BoxNetwork = noNetwork(b)
+		}
 		if b := boxOf[out[i].ID]; b != "" && droppedIn != nil {
 			paths, seen := droppedByBox[b]
 			if !seen {
