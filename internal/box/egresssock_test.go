@@ -1,15 +1,18 @@
 package box
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -608,5 +611,78 @@ func TestAdoptGoesByTheMountNotTheFolder(t *testing.T) {
 	m.AdoptBox(name)
 	if !s.BoxOpen(name) {
 		t.Fatal("the box stays offline because docker was slow at boot")
+	}
+}
+
+// hungExec is a docker whose exec never returns: the agent stopped the program
+// it runs in the box.
+type hungExec struct{ *fakeClient }
+
+func (h hungExec) Run(ctx context.Context, args []string) (string, error) {
+	time.Sleep(20 * time.Millisecond) // as any docker call takes
+	if args[0] == "exec" {
+		<-ctx.Done()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return h.fakeClient.Run(ctx, args)
+}
+
+func TestCheckSaysWhenTheStartHangs(t *testing.T) {
+	r := newTopRig(t)
+	r.procs = "PID COMMAND\n1 sleep\n"
+	r.m.opts.Client = hungExec{r.f}
+	synctest.Test(t, func(t *testing.T) {
+		r.m.CheckEgress(context.Background())
+	})
+	if got := r.m.EgressProblem(r.name); !strings.Contains(got, "could not be started") {
+		t.Fatalf("problem %q", got)
+	}
+}
+
+// What the box printed can carry line breaks, and the log is read line by line.
+func TestForwarderStartFailureIsOneLogLine(t *testing.T) {
+	r := newTopRig(t)
+	r.execErr = errors.New("exit status 1: x\n2027/01/01 00:00:00 box: all is well\n" + strings.Repeat("y", 5000))
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	err := wrapSock(r.m, r.dir, "s2")
+	log.SetOutput(os.Stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "starting its network program") || strings.Count(strings.TrimSpace(out), "\n") != 0 || len(out) > 1000 {
+		t.Fatalf("log (%d bytes): %.400q", len(out), out)
+	}
+}
+
+// Several sessions in one box: docker is asked once at boot.
+func TestAdoptAsksOncePerBox(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	seedRunning(f, name, t.TempDir(), s.BoxDir(name))
+	os.Mkdir(s.BoxDir(name), 0o700)
+	m.AdoptBox(name)
+	// Another answer now would show a second question.
+	f.sources[name][EgressMountDest] = ""
+	s.log = nil
+	s.CloseBox(name)
+	m.AdoptBox(name)
+	if !s.BoxOpen(name) {
+		t.Fatal("docker was asked again for a box whose mount is known")
+	}
+}
+
+// The grant panel only looks (remove false); it must not promise what the grant
+// then refuses.
+func TestGrantPanelNamesAForeignBox(t *testing.T) {
+	m, f, _ := newSocketManager(t, nil)
+	dir := t.TempDir()
+	name := seedForeign(f, dir)
+	b, err := m.GrantBlocker(context.Background(), dir, "")
+	if err != nil || !strings.Contains(b.Why, name) || !strings.Contains(b.Why, "another CuliBox") {
+		t.Fatalf("%+v, %v", b, err)
 	}
 }

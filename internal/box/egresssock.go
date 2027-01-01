@@ -99,10 +99,15 @@ func (m *Manager) adoptEgress(name string) {
 	// The mount decides: a folder can be left from a CuliBox that was rolled back.
 	// Without an answer from docker the folder does, or a live box would stay
 	// offline.
-	ctx, cancel := context.WithTimeout(context.Background(), egressCheckTimeout)
-	defer cancel()
-	if src, err := m.opts.Client.BindSource(ctx, name, EgressMountDest); err == nil && !sameDir(src, s.BoxDir(name)) {
-		return
+	m.mu.Lock()
+	known := m.socketed[name] // by another session of the same box
+	m.mu.Unlock()
+	if !known {
+		ctx, cancel := context.WithTimeout(context.Background(), egressCheckTimeout)
+		defer cancel()
+		if src, err := m.opts.Client.BindSource(ctx, name, EgressMountDest); err == nil && !sameDir(src, s.BoxDir(name)) {
+			return
+		}
 	}
 	if err := m.openEgress(s, name); err != nil {
 		log.Printf("box: %s keeps running, but its way out to the network could not be opened: %v", name, err)
@@ -168,7 +173,8 @@ const (
 	// forwarderComm is the name the program in the box that leads to the proxy
 	// runs under (internal/egress/fwd.js).
 	forwarderComm = "culibox-egress"
-	// egressCheckTimeout bounds the look at one box: the script waits up to 5 s.
+	// egressCheckTimeout bounds each docker call of the look at one box: the
+	// script waits up to 5 s.
 	egressCheckTimeout = 15 * time.Second
 )
 
@@ -212,8 +218,6 @@ func (m *Manager) checkEgressOf(ctx context.Context, s EgressSockets, name strin
 			return fmt.Sprintf("its connection to CuliBox could not be opened (%v)", err), true
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, egressCheckTimeout)
-	defer cancel()
 	up, err := m.forwarderUp(ctx, name)
 	if err != nil || up {
 		return "", err == nil
@@ -254,6 +258,8 @@ func (m *Manager) reopenEgress(s EgressSockets, name string) error {
 
 // forwarderUp: docker, from outside the box, lists its forwarder.
 func (m *Manager) forwarderUp(ctx context.Context, name string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, egressCheckTimeout)
+	defer cancel()
 	out, err := m.opts.Client.Run(ctx, []string{"top", name, "-eo", "pid,comm"})
 	if err != nil {
 		return false, err

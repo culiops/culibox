@@ -1837,7 +1837,8 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 		// egress_port it listens on the old port. Not a reason to refuse: the
 		// check that follows every 30 s tries again and says what is wrong.
 		if err := m.startForwarder(ctx, name); err != nil {
-			log.Printf("box: %s: starting its network program for a new session: %v", name, err)
+			// Quoted and cut: the box may have printed part of it.
+			log.Printf("box: %s: starting its network program for a new session: %.300q", name, err.Error())
 		}
 	}
 	if st == StateRunning && recheck != nil && !m.isVerified(name) {
@@ -3011,7 +3012,11 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 			return GrantBlock{Why: why}, nil
 		}
 		if m.idle(b.Name) {
+			foreign := GrantBlock{Why: fmt.Sprintf("box %s of another CuliBox on this Docker uses %s; stop the session in it first", b.Name, b.Workspace)}
 			if !remove {
+				if src, err := m.foreignBox(ctx, b.Name); err == nil && src != "" {
+					return foreign, nil
+				}
 				continue // the grant removes it
 			}
 			err := m.removeIdle(ctx, b.Name)
@@ -3019,7 +3024,7 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 				continue
 			}
 			if errors.Is(err, errForeignBox) {
-				return GrantBlock{Why: fmt.Sprintf("box %s of another CuliBox on this Docker uses %s; stop the session in it first", b.Name, b.Workspace)}, nil
+				return foreign, nil
 			}
 			return GrantBlock{Why: fmt.Sprintf("box %s uses %s; its sessions have ended but it could not be removed, try again", b.Name, b.Workspace), Stopping: true}, nil
 		}

@@ -3,6 +3,7 @@ package box
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+	"time"
 
 	"github.com/culiops/culibox/internal/extraca"
 )
@@ -451,5 +453,58 @@ func TestInitProcessReadsThePidAndTheFullID(t *testing.T) {
 				t.Fatalf("argv = %q, want %q", b, want)
 			}
 		})
+	}
+}
+
+// What an exec prints is the box's: an agent can write into the output of a
+// program CuliBox runs in its box, without end. The command is ended, and nothing
+// of it is an answer or part of the error.
+func TestDockerOutputIsBounded(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' x\nexec sleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	loud := filepath.Join(dir, "docker-stderr")
+	if err := os.WriteFile(loud, []byte("#!/bin/sh\nhead -c 3000000 /dev/zero | tr '\\0' x >&2\nexec sleep 20\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"exec", "ab-box-x", "true"}
+	for name, call := range map[string]func(CLIClient, context.Context) (string, error){
+		"Run":         func(c CLIClient, ctx context.Context) (string, error) { return c.Run(ctx, args) },
+		"RunInput":    func(c CLIClient, ctx context.Context) (string, error) { return c.RunInput(ctx, args, "in") },
+		"RunEnv":      func(c CLIClient, ctx context.Context) (string, error) { return c.RunEnv(ctx, args, []string{"A=b"}) },
+		"Stdout":      func(c CLIClient, ctx context.Context) (string, error) { return c.Stdout(ctx, args) },
+		"StdoutInput": func(c CLIClient, ctx context.Context) (string, error) { return c.StdoutInput(ctx, args, "in") },
+	} {
+		for stream, b := range map[string]string{"stdout": bin, "stderr": loud} {
+			t.Run(name+" "+stream, func(t *testing.T) {
+				t.Parallel()
+				start := time.Now()
+				out, err := call(CLIClient{Bin: b}, context.Background())
+				if out != "" || !errors.Is(err, errTooMuchOutput) {
+					t.Fatalf("%d bytes, err %.200v", len(out), err)
+				}
+				if len(err.Error()) > 200 {
+					t.Errorf("the error carries %d bytes", len(err.Error()))
+				}
+				if d := time.Since(start); d > 10*time.Second {
+					t.Errorf("it ran on for %v", d)
+				}
+			})
+		}
+	}
+}
+
+// As much as is allowed is still an answer, whole.
+func TestDockerOutputUpToTheLimit(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nhead -c "+strconv.Itoa(maxOutput)+" /dev/zero | tr '\\0' x\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func(context.Context, []string) (string, error){"Run": CLIClient{Bin: bin}.Run, "Stdout": CLIClient{Bin: bin}.Stdout} {
+		if out, err := call(context.Background(), []string{"top"}); err != nil || len(out) != maxOutput {
+			t.Errorf("%s: %d bytes, %v", name, len(out), err)
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package box
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -47,12 +48,69 @@ func LookDocker(bin string) (string, error) {
 	return p, nil
 }
 
-func (c CLIClient) run(ctx context.Context, args ...string) (string, error) {
-	out, err := c.command(ctx, args...).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
+// maxOutput bounds what one docker command may print to CuliBox. What an exec
+// prints is the box's: a process there can write into the output of another one
+// of the same user, without end. No answer that is read here comes near it.
+const maxOutput = 1 << 20
+
+// maxStderr is that bound where stderr only enters the error.
+const maxStderr = 64 << 10
+
+var errTooMuchOutput = errors.New("it printed more than CuliBox reads and was ended")
+
+// capture keeps what cmd prints, up to max bytes, and ends cmd beyond that.
+type capture struct {
+	cmd  *exec.Cmd
+	max  int
+	buf  bytes.Buffer
+	over bool
+}
+
+func (c *capture) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		c.cmd.Process.Kill()
+		return 0, errTooMuchOutput
 	}
-	return strings.TrimSpace(string(out)), nil
+	return c.buf.Write(p)
+}
+
+func (c *capture) text() string { return strings.TrimSpace(c.buf.String()) }
+
+// combined runs cmd; stdout and stderr together are the answer, and part of the
+// error.
+func combined(cmd *exec.Cmd, sub string) (string, error) {
+	out := &capture{cmd: cmd, max: maxOutput}
+	cmd.Stdout, cmd.Stderr = out, out
+	err := cmd.Run()
+	if out.over {
+		return "", fmt.Errorf("docker %s: %w", sub, errTooMuchOutput)
+	}
+	if err != nil {
+		return "", fmt.Errorf("docker %s: %w: %s", sub, err, out.text())
+	}
+	return out.text(), nil
+}
+
+// stdoutOnly runs cmd; stdout alone is the answer and stderr only enters the
+// error. WaitDelay as in Ping: a child that inherited a pipe (a credential or
+// ssh helper) cannot hold the call past its context.
+func stdoutOnly(cmd *exec.Cmd, sub string) (string, error) {
+	out, errs := &capture{cmd: cmd, max: maxOutput}, &capture{cmd: cmd, max: maxStderr}
+	cmd.Stdout, cmd.Stderr = out, errs
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if out.over || errs.over {
+		return "", fmt.Errorf("docker %s: %w", sub, errTooMuchOutput)
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) { // ErrWaitDelay: docker exited 0; a child kept the pipe
+		return "", fmt.Errorf("docker %s: %w: %s", sub, err, errs.text())
+	}
+	return out.text(), nil
+}
+
+func (c CLIClient) run(ctx context.Context, args ...string) (string, error) {
+	return combined(c.command(ctx, args...), args[0])
 }
 
 // RunInput is run with stdin. It exists to hand a credential to `docker exec -i`
@@ -62,11 +120,7 @@ func (c CLIClient) run(ctx context.Context, args ...string) (string, error) {
 func (c CLIClient) RunInput(ctx context.Context, args []string, stdin string) (string, error) {
 	cmd := c.command(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)), nil
+	return combined(cmd, args[0])
 }
 
 // RunEnv is run with extra environment variables for the docker child only
@@ -77,33 +131,14 @@ func (c CLIClient) RunInput(ctx context.Context, args []string, stdin string) (s
 func (c CLIClient) RunEnv(ctx context.Context, args, env []string) (string, error) {
 	cmd := c.command(ctx, args...)
 	cmd.Env = append(cmd.Environ(), env...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
-	}
-	return strings.TrimSpace(string(out)), nil
+	return combined(cmd, args[0])
 }
 
 // Stdout is run with stdout alone as the answer. Stderr only enters the error:
 // a docker CLI or context warning beside a successful command must not be read
-// as part of what the command printed. WaitDelay as in Ping: a child that
-// inherited the pipe (a credential or ssh helper) cannot hold the call past ctx.
+// as part of what the command printed.
 func (c CLIClient) Stdout(ctx context.Context, args []string) (string, error) {
-	cmd := c.command(ctx, args...)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil // docker exited 0; a child kept the pipe
-	}
-	if err != nil {
-		var stderr string
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			stderr = strings.TrimSpace(string(ee.Stderr))
-		}
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, stderr)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return stdoutOnly(c.command(ctx, args...), args[0])
 }
 
 // StdoutInput is Stdout with stdin: the answer is stdout alone, so a warning
@@ -113,20 +148,7 @@ func (c CLIClient) Stdout(ctx context.Context, args []string) (string, error) {
 func (c CLIClient) StdoutInput(ctx context.Context, args []string, stdin string) (string, error) {
 	cmd := c.command(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		err = nil
-	}
-	if err != nil {
-		var stderr string
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			stderr = strings.TrimSpace(string(ee.Stderr))
-		}
-		return "", fmt.Errorf("docker %s: %w: %s", args[0], err, stderr)
-	}
-	return strings.TrimSpace(string(out)), nil
+	return stdoutOnly(cmd, args[0])
 }
 
 // Run starts a detached container and returns its id.
