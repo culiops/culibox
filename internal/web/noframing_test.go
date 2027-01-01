@@ -10,8 +10,9 @@ import (
 )
 
 // Every answer says that no page may show it in a frame: with and without a
-// login, pages, files, API answers and refusals alike. They go through the
-// whole handler, so a route registered later is covered too.
+// login, pages, files, API answers and refusals alike. These are samples through
+// the whole handler: they catch the wrapper gone or moved inside the Host check,
+// not a later handler that takes the headers off again.
 func TestNoAnswerCanBeFramed(t *testing.T) {
 	s, _ := routedServer(t)
 	s.Home = t.TempDir()
