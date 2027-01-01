@@ -18,7 +18,8 @@ type fakeDocker struct {
 	createErr error
 	// onCreate, when set, runs instead of storing the network (a concurrent create).
 	onCreate func(f *fakeDocker, name string)
-	nextGW   string            // gateway handed to created networks; "" → 172.21.0.1
+	nextGW   string // gateway handed to created networks; "" → 172.21.0.1
+	rmErr    error
 	boxes    map[string]string // container name → its address on any network inspected
 }
 
@@ -103,6 +104,12 @@ func (f *fakeDocker) Run(ctx context.Context, args []string) (string, error) {
 		}
 		f.nets[name] = inspectJSONOpts(name, internal, opts, [2]string{subnet, gw})
 		return "id123", nil
+	case "rm":
+		if f.rmErr != nil {
+			return "", f.rmErr
+		}
+		delete(f.nets, args[2])
+		return args[2], nil
 	}
 	return "", fmt.Errorf("fake docker: unexpected %v", args)
 }

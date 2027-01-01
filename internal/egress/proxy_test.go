@@ -130,6 +130,7 @@ func newHarness(t *testing.T, resolve func(string) []netip.Addr, mods ...func(*O
 		m(&o)
 	}
 	h.p = New(o)
+	h.p.SetNetwork(netip.Prefix{}, netip.Addr{}, false) // no network here: say so, or every request is refused
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

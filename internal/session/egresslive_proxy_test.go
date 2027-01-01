@@ -80,6 +80,7 @@ func TestProxyFollowsTheProfileEdit(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", echo.Addr().String())
 		},
 	})
+	p.SetNetwork(netip.Prefix{}, netip.Addr{}, false) // no network here: any source is fine
 	pl, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

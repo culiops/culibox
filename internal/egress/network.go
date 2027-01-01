@@ -31,7 +31,8 @@ type Net struct {
 	Gateway  netip.Addr
 	Subnet   netip.Prefix
 	Internal bool
-	NoICC    bool // docker reports inter-container traffic explicitly off
+	NoICC    bool   // docker reports inter-container traffic explicitly off
+	Instance string // the instance label: whose network it is
 }
 
 // Want is what the platform needs from the network.
@@ -65,6 +66,7 @@ func run(ctx context.Context, d Docker, args ...string) (string, error) {
 type inspected struct {
 	Internal bool
 	Options  map[string]string
+	Labels   map[string]string
 	IPAM     struct {
 		Config []struct{ Subnet, Gateway string }
 	}
@@ -96,7 +98,7 @@ func InspectNetwork(ctx context.Context, d Docker, name string) (Net, bool, erro
 	if err := json.Unmarshal([]byte(out), &in); err != nil {
 		return Net{}, false, fmt.Errorf("egress: network %s: unreadable inspect output: %w", name, err)
 	}
-	n := Net{Name: name, Internal: in.Internal}
+	n := Net{Name: name, Internal: in.Internal, Instance: in.Labels[InstanceLabel]}
 	// Only an explicit, parsable "false" counts as off.
 	if v, ok := in.Options[iccOption]; ok {
 		if on, perr := strconv.ParseBool(v); perr == nil && !on {

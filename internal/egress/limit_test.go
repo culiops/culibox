@@ -2,6 +2,7 @@ package egress
 
 import (
 	"net"
+	"sync"
 	"testing"
 )
 
@@ -11,6 +12,7 @@ import (
 type chanListener struct {
 	ch   chan net.Conn
 	done chan struct{}
+	once sync.Once // like a real listener, a second Close is harmless
 }
 
 func newChanListener() *chanListener {
@@ -24,7 +26,7 @@ func (l *chanListener) Accept() (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 }
-func (l *chanListener) Close() error   { close(l.done); return nil }
+func (l *chanListener) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
 func (l *chanListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1} }
 
 func TestMaxProxyConnsIsBounded(t *testing.T) {

@@ -22,8 +22,9 @@ type ExecInput func(ctx context.Context, script, stdin string) (string, error)
 
 // ProbeTarget says where the box finds the proxy and what the probe tries.
 type ProbeTarget struct {
-	ProxyHost string // what the box dials: the gateway IP
+	ProxyHost string // what the box dials: the gateway IP, or its own loopback
 	Port      int
+	Wait      bool   // wait up to 5 s for the port first: a box that was just started is still starting its forwarder
 	DenyHost  string // "" → "example.com"
 	Direct    string // "" → "1.1.1.1:443"
 }
@@ -79,7 +80,7 @@ func Probe(ctx context.Context, p *Proxy, box string, t ProbeTarget, exec ExecIn
 
 	in, err := json.Marshal(map[string]any{
 		"user": user, "pass": pass, "host": t.ProxyHost, "port": t.Port,
-		"allow": p.o.ProbeHost, "deny": t.DenyHost, "direct": t.Direct,
+		"allow": p.o.ProbeHost, "deny": t.DenyHost, "direct": t.Direct, "wait": t.Wait,
 	})
 	if err != nil {
 		return fmt.Errorf("%scannot build the probe input", failPrefix)
@@ -210,7 +211,13 @@ if(i>=0){const f=buf.slice(0,i).split(' ');fin(/^[0-9]{3}$/.test(f[1]||'')?f[1]:
 });
 }catch(e){fin('ERR '+code(e))}
 });
-Promise.all([direct(),look(),via('ALLOW',c.allow),via('DENY',c.deny)]).then(r=>out(r.join('\n')+'\n',0));
+const all=()=>Promise.all([direct(),look(),via('ALLOW',c.allow),via('DENY',c.deny)]).then(r=>out(r.join('\n')+'\n',0));
+if(!c.wait)return all();
+const until=Date.now()+5000;
+const up=()=>{const s=net.connect({host:c.host,port:+c.port});
+s.on('connect',()=>{s.destroy();all()});
+s.on('error',()=>Date.now()<until?setTimeout(up,20):all())};
+up();
 }
 `
 }
