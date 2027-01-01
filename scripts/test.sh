@@ -21,10 +21,14 @@ set -e
 cd "$(dirname "$0")/.."
 # First, because it is instant and a formatting diff buried under a test run is
 # a diff nobody reads. gofmt -l names files rather than failing, so the check has
-# to be built from its output.
-unformatted=$(gofmt -l . 2>/dev/null || true)
+# to be built from its output. The gofmt of the toolchain go.mod names, as CI uses: the
+# one on PATH can be another Go's, and versions disagree on alignment (1.22 and 1.27 do).
+go list -m >/dev/null # stops here, with Go's own words, when this Go is older than go.mod asks
+gofmt=$(go env GOROOT)/bin/gofmt
+[ -x "$gofmt" ] || { echo "gofmt: $gofmt is missing" >&2; exit 1; }
+unformatted=$("$gofmt" -l . 2>/dev/null || true)
 if [ -n "$unformatted" ]; then
-  echo "gofmt: these files are not formatted — run 'gofmt -w' on them:" >&2
+  echo "gofmt: these files are not formatted — run '$gofmt -w' on them:" >&2
   echo "$unformatted" | sed 's/^/  /' >&2
   exit 1
 fi

@@ -1044,6 +1044,11 @@ mounted over `/etc/ssl/certs/ca-certificates.crt`, and the usual variables
 the list while a box with live sessions is running, new sessions in that box
 are refused until the old ones end (on macOS, `culibox box stop` also ends them).
 
+CuliBox's own HTTPS calls (release checks, downloads, sign-ins) use the Keychain's
+trust. The exception: when `SSL_CERT_FILE` or `SSL_CERT_DIR` is set where CuliBox
+starts, they trust only the certificates named there. The service that
+`culibox service install` writes sets neither.
+
 On Linux there is no VM. After a change, restart CuliBox; a box created after
 that uses the new list, and the image build needs `culibox box setup -rebuild`. A registry pull (the release's published image, or a
 `box_image` that is a `ghcr.io` digest) goes through the host's Docker daemon,
