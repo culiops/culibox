@@ -853,8 +853,9 @@ func (s *Server) Handler() http.Handler {
 		s.Terminal.ServeHTTP(w, r)
 	})))
 	root.Handle("/", s.authGuard(csrfGuard(protected, s.API.auditCSRFRefusal)))
-	// Outermost: every route, static and /login included, is Host-checked first.
-	return newHostGuard(s.AllowedHosts, nil).wrap(root)
+	// Every route, static and /login included, is Host-checked first. Around that,
+	// the headers that keep CuliBox out of other pages' frames, on a refusal too.
+	return noFraming(newHostGuard(s.AllowedHosts, nil).wrap(root))
 }
 
 // csrfGuard rejects cross-site requests that could change state.
