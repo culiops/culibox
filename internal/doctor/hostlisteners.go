@@ -10,7 +10,8 @@ import (
 	"strings"
 )
 
-// A Linux box sits on an --internal docker network: it has no route off the
+// A Linux box an earlier CuliBox started (boxnetwork.go) sits on an --internal
+// docker network; a box of this one has no network at all. The older one has no route off the
 // bridge, but the bridge's gateway IP is this host, and the kernel delivers a
 // connection to that IP to any socket bound to the wildcard address. So a box
 // may open raw TCP to a wildcard listener here, without passing the egress proxy. Measured from a box on 2026-11-01: 0.0.0.0 and [::] listeners answer;

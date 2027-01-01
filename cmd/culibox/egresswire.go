@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/culiops/culibox/internal/auth"
+	"github.com/culiops/culibox/internal/box"
 	"github.com/culiops/culibox/internal/boxaddr"
 	"github.com/culiops/culibox/internal/boxvm"
 	"github.com/culiops/culibox/internal/config"
-	"github.com/culiops/culibox/internal/doctor"
 	"github.com/culiops/culibox/internal/egress"
 	"github.com/culiops/culibox/internal/launcher"
 	"github.com/culiops/culibox/internal/session"
@@ -124,10 +124,11 @@ func bridgeBoxes(psOut, network string) []string {
 	return out
 }
 
-// warnBridgeBoxes logs the boxes of this instance that are still on the old
-// bridge (or on it as well as the egress network). They keep running; new
-// spawns into them are refused while they run sessions, and they are recreated
-// when idle. A docker error is logged, never fatal.
+// warnBridgeBoxes logs the boxes of this instance whose network is not the one a
+// new box gets: still on the old bridge (or on it as well as the egress network),
+// or on any network where new boxes have none (network "none", Linux). They keep
+// running; new spawns into them are refused while they run sessions, and they are
+// recreated when idle. A docker error is logged, never fatal.
 func warnBridgeBoxes(ctx context.Context, d egress.Docker, instance, network string) {
 	out, err := d.Run(ctx, []string{"ps", "--filter", "label=" + egress.InstanceLabel + "=" + instance,
 		"--format", "{{.Names}}\t{{.Networks}}"})
@@ -135,7 +136,11 @@ func warnBridgeBoxes(ctx context.Context, d egress.Docker, instance, network str
 		log.Printf("egress: could not list boxes to check their network: %v", err)
 		return
 	}
-	if names := bridgeBoxes(out, network); len(names) > 0 {
+	names := bridgeBoxes(out, network)
+	if len(names) > 0 && network == box.NoNetwork {
+		log.Printf("egress: boxes of an earlier CuliBox still have a network (new spawns in them are refused while they run sessions; recreated when idle): %s",
+			strings.Join(names, ", "))
+	} else if len(names) > 0 {
 		log.Printf("egress: boxes still outside %s (new spawns in them are refused while they run sessions; recreated when idle): %s",
 			network, strings.Join(names, ", "))
 	}
@@ -165,7 +170,9 @@ func proxyStartFailure(network string, err error) string {
 
 // startEgress builds the egress proxy: the persisted HMAC secret (its own file,
 // not the broker's), the audit store, and the lazy network + listener service.
-// Nothing listens yet unless the egress network already exists (a restored
+// On Linux each box gets a socket of its own when it starts, and nothing else
+// listens, but for boxes of an earlier CuliBox (oldNetwork). On macOS nothing
+// listens yet unless the egress network already exists (a restored
 // daemon: live fenced sessions must keep working); otherwise the first fenced
 // spawn creates it. A failure here is not fatal for the daemon: without egress
 // control fenced boxes refuse to spawn, which is the fail-closed state.
@@ -210,9 +217,15 @@ func startEgress(dataDir string, layer *boxLayer, cfg config.Config, goos string
 		log.Printf("egress: could not read the host's addresses (%v); boxes are refused until they can be", err)
 	}
 
-	if goos == "linux" {
-		if r := doctor.CheckHostListeners(); r.Status == doctor.Warn {
-			log.Printf("egress: %s", r.Detail)
+	// A box of an earlier CuliBox that outlived the update keeps its network and
+	// listener; the keeper removes both with the last one.
+	stopOld := func() {}
+	if svc.HasSockets() {
+		old := &oldNetwork{svc: svc, docker: layer.cli, hostPorts: oldBoxHostPorts}
+		ctx, cancel := context.WithTimeout(context.Background(), bootReadyTimeout)
+		defer cancel()
+		if !old.pass(ctx) {
+			stopOld = old.watch(oldNetworkEvery)
 		}
 	}
 
@@ -223,7 +236,7 @@ func startEgress(dataDir string, layer *boxLayer, cfg config.Config, goos string
 	defer cancel()
 	// darwin: with the VM stopped there is no docker to ask and no fenced session
 	// running; the first fenced spawn's Ready runs after prepare started the VM.
-	if !layer.vmStopped(ctx) && svc.Exists(ctx) {
+	if !svc.HasSockets() && !layer.vmStopped(ctx) && svc.Exists(ctx) {
 		if _, err := svc.Ready(ctx); err != nil {
 			log.Print(proxyStartFailure(svc.Network(), err))
 		}
@@ -234,6 +247,7 @@ func startEgress(dataDir string, layer *boxLayer, cfg config.Config, goos string
 		Stats: proxy.Stats,
 		Drain: svc.Drain,
 		Stop: func(ctx context.Context) {
+			stopOld()
 			// Close blocks until every tunnel is audited (or ctx ends); only then
 			// is the audit handle closed, so no tunnel's row is lost to a closed store.
 			svc.Close(ctx)

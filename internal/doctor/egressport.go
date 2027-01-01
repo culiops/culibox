@@ -17,7 +17,8 @@ import (
 	"github.com/culiops/culibox/internal/egress"
 )
 
-// On Linux the egress proxy listens on TCP at the box network's gateway address
+// Only for boxes an earlier CuliBox started (boxnetwork.go): for those the egress
+// proxy still listens on TCP at the box network's gateway address
 // (egress.listenAddr). While CuliBox is stopped, another account on the host can
 // bind that address and port; boxes that still run would then send their proxy
 // connections to it, and it could act as their proxy (#131). When CuliBox starts

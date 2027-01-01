@@ -338,8 +338,7 @@ func Checks(in Input) []Result {
 	out = append(out, checkConversations(dataDir)...)
 	out = append(out, checkKeptStores(dataDir, c.BoxInstance(), profileNameSet(c, stored, storeErr))...)
 	if _, err := box.LookDocker(c.DockerBin); err == nil && runtime.GOOS == "linux" {
-		out = append(out, CheckHostListeners())
-		out = append(out, CheckEgressPort(c))
+		out = append(out, CheckBoxNetwork(c))
 	}
 	out = append(out, checkClaudeRegistry(in.Home)...)
 	if in.CloneBranches != nil {

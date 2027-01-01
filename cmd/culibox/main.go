@@ -992,7 +992,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 			egressSvc = svc
 			mgr.SetEgress(svc.Svc)
 			boxes.SetEgress(layer.boxEgress(svc.Svc))
-			log.Printf("egress control: network %s, port %d", svc.Svc.Network(), cfg.EgressPortOrDefault())
+			if svc.Svc.HasSockets() {
+				log.Printf("egress control: boxes have no network; port %d in a box leads to the proxy", cfg.EgressPortOrDefault())
+			} else {
+				log.Printf("egress control: network %s, port %d", svc.Svc.Network(), cfg.EgressPortOrDefault())
+			}
 		}
 	}
 
@@ -1067,6 +1071,12 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 	if layer != nil && layer.vm == nil && runtime.GOOS == "linux" {
 		stopGuardCheck = startGuardCheck(boxes, guardCheckEvery)
 	}
+	// The look at each box's way out (#491). A macOS box is on the VM's network,
+	// which the relay's own check covers.
+	var stopEgressCheck func()
+	if egressSvc != nil && egressSvc.Svc.HasSockets() {
+		stopEgressCheck = startEgressCheck(boxes, egressCheckEvery)
+	}
 	// AFTER session reconcile: that pass adopts every surviving box, so what
 	// remains unclaimed here is genuinely orphaned.
 	if layer != nil {
@@ -1075,7 +1085,11 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		// boxes".
 		bootReconcileAndSweep(context.Background(), layer, cfg.BoxInstance())
 		if egressSvc != nil {
-			warnBridgeBoxes(context.Background(), layer.cli, cfg.BoxInstance(), egressSvc.Svc.Network())
+			network := egressSvc.Svc.Network()
+			if egressSvc.Svc.HasSockets() {
+				network = box.NoNetwork
+			}
+			warnBridgeBoxes(context.Background(), layer.cli, cfg.BoxInstance(), network)
 		}
 		go func() {
 			t := time.NewTicker(reclaimEvery)
@@ -1595,6 +1609,7 @@ func serve(cfg, baseCfg config.Config, credFile credfile.File, credBad bool, hom
 		StopModelCatalog: stopModelCatalog,
 		StopUpdateCheck:  stopUpdateCheck,
 		StopGuardCheck:   stopGuardCheck,
+		StopEgressCheck:  stopEgressCheck,
 		StopLibrary:      stopLibrarySweep,
 		StopEgress:       stopEgress,
 		StopBroker:       stopBroker,
