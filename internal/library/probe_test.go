@@ -539,24 +539,49 @@ func TestProbeRefusalsAreFresh(t *testing.T) {
 	wantRefusal(t, e2, "not_found", NotFoundText)
 }
 
+// A server that sends 10 MiB is read up to the cap, by every request the package
+// makes to an address somebody typed. What is read after the cap counts too: a
+// response that is only closed is read on for up to 50 ms and 256 KiB, to keep the
+// connection (net/http since Go 1.27).
 func TestProbeBodyCap(t *testing.T) {
 	big := strings.Repeat("a", 10<<20)
-	for name, h := range map[string]http.Handler{
-		"git step": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/plain")
-			io.WriteString(w, big)
-		}),
-		"mcp json": mcpHandler(t, "application/json", big),
-		"mcp sse":  mcpHandler(t, "text/event-stream", "data: "+big),
+	plain := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		io.WriteString(w, big)
+	})
+	addr := probeAddr(t, "https://example.com/mcp")
+	probe := func(t *testing.T, c *http.Client) {
+		_, err := Probe(context.Background(), addr, c)
+		wantRefusal(t, err, "not_found", NotFoundText)
+	}
+	for name, tc := range map[string]struct {
+		h    http.Handler
+		caps int64 // how many answers may each be read up to the cap
+		ask  func(*testing.T, *http.Client)
+	}{
+		"git step": {plain, 2, probe},
+		"mcp json": {mcpHandler(t, "application/json", big), 1, probe},
+		"mcp sse":  {mcpHandler(t, "text/event-stream", "data: "+big), 1, probe},
+		"source": {plain, 1, func(t *testing.T, c *http.Client) {
+			if got := ProbeSource(context.Background(), addr, c); got != ReachDown {
+				t.Fatalf("reach = %v, want ReachDown", got)
+			}
+		}},
+		"token": {mcpHandler(t, "application/json", big), 1, func(t *testing.T, c *http.Client) {
+			b := newBearerEnv(t)
+			b.Service.client = func(string) *http.Client { return c }
+			err := b.verifyToken(context.Background(), &check{host: probeHost, url: addr.Raw}, exampleToken("alpha"))
+			want := refuseTokenCheckFailed(probeHost)
+			wantRefusal(t, err, want.Code, want.Text)
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c, wire := probeEnv(t, h)
-			_, err := Probe(context.Background(), probeAddr(t, "https://example.com/mcp"), c)
-			wantRefusal(t, err, "not_found", NotFoundText)
-			// Two requests may each read the cap; the slack is TLS framing and
-			// the transport's own buffers.
-			if got := wire.Load(); got > 2*(64<<10)+(256<<10) {
-				t.Fatalf("read %d bytes off the wire, want about %d at most", got, 2*(64<<10))
+			c, wire := probeEnv(t, tc.h)
+			tc.ask(t, c)
+			time.Sleep(100 * time.Millisecond) // longer than the reading on after a Close
+			// The slack is the handshakes, TLS framing and the transport's own buffers.
+			if got, most := wire.Load(), tc.caps*probeMaxBody+(64<<10); got > most {
+				t.Fatalf("read %d bytes off the wire, want %d at most", got, most)
 			}
 		})
 	}

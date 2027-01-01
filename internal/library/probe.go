@@ -136,7 +136,7 @@ func probeGit(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 		}
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer closeUnread(resp, cancel)
 	// The body is not needed; what a server sends past the cap is never read.
 	io.Copy(io.Discard, io.LimitReader(resp.Body, probeMaxBody))
 	switch resp.StatusCode {
@@ -230,6 +230,14 @@ func newInitializeRequest(ctx context.Context, rawURL string) (*http.Request, er
 	return req, nil
 }
 
+// closeUnread closes an answer without reading what is left of it. cancel is that
+// of the request's own context and comes first: a Close alone reads on, up to
+// 256 KiB past our cap, to keep the connection (net/http since Go 1.27).
+func closeUnread(resp *http.Response, cancel context.CancelFunc) {
+	cancel()
+	resp.Body.Close()
+}
+
 // answersInitialize reports a 200 reply whose body (JSON, or the first data
 // line of an event stream) is an initialize result. It reads at most
 // probeMaxBody and never waits for a stream to end.
@@ -263,7 +271,7 @@ func probeMCP(ctx context.Context, a Address, c *http.Client) (Kind, error) {
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer closeUnread(resp, cancel)
 	if resp.StatusCode == http.StatusUnauthorized {
 		switch {
 		case hasChallenge(resp.Header, bearerChallenge):
