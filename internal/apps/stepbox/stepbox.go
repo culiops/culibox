@@ -542,7 +542,12 @@ type Step struct {
 	// name (StepEgress.Network), passed per step so the network the egress
 	// layer made ready and checked is the one the box joins. "" refuses the
 	// step (ErrNoNetwork): a step box never starts on the default bridge.
+	// box.NoNetwork is a box without a network (Linux).
 	Network string
+	// EgressDir is the folder with the box's own socket to the egress proxy, its
+	// only way out without a network; "" = none. Only with box.NoNetwork, and only
+	// a folder the egress layer made (box.EgressDirRel).
+	EgressDir string
 	// Name is the step box's name, made by NewName before the run so the
 	// step's egress principal can be bound to it first (D2); "" = a fresh one.
 	// Anything that is not a step box name refuses the step.
@@ -676,7 +681,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 	if f == nil {
 		return Result{}, errors.New("stepbox: no step folder")
 	}
-	if err := checkNetwork(s.Network); err != nil {
+	if err := r.checkNetwork(s.Network, s.EgressDir, s.Egress); err != nil {
 		return Result{}, err
 	}
 	if len(s.Argv) == 0 || !strings.HasPrefix(s.Argv[0], "/") {
@@ -720,7 +725,7 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 		return Result{}, err
 	}
 	args := append(slices.Clone(r.opts.DockerArgs),
-		r.runArgs(name, s.Network, f.spec.AppInstance, pl.memory, pl.mounts, pl.names, s.Stdin != nil, pl.runtime, s.Argv)...)
+		r.runArgs(name, s.Network, s.EgressDir, f.spec.AppInstance, pl.memory, pl.mounts, pl.names, s.Stdin != nil, pl.runtime, s.Argv)...)
 
 	if s.WaitInTimeout {
 		timeout -= time.Since(began) // nothing left: the limit has passed at once
@@ -803,13 +808,31 @@ func (r *Runner) Run(ctx context.Context, f *Folder, s Step) (Result, error) {
 }
 
 // checkNetwork refuses a box with no egress network (ErrNoNetwork) or a network
-// name that could read as a flag.
-func checkNetwork(n string) error {
+// name that could read as a flag, and a socket folder (dir) that is not the
+// egress layer's or is given to a box that has a network. Without a network and
+// without a folder nothing leads out, so a proxy env (env) is a mistake too: the
+// step would only see every request fail.
+func (r *Runner) checkNetwork(n, dir string, env []string) error {
 	if n == "" {
 		return ErrNoNetwork
 	}
 	if !networkRE.MatchString(n) {
 		return fmt.Errorf("stepbox: %q is not a docker network name", n)
+	}
+	if dir == "" {
+		if n == box.NoNetwork && len(env) > 0 {
+			return errors.New("stepbox: the step has a proxy but no way to reach it")
+		}
+		return nil
+	}
+	if n != box.NoNetwork {
+		return fmt.Errorf("stepbox: a box on network %q takes no socket folder", n)
+	}
+	if why := box.MountUnsafe(dir); why != "" {
+		return fmt.Errorf("stepbox: mount %q: %s", dir, why)
+	}
+	if filepath.Clean(dir) != dir || filepath.Dir(dir) != filepath.Join(r.opts.DataDir, filepath.FromSlash(box.EgressDirRel)) {
+		return fmt.Errorf("stepbox: %q is not a folder the egress layer made", dir)
 	}
 	return nil
 }

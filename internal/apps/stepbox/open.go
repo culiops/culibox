@@ -46,13 +46,15 @@ type OpenBox struct {
 	ID string
 	// AppInstance is the app instance id (16 hex), on LabelOpen.
 	AppInstance string
-	// Network, Egress, Env, Argv are Step's: the egress layer's network and env
+	// Network, EgressDir, Egress, Env, Argv are Step's: the egress layer's network
+	// (or the box's own socket folder) and env
 	// for the principal, NAME=VALUE for the box (EnvAllow applies), and the
 	// command (an absolute image path first).
-	Network string
-	Egress  []string
-	Env     []string
-	Argv    []string
+	Network   string
+	EgressDir string
+	Egress    []string
+	Env       []string
+	Argv      []string
 }
 
 // OpenConfig is what PrepareOpen writes into the open folder.
@@ -143,7 +145,7 @@ func (r *Runner) OpenArgs(ctx context.Context, o OpenBox) (argv, env []string, e
 	if !hex16RE.MatchString(o.AppInstance) {
 		return nil, nil, fmt.Errorf("stepbox: bad app instance id %q", o.AppInstance)
 	}
-	if err := checkNetwork(o.Network); err != nil {
+	if err := r.checkNetwork(o.Network, o.EgressDir, o.Egress); err != nil {
 		return nil, nil, err
 	}
 	if len(o.Argv) == 0 || o.Argv[0] == "" || o.Argv[0][0] != '/' {
@@ -175,7 +177,7 @@ func (r *Runner) OpenArgs(ctx context.Context, o OpenBox) (argv, env []string, e
 		return nil, nil, err
 	}
 	argv = slices.Concat([]string{r.opts.DockerBin}, r.opts.DockerArgs, r.boxArgs(boxRun{
-		name: NamePrefix + o.ID, network: o.Network, memory: pl.memory, runtime: pl.runtime,
+		name: NamePrefix + o.ID, network: o.Network, egressDir: o.EgressDir, memory: pl.memory, runtime: pl.runtime,
 		mounts: pl.mounts, envNames: pl.names, argv: o.Argv,
 		attach: []string{"-i", "-t"}, labelKey: LabelOpen, appInstance: o.AppInstance,
 	}))

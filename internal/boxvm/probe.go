@@ -35,6 +35,10 @@ type ThrowawayOpts struct {
 	AddHosts []string // the box's --add-host entries
 	User     string   // --user, run from / (-w /): box.ProbeUser()
 	Stdin    bool     // -i: the script reads stdin (the egress probe's single-use credential)
+	// EgressDir, when set, is a box's egress folder on this host: the container has
+	// no network (Network is not used), mounts the folder as the box does, and the
+	// script's node starts through it (box.ThroughEgress).
+	EgressDir string
 }
 
 // ThrowawayArgv is the `docker` argv of one throwaway run. With a Name it also
@@ -51,7 +55,10 @@ func ThrowawayArgv(image string, o ThrowawayOpts, script string) []string {
 	if o.Name != "" {
 		args = append(args, "--name", o.Name)
 	}
-	if o.Network != "" {
+	if o.EgressDir != "" {
+		args = append(args, box.NoNetworkArgs(o.Name)...)
+		args = append(args, "--mount", "type=bind,src="+o.EgressDir+",dst="+box.EgressMountDest+",readonly")
+	} else if o.Network != "" {
 		args = append(args, "--network", o.Network)
 	}
 	for _, h := range o.AddHosts {
@@ -64,7 +71,11 @@ func ThrowawayArgv(image string, o ThrowawayOpts, script string) []string {
 	if o.User != "" {
 		args = append(args, "--user", o.User, "-w", "/")
 	}
-	return append(args, "--entrypoint", box.InBoxNode, image, "-e", script)
+	cmd := []string{box.InBoxNode, "-e", script}
+	if o.EgressDir != "" {
+		cmd = box.ThroughEgress(cmd...)
+	}
+	return append(append(args, "--entrypoint", cmd[0], image), cmd[1:]...)
 }
 
 // removeTimeout bounds the best-effort removal after a cancelled throwaway run.

@@ -111,18 +111,18 @@ func mountArg(m mount) string {
 // flags. Deny by default, like a session box: the session hardening from
 // box.HardeningArgs (no capabilities, no new privileges, read-only root,
 // capped /tmp, pids and memory caps, the host user), always on the egress
-// network (never the default bridge), only the step folder's pieces and the
+// network or without one (never the default bridge), only the step folder's pieces and the
 // read-only extras mounted, and env by name only (values reach the docker CLI
 // through its env, never argv, which ps shows to every user of the host).
 // --rm removes the box when it ends; a box that did not end cleanly is removed
 // by name (Run) or by the sweep.
-func (r *Runner) runArgs(name, network, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
+func (r *Runner) runArgs(name, network, egressDir, appInstance, memory string, mounts []mount, envNames []string, stdin bool, runtime string, argv []string) []string {
 	var tty []string
 	if stdin {
 		tty = []string{"-i"}
 	}
 	return r.boxArgs(boxRun{
-		name: name, network: network, memory: memory, mounts: mounts, envNames: envNames, runtime: runtime, argv: argv,
+		name: name, network: network, egressDir: egressDir, memory: memory, mounts: mounts, envNames: envNames, runtime: runtime, argv: argv,
 		attach: tty, labelKey: LabelStep, appInstance: appInstance,
 	})
 }
@@ -132,6 +132,7 @@ func (r *Runner) runArgs(name, network, appInstance, memory string, mounts []mou
 // hardening included, is built once in boxArgs, so the two cannot drift.
 type boxRun struct {
 	name, network, memory, runtime string
+	egressDir                      string // Step.EgressDir
 	mounts                         []mount
 	envNames                       []string
 	argv                           []string
@@ -154,8 +155,12 @@ func (r *Runner) boxArgs(b boxRun) []string {
 		"--name", b.name,
 		"--label", b.labelKey+"="+b.appInstance,
 		"--label", LabelOwner+"="+r.opts.Instance,
-		"--network", b.network,
 	)
+	if b.network == box.NoNetwork {
+		args = append(args, box.NoNetworkArgs(b.name)...)
+	} else {
+		args = append(args, "--network", b.network)
+	}
 	for _, h := range r.opts.AddHosts {
 		args = append(args, "--add-host", h)
 	}
@@ -169,11 +174,16 @@ func (r *Runner) boxArgs(b boxRun) []string {
 	for _, m := range b.mounts {
 		args = append(args, "--mount", mountArg(m))
 	}
+	argv := b.argv
+	if b.egressDir != "" {
+		args = append(args, "--mount", mountArg(mount{b.egressDir, box.EgressMountDest, true}))
+		argv = box.ThroughEgress(argv...)
+	}
 	for _, n := range b.envNames {
 		args = append(args, "-e", n)
 	}
 	args = append(args, r.opts.Image)
-	return append(args, b.argv...)
+	return append(args, argv...)
 }
 
 // EnvAllow is every env name a step may get: an exact name, or a prefix

@@ -187,6 +187,9 @@ func startEgress(dataDir string, layer *boxLayer, cfg config.Config, goos string
 	proxy := egress.New(egress.Options{Secret: sec.Secret(), Lookup: egressLookup(get), Audit: audit, BoxAddrs: layer.addrs})
 	opts := egressServiceOptions(cfg, goos, proxy, layer.cli)
 	opts.RelayKey = layer.relayKey // zero off darwin; darwin's Ready refuses a zero key
+	if goos == "linux" {
+		opts.StateRoot = layer.stateRoot // a socket for each box, and no network (#491)
+	}
 	if goos == "darwin" && layer.vm != nil {
 		// Ready runs this on every call, under its lock: the relay is started
 		// only after the VM's firewall rules (INPUT and DOCKER-USER) are read back
@@ -200,6 +203,7 @@ func startEgress(dataDir string, layer *boxLayer, cfg config.Config, goos string
 		opts.SweepRelay = relay.RemoveStale
 	}
 	svc := egress.NewService(opts)
+	svc.SweepStepDirs() // no step box outlives a restart; what a crash left of them goes
 	// Learn the host's own addresses once now; Ready refreshes them on every
 	// call and refuses when they cannot be read, so a failure here only logs.
 	if err := svc.RefreshHostAddrs(); err != nil {

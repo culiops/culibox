@@ -16,6 +16,8 @@ import (
 const (
 	EgressMountDest = "/opt/agentbox-egress"
 	EgressDirRel    = "egress/b"
+	// NoNetwork is docker's name for a container without a network.
+	NoNetwork = "none"
 )
 
 // EgressSockets opens and closes the boxes' ways out; the egress service is the
@@ -33,7 +35,7 @@ type EgressSockets interface {
 // name must resolve all the same: sudo, Java and others look it up, and with no
 // network docker writes no entry for it.
 func NoNetworkArgs(name string) []string {
-	return []string{"--network", "none", "--hostname", name, "--add-host", name + ":127.0.0.1"}
+	return []string{"--network", NoNetwork, "--hostname", name, "--add-host", name + ":127.0.0.1"}
 }
 
 // ThroughEgress is cmd started through the script in the box's egress folder,

@@ -511,7 +511,7 @@ func (e *CodeExecutor) attempt(ctx context.Context, cs CodeStep, instDir string,
 		e.closeNet(ctx, sn)
 		return CodeResult{Outcome: refused}, nil // nothing ran, so nothing is charged
 	}
-	res, creds, runErr := e.runBox(ctx, folder, stepbox.Step{Network: sn.network, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
+	res, creds, runErr := e.runBox(ctx, folder, stepbox.Step{Network: sn.network, EgressDir: sn.dir, Name: sn.name, Argv: argv, Env: env, Egress: sn.env,
 		Broker: ba, Timeout: timeout}, brokerID)
 	// The box is gone once Run returns (docker run --rm, or removed by name).
 	tunnels := e.closeNet(ctx, sn)

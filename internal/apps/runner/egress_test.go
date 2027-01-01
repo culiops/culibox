@@ -434,13 +434,13 @@ func TestRunChecksContainmentOnce(t *testing.T) {
 // layer's), and fails closed with none: a step never joins the network
 // unchecked because the wiring forgot the check.
 func TestServiceEgressVerify(t *testing.T) {
-	if err := (&serviceEgress{}).Verify(context.Background()); !errors.Is(err, box.ErrBoxUnavailable) {
+	if err := (&serviceEgress{}).Verify(context.Background(), "ab-step-0123456789abcdef"); !errors.Is(err, box.ErrBoxUnavailable) {
 		t.Fatalf("Verify with no check = %v, want ErrBoxUnavailable", err)
 	}
 	cause := fmt.Errorf("%w: egress check failed: x", box.ErrBoxUnavailable)
 	calls := 0
-	s := &serviceEgress{verify: func(context.Context) error { calls++; return cause }}
-	if err := s.Verify(context.Background()); err != cause || calls != 1 {
+	s := &serviceEgress{verify: func(context.Context, string) error { calls++; return cause }}
+	if err := s.Verify(context.Background(), "ab-step-0123456789abcdef"); err != cause || calls != 1 {
 		t.Fatalf("Verify = %v after %d calls, want the check's own error once", err, calls)
 	}
 	if NewServiceEgress(nil, nil, s.verify) != nil {
