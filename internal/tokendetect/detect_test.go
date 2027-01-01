@@ -642,6 +642,13 @@ func TestBodyCap(t *testing.T) {
 			}
 		}
 	}
+	capped := func(t *testing.T, e *env) {
+		t.Helper()
+		time.Sleep(100 * time.Millisecond) // a response only closed is read on for up to 50 ms
+		if w := e.wire.Load(); w > 192<<10 {
+			t.Fatalf("read %d bytes of a 5 MiB body", w)
+		}
+	}
 	t.Run("lookup", func(t *testing.T) {
 		e := newEnv(t, big)
 		vals, ask, _, err := e.detector().Lookups(context.Background(), testRecipe(), testFields())
@@ -652,9 +659,7 @@ func TestBodyCap(t *testing.T) {
 		if len(vals) != 0 || !slices.Equal(ask, []string{"cid"}) {
 			t.Fatalf("vals %v ask %v", vals, ask)
 		}
-		if w := e.wire.Load(); w > 192<<10 {
-			t.Fatalf("read %d bytes of a 5 MiB body", w)
-		}
+		capped(t, e)
 	})
 	t.Run("probe", func(t *testing.T) {
 		e := newEnv(t, func(w http.ResponseWriter, r *http.Request) { big(w, r) })
@@ -668,9 +673,7 @@ func TestBodyCap(t *testing.T) {
 		if res.Kind != "alpha" {
 			t.Fatalf("kind %q", res.Kind)
 		}
-		if w := e.wire.Load(); w > 192<<10 {
-			t.Fatalf("read %d bytes of a 5 MiB body", w)
-		}
+		capped(t, e)
 	})
 }
 

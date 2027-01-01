@@ -354,7 +354,10 @@ func (d Detector) get(ctx context.Context, host, target, user string, secret []b
 	if err != nil {
 		return 0, classify(err), nil
 	}
-	defer resp.Body.Close()
+	defer func() {
+		cancel() // first: a Close alone reads on past maxBody, to keep the connection (net/http since Go 1.27)
+		resp.Body.Close()
+	}()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	return resp.StatusCode, "", body
 }
