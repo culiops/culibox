@@ -47,7 +47,6 @@ var tools = map[string]toolInfo{
 	"TFENV":              {"tfenv", "tool", "github.com/tfutils/tfenv source tarball", "sha256, pinned; `tfenv install` checks HashiCorp's signature with a fingerprint-pinned key"},
 	"GH":                 {"gh", "tool", "github.com/cli/cli releases", sha256Arch},
 	"GRAFANA_MCP":        {"mcp-grafana", "MCP server", "github.com/grafana/mcp-grafana releases", sha256Arch},
-	"NPM":                {"npm (replaces the base image's)", "tool", "npm registry", npmBundled},
 	"SENTRY_MCP":         {"@sentry/mcp-server", "MCP server", "npm registry", npmBundled},
 	"MCP_ATLASSIAN":      {"mcp-atlassian", "MCP server", "PyPI", "pip hash lock per arch (--require-hashes, wheels only)"},
 	"CLAUDE_CODE":        {"Claude Code (@anthropic-ai/claude-code)", "tool", "npm registry", npmPin},
@@ -192,7 +191,7 @@ func Render(dockerfile []byte) (string, error) {
 	w("## Base image\n\n")
 	w("`%s`, pinned by digest `sha256:%s`.\n", inv.baseImage, inv.baseDigest)
 	w("It carries Node.js and the Debian packages of the base itself, which change only when this digest is\n")
-	w("bumped. npm comes from its own pin (below). CuliBox starts a box with `/bin/sleep`, starts each session\n")
+	w("bumped. npm is the base's own. CuliBox starts a box with `/bin/sleep`, starts each session\n")
 	w("with `/bin/sh` and runs the node at `/usr/local/bin/node` for its safety checks, so a custom `box_image`\n")
 	w("must provide all three at those paths. CuliBox runs its safety checks as a separate user (uid 65534, or\n")
 	w("65533 when CuliBox itself runs as 65534) that the agent cannot reach, so `/usr/local/bin/node` must be\n")
