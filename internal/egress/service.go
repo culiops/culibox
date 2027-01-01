@@ -401,13 +401,13 @@ func listenAddr(goos string, n Net, port int) (string, error) {
 }
 
 // LinuxBindConflict is the fixed text for an address-in-use error on the egress
-// port on Linux (#131). The proxy listens on TCP at the box network's gateway
-// address, so while CuliBox is stopped another account on the host can take
+// port on Linux (#131), where the proxy still listens on TCP for the boxes of an
+// earlier CuliBox only: at their docker network's gateway address, so while CuliBox is stopped another account on the host can take
 // that address and port; boxes that are still running would then send their
 // proxy connections to it. Nothing here guesses who holds the port: it may be an
 // earlier CuliBox still running.
 func LinuxBindConflict(port int) string {
-	return fmt.Sprintf("port %d on the box network's gateway is already in use by another process, so the egress proxy cannot start; new fenced sessions are refused, and running boxes send their proxy connections to whatever holds the port. If it is not an earlier CuliBox still running, another account on this host may have taken that address while CuliBox was stopped and could act as the proxy; run `culibox doctor` and see docs/SECURITY.md (Services on this host)", port)
+	return fmt.Sprintf("port %d on the gateway of the docker network is already in use by another process, so the egress proxy cannot listen there; the boxes of an earlier CuliBox that still run send their proxy connections to whatever holds the port. Boxes without a network are not affected. If it is not an earlier CuliBox still running, another account on this host may have taken that address while CuliBox was stopped and could act as the proxy; run `culibox doctor` and see docs/SECURITY.md (A box's network)", port)
 }
 
 // BindConflictError is a Linux listen error that LinuxBindConflict explains. It

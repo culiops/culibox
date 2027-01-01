@@ -862,7 +862,7 @@ func TestReadyLinuxNamesAPortConflict(t *testing.T) {
 	if !strings.Contains(err.Error(), want) {
 		t.Errorf("error lacks the fixed message %q: %v", want, err)
 	}
-	if !strings.Contains(want, "new fenced sessions are refused") {
+	if !strings.Contains(want, "boxes of an earlier CuliBox that still run send their proxy connections to whatever holds the port") {
 		t.Errorf("the message does not say what happens to the boxes: %q", want)
 	}
 	var bc *BindConflictError

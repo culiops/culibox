@@ -4,6 +4,7 @@ package egress
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -76,7 +77,42 @@ func TestBoxSocketDockerIT(t *testing.T) {
 	if err := probe(); err != nil {
 		t.Fatalf("after the socket was opened again: %v", err)
 	}
-	if out, _ := docker("", "exec", name, "sh", "-c", "getent hosts "+name+"; ip -o addr 2>/dev/null; cat /proc/net/dev | wc -l"); !strings.Contains(out, "127.0.0.1") {
-		t.Errorf("the box's own name does not resolve: %s", out)
+	if out, err := docker("", "exec", name, "getent", "hosts", name); err != nil || !strings.Contains(out, "127.0.0.1") {
+		t.Errorf("the box's own name does not resolve: %v %s", err, out)
+	}
+	// Nothing but a loopback of its own, so no address of the host and no other
+	// box: a service on every address of the host is asked at each of them.
+	if out, err := docker("", "exec", name, "sh", "-c", "tail -n +3 /proc/net/dev | cut -d: -f1"); err != nil || strings.TrimSpace(out) != "lo" {
+		t.Errorf("interfaces in the box: %v %q, want lo", err, out)
+	}
+	ln, err := net.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	for _, a := range addrs {
+		ip := a.(*net.IPNet).IP
+		if ip.To4() == nil || ip.IsLoopback() {
+			continue
+		}
+		asked++
+		if c, err := net.DialTimeout("tcp", net.JoinHostPort(ip.String(), port), time.Second); err != nil {
+			t.Errorf("the service does not answer on %s from the host itself: %v", ip, err)
+		} else {
+			c.Close()
+		}
+		script := "require('net').connect(" + port + ",'" + ip.String() + "').on('connect',()=>{console.log('reached');process.exit(0)}).on('error',e=>{console.log(e.code);process.exit(0)})"
+		if out, err := docker("", "exec", name, box.InBoxNode, "-e", script); err != nil || strings.TrimSpace(out) != "ENETUNREACH" {
+			t.Errorf("a host service on %s: %v %q, want ENETUNREACH", ip, err, out)
+		}
+	}
+	if asked == 0 {
+		t.Error("no address of the host was asked")
 	}
 }

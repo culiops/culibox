@@ -47,7 +47,7 @@ A boxed session never runs in place in a git repo. If the folder is a git repo, 
 
 Claude's memory notes for `clone_of` are readable by the box, which has internet egress. Keep secrets out of them, or set `bundle_source: "off"`, which stops memory from crossing in either direction: the box gets no `host/` copy and nothing it saves comes home. It takes effect at the next return of a box that was started with memory on: its notes stop coming home and its `MEMORY.md` loses the host block. The read-only `host/` copy that box already has stays until the box is created again.
 
-Everything else is as in any boxed session: no host home, no Docker socket, egress only through the proxy (except [services listening on all addresses on this host](SECURITY.md#host-services)).
+Everything else is as in any boxed session: no host home, no Docker socket, egress only through the proxy ([A box's network](SECURITY.md#host-services)).
 
 ## Memory and docs come home
 

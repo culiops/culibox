@@ -293,7 +293,7 @@ Two folders matter. The **data folder** `<R>` holds the state: `data_dir` from `
 | Service | `~/.config/systemd/user/culibox-serve.service` (under `$XDG_CONFIG_HOME` when your user manager has one) | 3 |
 | Box containers | Named `ab-box-<hex>`, labelled `io.culiops.agent-box.instance=<instance>` (`<instance>` is `env_label` from `config.json`, else `default`) and `io.culiops.agent-box.workspace` | 4 |
 | Helper containers | Short-lived (`--rm`), so only a crash leaves one: labels `io.culiops.agent-box.gitstatus`, `.clonefetch`, `.clonerefresh`, `.clonelist` (the clone ones carry the instance as the value) and `io.culiops.agent-box.ca-scratch` | 4 |
-| Egress network | `agentbox-egress-<instance>` (characters outside letters, digits, `_`, `.` and `-` in the instance become `-`), labelled `io.culiops.agent-box.instance=<instance>` | 4 |
+| Egress network (macOS; on Linux only after an upgrade from a CuliBox that used one, until its last box ends) | `agentbox-egress-<instance>` (characters outside letters, digits, `_`, `.` and `-` in the instance become `-`), labelled `io.culiops.agent-box.instance=<instance>` | 4 |
 | Box images | `culiops/culibox` (`:base` and dated tags), the older `culiops/agent-box:base`, and the `ghcr.io` forms of both; every one carries the label `io.culiops.agent-box.dockerfile` | 4 |
 | Store key | Wrapped by your passphrase in `<R>/store/identity.age`. Only the unlocked copy lives outside: a kernel keyring entry named `agent-box:store:<hash>`, gone at a reboot or after `store.unlock_ttl` (7 days by default). | 5, 6 |
 | Desk | `~/culibox` for the default instance, `~/culibox-<8 hex characters>` for any instance started with `CULIBOX_HOME` or `-config`, or the folder `<R>/desk.json` names. It is your notes folder, not CuliBox's state: no step deletes it. Only its record, `desk.json`, is in `<R>` | none |
@@ -362,7 +362,7 @@ Remove each listed name (`docker rm -f` ends any process still in a box):
 
     docker rm -f NAME
 
-Then the leftover helper containers (normally none; they run with `--rm`, so only a crash leaves one) and the network. List the helpers by their labels, only those that are not running (a running helper may belong to another instance; the clone and `ca-scratch` labels carry the instance as their value), and remove any that is left with `docker rm -f NAME`. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
+Then the leftover helper containers (normally none; they run with `--rm`, so only a crash leaves one) and the network, when there is one. List the helpers by their labels, only those that are not running (a running helper may belong to another instance; the clone and `ca-scratch` labels carry the instance as their value), and remove any that is left with `docker rm -f NAME`. The network's name is `agentbox-egress-` plus the instance, with odd characters turned into `-`; the label finds it whatever the name is:
 
     docker ps -a --filter status=created --filter label=io.culiops.agent-box.ca-scratch=default
     docker ps -a --filter status=exited --filter label=io.culiops.agent-box.gitstatus
