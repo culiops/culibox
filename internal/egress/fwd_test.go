@@ -153,7 +153,7 @@ func TestForwarderLeavesWhenThePortIsTaken(t *testing.T) {
 
 func TestRunStartsTheForwarderAndBecomesTheCommand(t *testing.T) {
 	dir, port, _ := boxFolder(t)
-	t.Cleanup(func() { exec.Command("pkill", "-f", "^/bin/sh "+dir+"/run --keep").Run(); stopPort(port) })
+	t.Cleanup(func() { stopLoops(dir) })
 	cmd := exec.Command("/bin/sh", filepath.Join(dir, "run"), "/bin/sh", "-c", `cat; echo "$0 $1"; exit 9`, "a b", "$c")
 	cmd.Stdin = strings.NewReader("in\n")
 	out, err := cmd.Output()
@@ -166,19 +166,23 @@ func TestRunStartsTheForwarderAndBecomesTheCommand(t *testing.T) {
 	if out, err := exec.Command("/bin/sh", filepath.Join(dir, "run"), "/bin/echo", "again").Output(); err != nil || string(out) != "again\n" {
 		t.Fatalf("%q, %v", out, err)
 	}
-	n, _ := exec.Command("pgrep", "-fc", "^/bin/sh "+dir+"/run --keep").Output()
-	if strings.TrimSpace(string(n)) != "1" {
-		t.Fatalf("%s loops run, want 1", strings.TrimSpace(string(n)))
+	if pids := loops(dir); len(pids) != 1 {
+		t.Fatalf("loops %q run, want 1", pids)
 	}
 }
 
-// stopPort ends the forwarder that listens on port (its name is the box's own,
-// so it is found by its port).
-func stopPort(port int) {
-	out, _ := exec.Command("ss", "-Htlnp", "sport = :"+strconv.Itoa(port)).Output()
-	if _, rest, ok := strings.Cut(string(out), "pid="); ok {
-		pid, _, _ := strings.Cut(rest, ",")
-		exec.Command("kill", pid).Run()
+// loops are the pids of the loops that keep dir's forwarder running. macOS has
+// pgrep -f and -P too, but no -c, and no ss.
+func loops(dir string) []string {
+	out, _ := exec.Command("pgrep", "-f", "^/bin/sh "+dir+"/run --keep").Output()
+	return strings.Fields(string(out))
+}
+
+// stopLoops ends them and their forwarders, which outlive a loop that is killed.
+func stopLoops(dir string) {
+	for _, pid := range loops(dir) {
+		kids, _ := exec.Command("pgrep", "-P", pid).Output()
+		exec.Command("kill", append([]string{pid}, strings.Fields(string(kids))...)...).Run()
 	}
 }
 
