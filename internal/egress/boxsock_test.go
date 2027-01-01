@@ -436,3 +436,29 @@ func TestProbeWaitsForThePort(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// CuliBox restarts while the disk is full: the folder of a running box holds the
+// right files already, and only the socket is needed.
+func TestReopenNeedsNoNewFiles(t *testing.T) {
+	root := sockRoot(t)
+	serve := newHarness(t, nil).p.serveBox
+	const name = "ab-box-00000000491a"
+	b := newBoxSockets(root, 9072, serve)
+	if err := b.openBox(name); err != nil {
+		t.Fatal(err)
+	}
+	b.closeBox(name)
+	full := errors.New("no space left on device")
+	same := newBoxSockets(root, 9072, serve)
+	same.write = func(*os.Root, string, string) error { return full }
+	if err := same.openBox(name); err != nil {
+		t.Fatalf("the box stays offline although its files are there: %v", err)
+	}
+	same.closeBox(name)
+	// Another port is another file, and then the disk matters.
+	other := newBoxSockets(root, 9073, serve)
+	other.write = same.write
+	if err := other.openBox(name); !errors.Is(err, full) {
+		t.Fatalf("err = %v", err)
+	}
+}

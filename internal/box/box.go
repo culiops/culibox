@@ -1833,6 +1833,12 @@ func (m *Manager) ensure(ctx context.Context, name string, ws workspace, extraRO
 			m.rearmIfIdle(name)
 			return fmt.Errorf("%w: %v", ErrBoxUnavailable, err)
 		}
+		// Nobody looks at an idle box's forwarder, and after a change of
+		// egress_port it listens on the old port. Not a reason to refuse: the
+		// check that follows every 30 s tries again and says what is wrong.
+		if err := m.startForwarder(ctx, name); err != nil {
+			log.Printf("box: %s: starting its network program for a new session: %v", name, err)
+		}
 	}
 	if st == StateRunning && recheck != nil && !m.isVerified(name) {
 		// Found, not created, by this process: adopted after a restart, or left
@@ -2441,8 +2447,13 @@ func (m *Manager) claim(ctx context.Context, name, cwd string, exclusive, reap b
 			continue
 		}
 		if m.idle(b.Name) {
-			if m.removeIdle(ctx, b.Name) == nil || !b.Exclusive {
+			err := m.removeIdle(ctx, b.Name)
+			if err == nil || !b.Exclusive {
 				continue // gone, or plain: a plain box never held write credentials
+			}
+			if errors.Is(err, errForeignBox) {
+				return fmt.Errorf("%w: %s is in use by box %s of another CuliBox on this Docker, and one of the two sessions can be granted AWS write access. "+
+					"Use a separate folder or worktree, or end the session there.", ErrWorkspaceHeld, cwd, b.Name)
 			}
 			return fmt.Errorf("%w: %s is in use by box %s, whose session has ended but which could not be removed, and that session could be granted AWS write access. "+
 				"Try again, or use a separate folder or worktree.", ErrWorkspaceHeld, cwd, b.Name)
@@ -2724,8 +2735,14 @@ func (m *Manager) idle(name string) bool {
 
 // removeIdle removes an idle box that stands in a spawn's way, with its idle
 // timer and exclusive mark. Caller holds opMu, which also orders it against the
-// timer's own stopIfIdle.
+// timer's own stopIfIdle. Another CuliBox's box is not removed (errForeignBox):
+// sessions this one knows nothing of may run in it.
 func (m *Manager) removeIdle(ctx context.Context, name string) error {
+	if src, err := m.foreignBox(ctx, name); err != nil {
+		return fmt.Errorf("reading whose box it is: %w", err)
+	} else if src != "" {
+		return fmt.Errorf("%w (its folder is %s)", errForeignBox, src)
+	}
 	m.keepEndedHold(ctx, name)
 	m.unverify(name)
 	ws := m.stopWorkspace(ctx, name)
@@ -2997,8 +3014,12 @@ func (m *Manager) grantBlock(ctx context.Context, self string, remove bool, judg
 			if !remove {
 				continue // the grant removes it
 			}
-			if m.removeIdle(ctx, b.Name) == nil {
+			err := m.removeIdle(ctx, b.Name)
+			if err == nil {
 				continue
+			}
+			if errors.Is(err, errForeignBox) {
+				return GrantBlock{Why: fmt.Sprintf("box %s of another CuliBox on this Docker uses %s; stop the session in it first", b.Name, b.Workspace)}, nil
 			}
 			return GrantBlock{Why: fmt.Sprintf("box %s uses %s; its sessions have ended but it could not be removed, try again", b.Name, b.Workspace), Stopping: true}, nil
 		}

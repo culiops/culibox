@@ -2,6 +2,7 @@ package box
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -95,6 +96,14 @@ func (m *Manager) adoptEgress(name string) {
 	if fi, err := os.Lstat(s.BoxDir(name)); err != nil || !fi.IsDir() {
 		return
 	}
+	// The mount decides: a folder can be left from a CuliBox that was rolled back.
+	// Without an answer from docker the folder does, or a live box would stay
+	// offline.
+	ctx, cancel := context.WithTimeout(context.Background(), egressCheckTimeout)
+	defer cancel()
+	if src, err := m.opts.Client.BindSource(ctx, name, EgressMountDest); err == nil && !sameDir(src, s.BoxDir(name)) {
+		return
+	}
 	if err := m.openEgress(s, name); err != nil {
 		log.Printf("box: %s keeps running, but its way out to the network could not be opened: %v", name, err)
 	}
@@ -110,11 +119,20 @@ func (m *Manager) foreignBox(ctx context.Context, name string) (string, error) {
 		return "", nil
 	}
 	src, err := m.opts.Client.BindSource(ctx, name, EgressMountDest)
-	if err != nil || src == "" || sameDir(src, s.BoxDir(name)) {
+	if err != nil {
+		if st, ierr := m.opts.Client.Inspect(ctx, name); ierr == nil && st == StateMissing {
+			return "", nil
+		}
 		return "", err
+	}
+	if src == "" || sameDir(src, s.BoxDir(name)) {
+		return "", nil
 	}
 	return src, nil
 }
+
+// errForeignBox: the box is another CuliBox's, so it is not removed.
+var errForeignBox = errors.New("it belongs to another CuliBox on this Docker")
 
 // keepForeign says once that a box is another CuliBox's and stays.
 func (m *Manager) keepForeign(name, src string) {
@@ -200,13 +218,24 @@ func (m *Manager) checkEgressOf(ctx context.Context, s EgressSockets, name strin
 	if err != nil || up {
 		return "", err == nil
 	}
-	if _, err := m.opts.Client.Run(ctx, append([]string{"exec", name}, ThroughEgress("/bin/true")...)); err != nil {
-		return "", false
-	}
+	startErr := m.startForwarder(ctx, name)
 	if up, err = m.forwarderUp(ctx, name); err != nil || up {
 		return "", err == nil
 	}
+	if startErr != nil {
+		return "its network program could not be started (the box may be at its process limit)", true
+	}
 	return fmt.Sprintf("its network program does not start (another program in the box may hold port %d)", m.egressConfig().Port), true
+}
+
+// startForwarder runs the start script in the running box name: it leaves at
+// once when the forwarder answers on the port of today's config, else it starts
+// one and waits for it.
+func (m *Manager) startForwarder(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, egressCheckTimeout)
+	defer cancel()
+	_, err := m.opts.Client.Run(ctx, append([]string{"exec", name}, ThroughEgress("/bin/true")...))
+	return err
 }
 
 // reopenEgress opens the socket of a box that still has sessions. Under opMu, so

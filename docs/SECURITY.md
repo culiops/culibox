@@ -245,7 +245,7 @@ A box on Linux runs without a network (`docker run --network none`). It has a lo
 
 - **Services on the host.** A box reaches none, whatever address they listen on, over TCP or UDP. What it may reach is what the proxy lets through.
 - **Which box it is.** The proxy knows a box by the socket a connection came through, not by an address. A session's proxy credential works on its own box's socket only.
-- **The program in the box holds no power.** An agent can stop it or take its port; then only that box is offline. CuliBox starts it again within about 30 seconds, and the session's row says so when it cannot.
+- **The program in the box holds no power.** An agent can stop it or take its port; then only that box is offline, and programs in it say `connection refused 127.0.0.1:9072`. CuliBox starts it again within about 30 seconds, and the session's row says so when it cannot.
 - **Other accounts on the host.** The socket is in a folder only your account can open. There is no port another account could take while CuliBox is stopped.
 
 **A box from before this version** that still runs after the upgrade keeps its docker network until its sessions end, and with it two older limits. It may open raw TCP or send UDP to a host service that listens on all addresses (`0.0.0.0` or `::`), which is not audited. And while CuliBox is stopped, another account on the host can take the proxy's port on that network's gateway and act as the proxy for it. New sessions in such a box are refused. `culibox doctor` names these boxes in the row `box network`, with the host ports they may reach, and CuliBox's log names them at startup. End their sessions, and the next session gets a box without a network; the old network goes with the last of them.

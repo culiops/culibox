@@ -128,6 +128,12 @@ func (b *boxSockets) writeFiles(dir string) error {
 	}
 	defer root.Close()
 	for name, text := range b.files {
+		// Already right: a box that outlived a restart needs no free disk space.
+		if fi, err := root.Lstat(name); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == 0o600 {
+			if have, err := root.ReadFile(name); err == nil && string(have) == text {
+				continue
+			}
+		}
 		if err := b.write(root, name, text); err != nil {
 			return err
 		}

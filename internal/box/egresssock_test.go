@@ -208,8 +208,9 @@ func TestSweepClosesARemovedBoxsSocket(t *testing.T) {
 }
 
 func TestAdoptedBoxGetsItsSocketBack(t *testing.T) {
-	m, _, s := newSocketManager(t, nil)
+	m, f, s := newSocketManager(t, nil)
 	name := namePrefix + "0123456789ab"
+	seedRunning(f, name, t.TempDir(), s.BoxDir(name))
 	if err := os.Mkdir(s.BoxDir(name), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +223,7 @@ func TestAdoptedBoxGetsItsSocketBack(t *testing.T) {
 // Adopting must not fail, and a box from before the sockets has no folder: none
 // is made, it would say the box can be reached.
 func TestAdoptedOldBoxGetsNone(t *testing.T) {
-	m, _, s := newSocketManager(t, nil)
+	m, f, s := newSocketManager(t, nil)
 	name := namePrefix + "0123456789ab"
 	m.AdoptBox(name)
 	if len(s.log) != 0 {
@@ -230,6 +231,7 @@ func TestAdoptedOldBoxGetsNone(t *testing.T) {
 	}
 	s.err = errors.New("no")
 	os.Mkdir(s.BoxDir(name), 0o700)
+	seedRunning(f, name, t.TempDir(), s.BoxDir(name))
 	m.AdoptBox(name)
 	if m.active[name] != 2 {
 		t.Fatal("a box whose socket does not open was not adopted")
@@ -376,6 +378,8 @@ type topRig struct {
 	topErr   error
 	restarts bool // the exec brings the forwarder back
 	execs    int
+	execErr  error
+	dir      string
 }
 
 func newTopRig(t *testing.T) *topRig {
@@ -386,6 +390,7 @@ func newTopRig(t *testing.T) *topRig {
 		t.Fatal(err)
 	}
 	r.name, _ = m.boxName(dir, BoxKey{})
+	r.dir = dir
 	f.runHook = func(args []string) (string, bool, error) {
 		switch args[0] {
 		case "top":
@@ -401,7 +406,7 @@ func newTopRig(t *testing.T) *topRig {
 			if r.restarts {
 				r.procs += "31 culibox-egress\n"
 			}
-			return "", true, nil
+			return "", true, r.execErr
 		}
 		return "", false, nil
 	}
@@ -483,5 +488,125 @@ func TestCheckIgnoresASilentDocker(t *testing.T) {
 	r.m.CheckEgress(context.Background())
 	if said == "" || r.m.EgressProblem(r.name) != said {
 		t.Fatal("a problem went away unproved")
+	}
+}
+
+// A session that starts in a running box runs the start script there first: the
+// forwarder may be gone (nobody looks at an idle box), or listen on the port of
+// an earlier config. The script leaves at once when the port answers.
+func TestSessionStartBringsTheForwarderBack(t *testing.T) {
+	r := newTopRig(t)
+	if r.execs != 0 {
+		t.Fatal("a new box starts its own forwarder")
+	}
+	dir := r.dir
+	if err := wrapSock(r.m, dir, "s2"); err != nil {
+		t.Fatal(err)
+	}
+	if r.execs != 1 {
+		t.Fatalf("%d starts of the script in the running box, want 1", r.execs)
+	}
+	// It cannot be started: the session starts all the same, and the check says why.
+	r.execErr = errors.New("exit status 2")
+	if err := wrapSock(r.m, dir, "s3"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The box is at its process limit: docker answers, the script cannot start.
+func TestCheckSaysWhenTheForwarderCannotStart(t *testing.T) {
+	r := newTopRig(t)
+	r.procs, r.execErr = "PID COMMAND\n1 sleep\n", errors.New("exit status 2: /opt/agentbox-egress/run: 1: Cannot fork")
+	r.m.CheckEgress(context.Background())
+	want := "This box has no network: its network program could not be started (the box may be at its process limit). CuliBox tries again by itself."
+	if got := r.m.EgressProblem(r.name); got != want {
+		t.Fatalf("problem %q", got)
+	}
+	r.procs, r.execErr = r.procs+"9 culibox-egress\n", nil
+	r.m.CheckEgress(context.Background())
+	if got := r.m.EgressProblem(r.name); got != "" {
+		t.Fatalf("still says %q", got)
+	}
+}
+
+// seedForeign is another CuliBox's box over dir, under this one's label.
+func seedForeign(f *fakeClient, dir string) string {
+	name := namePrefix + "aaaaaaaaaaaa"
+	seedRunning(f, name, dir, "/elsewhere/egress/b/aaaaaaaaaaaa")
+	f.labels[name][LabelInstance] = "TEST"
+	f.labels[name][LabelWorkspace] = dir
+	f.labels[name][LabelClaims] = "1"
+	return name
+}
+
+// It is never removed, and what wanted its folder says whose it is.
+func TestForeignBoxSurvivesWhatNeedsItsFolder(t *testing.T) {
+	for what, exclusive := range map[string]bool{"a plain box": false, "a box of its own": true} {
+		m, f, _ := newSocketManager(t, nil)
+		dir := t.TempDir()
+		name := seedForeign(f, dir)
+		if exclusive {
+			f.labels[name][LabelExclusive] = "1"
+		}
+		_, _, _, err := m.Wrap(context.Background(), dir, "s9", BoxKey{Session: "s9"}, []string{"sh"}, nil, nil)
+		if f.stops() != 0 {
+			t.Errorf("%s: an exclusive spawn removed another CuliBox's box", what)
+		}
+		if exclusive && (!errors.Is(err, ErrWorkspaceHeld) || !strings.Contains(err.Error(), "another CuliBox")) {
+			t.Errorf("%s: %v", what, err)
+		}
+		m, f, _ = newSocketManager(t, nil) // the spawn above may have made a box of its own
+		name = seedForeign(f, dir)
+		b, err := m.ClaimForGrant(context.Background(), dir, "")
+		if err != nil || b.Stopping || !strings.Contains(b.Why, name) || !strings.Contains(b.Why, "another CuliBox") {
+			t.Errorf("%s: grant %+v, %v", what, b, err)
+		}
+		if f.stops() != 0 {
+			t.Errorf("%s: a grant removed another CuliBox's box", what)
+		}
+		if err := m.removeIdle(context.Background(), name); err == nil || f.stops() != 0 {
+			t.Errorf("%s: removed (%v)", what, err)
+		}
+	}
+}
+
+// Somebody removed the box by hand: the idle stop still finishes what it does
+// after a removal.
+func TestIdleStopOfABoxThatIsGone(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	dir := t.TempDir()
+	if err := wrapSock(m, dir, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := m.boxName(dir, BoxKey{})
+	f.mu.Lock()
+	delete(f.running, name)
+	f.bindErr = errors.New("Error: No such object: " + name) // what docker inspect says of it
+	f.mu.Unlock()
+	m.ReleaseBox(name)
+	m.stopIfIdle(name)
+	if s.BoxOpen(name) {
+		t.Fatal("its socket stays open")
+	}
+}
+
+// A box from before the sockets can have a folder left from a newer CuliBox that
+// was rolled back. It does not mount it, so it has no way out of that kind.
+func TestAdoptGoesByTheMountNotTheFolder(t *testing.T) {
+	m, f, s := newSocketManager(t, nil)
+	name := namePrefix + "0123456789ab"
+	seedRunning(f, name, t.TempDir(), "")
+	if err := os.MkdirAll(s.BoxDir(name), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.AdoptBox(name)
+	if s.BoxOpen(name) {
+		t.Fatal("a box that does not mount the folder got a socket")
+	}
+	// Docker does not answer: the folder is all there is to go by.
+	f.bindErr = errors.New("docker is away")
+	m.AdoptBox(name)
+	if !s.BoxOpen(name) {
+		t.Fatal("the box stays offline because docker was slow at boot")
 	}
 }

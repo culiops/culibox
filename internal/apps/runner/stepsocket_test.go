@@ -114,3 +114,27 @@ func TestRunOnSocketsLeavesNothingOpen(t *testing.T) {
 		t.Fatalf("%d boxes had a socket, still open: %v", withSocket, open)
 	}
 }
+
+// Cancelled while it starts: what was opened is closed again, the principal goes.
+func TestCancelledStepLeavesNoFolder(t *testing.T) {
+	r := newRunRig(t)
+	r.eg.sockets = true
+	ctx, cancel := context.WithCancel(context.Background())
+	r.eg.onEnv = cancel
+	r.runner.Run(ctx, Request{InstanceID: testInst, Trigger: "now"})
+	open := 0
+	for _, c := range r.eg.calls {
+		switch {
+		case strings.HasPrefix(c, "open "):
+			open++
+		case strings.HasPrefix(c, "close "):
+			open--
+		}
+	}
+	if !slices.ContainsFunc(r.eg.calls, func(c string) bool { return strings.HasPrefix(c, "open ") }) {
+		t.Fatalf("no step opened a way out: %q", r.eg.calls)
+	}
+	if open != 0 || len(r.eg.live) != 0 {
+		t.Fatalf("%d sockets and %d principals left: %q", open, len(r.eg.live), r.eg.calls)
+	}
+}
