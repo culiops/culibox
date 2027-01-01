@@ -205,7 +205,7 @@ func (s *Service) verifyToken(ctx context.Context, c *check, tok config.StaticTo
 		}
 		return refuseTokenCheckFailed(c.host)
 	}
-	defer resp.Body.Close()
+	defer closeUnread(resp, cancel)
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden:
 		return refuseTokenRefused(c.host)

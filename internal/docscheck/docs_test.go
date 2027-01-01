@@ -348,13 +348,13 @@ func TestInstallRequirements(t *testing.T) {
 		}
 		last = max(last, i)
 	}
-	for _, no := range []string{"Go 1.26", "Node.js"} {
+	for _, no := range []string{"Go 1.27", "Node.js"} {
 		if strings.Contains(req, no) {
 			t.Errorf("Requirements still lists %q; it belongs under From source", no)
 		}
 	}
 	from := section(t, md, 2, "From source (manual)")
-	for _, want := range []string{"Go 1.26.12 or newer (see `go.mod`)", "Node.js"} {
+	for _, want := range []string{"Go 1.27.5 or newer (see `go.mod`)", "Node.js"} {
 		if !strings.Contains(from, want) {
 			t.Errorf("From source lacks %q", want)
 		}

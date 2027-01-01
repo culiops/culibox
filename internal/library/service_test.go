@@ -301,16 +301,16 @@ func TestServiceCheckSkillWhereUsesBrowseFolder(t *testing.T) {
 
 func TestServiceCheckMCPPrefillsName(t *testing.T) {
 	cases := map[string]string{
-		"mcp.example-kb.com":                      "example-kb",
-		"api.example.com":                         "example",
-		"www.docs.io":                             "docs",
-		"example.com":                             "example",
-		"docs.example.com":                        "docs",
-		"MCP.Example.COM":                         "example",
-		"mcp.a_b.com":                             "a_b",
-		"mcp.xn--bcher-kva.example":               "xn--bcher-kva",
+		"mcp.example-kb.com":        "example-kb",
+		"api.example.com":           "example",
+		"www.docs.io":               "docs",
+		"example.com":               "example",
+		"docs.example.com":          "docs",
+		"MCP.Example.COM":           "example",
+		"mcp.a_b.com":               "a_b",
+		"mcp.xn--bcher-kva.example": "xn--bcher-kva",
 		"mcp." + strings.Repeat("a", 70) + ".com": strings.Repeat("a", 63),
-		"mcp.com":                                 "com",
+		"mcp.com": "com",
 	}
 	for host, want := range cases {
 		if got := MCPNameFromHost(host); got != want {

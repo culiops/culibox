@@ -20,7 +20,7 @@ func TestResolve(t *testing.T) {
 	profiles := []ProfileRef{
 		{Name: "dev", DefaultCwd: "/work/clone-a", CloneOf: "/work/repo-a", Account: "acc"},
 		{Name: "solo", DefaultCwd: "/work/solo", Account: "acc"}, // not a clone box
-		{Name: "p", Account: "acc"}, // an in-place box profile
+		{Name: "p", Account: "acc"},                              // an in-place box profile
 	}
 	convKey := func(ws, acct, prof string) string {
 		if prof == "p" && ws == "/work/inplace" {

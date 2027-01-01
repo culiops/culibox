@@ -44,7 +44,7 @@ func ProbeSource(ctx context.Context, a Address, c *http.Client) Reach {
 	if err != nil {
 		return ReachDown
 	}
-	defer resp.Body.Close()
+	defer closeUnread(resp, cancel)
 	io.Copy(io.Discard, io.LimitReader(resp.Body, probeMaxBody))
 	switch {
 	case resp.StatusCode == http.StatusOK:
