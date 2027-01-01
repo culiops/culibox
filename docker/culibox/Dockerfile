@@ -48,6 +48,21 @@ RUN set -eu; \
     tar -C /tmp -xzf /tmp/abduco.tar.gz; \
     make -C "/tmp/abduco-${ABDUCO_VERSION}"; \
     install -D -m 0755 "/tmp/abduco-${ABDUCO_VERSION}/abduco" /out/abduco
+# no-netlink.so, for the image's Chromium only (see its block in the final stage):
+# socket() refuses AF_NETLINK and passes everything else to the kernel (#491).
+RUN set -eu; \
+    printf '%s\n' \
+      '#define _GNU_SOURCE' \
+      '#include <errno.h>' \
+      '#include <sys/socket.h>' \
+      '#include <sys/syscall.h>' \
+      '#include <unistd.h>' \
+      'int socket(int d, int t, int p) {' \
+      '  if (d == AF_NETLINK) { errno = EACCES; return -1; }' \
+      '  return syscall(SYS_socket, d, t, p);' \
+      '}' > /tmp/no-netlink.c; \
+    gcc -O2 -Wall -Werror -shared -fPIC -o /tmp/no-netlink.so /tmp/no-netlink.c; \
+    install -D -m 0644 /tmp/no-netlink.so /out/no-netlink.so
 
 # --- HashiCorp release-signing key (builder stage) ---
 # tfenv checks the signature on a terraform release's SHA256SUMS only against a
@@ -241,6 +256,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends chromium \
     && npm cache clean --force && rm -rf /root/.npm \
     && chromium --version \
     && playwright-mcp --version | grep -q "${PLAYWRIGHT_MCP_VERSION}"
+
+# --- Chromium: online without an interface ---
+# A Linux box has no network interface but loopback (--network none), so Chromium
+# reports navigator.onLine false, in pages and workers, though pages load through
+# the proxy. When it cannot open a netlink socket it does not look at the
+# interfaces and reports online (#491). Debian's /usr/bin/chromium sources
+# /etc/chromium.d, so only that browser gets the preload; one a project downloads
+# itself does not.
+COPY --from=abduco-build /out/no-netlink.so /usr/lib/culibox/no-netlink.so
+RUN printf '%s\n' \
+      'if [ -r /usr/lib/culibox/no-netlink.so ]; then' \
+      '  export LD_PRELOAD="${LD_PRELOAD:+$LD_PRELOAD:}/usr/lib/culibox/no-netlink.so"' \
+      'fi' > /etc/chromium.d/culibox-online \
+    && chmod 0644 /etc/chromium.d/culibox-online
 
 # The console always runs the box with `--user <daemon uid>` and bind-mounts a
 # host-owned directory as the home, so ownership is correct on any machine and
